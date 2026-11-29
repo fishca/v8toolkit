@@ -19,6 +19,8 @@
 #include "v8/bsl/interpreter.h"
 #include "v8/bsl/lexer.h"
 #include "v8/bsl/parser.h"
+#include "v8/metadata/cf_catalog.h"
+#include "v8/metadata/cf_configuration.h"
 #include "v8/storage/bytes.h"
 #include "v8/storage/container.h"
 #include "v8/storage/database.h"
@@ -107,6 +109,10 @@ void printUsage() {
     printLine(u"  v8tool cf list <файл> [--limit N]         элементы контейнера");
     printLine(u"  v8tool cf extract <файл> <каталог>        распаковать элементы "
               u"(--name <элемент>)");
+    printLine(u"  v8tool cf config <файл>                   метаданные конфигурации");
+    printLine(u"  v8tool cf tree <файл>                     дерево метаданных (--depth 1..3, "
+              u"--limit N, --all, --category)");
+    printLine(u"  v8tool cf object <файл> <имя|GUID>        состав объекта метаданных");
     printLine(u"  v8tool help                 эта справка");
 }
 
@@ -695,10 +701,224 @@ int runCfExtract(const std::filesystem::path& path, const std::filesystem::path&
     return 0;
 }
 
+std::u16string entryLine(const v8::metadata::cf::Entry& entry) {    std::u16string line = entry.displayName();
+    if (!entry.synonym.empty() && entry.synonym != entry.name) {
+        line += u" \"" + entry.synonym + u"\"";
+    }
+    if (!entry.typeText.empty()) {
+        line += u" — " + entry.typeText;
+    }
+    if (entry.fillChecking == 1) {
+        line += u" [проверка заполнения: ошибка]";
+    } else if (entry.fillChecking == 2) {
+        line += u" [проверка заполнения: предупреждение]";
+    }
+    return line;
+}
+
+void printEntries(const std::vector<v8::metadata::cf::Entry>& entries, std::u16string_view prefix,
+                  std::uint64_t limit) {
+    std::uint64_t shown = 0;
+    for (const v8::metadata::cf::Entry& entry : entries) {
+        if (limit != 0 && shown >= limit) {
+            printLine(std::u16string(prefix) + u"... всего: " +
+                      u16Number(static_cast<std::uint64_t>(entries.size())));
+            break;
+        }
+        ++shown;
+        printLine(std::u16string(prefix) + entryLine(entry));
+        for (const v8::metadata::cf::Entry& child : entry.children) {
+            printLine(std::u16string(prefix) + u"    " + entryLine(child));
+        }
+    }
+}
+
+int runCfConfig(const std::filesystem::path& path) {
+    std::u16string error;
+    const std::unique_ptr<v8::metadata::cf::Reader> reader =
+        v8::metadata::cf::Reader::open(path, &error);
+    if (reader == nullptr) {
+        printError(error);
+        return 1;
+    }
+
+    const v8::metadata::cf::Configuration& configuration = reader->configuration();
+    printLine(u"Файл:       " + path.u16string());
+    printLine(u"Вид:        " + configuration.kindTitle);
+    printLine(u"Формат:     " + configuration.formatLabel);
+    printLine(u"Имя:        " + configuration.displayName());
+    if (!configuration.synonym.empty()) {
+        printLine(u"Синоним:    " + configuration.synonym);
+    }
+    if (!configuration.comment.empty()) {
+        printLine(u"Комментарий: " + configuration.comment);
+    }
+    if (!configuration.version.empty()) {
+        printLine(u"Версия:     " + configuration.version);
+    }
+    printLine(u"GUID:       " + configuration.configGuid);
+    printLine(u"Размер:     " + humanSize(configuration.fileSize));
+    printLine(u"Объектов:   " +
+              u16Number(static_cast<std::uint64_t>(configuration.objectCount())));
+
+    if (!configuration.categories.empty()) {
+        printLine(u"");
+        printLine(u"Категории:");
+        for (const v8::metadata::cf::Category& category : configuration.categories) {
+            printLine(u"  " + padRight(category.title, 32) +
+                      u16Number(static_cast<std::uint64_t>(category.objects.size())));
+        }
+    }
+    for (const std::u16string& warning : configuration.warnings) {
+        printError(warning);
+    }
+    return 0;
+}
+
+int runCfTree(const std::filesystem::path& path, std::uint64_t depth, std::uint64_t limit,
+              const std::string& categoryFilter) {
+    std::u16string error;
+    const std::unique_ptr<v8::metadata::cf::Reader> reader =
+        v8::metadata::cf::Reader::open(path, &error);
+    if (reader == nullptr) {
+        printError(error);
+        return 1;
+    }
+
+    v8::metadata::cf::Configuration& configuration = reader->configuration();
+    const std::u16string filter = v8::base::fromUtf8(categoryFilter);
+    std::u16string title = configuration.displayName();
+    if (!configuration.version.empty()) {
+        title += u" (" + configuration.version + u")";
+    }
+    printLine(u"Конфигурация: " + title);
+
+    std::uint64_t objectsShown = 0;
+    for (v8::metadata::cf::Category& category : configuration.categories) {
+        if (!filter.empty() && !v8::base::equalsIgnoreCase(category.title, filter) &&
+            !v8::base::equalsIgnoreCase(category.guid, filter)) {
+            continue;
+        }
+        printLine(u"");
+        printLine(category.title + u" (" +
+                  u16Number(static_cast<std::uint64_t>(category.objects.size())) + u")");
+
+        std::uint64_t shown = 0;
+        for (v8::metadata::cf::Object& object : category.objects) {
+            if (limit != 0 && shown >= limit) {
+                printLine(u"  ... всего: " +
+                          u16Number(static_cast<std::uint64_t>(category.objects.size())));
+                break;
+            }
+            ++shown;
+            ++objectsShown;
+
+            std::u16string line = u"  " + object.displayName();
+            if (!object.synonym.empty() && object.synonym != object.name) {
+                line += u" \"" + object.synonym + u"\"";
+            }
+            if (!object.elementFound) {
+                line += u" [нет элемента в контейнере]";
+            }
+            printLine(line);
+
+            if (depth < 2) {
+                continue;
+            }
+            if (!reader->loadSections(object)) {
+                printLine(u"    [не удалось прочитать состав]");
+                continue;
+            }
+            for (const v8::metadata::cf::Section& section : object.sections) {
+                if (section.isEmpty()) {
+                    continue;
+                }
+                printLine(u"    " + section.title + u" (" +
+                          u16Number(static_cast<std::uint64_t>(section.entries.size())) + u")");
+                if (depth >= 3) {
+                    printEntries(section.entries, u"      ", limit);
+                }
+            }
+        }
+    }
+    printLine(u"");
+    printLine(u"Показано объектов: " + u16Number(objectsShown));
+    for (const std::u16string& warning : configuration.warnings) {
+        printError(warning);
+    }
+    return 0;
+}
+
+int runCfObject(const std::filesystem::path& path, const std::string& query) {
+    std::u16string error;
+    const std::unique_ptr<v8::metadata::cf::Reader> reader =
+        v8::metadata::cf::Reader::open(path, &error);
+    if (reader == nullptr) {
+        printError(error);
+        return 1;
+    }
+
+    v8::metadata::cf::Configuration& configuration = reader->configuration();
+    const std::u16string name = v8::base::fromUtf8(query);
+    v8::metadata::cf::Object* object = nullptr;
+    const std::u16string guid = v8::metadata::cf::normalizeGuidText(name);
+    if (!guid.empty()) {
+        object = configuration.object(guid);
+    }
+    if (object == nullptr) {
+        for (v8::metadata::cf::Category& category : configuration.categories) {
+            for (v8::metadata::cf::Object& candidate : category.objects) {
+                if (v8::base::equalsIgnoreCase(candidate.name, name) ||
+                    v8::base::equalsIgnoreCase(candidate.synonym, name) ||
+                    v8::base::equalsIgnoreCase(candidate.displayName(), name)) {
+                    object = &candidate;
+                    break;
+                }
+            }
+            if (object != nullptr) {
+                break;
+            }
+        }
+    }
+    if (object == nullptr) {
+        printError(u"Объект не найден: " + name);
+        return 1;
+    }
+
+    printLine(u"Объект:     " + object->displayName());
+    printLine(u"Вид:        " + object->typeTitle);
+    printLine(u"Категория:  " + object->categoryTitle);
+    printLine(u"GUID:       " + object->guid);
+    if (!object->synonym.empty()) {
+        printLine(u"Синоним:    " + object->synonym);
+    }
+    if (!object->comment.empty()) {
+        printLine(u"Комментарий: " + object->comment);
+    }
+    if (!object->typeText.empty()) {
+        printLine(u"Тип:        " + object->typeText);
+    }
+    printLine(u"Элемент:    " + (object->elementFound ? object->elementName
+                                                      : std::u16string(u"не найден")));
+
+    if (!reader->loadSections(*object)) {
+        printError(u"Не удалось прочитать состав объекта.");
+        return 1;
+    }
+    printLine(u"");
+    printLine(u"Состав:");
+    for (const v8::metadata::cf::Section& section : object->sections) {
+        printLine(u"  " + section.title + u" (" +
+                  u16Number(static_cast<std::uint64_t>(section.entries.size())) + u")");
+        printEntries(section.entries, u"    ", 0);
+    }
+    return 0;
+}
+
 int runCf(const std::vector<std::string>& args,
           const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 3) {
-        printError(u"Укажите подкоманду: info, list или extract");
+        printError(u"Укажите подкоманду: info, list, extract, config, tree или object");
         return 2;
     }
     const std::string& subcommand = args[2];
@@ -752,6 +972,63 @@ int runCf(const std::vector<std::string>& args,
             }
         }
         return runCfExtract(paths[3], paths[4], name);
+    }
+    if (subcommand == "config") {
+        if (args.size() < 4) {
+            printError(u"Не указан файл конфигурации.");
+            return 2;
+        }
+        return runCfConfig(paths[3]);
+    }
+    if (subcommand == "tree") {
+        if (args.size() < 4) {
+            printError(u"Не указан файл конфигурации.");
+            return 2;
+        }
+        std::uint64_t depth = 2;
+        std::uint64_t limit = 100;
+        std::string category;
+        for (std::size_t i = 4; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--depth" && i + 1 < args.size()) {
+                if (!parseCount(args[++i], depth)) {
+                    printError(u"Неверное значение параметра --depth");
+                    return 2;
+                }
+            } else if (arg.rfind("--depth=", 0) == 0) {
+                if (!parseCount(arg.substr(8), depth)) {
+                    printError(u"Неверное значение параметра --depth");
+                    return 2;
+                }
+            } else if (arg == "--limit" && i + 1 < args.size()) {
+                if (!parseCount(args[++i], limit)) {
+                    printError(u"Неверное значение параметра --limit");
+                    return 2;
+                }
+            } else if (arg.rfind("--limit=", 0) == 0) {
+                if (!parseCount(arg.substr(8), limit)) {
+                    printError(u"Неверное значение параметра --limit");
+                    return 2;
+                }
+            } else if (arg == "--all") {
+                limit = 0;
+            } else if (arg == "--category" && i + 1 < args.size()) {
+                category = args[++i];
+            } else if (arg.rfind("--category=", 0) == 0) {
+                category = arg.substr(11);
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+                return 2;
+            }
+        }
+        return runCfTree(paths[3], depth, limit, category);
+    }
+    if (subcommand == "object") {
+        if (args.size() < 5) {
+            printError(u"Укажите файл конфигурации и объект.");
+            return 2;
+        }
+        return runCfObject(paths[3], args[4]);
     }
     printError(u"Неизвестная подкоманда cf: " + v8::base::fromUtf8(subcommand));
     return 2;

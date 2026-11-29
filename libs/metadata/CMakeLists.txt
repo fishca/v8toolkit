@@ -1,4 +1,7 @@
 add_library(v8_metadata STATIC
+    src/cf_catalog.cpp
+    src/cf_configuration.cpp
+    src/cf_text.cpp
     src/configuration.cpp)
 
 add_library(v8::metadata ALIAS v8_metadata)
@@ -7,4 +10,4 @@ target_include_directories(v8_metadata PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>)
 
-target_link_libraries(v8_metadata PUBLIC v8::base)
+target_link_libraries(v8_metadata PUBLIC v8::base v8::storage)

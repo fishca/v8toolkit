@@ -44,16 +44,36 @@
   Элементов: 478
   ```
 
+- **Метаданные из `.cf`, `.cfe`, `.epf`, `.erf`:** корневой объект, 48
+  коллекций, описатели объектов и состав (реквизиты, измерения, ресурсы,
+  табличные части, формы, макеты, команды) с типами вида
+  `СправочникСсылка.Валюты`. Разбор портирован из MIT-проекта `qtv8reader`
+  (ADR-0011), только чтение. Демо:
+
+  ```text
+  $ v8tool cf config conf.cf
+  Имя:        ДемонстрационнаяКонфигурацияУправляемоеПриложение
+  Формат:     1.5 (1C 8.0 - 8.3.15)
+  Объектов:   148
+
+  $ v8tool cf object conf.cf Товары
+  Реквизиты (6)
+    Артикул — Строка(15)
+    Поставщик — СправочникСсылка.Контрагенты
+    ...
+  ```
+
 - **Конфигурация из `.1CD`:** `v8tool 1cd config` перебирает таблицу `CONFIG`,
   распаковывает `BINARYDATA` и показывает текст 1С, контейнеры и MOXCEL;
   `--extract <каталог>` сохраняет элементы. Извлечённые 478 элементов
   побайтово совпадают с элементами `conf.cf`.
 
 - **CLI `v8tool`:** `version`, `check`, `lex`, `run`; `1cd
-  info/tables/fields/dump/config`; `cf info/list/extract`.
-- **Тесты:** 60 unit-тестов (GUID, Decimal, UTF-16/UTF-8, лексер, парсер,
-  интерпретатор, метаданные, DEFLATE, страницы, синтетические базы 1CD двух
-  раскладок, контейнеры 1.5/1.6, вложенность и цепочки блоков).
+  info/tables/fields/dump/config`; `cf info/list/extract/config/tree/object`.
+- **Тесты:** 69 unit-тестов (GUID, Decimal, UTF-16/UTF-8, лексер, парсер,
+  интерпретатор, метаданные, текст 1С и категории `.cf`, DEFLATE, страницы,
+  синтетические базы 1CD двух раскладок, контейнеры 1.5/1.6, вложенность и
+  цепочки блоков).
 
 Демо-модуль из `examples/demo-module.bsl` выглядит так:
 
@@ -129,8 +149,8 @@ CMake-пресеты: `cmake --preset windows-core` (или `windows-ui`, `linux
 ```
 libs/base        GUID, Decimal, UTF-16/UTF-8, диагностика
 libs/bsl         лексер, парсер, AST, значения, интерпретатор
-libs/metadata    модель метаданных (демо-конфигурация)
-apps/cli         v8tool: version / check / lex / run
+libs/metadata    модель метаданных и чтение `.cf`/`.cfe`/`.epf`/`.erf`
+apps/cli         v8tool: version / check / lex / run / 1cd / cf
 apps/designer    Qt-конфигуратор (дерево, свойства, редактор, запуск)
 tests            минимальный тестовый каркас + CTest
 examples         модули BSL для запуска и демонстрации
@@ -148,6 +168,7 @@ docs             архитектура, совместимость, roadmap, AD
 | [docs/architecture/00-vision.md](docs/architecture/00-vision.md) | Зачем проект, что считается совместимостью, границы |
 | [docs/architecture/01-layers.md](docs/architecture/01-layers.md) | Слои, зависимости, потоки данных, расширяемость |
 | [docs/architecture/02-metadata-and-formats.md](docs/architecture/02-metadata-and-formats.md) | Метаданные, EDT XML, `.cf`, `.1CD`, lossless-подход |
+| [docs/internal/1c-metadata-format.md](docs/internal/1c-metadata-format.md) | Текст 1С внутри `.cf`: коллекции, описатели, состав объекта |
 | [docs/architecture/03-language.md](docs/architecture/03-language.md) | Грамматика и семантика BSL, отклонения, план рантайма |
 | [docs/architecture/04-storage.md](docs/architecture/04-storage.md) | SQLite-схема, транзакции, реструктуризация |
 | [docs/architecture/05-forms.md](docs/architecture/05-forms.md) | Управляемые формы и Qt-рендеринг |

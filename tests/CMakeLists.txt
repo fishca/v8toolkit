@@ -5,6 +5,7 @@ add_executable(v8_tests
     test_bsl_parser.cpp
     test_interpreter.cpp
     test_metadata.cpp
+    test_metadata_cf.cpp
     test_storage_inflate.cpp
     test_storage_pages.cpp
     test_storage_container.cpp

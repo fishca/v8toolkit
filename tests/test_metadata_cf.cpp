@@ -1,0 +1,391 @@
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "v8/base/string_utils.h"
+#include "v8/metadata/cf_catalog.h"
+#include "v8/metadata/cf_configuration.h"
+#include "v8/metadata/cf_text.h"
+#include "v8/storage/container.h"
+
+#include "container_builder.h"
+#include "test_framework.h"
+
+namespace {
+
+std::vector<std::uint8_t> utf16LeBytes(std::u16string_view text, bool bom) {
+    std::vector<std::uint8_t> bytes;
+    if (bom) {
+        bytes.push_back(0xFF);
+        bytes.push_back(0xFE);
+    }
+    for (const char16_t ch : text) {
+        bytes.push_back(static_cast<std::uint8_t>(ch & 0xFF));
+        bytes.push_back(static_cast<std::uint8_t>(ch >> 8));
+    }
+    return bytes;
+}
+
+std::vector<std::uint8_t> textBytes(std::u16string_view text) {
+    const std::string utf8 = v8::base::toUtf8(text);
+    return std::vector<std::uint8_t>(utf8.begin(), utf8.end());
+}
+
+/// Writes a synthetic container into the temporary directory so that Reader
+/// can open it by path, and removes the file right after the container has
+/// been read into memory.
+std::unique_ptr<v8::metadata::cf::Reader>
+openSynthetic(std::string_view extension, const std::vector<v8test::TestElement>& elements) {
+    const std::vector<std::uint8_t> bytes = v8test::ContainerBuilder::build(15, elements);
+
+    static int counter = 0;
+    const std::string name =
+        "v8toolkit-metadata-test-" + std::to_string(++counter) + std::string(extension);
+    const std::vector<std::filesystem::path> candidates = {
+        std::filesystem::temp_directory_path() / name,
+        std::filesystem::current_path() / name,
+    };
+
+    std::filesystem::path path;
+    for (const std::filesystem::path& candidate : candidates) {
+        std::ofstream stream(candidate, std::ios::binary | std::ios::trunc);
+        stream.write(reinterpret_cast<const char*>(bytes.data()),
+                     static_cast<std::streamsize>(bytes.size()));
+        stream.flush();
+        if (stream.good() && std::filesystem::exists(candidate)) {
+            path = candidate;
+            break;
+        }
+    }
+    if (path.empty()) {
+        std::cerr << "failed to write a synthetic container\n";
+        return nullptr;
+    }
+
+    std::u16string error;
+    auto reader = v8::metadata::cf::Reader::open(path, &error);
+    if (reader == nullptr) {
+        std::cerr << "Reader::open failed: " << v8::base::toUtf8(error) << '\n';
+    }
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+    return reader;
+}
+
+// Identifiers used by the synthetic configuration below.
+constexpr char16_t kRootGuid[] = u"11111111-1111-1111-1111-111111111111";
+constexpr char16_t kCatalogGuid[] = u"22222222-2222-2222-2222-222222222222";
+constexpr char16_t kWarehouseGuid[] = u"33333333-3333-3333-3333-333333333333";
+constexpr char16_t kDocumentGuid[] = u"44444444-4444-4444-4444-444444444444";
+constexpr char16_t kPriceGuid[] = u"55555555-5555-5555-5555-555555555555";
+constexpr char16_t kRowsGuid[] = u"66666666-6666-6666-6666-666666666666";
+constexpr char16_t kQuantityGuid[] = u"77777777-7777-7777-7777-777777777777";
+constexpr char16_t kFormGuid[] = u"88888888-8888-8888-8888-888888888888";
+
+std::u16string descriptor(std::u16string_view guid, std::u16string_view name,
+                          std::u16string_view synonym) {
+    return u"{1,{0,0," + std::u16string(guid) + u"},\"" + std::u16string(name) + u"\",{\"ru\",\"" +
+           std::u16string(synonym) + u"\"},\"\"}";
+}
+
+std::u16string entryTable(std::u16string_view tableGuid, const std::u16string& item) {
+    return u"{" + std::u16string(tableGuid) + u",1," + item + u"}";
+}
+
+std::u16string referenceTable(std::u16string_view tableGuid, std::u16string_view guid) {
+    return u"{" + std::u16string(tableGuid) + u",1,\"" + std::u16string(guid) + u"\"}";
+}
+
+struct SyntheticConfiguration {
+    std::vector<v8test::TestElement> elements;
+};
+
+SyntheticConfiguration buildConfiguration() {
+    const std::u16string priceAttribute = u"{" +
+                                          descriptor(kPriceGuid, u"Цена", u"Цена реализации") +
+                                          u"," + u"{\"Pattern\",{\"N\",15,2}}}";
+    const std::u16string quantityAttribute =
+        u"{" + descriptor(kQuantityGuid, u"Количество", u"Количество") + u"}";
+    const std::u16string rowsItem =
+        u"{" + descriptor(kRowsGuid, u"Строки", u"Строки") + u"," +
+        entryTable(u"888744e1-b616-11d4-9436-004095e12fc7", quantityAttribute) + u"}";
+
+    const std::u16string catalog =
+        u"{" + descriptor(kCatalogGuid, u"Товары", u"Товары номенклатуры") + u"," +
+        entryTable(u"cf4abea7-37b2-11d4-940f-008048da11f9", priceAttribute) + u"," +
+        entryTable(u"932159f9-95b2-4e76-a8dd-8849fe5c5ded", rowsItem) + u"," +
+        referenceTable(u"fdf816d2-1ead-11d5-b975-0050bae0a95d", kFormGuid) + u"}";
+
+    const std::u16string config =
+        u"{216," + descriptor(kRootGuid, u"УправлениеТорговлей", u"Управление торговлей") +
+        u",\"\",{" + std::u16string(u"cf4abea6-37b2-11d4-940f-008048da11f9") + u",2,\"" +
+        kCatalogGuid + u"\",\"" + kWarehouseGuid + u"\"},{" +
+        u"061d872a-5787-460e-95ac-ed74ea3a3e84,1,\"" + kDocumentGuid + u"\"}}";
+
+    SyntheticConfiguration result;
+    result.elements = {
+        {u"root", textBytes(u"{2," + std::u16string(kRootGuid) + u",}"), true, 0},
+        {u"version", textBytes(u"{216,0,{80327,0}}"), true, 0},
+        {kRootGuid, textBytes(config), true, 0},
+        {kCatalogGuid, textBytes(catalog), true, 0},
+        {kWarehouseGuid, textBytes(descriptor(kWarehouseGuid, u"Склады", u"Склады")), true, 0},
+        {kDocumentGuid, textBytes(descriptor(kDocumentGuid, u"Продажа", u"Продажа")), true, 0},
+        {kFormGuid, textBytes(descriptor(kFormGuid, u"ФормаТовара", u"Форма товара")), true, 0},
+    };
+    return result;
+}
+
+} // namespace
+
+V8_TEST(cf_text_parses_lists_empty_values_and_escaped_quotes) {
+    v8::metadata::cf::TextNode root;
+    v8::metadata::cf::TextError error;
+
+    CHECK(v8::metadata::cf::parseText(u"{2,{\"a\"\"b\"},,7}", root, &error));
+    CHECK(!error.isValid());
+    CHECK(root.isList());
+    CHECK_EQ(root.children.size(), std::size_t{4});
+
+    CHECK_EQ(root.children[0].toInteger(), 2);
+    CHECK(root.children[1].isList());
+    CHECK_EQ(root.children[1].children.size(), std::size_t{1});
+    CHECK_EQ(root.children[1].children[0].value, u"a\"b");
+    CHECK(root.children[2].isEmpty());
+    CHECK_EQ(root.children[3].toInteger(), 7);
+}
+
+V8_TEST(cf_text_accepts_sequence_and_rejects_broken_input) {
+    v8::metadata::cf::TextNode sequence;
+    CHECK(v8::metadata::cf::parseSequence(u"{1}, {2}", sequence, nullptr));
+    CHECK_EQ(sequence.children.size(), std::size_t{2});
+
+    v8::metadata::cf::TextNode single;
+    CHECK(v8::metadata::cf::parseSequence(u"{1}", single, nullptr));
+    CHECK(single.isList());
+    CHECK_EQ(single.children.size(), std::size_t{1});
+
+    v8::metadata::cf::TextNode broken;
+    v8::metadata::cf::TextError error;
+    CHECK(!v8::metadata::cf::parseText(u"{1,", broken, &error));
+    CHECK(error.isValid());
+    CHECK(!error.message.empty());
+}
+
+V8_TEST(cf_text_decodes_utf8_and_utf16) {
+    const std::string utf8 = v8::base::toUtf8(u"Справочники");
+    const std::vector<std::uint8_t> plain(utf8.begin(), utf8.end());
+
+    std::u16string encoding;
+    const auto decoded = v8::metadata::cf::decodeText(plain, &encoding);
+    CHECK(decoded.has_value());
+    CHECK_EQ(*decoded, u"Справочники");
+    CHECK_EQ(encoding, u"UTF-8");
+
+    const std::vector<std::uint8_t> utf16 = utf16LeBytes(u"Справочники", true);
+    const auto decoded16 = v8::metadata::cf::decodeText(utf16, &encoding);
+    CHECK(decoded16.has_value());
+    CHECK_EQ(*decoded16, u"Справочники");
+    CHECK_EQ(encoding, u"UTF-16LE (BOM)");
+}
+
+V8_TEST(cf_text_normalizes_guid) {
+    CHECK(v8::metadata::cf::isGuidText(u"CF4ABEA6-37B2-11d4-940f-008048DA11F9"));
+    CHECK(!v8::metadata::cf::isGuidText(u"cf4abea6-37b2-11d4-940f"));
+    CHECK_EQ(v8::metadata::cf::normalizeGuidText(u"CF4ABEA6-37B2-11d4-940F-008048DA11F9"),
+             u"cf4abea6-37b2-11d4-940f-008048da11f9");
+}
+
+V8_TEST(cf_catalog_knows_categories_and_sections) {
+    using v8::metadata::cf::SectionKind;
+
+    const v8::metadata::cf::CategoryInfo* catalogs =
+        v8::metadata::cf::category(u"CF4ABEA6-37B2-11D4-940F-008048DA11F9");
+    CHECK(catalogs != nullptr);
+    CHECK_EQ(catalogs->title, u"Справочники");
+    CHECK_EQ(catalogs->typeTitle, u"Справочник");
+
+    SectionKind kind = SectionKind::Values;
+    CHECK(
+        v8::metadata::cf::sectionKindForTableGuid(u"cf4abea7-37b2-11d4-940f-008048da11f9", &kind));
+    CHECK(kind == SectionKind::Attributes);
+    CHECK(
+        !v8::metadata::cf::sectionKindForTableGuid(u"00000000-0000-0000-0000-000000000000", &kind));
+
+    const std::vector<v8::metadata::cf::SectionLayout>* layout =
+        v8::metadata::cf::layoutForCategory(u"cf4abea6-37b2-11d4-940f-008048da11f9");
+    CHECK(layout != nullptr);
+    CHECK(!layout->empty());
+    CHECK(v8::metadata::cf::hasComposition(catalogs->guid));
+    CHECK(!v8::metadata::cf::hasComposition(u"0fe48980-252d-11d6-a3c7-0050bae0a776"));
+}
+
+V8_TEST(cf_reader_builds_metadata_from_container) {
+    const SyntheticConfiguration synthetic = buildConfiguration();
+    const auto reader = openSynthetic(".cf", synthetic.elements);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        return;
+    }
+
+    v8::metadata::cf::Configuration& configuration = reader->configuration();
+    CHECK_EQ(configuration.name, u"УправлениеТорговлей");
+    CHECK_EQ(configuration.synonym, u"Управление торговлей");
+    CHECK_EQ(configuration.version, u"80327");
+    CHECK_EQ(configuration.configGuid, std::u16string(kRootGuid));
+    CHECK(configuration.kind == v8::metadata::cf::ConfigurationKind::Configuration);
+    CHECK_EQ(configuration.formatVersion, 15);
+    CHECK(configuration.warnings.empty());
+    CHECK_EQ(configuration.categories.size(), std::size_t{2});
+    CHECK_EQ(configuration.objectCount(), std::size_t{3});
+
+    v8::metadata::cf::Category* catalogs =
+        configuration.category(u"cf4abea6-37b2-11d4-940f-008048da11f9");
+    CHECK(catalogs != nullptr);
+    if (catalogs == nullptr) {
+        return;
+    }
+    CHECK_EQ(catalogs->objects.size(), std::size_t{2});
+
+    v8::metadata::cf::Object* goods = nullptr;
+    for (v8::metadata::cf::Object& object : catalogs->objects) {
+        if (object.name == u"Товары") {
+            goods = &object;
+        }
+    }
+    CHECK(goods != nullptr);
+    if (goods == nullptr) {
+        return;
+    }
+    CHECK_EQ(goods->synonym, u"Товары номенклатуры");
+    CHECK(goods->elementFound);
+    CHECK(goods->descriptorFound);
+
+    CHECK(reader->loadSections(*goods));
+    CHECK(goods->sectionsLoaded);
+    CHECK(goods->hasSections());
+
+    const v8::metadata::cf::Section* attributes =
+        goods->section(v8::metadata::cf::SectionKind::Attributes);
+    CHECK(attributes != nullptr);
+    if (attributes != nullptr) {
+        CHECK_EQ(attributes->entries.size(), std::size_t{1});
+        CHECK_EQ(attributes->entries[0].name, u"Цена");
+        CHECK_EQ(attributes->entries[0].synonym, u"Цена реализации");
+        CHECK_EQ(attributes->entries[0].typeText, u"Число(15,2)");
+    }
+
+    const v8::metadata::cf::Section* tabular =
+        goods->section(v8::metadata::cf::SectionKind::TabularSections);
+    CHECK(tabular != nullptr);
+    if (tabular != nullptr) {
+        CHECK_EQ(tabular->entries.size(), std::size_t{1});
+        CHECK_EQ(tabular->entries[0].name, u"Строки");
+        CHECK_EQ(tabular->entries[0].children.size(), std::size_t{1});
+        CHECK_EQ(tabular->entries[0].children[0].name, u"Количество");
+    }
+
+    const v8::metadata::cf::Section* forms = goods->section(v8::metadata::cf::SectionKind::Forms);
+    CHECK(forms != nullptr);
+    if (forms != nullptr) {
+        CHECK_EQ(forms->entries.size(), std::size_t{1});
+        CHECK_EQ(forms->entries[0].name, u"ФормаТовара");
+        CHECK_EQ(forms->entries[0].typeTitle, u"Форма");
+    }
+}
+
+V8_TEST(cf_reader_recognises_external_processing) {
+    const std::u16string objectText =
+        u"{" + descriptor(kCatalogGuid, u"ЗагрузкаТоваров", u"Загрузка товаров") + u"," +
+        entryTable(u"ec6bb5e5-b7a8-4d75-bec9-658107a699cf",
+                   u"{" + descriptor(kPriceGuid, u"Количество", u"Количество") + u"}") +
+        u"}";
+
+    const std::vector<v8test::TestElement> elements = {
+        {u"root", textBytes(u"{2," + std::u16string(kRootGuid) + u",}"), true, 0},
+        {kRootGuid, textBytes(objectText), true, 0},
+    };
+
+    const auto reader = openSynthetic(".epf", elements);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        return;
+    }
+
+    const v8::metadata::cf::Configuration& configuration = reader->configuration();
+    CHECK(configuration.kind == v8::metadata::cf::ConfigurationKind::ExternalProcessing);
+    CHECK_EQ(configuration.name, u"ЗагрузкаТоваров");
+    CHECK_EQ(configuration.categories.size(), std::size_t{1});
+
+    const v8::metadata::cf::Category& category = configuration.categories[0];
+    CHECK_EQ(category.title, u"Внешняя обработка");
+    CHECK_EQ(category.objects.size(), std::size_t{1});
+
+    v8::metadata::cf::Object& object = reader->configuration().categories[0].objects[0];
+    CHECK(object.rootObject);
+    CHECK(reader->loadSections(object));
+    const v8::metadata::cf::Section* attributes =
+        object.section(v8::metadata::cf::SectionKind::Attributes);
+    CHECK(attributes != nullptr);
+    if (attributes != nullptr) {
+        CHECK_EQ(attributes->entries.size(), std::size_t{1});
+        CHECK_EQ(attributes->entries[0].name, u"Количество");
+    }
+}
+
+V8_TEST(cf_reader_reads_extension_configinfo) {
+    const std::u16string extensionRoot =
+        u"{216," + descriptor(kRootGuid, u"Расширение", u"Расширение конфигурации") + u"," +
+        u"{\"cf4abea6-37b2-11d4-940f-008048da11f9\",1,\"" + kCatalogGuid + u"\"}}";
+
+    const std::vector<v8test::TestElement> elements = {
+        {u"configinfo", textBytes(u"{" + std::u16string(kRootGuid) + u",}"), true, 0},
+        {kRootGuid, textBytes(extensionRoot), true, 0},
+        {kCatalogGuid, textBytes(descriptor(kCatalogGuid, u"Товары", u"Товары")), true, 0},
+    };
+
+    const auto reader = openSynthetic(".cfe", elements);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        return;
+    }
+
+    const v8::metadata::cf::Configuration& configuration = reader->configuration();
+    CHECK(configuration.kind == v8::metadata::cf::ConfigurationKind::Extension);
+    CHECK_EQ(configuration.kindTitle, u"Расширение конфигурации");
+    CHECK_EQ(configuration.configGuid, std::u16string(kRootGuid));
+    CHECK_EQ(configuration.name, u"Расширение");
+    CHECK_EQ(configuration.categories.size(), std::size_t{1});
+    CHECK_EQ(configuration.categories[0].objects.size(), std::size_t{1});
+}
+
+V8_TEST(cf_reader_opens_real_file_when_configured) {
+    const std::string path = v8test::envValue("V8_TEST_CF");
+    if (path.empty()) {
+        return;
+    }
+
+    std::u16string error;
+    const auto reader = v8::metadata::cf::Reader::open(path, &error);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+
+    const v8::metadata::cf::Configuration& configuration = reader->configuration();
+    CHECK(!configuration.name.empty() || !configuration.configGuid.empty());
+    CHECK(configuration.objectCount() > 0);
+    for (const v8::metadata::cf::Category& category : configuration.categories) {
+        for (const v8::metadata::cf::Object& object : category.objects) {
+            if (object.elementFound && object.descriptorFound) {
+                CHECK(!object.displayName().empty());
+                return;
+            }
+        }
+    }
+    CHECK(false);
+}

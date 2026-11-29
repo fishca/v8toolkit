@@ -40,11 +40,11 @@
 |---|---|---|
 | `libs/base` | M0 | GUID, Decimal, UTF-16/UTF-8, позиции и диагностика, версия |
 | `libs/bsl` | M0 (подмножество) | токены, AST, парсер, значения, интерпретатор, встроенные функции |
-| `libs/metadata` | M0 (демо) | модель метаданных; в M1 — чтение/запись EDT XML |
+| `libs/metadata` | M0: модель и чтение `.cf`; M1: EDT XML | демо-модель и адаптер `v8::metadata::cf` — чтение конфигурации из контейнера (ADR-0011); в M1 — чтение/запись EDT XML |
 | `libs/storage` | M0: чтение 1CD и контейнеров; M2: SQLite | read-only чтение `.1CD` (заголовок, таблицы, строки, blob) и `.cf/.cfe/.epf/.erf` (контейнер, элементы, payload, `CONFIG`); в M2 — SQLite-схема, транзакции, ссылки, реструктуризация |
 | `libs/forms` | M3 | декларативная модель формы, привязка данных, события |
 | `libs/runtime` | M2 | сессия, контекст выполнения, менеджеры, проведение |
-| `apps/cli` | M0 | `v8tool`: version/check/lex/run, `1cd info/tables/fields/dump/config`, `cf info/list/extract` |
+| `apps/cli` | M0 | `v8tool`: version/check/lex/run, `1cd info/tables/fields/dump/config`, `cf info/list/extract/config/tree/object` |
 | `apps/designer` | M0 (каркас) | Qt-конфигуратор: дерево, свойства, редактор, запуск |
 | `apps/runtime` | M3 | тонкий клиент/рантайм форм |
 

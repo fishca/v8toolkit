@@ -1,0 +1,210 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "v8/metadata/cf_catalog.h"
+#include "v8/metadata/cf_text.h"
+
+namespace v8::storage {
+class Container;
+struct ContainerElement;
+} // namespace v8::storage
+
+namespace v8::metadata::cf {
+
+/// What the opened container holds; taken from the file extension, as 1C
+/// itself does, and refined by the content when the extension is unknown.
+enum class ConfigurationKind {
+    Unknown,
+    Configuration,
+    Extension,
+    ExternalProcessing,
+    ExternalReport,
+};
+
+std::u16string configurationKindTitle(ConfigurationKind kind);
+
+struct Entry {
+    std::u16string guid;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    std::u16string typeTitle;
+    /// Value type: "Строка(50)", "СправочникСсылка.Валюты", "Булево", ...
+    std::u16string typeText;
+    /// Fill check from the property record: 0 - do not check, 1 - error,
+    /// 2 - warning, -1 - not set (not an attribute or unknown record).
+    int fillChecking = -1;
+    std::vector<Entry> children;
+
+    std::u16string displayName() const;
+};
+
+struct Section {
+    SectionKind kind = SectionKind::Attributes;
+    std::u16string guid;
+    std::u16string title;
+    std::vector<Entry> entries;
+
+    bool isEmpty() const {
+        return entries.empty();
+    }
+};
+
+struct Object {
+    std::u16string guid;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    std::u16string categoryGuid;
+    std::u16string categoryTitle;
+    std::u16string typeTitle;
+    std::u16string typeText;
+    /// Name of the container element the object text is read from.
+    std::u16string elementName;
+    bool elementFound = false;
+    bool descriptorFound = false;
+    bool rootObject = false;
+    bool sectionsLoaded = false;
+    /// Internal type identifiers of the object (СправочникСсылка, Объект, ...);
+    /// used to resolve attribute types.
+    std::vector<std::u16string> typeIds;
+    std::vector<Section> sections;
+
+    std::u16string displayName() const;
+    bool hasSections() const;
+    const Section* section(SectionKind kind) const;
+};
+
+struct Category {
+    std::u16string guid;
+    std::u16string title;
+    std::u16string typeTitle;
+    std::vector<Object> objects;
+
+    bool isEmpty() const {
+        return objects.empty();
+    }
+};
+
+struct Configuration {
+    std::u16string name = u"Конфигурация";
+    std::u16string synonym;
+    std::u16string comment;
+    std::u16string version;
+    std::u16string configGuid;
+    std::filesystem::path sourcePath;
+    std::u16string formatLabel;
+    std::u16string kindTitle;
+    ConfigurationKind kind = ConfigurationKind::Unknown;
+    int formatVersion = 0;
+    std::uint64_t fileSize = 0;
+    std::vector<Category> categories;
+    std::vector<std::u16string> warnings;
+
+    std::u16string displayName() const;
+    std::size_t objectCount() const;
+    const Category* category(std::u16string_view guid) const;
+    Category* category(std::u16string_view guid);
+    const Object* object(std::u16string_view guid) const;
+    Object* object(std::u16string_view guid);
+    std::vector<std::u16string> categoryTitles() const;
+};
+
+/// Reads a `.cf`/`.cfe`/`.epf`/`.erf` container and builds the metadata model
+/// from its descriptor texts (ported from qtv8reader, MIT).
+///
+/// Only reading is implemented: the reader never writes and never trusts a
+/// declared size, all container access goes through the bounds-checked
+/// storage::Container.
+class Reader {
+public:
+    Reader(const Reader&) = delete;
+    Reader& operator=(const Reader&) = delete;
+    Reader(Reader&&) = delete;
+    Reader& operator=(Reader&&) = delete;
+    ~Reader();
+
+    static std::unique_ptr<Reader> open(const std::filesystem::path& path,
+                                        std::u16string* error = nullptr);
+
+    bool isOpen() const;
+    const Configuration& configuration() const;
+    Configuration& configuration();
+    const v8::storage::Container& container() const;
+
+    bool readElementText(std::u16string_view elementName, std::u16string* text,
+                         std::u16string* error = nullptr) const;
+    bool readPayloadText(std::span<const std::uint8_t> payload, std::u16string* text,
+                         std::u16string* error = nullptr) const;
+    bool readObjectText(const Object& object, std::u16string* text,
+                        std::u16string* error = nullptr) const;
+
+    /// Parses verbs, forms, templates and other composition tables of the
+    /// object on first use and caches the result in the object.
+    bool loadSections(Object& object);
+
+    /// Name and synonym of the object a container element references; forms
+    /// and templates are stored as references, not as inline descriptors.
+    bool readReferenceName(std::u16string_view guid, std::u16string* name,
+                           std::u16string* synonym = nullptr);
+
+    /// Readable name of a reference type by its internal GUID
+    /// ("СправочникСсылка.Валюты"); empty when the type is unknown.
+    std::u16string typeNameForGuid(std::u16string_view typeGuid) const;
+
+private:
+    struct TypeObject {
+        std::u16string typeTitle;
+        std::u16string name;
+    };
+
+    struct ReferenceName {
+        std::u16string name;
+        std::u16string synonym;
+    };
+
+    Reader();
+    bool openContainer(const std::filesystem::path& path, std::u16string* error);
+    bool readRootGuid(std::u16string* rootGuid);
+    bool parseElementTree(std::u16string_view elementName, TextNode* root) const;
+    void buildConfigurationMetadata(const TextNode& configRoot);
+    void buildExternalObject(const TextNode& objectRoot, const std::u16string& rootGuid);
+    Object buildObject(const std::u16string& guid, const CategoryInfo& info);
+    Object objectFromRoot(const std::u16string& guid, const CategoryInfo& info,
+                          const TextNode& objectRoot) const;
+    void registerObject(const Object& object);
+
+    std::vector<Section> buildSections(const TextNode& objectRoot,
+                                       std::u16string_view categoryGuid);
+    std::vector<Section> sectionsByTableGuids(const TextNode& objectRoot, int maxDepth);
+    bool sectionFromTable(const TextNode& table, SectionKind kind, Section* section);
+    Entry entryFromItem(const TextNode& item, SectionKind kind);
+    Entry referenceEntry(const std::u16string& guid, SectionKind kind);
+    void attachTabularAttributes(const TextNode& item, Entry* entry);
+
+    std::u16string typeTextForItem(const TextNode& item) const;
+    std::u16string typeTextForDescriptor(const TextNode& root, const TextNode* descriptor) const;
+    std::u16string typeTextFromNode(const TextNode& typeNode) const;
+    std::u16string referenceTypeName(std::u16string_view typeGuid) const;
+    std::vector<std::u16string> collectTypeIds(const TextNode& objectRoot,
+                                               const TextNode* descriptor) const;
+
+    ReferenceName referenceName(std::u16string_view guid);
+    void addWarning(std::u16string message);
+
+    std::unique_ptr<v8::storage::Container> container_;
+    Configuration configuration_;
+    std::map<std::u16string, TypeObject> typeIndex_;
+    std::map<std::u16string, ReferenceName> referenceNames_;
+    std::u16string rootDescriptorGuid_;
+};
+
+} // namespace v8::metadata::cf
