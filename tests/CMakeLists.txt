@@ -7,6 +7,7 @@ add_executable(v8_tests
     test_metadata.cpp
     test_storage_inflate.cpp
     test_storage_pages.cpp
+    test_storage_container.cpp
     test_storage_1cd.cpp)
 
 target_include_directories(v8_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

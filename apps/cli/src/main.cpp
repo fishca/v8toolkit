@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -19,7 +20,9 @@
 #include "v8/bsl/lexer.h"
 #include "v8/bsl/parser.h"
 #include "v8/storage/bytes.h"
+#include "v8/storage/container.h"
 #include "v8/storage/database.h"
+#include "v8/storage/inflate.h"
 
 namespace {
 
@@ -97,6 +100,13 @@ void printUsage() {
     printLine(u"  v8tool 1cd fields <файл.1CD> <таблица> описание полей таблицы");
     printLine(
         u"  v8tool 1cd dump <файл.1CD> <таблица>  строки (--limit, --offset, --json, --all, --blobs)");
+    printLine(u"  v8tool 1cd config <файл.1CD>          конфигурация (--extract <каталог>, "
+              u"--limit, --all)");
+    printLine(u"");
+    printLine(u"  v8tool cf info <файл.cf|.cfe|.epf|.erf>   сведения о контейнере");
+    printLine(u"  v8tool cf list <файл> [--limit N]         элементы контейнера");
+    printLine(u"  v8tool cf extract <файл> <каталог>        распаковать элементы "
+              u"(--name <элемент>)");
     printLine(u"  v8tool help                 эта справка");
 }
 
@@ -502,10 +512,365 @@ int runOneCdFields(const std::filesystem::path& path, const std::string& tableNa
     return 0;
 }
 
+std::filesystem::path pathFromU16(std::u16string_view text) {
+#if defined(_WIN32)
+    return std::filesystem::path(std::wstring(text.begin(), text.end()));
+#else
+    return std::filesystem::path(v8::base::toUtf8(text));
+#endif
+}
+
+/// Keeps extracted file names inside the target directory and valid on
+/// Windows: element names are normally GUIDs, but a damaged file may contain
+/// anything.
+std::u16string sanitizeFileName(std::u16string_view name) {
+    std::u16string result;
+    result.reserve(name.size());
+    for (const char16_t ch : name) {
+        const bool invalid = ch < 0x20 || ch == u'<' || ch == u'>' || ch == u':' ||
+                             ch == u'"' || ch == u'/' || ch == u'\\' || ch == u'|' ||
+                             ch == u'?' || ch == u'*';
+        result.push_back(invalid ? u'_' : ch);
+    }
+    while (!result.empty() && (result.back() == u'.' || result.back() == u' ')) {
+        result.pop_back();
+    }
+    if (result.empty() || result == u"." || result == u"..") {
+        result = u"_";
+    }
+    return result;
+}
+
+bool writeBytes(const std::filesystem::path& path, std::span<const std::uint8_t> bytes,
+                std::u16string* error) {
+    std::ofstream stream(path, std::ios::binary | std::ios::trunc);
+    if (!stream) {
+        *error = u"Не удалось создать файл: " + path.u16string();
+        return false;
+    }
+    stream.write(reinterpret_cast<const char*>(bytes.data()),
+                 static_cast<std::streamsize>(bytes.size()));
+    if (!stream) {
+        *error = u"Не удалось записать файл: " + path.u16string();
+        return false;
+    }
+    return true;
+}
+
+std::filesystem::path uniqueTargetPath(const std::filesystem::path& dir,
+                                       std::u16string_view name) {
+    const std::u16string base = sanitizeFileName(name);
+    std::filesystem::path target = dir / pathFromU16(base);
+    if (!std::filesystem::exists(target)) {
+        return target;
+    }
+    for (int suffix = 1; suffix < 1000; ++suffix) {
+        const std::u16string candidate =
+            base + u" (" + u16Number(static_cast<std::uint64_t>(suffix)) + u")";
+        target = dir / pathFromU16(candidate);
+        if (!std::filesystem::exists(target)) {
+            return target;
+        }
+    }
+    return dir / pathFromU16(base);
+}
+
+std::u16string payloadKind(std::span<const std::uint8_t> payload) {
+    if (payload.empty()) {
+        return u"пусто";
+    }
+    v8::storage::ContainerFormat format = v8::storage::ContainerFormat::Unknown;
+    if (v8::storage::Container::looksLikeContainer(payload, &format)) {
+        return format == v8::storage::ContainerFormat::Format16 ? u"контейнер 1.6"
+                                                                : u"контейнер 1.5";
+    }
+    if (payload.size() >= 6 && std::equal(payload.begin(), payload.begin() + 6, "MOXCEL")) {
+        return u"MOXCEL";
+    }
+    if (payload.size() >= 3 && payload[0] == 0xEF && payload[1] == 0xBB &&
+        payload[2] == 0xBF) {
+        return u"текст UTF-8";
+    }
+    return u"двоичные данные";
+}
+
+int runCfInfo(const std::filesystem::path& path) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::Container> container =
+        v8::storage::Container::open(path, &error);
+    if (container == nullptr) {
+        printError(error);
+        return 1;
+    }
+    const v8::storage::ContainerInfo& info = container->info();
+    printLine(u"Файл:      " + path.u16string());
+    printLine(u"Формат:    " + v8::storage::containerFormatName(info.format));
+    printLine(u"База:      " + u16Number(info.base_offset));
+    printLine(u"Страница:  " + u16Number(info.page_size) + u" Б");
+    printLine(u"Ревизия:   " + u16Number(info.revision));
+    printLine(u"Элементов: " + u16Number(static_cast<std::uint64_t>(info.element_count)));
+    printLine(u"Размер:    " + humanSize(info.file_size));
+    return 0;
+}
+
+int runCfList(const std::filesystem::path& path, std::uint64_t limit) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::Container> container =
+        v8::storage::Container::open(path, &error);
+    if (container == nullptr) {
+        printError(error);
+        return 1;
+    }
+    printLine(padRight(u"№", 5) + padRight(u"Имя", 40) + padRight(u"Данные", 10) +
+              u"Заголовок");
+    std::uint64_t shown = 0;
+    for (const v8::storage::ContainerElement& element : container->elements()) {
+        if (shown++ >= limit) {
+            break;
+        }
+        const std::u16string size = element.has_data ? u16Number(element.data_size) : u"-";
+        printLine(padRight(u16Number(shown - 1), 5) + padRight(element.name, 40) +
+                  padRight(size, 10) + u16Number(element.header_size));
+    }
+    if (static_cast<std::uint64_t>(container->elements().size()) > limit) {
+        printLine(u"... всего элементов: " +
+                  u16Number(static_cast<std::uint64_t>(container->elements().size())));
+    }
+    return 0;
+}
+
+int runCfExtract(const std::filesystem::path& path, const std::filesystem::path& dir,
+                 const std::string& nameUtf8) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::Container> container =
+        v8::storage::Container::open(path, &error);
+    if (container == nullptr) {
+        printError(error);
+        return 1;
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec && !std::filesystem::is_directory(dir)) {
+        printError(u"Не удалось создать каталог: " + dir.u16string());
+        return 1;
+    }
+
+    std::vector<const v8::storage::ContainerElement*> selected;
+    if (nameUtf8.empty()) {
+        for (const v8::storage::ContainerElement& element : container->elements()) {
+            if (element.has_data) {
+                selected.push_back(&element);
+            }
+        }
+    } else {
+        const std::u16string name = v8::base::fromUtf8(nameUtf8);
+        const v8::storage::ContainerElement* element = container->find(name);
+        if (element == nullptr) {
+            printError(u"Элемент не найден: " + name);
+            return 1;
+        }
+        selected.push_back(element);
+    }
+
+    std::uint64_t written = 0;
+    std::uint64_t total = 0;
+    for (const v8::storage::ContainerElement* element : selected) {
+        std::vector<std::uint8_t> payload;
+        if (!container->readPayload(*element, payload, nullptr, &error)) {
+            printError(element->name + u": " + error);
+            continue;
+        }
+        const std::filesystem::path target = uniqueTargetPath(dir, element->name);
+        if (!writeBytes(target, payload, &error)) {
+            printError(error);
+            continue;
+        }
+        ++written;
+        total += payload.size();
+        printLine(element->name + u" -> " + target.u16string() + u" (" +
+                  u16Number(static_cast<std::uint64_t>(payload.size())) + u" Б)");
+    }
+    printLine(u"Извлечено: " + u16Number(written) + u", байт: " + u16Number(total));
+    return 0;
+}
+
+int runCf(const std::vector<std::string>& args,
+          const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 3) {
+        printError(u"Укажите подкоманду: info, list или extract");
+        return 2;
+    }
+    const std::string& subcommand = args[2];
+    if (subcommand == "info") {
+        if (args.size() < 4) {
+            printError(u"Не указан файл контейнера.");
+            return 2;
+        }
+        return runCfInfo(paths[3]);
+    }
+    if (subcommand == "list") {
+        if (args.size() < 4) {
+            printError(u"Не указан файл контейнера.");
+            return 2;
+        }
+        std::uint64_t limit = 100;
+        for (std::size_t i = 4; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--limit" && i + 1 < args.size()) {
+                if (!parseCount(args[++i], limit)) {
+                    printError(u"Неверное значение параметра --limit");
+                    return 2;
+                }
+            } else if (arg.rfind("--limit=", 0) == 0) {
+                if (!parseCount(arg.substr(8), limit)) {
+                    printError(u"Неверное значение параметра --limit");
+                    return 2;
+                }
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+                return 2;
+            }
+        }
+        return runCfList(paths[3], limit);
+    }
+    if (subcommand == "extract") {
+        if (args.size() < 5) {
+            printError(u"Не указаны файл контейнера и каталог.");
+            return 2;
+        }
+        std::string name;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--name" && i + 1 < args.size()) {
+                name = args[++i];
+            } else if (arg.rfind("--name=", 0) == 0) {
+                name = arg.substr(7);
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+                return 2;
+            }
+        }
+        return runCfExtract(paths[3], paths[4], name);
+    }
+    printError(u"Неизвестная подкоманда cf: " + v8::base::fromUtf8(subcommand));
+    return 2;
+}
+
+int runOneCdConfig(const std::filesystem::path& path, const std::filesystem::path& outDir,
+                   std::uint64_t limit, bool showDeleted) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(path, &error);
+    if (database == nullptr) {
+        printError(error);
+        return 1;
+    }
+    const v8::storage::Table* config = database->findTable(u"CONFIG");
+    if (config == nullptr) {
+        printError(u"В базе нет таблицы CONFIG.");
+        return 1;
+    }
+
+    int filenameIndex = -1;
+    int dataIndex = -1;
+    for (std::size_t i = 0; i < config->fields().size(); ++i) {
+        if (v8::base::equalsIgnoreCase(config->fields()[i].name, u"FILENAME")) {
+            filenameIndex = static_cast<int>(i);
+        }
+        if (v8::base::equalsIgnoreCase(config->fields()[i].name, u"BINARYDATA")) {
+            dataIndex = static_cast<int>(i);
+        }
+    }
+    if (filenameIndex < 0 || dataIndex < 0) {
+        printError(u"В таблице CONFIG нет полей FILENAME и BINARYDATA.");
+        return 1;
+    }
+
+    if (!outDir.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(outDir, ec);
+        if (ec && !std::filesystem::is_directory(outDir)) {
+            printError(u"Не удалось создать каталог: " + outDir.u16string());
+            return 1;
+        }
+    }
+
+    printLine(padRight(u"Имя", 45) + padRight(u"Blob", 10) + padRight(u"Данные", 10) + u"Тип");
+    std::uint64_t live = 0;
+    std::uint64_t shown = 0;
+    std::uint64_t failed = 0;
+    std::uint64_t extracted = 0;
+    for (std::uint32_t index = 0; index < config->recordCount(); ++index) {
+        v8::storage::Record record;
+        if (!config->readRecord(index, record, &error)) {
+            printError(error);
+            return 1;
+        }
+        if (record.deleted && !showDeleted) {
+            continue;
+        }
+        ++live;
+        if (shown >= limit) {
+            continue;
+        }
+
+        const v8::storage::Value& nameValue =
+            record.values[static_cast<std::size_t>(filenameIndex)];
+        const v8::storage::Value& dataValue =
+            record.values[static_cast<std::size_t>(dataIndex)];
+        std::vector<std::uint8_t> blob;
+        if (dataValue.kind == v8::storage::ValueKind::Image ||
+            dataValue.kind == v8::storage::ValueKind::Text ||
+            dataValue.kind == v8::storage::ValueKind::Memo) {
+            if (!config->readBlob(dataValue.blob, blob, &error)) {
+                printError(nameValue.text + u": " + error);
+                ++failed;
+                continue;
+            }
+        }
+
+        std::vector<std::uint8_t> payload;
+        if (!blob.empty()) {
+            const std::optional<std::vector<std::uint8_t>> inflated =
+                v8::storage::inflateRaw(blob, v8::storage::kDefaultInflateLimit, nullptr);
+            if (!inflated.has_value()) {
+                printError(nameValue.text + u": не удалось распаковать BINARYDATA");
+                ++failed;
+                continue;
+            }
+            payload = *inflated;
+        }
+
+        ++shown;
+        printLine(padRight(nameValue.text, 45) +
+                  padRight(u16Number(static_cast<std::uint64_t>(blob.size())), 10) +
+                  padRight(u16Number(static_cast<std::uint64_t>(payload.size())), 10) +
+                  payloadKind(payload));
+
+        if (!outDir.empty()) {
+            const std::filesystem::path target = uniqueTargetPath(outDir, nameValue.text);
+            if (!writeBytes(target, payload, &error)) {
+                printError(error);
+                ++failed;
+            } else {
+                ++extracted;
+            }
+        }
+    }
+
+    printLine(u"Живых строк: " + u16Number(live) + u", показано: " + u16Number(shown) +
+              u", ошибок: " + u16Number(failed));
+    if (!outDir.empty()) {
+        printLine(u"Извлечено файлов: " + u16Number(extracted) + u" в " + outDir.u16string());
+    }
+    return failed == 0 ? 0 : 1;
+}
+
 int runOneCd(const std::vector<std::string>& args,
              const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 3) {
-        printError(u"Укажите подкоманду: info, tables или dump");
+        printError(u"Укажите подкоманду: info, tables, fields, dump или config");
         return 2;
     }
     const std::string& subcommand = args[2];
@@ -543,6 +908,39 @@ int runOneCd(const std::vector<std::string>& args,
         }
         return runOneCdFields(paths[3], args[4]);
     }
+    if (subcommand == "config") {
+        if (args.size() < 4) {
+            printError(u"Не указан файл базы.");
+            return 2;
+        }
+        std::filesystem::path outDir;
+        std::uint64_t limit = ~std::uint64_t{0};
+        bool showDeleted = false;
+        for (std::size_t i = 4; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--all") {
+                showDeleted = true;
+            } else if (arg == "--extract" && i + 1 < args.size()) {
+                outDir = paths[++i];
+            } else if (arg.rfind("--extract=", 0) == 0) {
+                outDir = pathFromU16(v8::base::fromUtf8(arg.substr(10)));
+            } else if (arg == "--limit" && i + 1 < args.size()) {
+                if (!parseCount(args[++i], limit)) {
+                    printError(u"Неверное значение параметра --limit");
+                    return 2;
+                }
+            } else if (arg.rfind("--limit=", 0) == 0) {
+                if (!parseCount(arg.substr(8), limit)) {
+                    printError(u"Неверное значение параметра --limit");
+                    return 2;
+                }
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+                return 2;
+            }
+        }
+        return runOneCdConfig(paths[3], outDir, limit, showDeleted);
+    }
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand));
     return 2;
 }
@@ -566,6 +964,9 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
     }
     if (command == "1cd") {
         return runOneCd(args, paths);
+    }
+    if (command == "cf") {
+        return runCf(args, paths);
     }
 
     if (command != "check" && command != "lex" && command != "run") {

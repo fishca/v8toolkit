@@ -15,6 +15,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0007](0007-errors-and-diagnostics.md) | Диагностика на границе, исключения внутри | accepted |
 | [0008](0008-proprietary-formats-policy.md) | Политика проприетарных форматов | accepted |
 | [0009](0009-1cd-reader.md) | Чтение файловой базы 1CD | accepted |
+| [0010](0010-container-reader.md) | Чтение контейнеров 1C:V8 (`.cf`, `.cfe`, `.epf`, `.erf`) | accepted |
 
 ## Шаблон
 
