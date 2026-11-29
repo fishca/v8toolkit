@@ -1,1 +1,141 @@
 # v8toolkit
+
+Открытое ядро среды разработки «в духе 1С:Предприятие»: C++20, Qt 6, MIT.
+
+> **Статус: ранний M0.** Это каркас платформы и сквозной вертикальный срез
+> «модуль на BSL → интерпретатор → сообщения → конфигуратор», а не готовая
+> замена 1С. Уровни совместимости и честные границы описаны в
+> [docs/compatibility.md](docs/compatibility.md) и [docs/roadmap.md](docs/roadmap.md).
+
+## Что уже работает
+
+![Дерево метаданных с иконками в конфигураторе v8toolkit](docs/images/designer-tree-icons.png)
+
+- **Язык BSL (подмножество):** процедуры, функции, параметры по умолчанию,
+  `Если/ИначеЕсли/Иначе`, `Пока`, `Для`, `Для Каждого`, `Прервать/Продолжить`,
+  `Возврат`, массивы, структуры, даты, строки, числа (десятичные), комментарии,
+  русские и английские ключевые слова, регистронезависимые идентификаторы.
+- **Диагностика:** ошибки лексера, парсера и времени выполнения с позицией
+  (строка/колонка), коды возврата CLI.
+- **Конфигуратор (Qt):** дерево метаданных с иконками (конфигурация → вид →
+  объект → реквизиты), инспектор свойств, редактор модуля с подсветкой
+  синтаксиса, запуск и просмотр сообщений.
+- **CLI `v8tool`:** `version`, `check`, `lex`, `run`.
+- **Тесты:** 28 unit-тестов (GUID, Decimal, UTF-16/UTF-8, лексер, парсер,
+  интерпретатор, метаданные).
+
+Демо-модуль из `examples/demo-module.bsl` выглядит так:
+
+```bsl
+Функция Скидка(Сумма)
+    Если Сумма >= 1000 Тогда
+        Возврат 10;
+    ИначеЕсли Сумма >= 500 Тогда
+        Возврат 5;
+    Иначе
+        Возврат 0;
+    КонецЕсли;
+КонецФункции
+
+Товары = Новый Массив(3);
+Товары[0] = "Чай";
+Товары[1] = "Кофе";
+Товары[2] = "Печенье";
+
+Для Каждого Товар Из Товары Цикл
+    Сообщить("Товар: " + Товар);
+КонецЦикла;
+```
+
+## Готовые сборки
+
+Портативные сборки собираются workflow
+[Release](.github/workflows/release.yml) и публикуются в
+[GitHub Releases](https://github.com/fishca/v8toolkit/releases):
+
+- **Windows x64** — `v8toolkit-*-windows-x86_64.zip`: Qt и MinGW runtime внутри,
+  распаковать и запустить `v8designer.exe`; CLI — `v8tool.exe`.
+- **Linux x64** — `v8toolkit-*-linux-x86_64.AppImage` (один файл) и
+  `v8toolkit-*-linux-x86_64.tar.gz` (те же бинарники с библиотеками).
+
+Установка Qt для запуска не требуется. Для сборки из исходников см. ниже.
+
+## Быстрый старт
+
+### Windows (MSVC + Qt 6)
+
+Требования: Visual Studio 2022 (C++), CMake ≥ 3.25, Qt 6.5+ (MSVC x64).
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
+      -DV8_BUILD_UI=ON -DCMAKE_PREFIX_PATH=E:/qt
+cmake --build build --config Debug --parallel
+
+# CLI
+.\build\apps\cli\Debug\v8tool.exe version
+.\build\apps\cli\Debug\v8tool.exe run examples\hello.bsl
+.\build\apps\cli\Debug\v8tool.exe check examples\demo-module.bsl
+.\build\apps\cli\Debug\v8tool.exe lex examples\hello.bsl
+
+# Конфигуратор
+.\build\apps\designer\Debug\v8designer.exe
+```
+
+### Linux / macOS (ядро без Qt)
+
+```bash
+cmake -S . -B build -DV8_BUILD_UI=OFF -DV8_BUILD_TESTS=ON
+cmake --build build --parallel
+ctest --test-dir build --output-on-failure
+./build/apps/cli/v8tool run examples/hello.bsl
+```
+
+CMake-пресеты: `cmake --preset windows-core` (или `windows-ui`, `linux-core`),
+для UI-пресета задайте переменную окружения `QT_ROOT`.
+
+## Структура репозитория
+
+```
+libs/base        GUID, Decimal, UTF-16/UTF-8, диагностика
+libs/bsl         лексер, парсер, AST, значения, интерпретатор
+libs/metadata    модель метаданных (демо-конфигурация)
+apps/cli         v8tool: version / check / lex / run
+apps/designer    Qt-конфигуратор (дерево, свойства, редактор, запуск)
+tests            минимальный тестовый каркас + CTest
+examples         модули BSL для запуска и демонстрации
+docs             архитектура, совместимость, roadmap, ADR
+```
+
+Правило слоёв: **Qt живёт только в `apps/`**. `libs/` не зависят от Qt и
+собираются в headless-окружении — это зафиксировано в
+[ADR-0001](docs/adr/0001-cpp20-cmake-qt6.md).
+
+## Документация
+
+| Документ | О чём |
+|---|---|
+| [docs/architecture/00-vision.md](docs/architecture/00-vision.md) | Зачем проект, что считается совместимостью, границы |
+| [docs/architecture/01-layers.md](docs/architecture/01-layers.md) | Слои, зависимости, потоки данных, расширяемость |
+| [docs/architecture/02-metadata-and-formats.md](docs/architecture/02-metadata-and-formats.md) | Метаданные, EDT XML, `.cf`, `.1CD`, lossless-подход |
+| [docs/architecture/03-language.md](docs/architecture/03-language.md) | Грамматика и семантика BSL, отклонения, план рантайма |
+| [docs/architecture/04-storage.md](docs/architecture/04-storage.md) | SQLite-схема, транзакции, реструктуризация |
+| [docs/architecture/05-forms.md](docs/architecture/05-forms.md) | Управляемые формы и Qt-рендеринг |
+| [docs/architecture/06-designer.md](docs/architecture/06-designer.md) | UX конфигуратора и путь к полной IDE |
+| [docs/architecture/07-testing.md](docs/architecture/07-testing.md) | Пирамида тестов, compatibility suite, fuzzing |
+| [docs/compatibility.md](docs/compatibility.md) | Матрица форматов, языка и данных |
+| [docs/roadmap.md](docs/roadmap.md) | M0–M5 с критериями выхода |
+| [docs/adr/](docs/adr/) | Принятые архитектурные решения |
+
+## Лицензия
+
+MIT, см. [LICENSE](LICENSE). Проект не аффилирован с ООО «1С»; «1С» и
+«1С:Предприятие» — товарные знаки правообладателя. Политика работы с
+проприетарными форматами описана в
+[ADR-0008](docs/adr/0008-proprietary-formats-policy.md).
+
+Иконки дерева метаданных — набор metadata-icons из
+[vscode-1c-metadata-viewer](https://github.com/zerobig/vscode-1c-metadata-viewer)
+под лицензией MIT; текст — в
+[apps/designer/resources/icons/metadata/LICENSE-METADATA-ICONS.txt](apps/designer/resources/icons/metadata/LICENSE-METADATA-ICONS.txt).
+Полный перечень сторонних компонентов — в
+[packaging/THIRD-PARTY-NOTICES.txt](packaging/THIRD-PARTY-NOTICES.txt).

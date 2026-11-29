@@ -1,0 +1,10 @@
+add_library(v8_metadata STATIC
+    src/configuration.cpp)
+
+add_library(v8::metadata ALIAS v8_metadata)
+
+target_include_directories(v8_metadata PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>)
+
+target_link_libraries(v8_metadata PUBLIC v8::base)

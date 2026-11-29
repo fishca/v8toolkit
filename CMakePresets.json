@@ -1,0 +1,104 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "windows-core",
+      "displayName": "Windows core (MSVC, no Qt)",
+      "generator": "Visual Studio 17 2022",
+      "architecture": {
+        "value": "x64",
+        "strategy": "set"
+      },
+      "binaryDir": "${sourceDir}/build/windows-core",
+      "cacheVariables": {
+        "V8_BUILD_UI": "OFF",
+        "V8_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "windows-ui",
+      "displayName": "Windows with Qt designer",
+      "inherits": "windows-core",
+      "binaryDir": "${sourceDir}/build/windows-ui",
+      "cacheVariables": {
+        "V8_BUILD_UI": "ON",
+        "CMAKE_PREFIX_PATH": "$env{QT_ROOT}"
+      }
+    },
+    {
+      "name": "linux-core",
+      "displayName": "Linux/macOS core",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/linux-core",
+      "cacheVariables": {
+        "V8_BUILD_UI": "OFF",
+        "V8_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "linux-ui",
+      "displayName": "Linux/macOS with Qt designer",
+      "inherits": "linux-core",
+      "binaryDir": "${sourceDir}/build/linux-ui",
+      "cacheVariables": {
+        "V8_BUILD_UI": "ON",
+        "CMAKE_PREFIX_PATH": "$env{QT_ROOT}"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "windows-core-debug",
+      "configurePreset": "windows-core",
+      "configuration": "Debug"
+    },
+    {
+      "name": "windows-core-release",
+      "configurePreset": "windows-core",
+      "configuration": "Release"
+    },
+    {
+      "name": "windows-ui-debug",
+      "configurePreset": "windows-ui",
+      "configuration": "Debug"
+    },
+    {
+      "name": "linux-core-debug",
+      "configurePreset": "linux-core"
+    },
+    {
+      "name": "linux-ui-debug",
+      "configurePreset": "linux-ui"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "windows-core-debug",
+      "configurePreset": "windows-core",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "windows-core-release",
+      "configurePreset": "windows-core",
+      "configuration": "Release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "linux-core-debug",
+      "configurePreset": "linux-core",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

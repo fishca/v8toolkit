@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  core:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows / MSVC
+            os: windows-latest
+            generator: Visual Studio 17 2022
+            extra: -A x64
+            ctest: ctest --test-dir build -C Release --output-on-failure
+          - name: Linux / GCC
+            os: ubuntu-latest
+            generator: Unix Makefiles
+            extra: ""
+            ctest: ctest --test-dir build --output-on-failure
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -G "${{ matrix.generator }}" ${{ matrix.extra }}
+          -DV8_BUILD_UI=OFF -DV8_BUILD_TESTS=ON
+          -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ${{ matrix.ctest }}
+
+  ui:
+    name: Linux / Qt UI
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build libgl1-mesa-dev libxkbcommon-dev \
+            libxcb-cursor0
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          cache: true
+
+      - name: Configure
+        run: >
+          cmake -S . -B build-ui -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DV8_BUILD_UI=ON -DV8_BUILD_TESTS=ON
+          -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
+
+      - name: Build
+        run: cmake --build build-ui --parallel
+
+      - name: Test
+        run: ctest --test-dir build-ui --output-on-failure
+
+      - name: Smoke test designer
+        run: QT_QPA_PLATFORM=offscreen ./build-ui/apps/designer/v8designer --smoke-test

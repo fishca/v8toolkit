@@ -1,0 +1,283 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Тег релиза (например v0.1.0)'
+        required: true
+        default: 'v0.1.0'
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  windows:
+    name: Windows portable ZIP
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-qt6-base
+            zip
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DV8_BUILD_UI=ON \
+            -DCMAKE_PREFIX_PATH="$MINGW_PREFIX"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package portable build
+        run: |
+          set -e
+          PKG="v8toolkit-${RELEASE_TAG}-windows-x86_64"
+          rm -rf dist "$PKG" "$PKG.zip"
+          mkdir -p dist
+          cp build/apps/designer/v8designer.exe dist/
+          cp build/apps/cli/v8tool.exe dist/
+
+          WINDEPLOYQT=""
+          for candidate in windeployqt6 windeployqt; do
+            if command -v "$candidate" >/dev/null 2>&1; then
+              WINDEPLOYQT="$candidate"
+              break
+            fi
+          done
+          [ -n "$WINDEPLOYQT" ] || { echo "windeployqt не найден"; exit 1; }
+
+          "$WINDEPLOYQT" --no-translations --no-system-d3d-compiler \
+            --no-opengl-sw --compiler-runtime dist/v8designer.exe
+
+          # headless-плагин нужен для самопроверки на CI
+          mkdir -p dist/platforms
+          OFFSCREEN="$MINGW_PREFIX/share/qt6/plugins/platforms/qoffscreen.dll"
+          [ -f "$OFFSCREEN" ] && cp "$OFFSCREEN" dist/platforms/ || true
+
+          # Копируем все сторонние зависимости (MinGW runtime и т.п.),
+          # чтобы пакет не зависел от установленного MSYS2/Qt.
+          deps=$( (ldd build/apps/designer/v8designer.exe; \
+                   ldd build/apps/cli/v8tool.exe; \
+                   ldd dist/Qt6*.dll; ldd dist/platforms/*.dll) 2>/dev/null \
+                  | awk '{print $3}' \
+                  | grep -iE '^/(ucrt64|mingw64)/bin/' | sort -u )
+          for d in $deps; do cp -n "$d" dist/ 2>/dev/null || true; done
+
+          cp README.md dist/README.md
+          cp LICENSE dist/LICENSE
+          cp packaging/THIRD-PARTY-NOTICES.txt dist/THIRD-PARTY-NOTICES.txt
+          cp packaging/LICENSE-METADATA-ICONS.txt dist/LICENSE-METADATA-ICONS.txt
+
+          mkdir -p "$PKG"
+          cp -r dist/. "$PKG/"
+          zip -9 -r "$PKG.zip" "$PKG"
+          echo "PACKAGE=$PKG.zip" >> "$GITHUB_ENV"
+          ls -lh "$PKG.zip"
+
+      - name: Verify package has no external dependencies
+        run: |
+          set -e
+          rm -rf verify
+          mkdir verify
+          cp -r dist/. verify/
+          cd verify
+          PATH="/c/Windows/System32:/c/Windows" QT_QPA_PLATFORM=offscreen \
+            ./v8designer.exe --smoke-test
+          PATH="/c/Windows/System32:/c/Windows" ./v8tool.exe version
+
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v5
+        with:
+          name: windows-portable
+          path: ${{ env.PACKAGE }}
+          if-no-files-found: error
+
+  linux:
+    name: Linux AppImage and tarball
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build libgl1-mesa-dev libxkbcommon-dev \
+            libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 \
+            libxcb-xinerama0 xvfb file patchelf libfuse2 wget
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          cache: true
+
+      - name: Configure
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DV8_BUILD_UI=ON \
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Package AppImage and tarball
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          set -e
+          wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          wget -q https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt-x86_64.AppImage
+
+          APPIMAGE_NAME="v8toolkit-${RELEASE_TAG}-linux-x86_64.AppImage"
+          TARBALL="v8toolkit-${RELEASE_TAG}-linux-x86_64.tar.gz"
+          rm -rf AppDir
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications \
+                   AppDir/usr/share/icons/hicolor/512x512/apps \
+                   AppDir/usr/share/doc/v8toolkit
+          cp build/apps/designer/v8designer build/apps/cli/v8tool AppDir/usr/bin/
+          cp packaging/v8toolkit.desktop AppDir/usr/share/applications/
+          cp packaging/v8toolkit.png \
+             AppDir/usr/share/icons/hicolor/512x512/apps/v8toolkit.png
+          cp packaging/v8toolkit.png AppDir/v8toolkit.png
+          cp packaging/THIRD-PARTY-NOTICES.txt AppDir/usr/share/doc/v8toolkit/
+          cp packaging/LICENSE-METADATA-ICONS.txt AppDir/usr/share/doc/v8toolkit/
+          cp README.md AppDir/usr/share/doc/v8toolkit/README.md
+          cp LICENSE AppDir/usr/share/doc/v8toolkit/LICENSE
+
+          export QMAKE="$QT_ROOT_DIR/bin/qmake"
+          export OUTPUT="$APPIMAGE_NAME"
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir \
+            --executable AppDir/usr/bin/v8designer \
+            --executable AppDir/usr/bin/v8tool \
+            --desktop-file AppDir/usr/share/applications/v8toolkit.desktop \
+            --icon-file packaging/v8toolkit.png \
+            --plugin qt --output appimage
+
+          tar -czf "$TARBALL" -C AppDir/usr .
+          echo "APPIMAGE_NAME=$APPIMAGE_NAME" >> "$GITHUB_ENV"
+          echo "TARBALL=$TARBALL" >> "$GITHUB_ENV"
+          ls -lh "$APPIMAGE_NAME" "$TARBALL"
+
+      - name: Verify AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          set -e
+          xvfb-run -a ./"$APPIMAGE_NAME" --smoke-test
+          echo "=== содержимое tar.gz (первые строки) ==="
+          tar -tzf "$TARBALL" | head -25
+
+      - name: Upload Linux packages
+        uses: actions/upload-artifact@v5
+        with:
+          name: linux-packages
+          path: |
+            ${{ env.APPIMAGE_NAME }}
+            ${{ env.TARBALL }}
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Download packages
+        uses: actions/download-artifact@v5
+        with:
+          path: artifacts
+
+      - name: Collect assets and checksums
+        run: |
+          set -e
+          mkdir -p release
+          find artifacts -type f -maxdepth 3 -exec cp {} release/ \;
+          cd release
+          ls -lh
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          NOTES_FILE="docs/release-notes-${RELEASE_TAG}.md"
+          if [ -f "$NOTES_FILE" ]; then
+            cp "$NOTES_FILE" notes.md
+          else
+            cat > notes.md <<'NOTES'
+          ## v8toolkit
+
+          Открытое ядро платформы в духе 1С:Предприятие: подмножество BSL,
+          дерево метаданных и конфигуратор на Qt 6.
+
+          ### Файлы релиза
+
+          * **Windows x64** — `v8toolkit-*-windows-x86_64.zip` — портативная сборка:
+            Qt и все библиотеки внутри, установка не требуется. Требуется Windows 10/11 x64.
+            Запуск: распаковать и открыть `v8designer.exe`; CLI — `v8tool.exe`.
+          * **Linux x64 AppImage** — `v8toolkit-*-linux-x86_64.AppImage` — один
+            самодостаточный файл, Qt и зависимости внутри.
+            Запуск: `chmod +x v8toolkit-*.AppImage && ./v8toolkit-*.AppImage`.
+          * **Linux x64 tar.gz** — `v8toolkit-*-linux-x86_64.tar.gz` — те же бинарники
+            с библиотеками, включая консольную утилиту `bin/v8tool`.
+          * `SHA256SUMS` — контрольные суммы.
+
+          ### Лицензии
+
+          Сборки включают Qt 6 (LGPL-3.0) и набор иконок metadata-icons (MIT).
+          Полный перечень — в `THIRD-PARTY-NOTICES.txt` в составе пакета.
+
+          Проект: https://github.com/fishca/v8toolkit
+          NOTES
+          fi
+
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" release/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "v8toolkit ${RELEASE_TAG}" \
+              --notes-file notes.md
+          else
+            gh release create "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "v8toolkit ${RELEASE_TAG}" \
+              --notes-file notes.md \
+              --target "$GITHUB_SHA" \
+              release/*
+          fi

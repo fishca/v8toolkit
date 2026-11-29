@@ -1,0 +1,29 @@
+# Архитектурные решения (ADR)
+
+ADR фиксирует **почему** решение принято, какие альтернативы отвергнуты и чем
+за это придётся платить. Изменение решения оформляется новым ADR со статусом
+`supersedes`.
+
+| № | Решение | Статус |
+|---|---|---|
+| [0001](0001-cpp20-cmake-qt6.md) | C++20, CMake, Qt 6 только в приложениях | accepted |
+| [0002](0002-utf16-strings.md) | Внутренние строки — UTF-16 | accepted |
+| [0003](0003-decimal-numbers.md) | Десятичные числа: int64 + масштаб | accepted, расширяется в M2 |
+| [0004](0004-edt-xml-lossless.md) | EDT XML как база совместимости, lossless | accepted |
+| [0005](0005-tree-walking-first.md) | Сначала tree-walking интерпретатор | accepted |
+| [0006](0006-sqlite-storage.md) | SQLite как собственное хранилище | accepted |
+| [0007](0007-errors-and-diagnostics.md) | Диагностика на границе, исключения внутри | accepted |
+| [0008](0008-proprietary-formats-policy.md) | Политика проприетарных форматов | accepted |
+
+## Шаблон
+
+```
+# NNNN. Краткое название
+
+- Статус: proposed | accepted | superseded by NNNN
+- Дата: YYYY-MM-DD
+- Контекст: ...
+- Решение: ...
+- Последствия: ...
+- Альтернативы: ...
+```

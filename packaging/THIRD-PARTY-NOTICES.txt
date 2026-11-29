@@ -1,0 +1,29 @@
+v8toolkit использует компоненты третьих сторон.
+
+Qt 6 (Core, Gui, Widgets)
+  Copyright (C) The Qt Company Ltd.
+  Лицензия: GNU Lesser General Public License v3 (LGPL-3.0).
+  Динамическая компоновка: библиотеки Qt поставляются отдельными файлами,
+  пользователь может заменить их собственными сборками совместимой версии.
+  Исходный код Qt: https://download.qt.io/ и https://code.qt.io/
+  Условия лицензирования: https://www.qt.io/licensing/
+
+Иконки дерева метаданных (apps/designer/resources/icons/metadata)
+  Набор metadata-icons из проекта vscode-1c-metadata-viewer
+  (https://github.com/zerobig/vscode-1c-metadata-viewer), лицензия MIT.
+  Иконки перекрашены в палитру, близкую к 1С:Предприятие, и отрендерены в PNG.
+  Текст лицензии: LICENSE-METADATA-ICONS.txt (входит в поставку).
+
+MinGW-w64 runtime (libgcc, libstdc++, libwinpthread) — только Windows-сборки
+  Copyright (C) Free Software Foundation, Inc.
+  Распространяется под GNU GPL с исключением для runtime-библиотек.
+
+libpng, FreeType, HarfBuzz, zlib, PCRE2, Brotli, zstd и другие библиотеки,
+входящие в состав Qt и системного окружения, распространяются под
+соответствующими открытыми лицензиями; полные тексты находятся в пакетах
+этих библиотек и их исходных репозиториях.
+
+В Linux AppImage/tar.gz включены библиотеки Qt и зависимости, необходимые
+для запуска. Системные библиотеки glibc, libX11 и драйверы не поставляются.
+
+Проект v8toolkit: https://github.com/fishca/v8toolkit

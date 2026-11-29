@@ -1,0 +1,26 @@
+# Build output
+/build*/
+/out/
+cmake-build-*/
+CMakeUserPresets.json
+
+# IDE
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# CMake / compile databases
+compile_commands.json
+
+# Qt generated files
+moc_*.cpp
+qrc_*.cpp
+ui_*.h
+*.pro.user
+
+# Logs and local artifacts
+*.log
+/build-log.txt
+*.autosave

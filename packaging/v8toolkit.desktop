@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=v8toolkit Конфигуратор
+GenericName=Среда разработки
+Comment=Открытая среда разработки в духе 1С:Предприятие
+Exec=v8designer %F
+Icon=v8toolkit
+Terminal=false
+Categories=Development;IDE;
+Keywords=1C;BSL;ERP;v8;
+StartupWMClass=v8designer
