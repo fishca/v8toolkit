@@ -18,7 +18,7 @@
 namespace {
 
 constexpr std::uint32_t kPageSize = 4096;
-constexpr std::size_t kRecordLength = 73;
+constexpr std::size_t kRecordLength = 97;
 
 std::vector<std::uint8_t> utf16le(std::u16string_view text) {
     std::vector<std::uint8_t> bytes;
@@ -247,6 +247,18 @@ std::vector<std::uint8_t> buildRow(std::uint32_t memoChunk, std::uint32_t memoLe
     row[64] = 1;                                          // MEMO reference
     Fixture::putU32(row, 65, memoChunk);
     Fixture::putU32(row, 69, memoLength);
+    const std::vector<std::uint8_t> codeBytes = utf16le(u"ABCD"); // CODE (NC)
+    std::memcpy(row.data() + 73, codeBytes.data(), codeBytes.size());
+    row[81] = 1;                                          // NOTE (text blob)
+    Fixture::putU32(row, 82, 2);
+    Fixture::putU32(row, 86, 4);
+    row[90] = 1;                                          // EXTRA (varbinary)
+    row[91] = 4;
+    row[92] = 0;
+    row[93] = 1;
+    row[94] = 2;
+    row[95] = 3;
+    row[96] = 4;
     return row;
 }
 
@@ -280,7 +292,10 @@ std::string descriptorText(std::uint32_t dataBlock, std::uint32_t blobBlock) {
 {"DISCOUNT","N",1,5,2,"CI"},
 {"CREATED","DT",1,0,0,"CI"},
 {"ACTIVE","L",1,0,0,"CI"},
-{"MEMO","NT",1,0,0,"CI"}},
+{"MEMO","NT",1,0,0,"CI"},
+{"CODE","NC",0,4,0,"CI"},
+{"NOTE","T",1,0,0,"CI"},
+{"EXTRA","VB",1,4,0,"CI"}},
 {"Indexes"},
 {"Recordlock","0"},
 {"Files",)desc") +
@@ -326,7 +341,10 @@ std::vector<std::uint8_t> buildDatabase(bool modern) {
     std::copy(second.begin(), second.end(), rows.begin() + kRecordLength);
     std::copy(third.begin(), third.end(), rows.begin() + 2 * kRecordLength);
 
-    const std::vector<std::uint8_t> blobData = blobStream({utf16le(u"Заметка")});
+    const std::vector<std::uint8_t> textBytes = {std::uint8_t{'N'}, std::uint8_t{'o'},
+                                                      std::uint8_t{'t'}, std::uint8_t{'e'}};
+    const std::vector<std::uint8_t> blobData =
+        blobStream({utf16le(u"Заметка"), textBytes});
     const std::uint32_t blobBlock = modern ? writeObject838(fixture, blobData, false)
                                            : writeLegacyObject(fixture, blobData);
     // The table data object uses a nested allocation page in the modern layout.
@@ -372,13 +390,13 @@ void checkFixtureDatabase(const v8::storage::Database& database, std::u16string 
     CHECK_EQ(table->name(), std::u16string(u"TESTTABLE"));
     CHECK_EQ(table->recordLength(), kRecordLength);
     CHECK_EQ(table->recordCount(), 3u);
-    CHECK_EQ(table->fields().size(), 8u);
+    CHECK_EQ(table->fields().size(), 11u);
 
     std::u16string error;
     v8::storage::Record record;
     CHECK(table->readRecord(0, record, &error));
     CHECK(!record.deleted);
-    if (record.values.size() == 8) {
+    if (record.values.size() == 11) {
         CHECK_EQ(record.values[0].kind, v8::storage::ValueKind::Number);
         CHECK_EQ(record.values[0].text, std::u16string(u"42"));
         CHECK_EQ(record.values[1].kind, v8::storage::ValueKind::Guid);
@@ -398,6 +416,17 @@ void checkFixtureDatabase(const v8::storage::Database& database, std::u16string 
         std::vector<std::uint8_t> memo;
         CHECK(table->readBlob(record.values[7].blob, memo, &error));
         CHECK_EQ(v8::storage::decodeUtf16Le(memo), std::u16string(u"Заметка"));
+
+        CHECK_EQ(record.values[8].kind, v8::storage::ValueKind::String);
+        CHECK_EQ(record.values[8].text, std::u16string(u"ABCD"));
+        CHECK_EQ(record.values[9].kind, v8::storage::ValueKind::Text);
+        CHECK_EQ(record.values[9].blob.chunk, 2u);
+        std::vector<std::uint8_t> note;
+        CHECK(table->readBlob(record.values[9].blob, note, &error));
+        CHECK_EQ(v8::base::fromUtf8(std::string(note.begin(), note.end())),
+                 std::u16string(u"Note"));
+        CHECK_EQ(record.values[10].kind, v8::storage::ValueKind::Binary);
+        CHECK_EQ(record.values[10].bytes, (std::vector<std::uint8_t>{1, 2, 3, 4}));
     }
 
     CHECK(table->readRecord(1, record, &error));
@@ -405,7 +434,7 @@ void checkFixtureDatabase(const v8::storage::Database& database, std::u16string 
 
     CHECK(table->readRecord(2, record, &error));
     CHECK(!record.deleted);
-    if (record.values.size() == 8) {
+    if (record.values.size() == 11) {
         CHECK_EQ(record.values[3].text, std::u16string(u"-123.45"));
         CHECK_EQ(record.values[4].text, std::u16string(u"0.99"));
         CHECK_EQ(record.values[5].text, std::u16string(u"01.01.2010 00:00:00"));
@@ -516,6 +545,8 @@ V8_TEST(onecd_reads_real_fixture_when_available) {
         CHECK(found);
     }
 }
+
+
 
 
 
