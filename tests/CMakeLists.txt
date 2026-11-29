@@ -4,10 +4,13 @@ add_executable(v8_tests
     test_bsl_lexer.cpp
     test_bsl_parser.cpp
     test_interpreter.cpp
-    test_metadata.cpp)
+    test_metadata.cpp
+    test_storage_inflate.cpp
+    test_storage_pages.cpp
+    test_storage_1cd.cpp)
 
 target_include_directories(v8_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
-target_link_libraries(v8_tests PRIVATE v8::bsl v8::metadata)
+target_link_libraries(v8_tests PRIVATE v8::bsl v8::metadata v8::storage)
 
 add_test(NAME v8_tests COMMAND v8_tests)

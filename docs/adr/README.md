@@ -14,6 +14,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0006](0006-sqlite-storage.md) | SQLite как собственное хранилище | accepted |
 | [0007](0007-errors-and-diagnostics.md) | Диагностика на границе, исключения внутри | accepted |
 | [0008](0008-proprietary-formats-policy.md) | Политика проприетарных форматов | accepted |
+| [0009](0009-1cd-reader.md) | Чтение файловой базы 1CD | accepted |
 
 ## Шаблон
 

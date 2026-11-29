@@ -41,10 +41,10 @@
 | `libs/base` | M0 | GUID, Decimal, UTF-16/UTF-8, позиции и диагностика, версия |
 | `libs/bsl` | M0 (подмножество) | токены, AST, парсер, значения, интерпретатор, встроенные функции |
 | `libs/metadata` | M0 (демо) | модель метаданных; в M1 — чтение/запись EDT XML |
-| `libs/storage` | M2 | SQLite-схема, транзакции, ссылки, реструктуризация |
+| `libs/storage` | M0: чтение 1CD; M2: SQLite | read-only чтение `.1CD` (заголовок, таблицы, строки, blob); в M2 — SQLite-схема, транзакции, ссылки, реструктуризация |
 | `libs/forms` | M3 | декларативная модель формы, привязка данных, события |
 | `libs/runtime` | M2 | сессия, контекст выполнения, менеджеры, проведение |
-| `apps/cli` | M0 | `v8tool`: version/check/lex/run |
+| `apps/cli` | M0 | `v8tool`: version/check/lex/run и `1cd info/tables/fields/dump` |
 | `apps/designer` | M0 (каркас) | Qt-конфигуратор: дерево, свойства, редактор, запуск |
 | `apps/runtime` | M3 | тонкий клиент/рантайм форм |
 
@@ -131,6 +131,7 @@ UI-поток.
 libs/base/include/v8/base/        guid.h decimal.h string_utils.h diagnostic.h
 libs/bsl/include/v8/bsl/          token.h lexer.h ast.h parser.h value.h interpreter.h
 libs/metadata/include/v8/metadata/configuration.h
+libs/storage/include/v8/storage/ database.h page_file.h bytes.h inflate.h
 apps/cli/src/main.cpp
 apps/designer/src/                main.cpp main_window.* bsl_highlighter.*
 tests/                            test_framework.h main.cpp test_*.cpp
