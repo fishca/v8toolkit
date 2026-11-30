@@ -111,6 +111,8 @@ void printUsage() {
               u"(--name <элемент>)");
     printLine(u"  v8tool cf config <файл.cf|.1CD>             метаданные конфигурации");
     printLine(u"  v8tool cf modules <файл.cf|.1CD>            корневые модули конфигурации");
+    printLine(u"                                                 (--object <имя|GUID> — модули "
+              u"объекта, --category <имя> — обзор по категории)");
     printLine(u"  v8tool cf tree <файл.cf|.1CD>               дерево метаданных (--depth 1..3, "
               u"--limit N, --all, --category)");
     printLine(u"  v8tool cf object <файл.cf|.1CD> <имя|GUID>  состав объекта метаданных");
@@ -846,6 +848,29 @@ int runCfTree(const std::filesystem::path& path, std::uint64_t depth, std::uint6
     return 0;
 }
 
+/// Finds an object by name, synonym, display name or GUID — the same lookup the
+/// `cf object` command uses.
+v8::metadata::cf::Object* findCfObject(v8::metadata::cf::Configuration& configuration,
+                                       const std::string& query) {
+    const std::u16string name = v8::base::fromUtf8(query);
+    const std::u16string guid = v8::metadata::cf::normalizeGuidText(name);
+    if (!guid.empty()) {
+        if (v8::metadata::cf::Object* object = configuration.object(guid)) {
+            return object;
+        }
+    }
+    for (v8::metadata::cf::Category& category : configuration.categories) {
+        for (v8::metadata::cf::Object& candidate : category.objects) {
+            if (v8::base::equalsIgnoreCase(candidate.name, name) ||
+                v8::base::equalsIgnoreCase(candidate.synonym, name) ||
+                v8::base::equalsIgnoreCase(candidate.displayName(), name)) {
+                return &candidate;
+            }
+        }
+    }
+    return nullptr;
+}
+
 int runCfObject(const std::filesystem::path& path, const std::string& query) {
     std::u16string error;
     const std::unique_ptr<v8::metadata::cf::Reader> reader =
@@ -912,7 +937,8 @@ int runCfObject(const std::filesystem::path& path, const std::string& query) {
     return 0;
 }
 
-int runCfModules(const std::filesystem::path& path) {
+int runCfModules(const std::filesystem::path& path, const std::string& objectQuery,
+                 const std::string& categoryQuery, std::uint64_t limit) {
     std::u16string error;
     const std::unique_ptr<v8::metadata::cf::Reader> reader =
         v8::metadata::cf::Reader::open(path, &error);
@@ -921,7 +947,104 @@ int runCfModules(const std::filesystem::path& path) {
         return 1;
     }
 
-    const v8::metadata::cf::Configuration& configuration = reader->configuration();
+    v8::metadata::cf::Configuration& configuration = reader->configuration();
+
+    // Модули объекта: тот же набор пунктов, что конфигуратор 1С показывает по
+    // правой кнопке на объекте.  Номера элементов зависят от вида объекта,
+    // поэтому печатаем их явно — так разметку источника видно без GUI.
+    if (!objectQuery.empty()) {
+        v8::metadata::cf::Object* object = findCfObject(configuration, objectQuery);
+        if (object == nullptr) {
+            printError(u"Объект не найден: " + v8::base::fromUtf8(objectQuery));
+            return 1;
+        }
+        printLine(u"Объект:     " + object->displayName());
+        printLine(u"Вид:        " + object->typeTitle);
+        printLine(u"Категория:  " + object->categoryTitle);
+        printLine(u"GUID:       " + object->guid);
+        const std::vector<v8::metadata::cf::ObjectModule> modules = reader->objectModules(*object);
+        if (modules.empty()) {
+            printLine(u"");
+            printLine(u"У объектов этого вида модулей нет.");
+            return 0;
+        }
+        std::uint64_t present = 0;
+        for (const v8::metadata::cf::ObjectModule& module : modules) {
+            if (module.present) {
+                ++present;
+            }
+            printLine(u"");
+            printLine(u"=== " + module.title + u" ===");
+            if (!module.present) {
+                printLine(u"  (в файле нет: " + module.elementName + u")");
+                continue;
+            }
+            printLine(u"  Элемент: " + module.elementName + u", символов: " +
+                      u16Number(static_cast<std::uint64_t>(module.text.size())));
+            if (!module.text.empty()) {
+                printLine(module.text);
+            }
+        }
+        printLine(u"");
+        printLine(u"Модулей в файле: " + u16Number(present) + u" из " +
+                  u16Number(static_cast<std::uint64_t>(modules.size())));
+        return 0;
+    }
+
+    // Обзор по категории: у каждого объекта перечислены его модули с числом
+    // символов, что позволяет проверить разметку на большой базе.
+    if (!categoryQuery.empty()) {
+        const std::u16string query = v8::base::fromUtf8(categoryQuery);
+        const v8::metadata::cf::Category* category = nullptr;
+        for (const v8::metadata::cf::Category& candidate : configuration.categories) {
+            if (v8::base::equalsIgnoreCase(candidate.title, query) ||
+                v8::base::equalsIgnoreCase(candidate.guid, query)) {
+                category = &candidate;
+                break;
+            }
+        }
+        if (category == nullptr) {
+            printError(u"Категория не найдена: " + query);
+            return 1;
+        }
+        printLine(u"Категория: " + category->title + u" (" +
+                  u16Number(static_cast<std::uint64_t>(category->objects.size())) + u")");
+        std::uint64_t shown = 0;
+        std::uint64_t withModules = 0;
+        for (const v8::metadata::cf::Object& object : category->objects) {
+            const std::vector<v8::metadata::cf::ObjectModule> modules =
+                reader->objectModules(object);
+            if (modules.empty()) {
+                break;
+            }
+            if (limit != 0 && shown >= limit) {
+                printLine(u"  ... всего: " +
+                          u16Number(static_cast<std::uint64_t>(category->objects.size())));
+                break;
+            }
+            ++shown;
+            std::u16string line = u"  " + object.displayName() + u":";
+            bool anyPresent = false;
+            for (const v8::metadata::cf::ObjectModule& module : modules) {
+                line += u" " + module.title + u" = ";
+                if (!module.present) {
+                    line += u"нет";
+                    continue;
+                }
+                anyPresent = true;
+                line += u16Number(static_cast<std::uint64_t>(module.text.size())) + u" симв.";
+            }
+            if (anyPresent) {
+                ++withModules;
+            }
+            printLine(line);
+        }
+        printLine(u"");
+        printLine(u"Объектов с модулями в файле: " + u16Number(withModules) + u" из " +
+                  u16Number(shown));
+        return 0;
+    }
+
     printLine(u"Файл: " + path.u16string());
     printLine(u"Имя:  " + configuration.displayName());
 
@@ -1018,7 +1141,37 @@ int runCf(const std::vector<std::string>& args, const std::vector<std::filesyste
             printError(u"Не указан файл конфигурации.");
             return 2;
         }
-        return runCfModules(paths[3]);
+        std::string object;
+        std::string category;
+        std::uint64_t limit = 100;
+        for (std::size_t i = 4; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--object" && i + 1 < args.size()) {
+                object = args[++i];
+            } else if (arg.rfind("--object=", 0) == 0) {
+                object = arg.substr(9);
+            } else if (arg == "--category" && i + 1 < args.size()) {
+                category = args[++i];
+            } else if (arg.rfind("--category=", 0) == 0) {
+                category = arg.substr(11);
+            } else if (arg == "--limit" && i + 1 < args.size()) {
+                if (!parseCount(args[++i], limit)) {
+                    printError(u"Неверное значение параметра --limit");
+                    return 2;
+                }
+            } else if (arg.rfind("--limit=", 0) == 0) {
+                if (!parseCount(arg.substr(8), limit)) {
+                    printError(u"Неверное значение параметра --limit");
+                    return 2;
+                }
+            } else if (arg == "--all") {
+                limit = 0;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+                return 2;
+            }
+        }
+        return runCfModules(paths[3], object, category, limit);
     }
     if (subcommand == "tree") {
         if (args.size() < 4) {

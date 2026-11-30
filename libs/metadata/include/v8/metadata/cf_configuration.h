@@ -147,6 +147,20 @@ struct RootModule {
     bool present = false;
 };
 
+/// Module of a metadata object as 1C lists it in the object's context menu
+/// («Модуль объекта», «Модуль менеджера», …).
+struct ObjectModule {
+    std::u16string title;
+    /// Element name in the source (`<object guid>.<number>`); empty when the
+    /// object's category has no such module.
+    std::u16string elementName;
+    /// Module text; empty when the module exists but is not filled in.
+    std::u16string text;
+    /// Whether the source holds the module element at all.  A missing element
+    /// is normal: 1C itself shows an empty module in that case.
+    bool present = false;
+};
+
 /// Reads a configuration from an element source and builds the metadata model
 /// from its descriptor texts (ported from qtv8reader, MIT).
 ///
@@ -202,6 +216,13 @@ public:
     /// application.  Always four entries; `present` tells whether the source
     /// holds the module.
     std::vector<RootModule> rootModules() const;
+
+    /// Modules of a metadata object in the order 1C lists them in the object's
+    /// context menu.  Empty when the object's category has no modules (enums,
+    /// roles, subsystems, …).  Every module is read from the source on demand,
+    /// so this is cheap enough for a context menu; the caller caches the result
+    /// when it needs the text twice.
+    std::vector<ObjectModule> objectModules(const Object& object) const;
 
 private:
     struct TypeObject {

@@ -55,11 +55,19 @@ private:
     void appendOutput(const QString& text);
 
     /// Right-click menu of the tree: the root node opens the four root
-    /// modules, exactly as the 1C configurator does.
+    /// modules and a metadata object opens its own modules, exactly as the 1C
+    /// configurator does.
     void showTreeContextMenu(const QPoint& position);
     /// Opens a root module in its own read-only tab; does nothing when the
     /// configuration has no such module.
     void openRootModule(int moduleIndex);
+    /// Opens one module of a metadata object («Модуль объекта», …) in its own
+    /// read-only tab.
+    void openObjectModule(int categoryIndex, int objectIndex, int moduleIndex);
+    /// Creates (or activates) the read-only tab of a module; `elementName`
+    /// identifies it, so the same module never opens twice.
+    void openModuleTab(const QString& title, const QString& elementName, const QString& text,
+                       bool present);
     /// Closes the tabs opened for a previously opened base.
     void closeModuleTabs();
     /// Root modules of the open base, read once and cached.
@@ -83,9 +91,9 @@ private:
     QWidget* outputTab_ = nullptr;
     std::vector<v8::metadata::cf::RootModule> rootModules_;
     bool rootModulesLoaded_ = false;
-    /// Module index → tab, so that opening the same module twice selects the
-    /// tab instead of creating a duplicate.
-    QHash<int, QWidget*> moduleTabs_;
+    /// Module element (`<guid>.0`, …) → tab, so that opening the same module
+    /// twice selects the tab instead of creating a duplicate.
+    QHash<QString, QWidget*> moduleTabs_;
     QHash<QWidget*, QPlainTextEdit*> moduleTabEditors_;
     /// Last selected module tab: keeps «Выполнить» on the module the user
     /// opened even after the result switched the view to «Сообщения».

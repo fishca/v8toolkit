@@ -35,6 +35,21 @@ enum class SectionKind {
 const std::vector<CategoryInfo>& categories();
 const CategoryInfo* category(std::u16string_view guid);
 
+/// Module a metadata object keeps in the source and 1C offers in the object's
+/// context menu («Открыть модуль объекта», «Открыть модуль менеджера», …).
+struct ObjectModuleSlot {
+    /// 1C's own wording: «Модуль объекта», «Модуль менеджера», «Модуль» …
+    std::u16string title;
+    /// Number in the element name `<object guid>.<number>`.
+    int number = -1;
+};
+
+/// Modules of a category in the order 1C lists them; empty when the category
+/// has no modules at all (enums, roles, subsystems, …).  The numbers differ per
+/// category: a catalog keeps the object module in `.0` and the manager module
+/// in `.3`, a document in `.0` and `.2` (ADR-0016).
+const std::vector<ObjectModuleSlot>& objectModuleSlots(std::u16string_view categoryGuid);
+
 /// Stable section GUID used to link a section with the 1C table it comes from.
 std::u16string sectionGuid(SectionKind kind);
 /// Plural title: "Реквизиты".

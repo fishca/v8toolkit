@@ -236,6 +236,126 @@ V8_TEST(cf_catalog_knows_categories_and_sections) {
     CHECK(!v8::metadata::cf::hasComposition(u"0fe48980-252d-11d6-a3c7-0050bae0a776"));
 }
 
+V8_TEST(cf_catalog_knows_object_module_slots) {
+    // Номера элементов у каждого вида свои: справочник держит модуль менеджера
+    // в .3, документ — в .2, регистр набора записей — в .1 (ADR-0016).
+    const auto slots = [](const char16_t* categoryGuid) {
+        return v8::metadata::cf::objectModuleSlots(categoryGuid);
+    };
+    const auto expectSlot = [](const v8::metadata::cf::ObjectModuleSlot& slot,
+                               const char16_t* title, int number) {
+        CHECK_EQ(slot.title, std::u16string(title));
+        CHECK_EQ(slot.number, number);
+    };
+
+    const std::vector<v8::metadata::cf::ObjectModuleSlot>& catalogs =
+        slots(u"cf4abea6-37b2-11d4-940f-008048da11f9");
+    CHECK_EQ(catalogs.size(), std::size_t{2});
+    if (catalogs.size() == 2) {
+        expectSlot(catalogs[0], u"Модуль объекта", 0);
+        expectSlot(catalogs[1], u"Модуль менеджера", 3);
+    }
+
+    const std::vector<v8::metadata::cf::ObjectModuleSlot>& documents =
+        slots(u"061d872a-5787-460e-95ac-ed74ea3a3e84");
+    CHECK_EQ(documents.size(), std::size_t{2});
+    if (documents.size() == 2) {
+        expectSlot(documents[0], u"Модуль объекта", 0);
+        expectSlot(documents[1], u"Модуль менеджера", 2);
+    }
+
+    const std::vector<v8::metadata::cf::ObjectModuleSlot>& registers =
+        slots(u"13134201-f60b-11d5-a3c7-0050bae0a776");
+    CHECK_EQ(registers.size(), std::size_t{2});
+    if (registers.size() == 2) {
+        expectSlot(registers[0], u"Модуль набора записей", 1);
+        expectSlot(registers[1], u"Модуль менеджера", 2);
+    }
+
+    const std::vector<v8::metadata::cf::ObjectModuleSlot>& accounting =
+        slots(u"2deed9b8-0056-4ffe-a473-c20a6c32a0bc");
+    CHECK_EQ(accounting.size(), std::size_t{2});
+    if (accounting.size() == 2) {
+        expectSlot(accounting[0], u"Модуль набора записей", 6);
+        expectSlot(accounting[1], u"Модуль менеджера", 7);
+    }
+
+    const std::vector<v8::metadata::cf::ObjectModuleSlot>& commonModules =
+        slots(u"0fe48980-252d-11d6-a3c7-0050bae0a776");
+    CHECK_EQ(commonModules.size(), std::size_t{1});
+    if (!commonModules.empty()) {
+        expectSlot(commonModules[0], u"Модуль", 0);
+    }
+
+    // Перечисления и роли модулей не имеют — контекстное меню им не нужно.
+    CHECK(slots(u"f6a80749-5ad7-400b-8519-39dc5dff2542").empty());
+    CHECK(slots(u"09736b02-9cac-4e3f-b4f7-d3e9576ab948").empty());
+}
+
+V8_TEST(cf_reader_reads_object_modules) {
+    SyntheticConfiguration configuration = buildConfiguration();
+    configuration.elements.push_back({std::u16string(kCatalogGuid) + u".0",
+                                      nestedModuleContainer(u"// модуль объекта"), true, 0});
+    configuration.elements.push_back(
+        {std::u16string(kCatalogGuid) + u".3", textBytes(u"// модуль менеджера"), true, 0});
+    configuration.elements.push_back({std::u16string(kDocumentGuid) + u".2",
+                                      textBytes(u"// модуль менеджера документа"), true, 0});
+
+    const auto reader = openSynthetic(".cf", configuration.elements);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        return;
+    }
+
+    const v8::metadata::cf::Configuration& cfg = reader->configuration();
+    const v8::metadata::cf::Object* catalog = cfg.object(kCatalogGuid);
+    CHECK(catalog != nullptr);
+    if (catalog == nullptr) {
+        return;
+    }
+    const std::vector<v8::metadata::cf::ObjectModule> modules = reader->objectModules(*catalog);
+    CHECK_EQ(modules.size(), std::size_t{2});
+    if (modules.size() == 2) {
+        CHECK_EQ(modules[0].title, u"Модуль объекта");
+        CHECK_EQ(modules[0].elementName, std::u16string(kCatalogGuid) + u".0");
+        CHECK(modules[0].present);
+        CHECK_EQ(modules[0].text, u"// модуль объекта");
+        CHECK_EQ(modules[1].title, u"Модуль менеджера");
+        CHECK_EQ(modules[1].elementName, std::u16string(kCatalogGuid) + u".3");
+        CHECK(modules[1].present);
+        CHECK_EQ(modules[1].text, u"// модуль менеджера");
+    }
+
+    const v8::metadata::cf::Object* document = cfg.object(kDocumentGuid);
+    CHECK(document != nullptr);
+    if (document != nullptr) {
+        const std::vector<v8::metadata::cf::ObjectModule> documentModules =
+            reader->objectModules(*document);
+        CHECK_EQ(documentModules.size(), std::size_t{2});
+        if (documentModules.size() == 2) {
+            CHECK_EQ(documentModules[0].elementName, std::u16string(kDocumentGuid) + u".0");
+            CHECK(!documentModules[0].present);
+            CHECK_EQ(documentModules[1].elementName, std::u16string(kDocumentGuid) + u".2");
+            CHECK(documentModules[1].present);
+            CHECK_EQ(documentModules[1].text, u"// модуль менеджера документа");
+        }
+    }
+
+    // У второго справочника («Склады») модулей в файле нет: записи есть, но
+    // элементы отсутствуют — 1С в этом случае открывает пустой модуль.
+    const v8::metadata::cf::Object* warehouse = cfg.object(kWarehouseGuid);
+    CHECK(warehouse != nullptr);
+    if (warehouse != nullptr) {
+        const std::vector<v8::metadata::cf::ObjectModule> warehouseModules =
+            reader->objectModules(*warehouse);
+        CHECK_EQ(warehouseModules.size(), std::size_t{2});
+        for (const v8::metadata::cf::ObjectModule& module : warehouseModules) {
+            CHECK(!module.present);
+            CHECK(module.text.empty());
+        }
+    }
+}
+
 V8_TEST(cf_reader_builds_metadata_from_container) {
     const SyntheticConfiguration synthetic = buildConfiguration();
     const auto reader = openSynthetic(".cf", synthetic.elements);

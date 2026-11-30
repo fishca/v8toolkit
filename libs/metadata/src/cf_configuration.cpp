@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "v8/base/string_utils.h"
+#include "v8/metadata/cf_catalog.h"
 #include "v8/metadata/cf_source.h"
 #include "v8/storage/container.h"
 
@@ -878,6 +879,45 @@ std::vector<RootModule> Reader::rootModules() const {
         module.present = true;
         module.elementName = elementName;
         module.text = moduleTextFromPayload(payload);
+    }
+    return modules;
+}
+
+std::vector<ObjectModule> Reader::objectModules(const Object& object) const {
+    std::vector<ObjectModule> modules;
+    if (source_ == nullptr) {
+        return modules;
+    }
+
+    // The layout depends on the metadata kind: a catalog keeps the object and
+    // manager modules in .0 and .3, a document in .0 and .2, a register in .1
+    // and .2 (ADR-0016).  Element names are built from the element the object
+    // text itself is read from, which is its GUID for every category.
+    const std::vector<ObjectModuleSlot>& slots = objectModuleSlots(object.categoryGuid);
+    if (slots.empty()) {
+        return modules;
+    }
+    const std::u16string& prefix = object.elementName.empty() ? object.guid : object.elementName;
+    if (prefix.empty()) {
+        return modules;
+    }
+
+    modules.reserve(slots.size());
+    for (const ObjectModuleSlot& slot : slots) {
+        if (slot.number < 0) {
+            continue;
+        }
+        ObjectModule module;
+        module.title = slot.title;
+        module.elementName = prefix + u"." + u16Number(slot.number);
+        std::vector<std::uint8_t> payload;
+        if (!source_->read(module.elementName, &payload, nullptr) || payload.empty()) {
+            modules.push_back(std::move(module));
+            continue;
+        }
+        module.present = true;
+        module.text = moduleTextFromPayload(payload);
+        modules.push_back(std::move(module));
     }
     return modules;
 }

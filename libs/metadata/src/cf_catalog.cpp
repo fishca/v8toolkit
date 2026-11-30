@@ -296,6 +296,95 @@ const std::map<std::u16string, std::vector<SectionLayout>>& layouts() {
     return result;
 }
 
+/// Module numbers are not a global enumeration: every metadata kind has its own
+/// layout of the additional files next to the object text, and 1C itself finds
+/// them by that layout.  The numbers below are verified against the reference
+/// unpacker `v8unpack` (GPL-3.0, saby-integration) and against element numbers
+/// found in real 8.3 sources (ADR-0016).
+const std::map<std::u16string, std::vector<ObjectModuleSlot>>& moduleSlots() {
+    static const std::map<std::u16string, std::vector<ObjectModuleSlot>> result = [] {
+        std::map<std::u16string, std::vector<ObjectModuleSlot>> map;
+        const auto add = [&map](const char16_t* categoryGuid,
+                                std::initializer_list<ObjectModuleSlot> slots) {
+            map.emplace(lowerCase(categoryGuid), std::vector<ObjectModuleSlot>(slots));
+        };
+
+        // Constants: the value module and the manager module.
+        add(u"0195e80c-b157-11d4-9435-004095e12fc7",
+            {{u"Модуль значения константы", 0}, {u"Модуль менеджера", 1}});
+
+        // Catalogs: object module .0, manager module .3.
+        add(u"cf4abea6-37b2-11d4-940f-008048da11f9",
+            {{u"Модуль объекта", 0}, {u"Модуль менеджера", 3}});
+
+        // Documents: object module .0, manager module .2.
+        add(u"061d872a-5787-460e-95ac-ed74ea3a3e84",
+            {{u"Модуль объекта", 0}, {u"Модуль менеджера", 2}});
+
+        // Document journals only have a manager module.
+        add(u"4612bd75-71b7-4a5c-8cc5-2b0b65f9fa0d", {{u"Модуль менеджера", 1}});
+
+        // Reports and data processors: object module .0, manager module .2.
+        add(u"631b75a0-29e2-11d6-a3c7-0050bae0a776",
+            {{u"Модуль объекта", 0}, {u"Модуль менеджера", 2}});
+        add(u"bf845118-327b-4682-b5c6-285d2a0eb296",
+            {{u"Модуль объекта", 0}, {u"Модуль менеджера", 2}});
+
+        // Exchange plans: object module .2, manager module .3.
+        add(u"857c4a91-e5f4-4fac-86ec-787626f1c108",
+            {{u"Модуль объекта", 2}, {u"Модуль менеджера", 3}});
+
+        // Charts of accounts: object module .14, manager module .15.
+        add(u"238e7e88-3c5f-48b2-8a3b-81ebbecb20ed",
+            {{u"Модуль объекта", 14}, {u"Модуль менеджера", 15}});
+
+        // Charts of characteristic kinds: object module .15, manager module .16.
+        add(u"82a1b659-b220-4d94-a9bd-14d757b95a48",
+            {{u"Модуль объекта", 15}, {u"Модуль менеджера", 16}});
+
+        // Charts of calculation kinds: object module .0, manager module .3.
+        add(u"30b100d6-b29f-47ac-aec7-cb8ca8a54767",
+            {{u"Модуль объекта", 0}, {u"Модуль менеджера", 3}});
+
+        // All data registers: record set module .1, manager module .2.
+        add(u"13134201-f60b-11d5-a3c7-0050bae0a776",
+            {{u"Модуль набора записей", 1}, {u"Модуль менеджера", 2}});
+        add(u"b64d9a40-1642-11d6-a3c7-0050bae0a776",
+            {{u"Модуль набора записей", 1}, {u"Модуль менеджера", 2}});
+        add(u"f2de87a8-64e5-45eb-a22d-b3aedab050e7",
+            {{u"Модуль набора записей", 1}, {u"Модуль менеджера", 2}});
+
+        // Accounting registers keep the same pair in .6 and .7.
+        add(u"2deed9b8-0056-4ffe-a473-c20a6c32a0bc",
+            {{u"Модуль набора записей", 6}, {u"Модуль менеджера", 7}});
+
+        // Business processes: object module .6, manager module .8.
+        add(u"fcd3404e-1523-48ce-9bc0-ecdb822684a1",
+            {{u"Модуль объекта", 6}, {u"Модуль менеджера", 8}});
+
+        // Tasks: object module .6, manager module .7.
+        add(u"3e63355c-1378-4953-be9b-1deb5fb6bec5",
+            {{u"Модуль объекта", 6}, {u"Модуль менеджера", 7}});
+
+        // Common modules keep their only module in .0.
+        add(u"0fe48980-252d-11d6-a3c7-0050bae0a776", {{u"Модуль", 0}});
+
+        // Common commands keep the command module in .2.
+        add(u"2f1a5187-fb0e-4b05-9489-dc5dd6412348", {{u"Модуль команды", 2}});
+
+        // HTTP and web services keep their module in .0.  `v8unpack` does not
+        // unpack them, but the element holds a regular module container.
+        add(u"0fffc09c-8f4c-47cc-b41c-8d5c5a221d79", {{u"Модуль", 0}});
+        add(u"8657032e-7740-4e1d-a3ba-5dd6e8afb78f", {{u"Модуль", 0}});
+
+        // Settings storages only have a manager module, in .8.
+        add(u"46b4cd97-fd13-4eaa-aba2-3bddd7699218", {{u"Модуль менеджера", 8}});
+
+        return map;
+    }();
+    return result;
+}
+
 } // namespace
 
 const std::vector<CategoryInfo>& categories() {
@@ -317,6 +406,12 @@ const CategoryInfo* category(std::u16string_view guid) {
         }
     }
     return nullptr;
+}
+
+const std::vector<ObjectModuleSlot>& objectModuleSlots(std::u16string_view categoryGuid) {
+    static const std::vector<ObjectModuleSlot> none;
+    const auto it = moduleSlots().find(lowerCase(categoryGuid));
+    return it != moduleSlots().end() ? it->second : none;
 }
 
 std::u16string sectionGuid(SectionKind kind) {

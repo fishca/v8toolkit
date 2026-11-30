@@ -71,6 +71,16 @@ QString toQString(const std::u16string& text) {
     return QString::fromStdU16String(text);
 }
 
+/// Пункт контекстного меню модуля в формулировке 1С: «Открыть модуль …», где
+/// слово «модуль» — со строчной буквы.
+QString openModuleLabel(const std::u16string& title) {
+    QString label = QStringLiteral("Открыть ") + toQString(title);
+    if (label.size() > 8) {
+        label[8] = label.at(8).toLower();
+    }
+    return label;
+}
+
 QString kindPlural(v8::metadata::ObjectKind kind) {
     switch (kind) {
     case v8::metadata::ObjectKind::Catalog:
@@ -1233,7 +1243,27 @@ void MainWindow::showCfProperties(QTreeWidgetItem* item) {
         addRow(QStringLiteral("Состав"), composition.isEmpty()
                                              ? QStringLiteral("—")
                                              : composition.join(QStringLiteral(", ")));
-        addRow(QStringLiteral("Модули"), QStringLiteral("не извлекаются (M1)"));
+        // Модули объекта в формулировках 1С; справа — состояние элемента в
+        // файле.  Тексты не читаются: для инспектора достаточно наличия и
+        // размера, сами тексты открывает контекстное меню.
+        const std::vector<v8::metadata::cf::ObjectModule> modules =
+            cfReader_->objectModules(object);
+        QStringList moduleRows;
+        for (const v8::metadata::cf::ObjectModule& module : modules) {
+            QString row = toQString(module.title);
+            if (!module.present) {
+                row += QStringLiteral(" (нет в файле)");
+            } else if (module.text.empty()) {
+                row += QStringLiteral(" (пусто)");
+            } else {
+                row +=
+                    QStringLiteral(" (%1 симв.)").arg(static_cast<qulonglong>(module.text.size()));
+            }
+            moduleRows << row;
+        }
+        addRow(QStringLiteral("Модули"), moduleRows.isEmpty()
+                                             ? QStringLiteral("нет у объектов этого вида")
+                                             : moduleRows.join(QStringLiteral(", ")));
         return;
     }
 
@@ -1346,39 +1376,80 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
     if (fromKeyboard) {
         item = tree_->currentItem();
     }
-    if (item == nullptr ||
-        item->data(0, NodeKindRole).toInt() != static_cast<int>(TreeNodeKind::Root)) {
+    if (item == nullptr) {
+        return;
+    }
+    const int kind = item->data(0, NodeKindRole).toInt();
+    const QPoint anchor = fromKeyboard ? tree_->visualItemRect(item).center() : position;
+
+    if (kind == static_cast<int>(TreeNodeKind::Root)) {
+        // У внешних обработок и отчётов корневых модулей не бывает: без них
+        // контекстное меню не нужно.
+        const std::vector<v8::metadata::cf::RootModule>& modules = rootModules();
+        const auto present = std::count_if(
+            modules.begin(), modules.end(),
+            [](const v8::metadata::cf::RootModule& module) { return module.present; });
+        if (present == 0) {
+            return;
+        }
+
+        QMenu menu(this);
+        for (int index = 0; index < static_cast<int>(modules.size()); ++index) {
+            const v8::metadata::cf::RootModule& module = modules[index];
+            QAction* action = menu.addAction(openModuleLabel(module.title));
+            action->setEnabled(module.present);
+            if (!module.present) {
+                action->setToolTip(QStringLiteral("В этой конфигурации модуля нет"));
+                continue;
+            }
+            connect(action, &QAction::triggered, this, [this, index] { openRootModule(index); });
+        }
+        menu.exec(tree_->viewport()->mapToGlobal(anchor));
         return;
     }
 
-    // У внешних обработок и отчётов корневых модулей не бывает: без них
-    // контекстное меню не нужно.
-    const std::vector<v8::metadata::cf::RootModule>& modules = rootModules();
-    const auto present =
-        std::count_if(modules.begin(), modules.end(),
-                      [](const v8::metadata::cf::RootModule& module) { return module.present; });
-    if (present == 0) {
+    if (kind != static_cast<int>(TreeNodeKind::Object)) {
+        return;
+    }
+
+    // Объект метаданных: набор модулей зависит от вида объекта, поэтому меню
+    // строится из того же описания, что и у конфигуратора 1С (ADR-0016).
+    const QVariant categoryData = item->data(0, CategoryIndexRole);
+    const QVariant objectData = item->data(0, ObjectIndexRole);
+    if (!categoryData.isValid() || !objectData.isValid()) {
+        return;
+    }
+    const int categoryIndex = categoryData.toInt();
+    const int objectIndex = objectData.toInt();
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+
+    const std::vector<v8::metadata::cf::ObjectModule> modules = cfReader_->objectModules(object);
+    if (modules.empty()) {
         return;
     }
 
     QMenu menu(this);
     for (int index = 0; index < static_cast<int>(modules.size()); ++index) {
-        const v8::metadata::cf::RootModule& module = modules[index];
-        // Формулировки совпадают с конфигуратором 1С: «Открыть модуль …», где
-        // слово «модуль» — со строчной буквы, а название вкладки — с заглавной.
-        QString label = QStringLiteral("Открыть ") + toQString(module.title);
-        if (label.size() > 8) {
-            label[8] = label.at(8).toLower();
-        }
-        QAction* action = menu.addAction(label);
-        action->setEnabled(module.present);
+        const v8::metadata::cf::ObjectModule& module = modules[index];
+        QAction* action = menu.addAction(openModuleLabel(module.title));
+        // 1С разрешает открыть модуль всегда: незаполненный модуль
+        // открывается пустым.  Здесь так же, иначе половина пунктов меню
+        // оказалась бы недоступна у обычных объектов.
         if (!module.present) {
-            action->setToolTip(QStringLiteral("В этой конфигурации модуля нет"));
-            continue;
+            action->setToolTip(QStringLiteral("Модуль не заполнен"));
         }
-        connect(action, &QAction::triggered, this, [this, index] { openRootModule(index); });
+        connect(action, &QAction::triggered, this, [this, categoryIndex, objectIndex, index] {
+            openObjectModule(categoryIndex, objectIndex, index);
+        });
     }
-    const QPoint anchor = fromKeyboard ? tree_->visualItemRect(item).center() : position;
     menu.exec(tree_->viewport()->mapToGlobal(anchor));
 }
 
@@ -1394,19 +1465,51 @@ void MainWindow::openRootModule(int moduleIndex) {
     if (!module.present) {
         return;
     }
+    openModuleTab(toQString(module.title), toQString(module.elementName), toQString(module.text),
+                  true);
+}
 
-    if (QWidget* existing = moduleTabs_.value(moduleIndex)) {
+void MainWindow::openObjectModule(int categoryIndex, int objectIndex, int moduleIndex) {
+    if (cfReader_ == nullptr) {
+        return;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+
+    const std::vector<v8::metadata::cf::ObjectModule> modules = cfReader_->objectModules(object);
+    if (moduleIndex < 0 || moduleIndex >= static_cast<int>(modules.size())) {
+        return;
+    }
+    const v8::metadata::cf::ObjectModule& module = modules[moduleIndex];
+    // В заголовке вкладки — объект и модуль, как в заголовке окна 1С: иначе
+    // два модуля менеджера разных справочников выглядели бы одинаково.
+    const QString title =
+        toQString(object.displayName()) + QStringLiteral(": ") + toQString(module.title);
+    openModuleTab(title, toQString(module.elementName), toQString(module.text), module.present);
+}
+
+void MainWindow::openModuleTab(const QString& title, const QString& elementName,
+                               const QString& text, bool present) {
+    if (QWidget* existing = moduleTabs_.value(elementName)) {
         lastModuleTab_ = existing;
         tabs_->setCurrentWidget(existing);
-        statusBar()->showMessage(QStringLiteral("Открыт: ") + toQString(module.title));
+        statusBar()->showMessage(QStringLiteral("Открыт: ") + title);
         return;
     }
 
     auto* tab = new QWidget(tabs_);
     auto* layout = new QVBoxLayout(tab);
-    auto* hint = new QLabel(QStringLiteral("Только чтение: текст модуля из базы, элемент %1")
-                                .arg(toQString(module.elementName)),
-                            tab);
+    const QString hintText =
+        present ? QStringLiteral("Только чтение: текст модуля из базы, элемент %1").arg(elementName)
+                : QStringLiteral("Модуль не заполнен: элемента %1 в файле нет").arg(elementName);
+    auto* hint = new QLabel(hintText, tab);
     hint->setStyleSheet(QStringLiteral("color: #666;"));
     hint->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
@@ -1419,20 +1522,18 @@ void MainWindow::openRootModule(int moduleIndex) {
     // Записи в базу пока нет (ADR-0011), поэтому текст не редактируется:
     // правки всё равно негде сохранить.
     editor->setReadOnly(true);
-    editor->setPlainText(toQString(module.text));
+    editor->setPlainText(text);
     (void)new BslHighlighter(editor->document());
 
     layout->addWidget(hint);
     layout->addWidget(editor);
 
-    const int tabIndex = tabs_->addTab(tab, toQString(module.title));
-    tabs_->setTabToolTip(tabIndex,
-                         QStringLiteral("%1\nЭлемент: %2")
-                             .arg(toQString(module.title), toQString(module.elementName)));
-    moduleTabs_.insert(moduleIndex, tab);
+    const int tabIndex = tabs_->addTab(tab, title);
+    tabs_->setTabToolTip(tabIndex, QStringLiteral("%1\nЭлемент: %2").arg(title, elementName));
+    moduleTabs_.insert(elementName, tab);
     moduleTabEditors_.insert(tab, editor);
     tabs_->setCurrentWidget(tab);
-    statusBar()->showMessage(QStringLiteral("Открыт: ") + toQString(module.title));
+    statusBar()->showMessage(QStringLiteral("Открыт: ") + title);
 }
 
 void MainWindow::appendOutput(const QString& text) {
