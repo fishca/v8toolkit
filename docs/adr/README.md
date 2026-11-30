@@ -18,7 +18,8 @@ ADR фиксирует **почему** решение принято, каки�
 | [0010](0010-container-reader.md) | Чтение контейнеров 1C:V8 (`.cf`, `.cfe`, `.epf`, `.erf`) | accepted |
 | [0011](0011-cf-metadata-reader.md) | Чтение метаданных из `.cf`, `.cfe`, `.epf`, `.erf` | accepted |
 | [0012](0012-1cd-configuration.md) | Чтение конфигурации из файловой базы 1CD | accepted |
-| [0013](0013-metadata-tree-layout.md) | Дерево метаданных в порядке конфигуратора 1С | accepted |
+| [0013](0013-metadata-tree-layout.md) | Дерево метаданных в порядке конфигуратора 1С | accepted, уточнён в [0014](0014-legacy-collections-in-place.md) |
+| [0014](0014-legacy-collections-in-place.md) | Устаревшие коллекции стоят там же, где их показывает 1С | accepted |
 
 ## Шаблон
 

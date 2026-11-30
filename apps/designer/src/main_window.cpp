@@ -520,8 +520,8 @@ bool MainWindow::openPath(const QString& path, FailureReport report) {
             appendOutput(message);
             tabs_->setCurrentWidget(outputTab_);
         }
-        statusBar()->showMessage(QStringLiteral("Не удалось открыть %1 — %2")
-                                     .arg(QFileInfo(path).fileName(), message));
+        statusBar()->showMessage(
+            QStringLiteral("Не удалось открыть %1 — %2").arg(QFileInfo(path).fileName(), message));
         return false;
     }
 
@@ -618,12 +618,14 @@ void MainWindow::populateCfTree() {
         commonFont.setBold(true);
         commonItem->setFont(0, commonFont);
 
-        for (const QString& guid : CfCatalog::commonVisibleBranches()) {
+        // Состав «Общих» задаёт каталог, а не файл: устаревшие «Интерфейсы»
+        // стоят там же, где их показывает 1С, — между формами и макетами.
+        for (const QString& guid : CfCatalog::commonOrder()) {
             const int index = categoryByGuid.value(guid, -1);
             if (index >= 0) {
                 addCfCategoryItem(commonItem, index);
                 shown.insert(index);
-            } else if (showEmptyBranches) {
+            } else if (showEmptyBranches && CfCatalog::showsEmptyBranch(guid)) {
                 addCfPlaceholderItem(commonItem, guid);
             }
         }
@@ -659,8 +661,8 @@ void MainWindow::populateCfTree() {
         }
     }
 
-    // Коллекции, которых нет в каталоге (или устаревшие, как «Интерфейсы»),
-    // остаются в конце в порядке файла, чтобы ничего не потерять.
+    // Коллекции, которых нет в каталоге, остаются в конце в порядке файла,
+    // чтобы ничего не потерять.
     for (int index = 0; index < static_cast<int>(configuration.categories.size()); ++index) {
         if (!shown.contains(index)) {
             addCfCategoryItem(root, index);

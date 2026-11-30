@@ -46,6 +46,9 @@ constexpr Definition kDefinitions[] = {
     {"2f1a5187-fb0e-4b05-9489-dc5dd6412348", "Общие команды", "Общая команда", Group::Common},
     {"1c57eabe-7349-44b3-b1de-ebfeab67b47d", "Группы команд", "Группа команд", Group::Common},
     {"07ee8426-87f1-11d5-b99c-0050bae0a95d", "Общие формы", "Общая форма", Group::Common},
+    // «Интерфейсы» 1С 8.3 оставила в «Общих» ради конфигураций, перенесённых
+    // из 8.2: ветка стоит между «Общими формами» и «Общими макетами».
+    {"39bddf6a-0c3c-452b-921c-d99cfa1c2f1b", "Интерфейсы", "Интерфейс", Group::Common, false},
     {"0c89c792-16c3-11d5-b96b-0050bae0a95d", "Общие макеты", "Общий макет", Group::Common},
     {"7dcd43d9-aca5-4926-b549-1842e6a4e8cf", "Общие картинки", "Общая картинка", Group::Common},
     {"cc9df798-7c94-4616-97d2-7aa0b7bc515e", "XDTO-пакеты", "XDTO-пакет", Group::Common},
@@ -59,7 +62,6 @@ constexpr Definition kDefinitions[] = {
     {"58848766-36ea-4076-8800-e91eb49590d7", "Элементы стиля", "Элемент стиля", Group::Common},
     {"3e5404af-6ef8-4c73-ad11-91bd2dfac4c8", "Стили", "Стиль", Group::Common},
     {"9cd510ce-abfc-11d4-9434-004095e12fc7", "Языки", "Язык", Group::Common},
-    {"39bddf6a-0c3c-452b-921c-d99cfa1c2f1b", "Интерфейсы", "Интерфейс", Group::Common, false},
 
     // Верхний уровень.
     {"0195e80c-b157-11d4-9435-004095e12fc7", "Константы", "Константа", Group::TopLevel},
@@ -100,10 +102,10 @@ QString fromLatin1(const char* value) {
     return QString::fromLatin1(value);
 }
 
-QStringList buildOrder(Group group, bool visibleOnly) {
+QStringList buildOrder(Group group) {
     QStringList order;
     for (const Definition& definition : kDefinitions) {
-        if (definition.group == group && (!visibleOnly || definition.visible)) {
+        if (definition.group == group) {
             order.append(fromLatin1(definition.guid));
         }
     }
@@ -140,22 +142,30 @@ const CfCatalog::CategoryInfo* CfCatalog::category(const QString& guid) {
 }
 
 const QStringList& CfCatalog::commonOrder() {
-    static const QStringList order = buildOrder(Group::Common, false);
+    static const QStringList order = buildOrder(Group::Common);
     return order;
 }
 
 const QStringList& CfCatalog::topLevelOrder() {
-    static const QStringList order = buildOrder(Group::TopLevel, false);
+    static const QStringList order = buildOrder(Group::TopLevel);
     return order;
 }
 
-const QStringList& CfCatalog::commonVisibleBranches() {
-    static const QStringList order = buildOrder(Group::Common, true);
-    return order;
+bool CfCatalog::showsEmptyBranch(const QString& guid) {
+    static const QSet<QString> guids = [] {
+        QSet<QString> set;
+        for (const Definition& definition : kDefinitions) {
+            if (definition.group == Group::Common && definition.visible) {
+                set.insert(fromLatin1(definition.guid));
+            }
+        }
+        return set;
+    }();
+    return guids.contains(guid.trimmed().toLower());
 }
 
 const QStringList& CfCatalog::documentsChildOrder() {
-    static const QStringList order = buildOrder(Group::DocumentsChild, true);
+    static const QStringList order = buildOrder(Group::DocumentsChild);
     return order;
 }
 
