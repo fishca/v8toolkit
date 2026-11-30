@@ -1339,7 +1339,13 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
     if (cfReader_ == nullptr || tree_ == nullptr) {
         return;
     }
+    // Клавиатурный вызов (Shift+F10, клавиша «Меню») приходит без координат —
+    // тогда меню относится к текущему узлу, как в конфигураторе 1С.
     QTreeWidgetItem* item = tree_->itemAt(position);
+    const bool fromKeyboard = item == nullptr;
+    if (fromKeyboard) {
+        item = tree_->currentItem();
+    }
     if (item == nullptr ||
         item->data(0, NodeKindRole).toInt() != static_cast<int>(TreeNodeKind::Root)) {
         return;
@@ -1372,7 +1378,8 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         }
         connect(action, &QAction::triggered, this, [this, index] { openRootModule(index); });
     }
-    menu.exec(tree_->viewport()->mapToGlobal(position));
+    const QPoint anchor = fromKeyboard ? tree_->visualItemRect(item).center() : position;
+    menu.exec(tree_->viewport()->mapToGlobal(anchor));
 }
 
 void MainWindow::openRootModule(int moduleIndex) {
