@@ -115,6 +115,38 @@ struct Configuration {
     std::vector<std::u16string> categoryTitles() const;
 };
 
+/// Root module of a configuration, i.e. one of the four module texts that
+/// belong to the configuration object itself rather than to a metadata
+/// object.  1C keeps them in the elements `<descriptor guid>.<number>` of the
+/// source, each holding a nested container with a `text` file (ADR-0015).
+enum class RootModuleKind {
+    ManagedApplication,
+    Session,
+    ExternalConnection,
+    OrdinaryApplication,
+};
+
+/// Title 1C shows for the module in the context menu of the root node:
+/// «Модуль управляемого приложения», «Модуль сеанса», ...
+std::u16string rootModuleTitle(RootModuleKind kind);
+
+/// Number in the source element name: 6, 7, 5 and 0 for the managed
+/// application, session, external connection and ordinary application module.
+/// -1 for an unknown kind.
+int rootModuleSuffix(RootModuleKind kind);
+
+struct RootModule {
+    RootModuleKind kind = RootModuleKind::ManagedApplication;
+    std::u16string title;
+    /// Element name in the source (`<guid>.6`); empty when the configuration
+    /// has no such module.
+    std::u16string elementName;
+    /// Module text; empty when the module exists but is not filled in.
+    std::u16string text;
+    /// Whether the source holds the module element at all.
+    bool present = false;
+};
+
 /// Reads a configuration from an element source and builds the metadata model
 /// from its descriptor texts (ported from qtv8reader, MIT).
 ///
@@ -165,6 +197,12 @@ public:
     /// ("СправочникСсылка.Валюты"); empty when the type is unknown.
     std::u16string typeNameForGuid(std::u16string_view typeGuid) const;
 
+    /// The four root modules in the order 1C lists them in the context menu:
+    /// managed application, session, external connection, ordinary
+    /// application.  Always four entries; `present` tells whether the source
+    /// holds the module.
+    std::vector<RootModule> rootModules() const;
+
 private:
     struct TypeObject {
         std::u16string typeTitle;
@@ -203,6 +241,9 @@ private:
                                                const TextNode* descriptor) const;
 
     ReferenceName referenceName(std::u16string_view guid);
+    /// Text of a module element: a nested container with a `text` file, or
+    /// the payload itself in the layouts that store the text directly.
+    std::u16string moduleTextFromPayload(std::span<const std::uint8_t> payload) const;
     void addWarning(std::u16string message);
 
     std::unique_ptr<Source> source_;

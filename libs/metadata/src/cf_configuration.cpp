@@ -13,6 +13,7 @@
 
 #include "v8/base/string_utils.h"
 #include "v8/metadata/cf_source.h"
+#include "v8/storage/container.h"
 
 namespace v8::metadata::cf {
 namespace {
@@ -819,6 +820,104 @@ bool Reader::readObjectText(const Object& object, std::u16string* text,
                             std::u16string* error) const {
     const std::u16string& name = object.elementName.empty() ? object.guid : object.elementName;
     return readElementText(name, text, error);
+}
+
+std::u16string rootModuleTitle(RootModuleKind kind) {
+    switch (kind) {
+    case RootModuleKind::ManagedApplication:
+        return u"Модуль управляемого приложения";
+    case RootModuleKind::Session:
+        return u"Модуль сеанса";
+    case RootModuleKind::ExternalConnection:
+        return u"Модуль внешнего соединения";
+    case RootModuleKind::OrdinaryApplication:
+        return u"Модуль обычного приложения";
+    }
+    return std::u16string();
+}
+
+int rootModuleSuffix(RootModuleKind kind) {
+    switch (kind) {
+    case RootModuleKind::ManagedApplication:
+        return 6;
+    case RootModuleKind::Session:
+        return 7;
+    case RootModuleKind::ExternalConnection:
+        return 5;
+    case RootModuleKind::OrdinaryApplication:
+        return 0;
+    }
+    return -1;
+}
+
+std::vector<RootModule> Reader::rootModules() const {
+    // Suffixes are numbered as in the configuration container: the root
+    // object's own files start at .0, so .5/.6/.7 are the module slots 1C
+    // hands out next to them.
+    std::vector<RootModule> modules;
+    modules.reserve(4);
+    for (const RootModuleKind kind :
+         {RootModuleKind::ManagedApplication, RootModuleKind::Session,
+          RootModuleKind::ExternalConnection, RootModuleKind::OrdinaryApplication}) {
+        RootModule module;
+        module.kind = kind;
+        module.title = rootModuleTitle(kind);
+        modules.push_back(std::move(module));
+    }
+    if (source_ == nullptr || rootDescriptorGuid_.empty()) {
+        return modules;
+    }
+
+    for (RootModule& module : modules) {
+        const std::u16string elementName =
+            rootDescriptorGuid_ + u"." + u16Number(rootModuleSuffix(module.kind));
+        std::vector<std::uint8_t> payload;
+        if (!source_->read(elementName, &payload, nullptr) || payload.empty()) {
+            continue;
+        }
+        module.present = true;
+        module.elementName = elementName;
+        module.text = moduleTextFromPayload(payload);
+    }
+    return modules;
+}
+
+std::u16string Reader::moduleTextFromPayload(std::span<const std::uint8_t> payload) const {
+    if (payload.empty()) {
+        return std::u16string();
+    }
+
+    // 8.3 stores every module in a nested container holding `info` and
+    // `text`; a payload that is not a container is taken as the text itself.
+    if (storage::Container::looksLikeContainer(payload)) {
+        std::vector<std::uint8_t> bytes(payload.begin(), payload.end());
+        const std::unique_ptr<storage::Container> nested =
+            storage::Container::fromBytes(std::move(bytes), nullptr);
+        if (nested != nullptr) {
+            for (const std::u16string_view childName :
+                 {std::u16string_view(u"text"), std::u16string_view(u"module")}) {
+                const storage::ContainerElement* child = nested->find(childName);
+                if (child == nullptr) {
+                    continue;
+                }
+                std::vector<std::uint8_t> childPayload;
+                if (!nested->readPayload(*child, childPayload, nullptr, nullptr)) {
+                    continue;
+                }
+                std::u16string text;
+                if (readPayloadText(childPayload, &text, nullptr)) {
+                    return text;
+                }
+            }
+            return std::u16string();
+        }
+    }
+
+    std::u16string text;
+    if (readPayloadText(payload, &text, nullptr)) {
+        return text;
+    }
+    return std::u16string();
 }
 
 void Reader::buildConfigurationMetadata(const TextNode& configRoot) {

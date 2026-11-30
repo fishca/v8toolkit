@@ -1,7 +1,9 @@
 #pragma once
 
 #include <memory>
+#include <vector>
 
+#include <QHash>
 #include <QMainWindow>
 #include <QString>
 
@@ -11,6 +13,7 @@
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
+class QPoint;
 class QTabWidget;
 class QTableWidget;
 class QTreeWidget;
@@ -51,6 +54,21 @@ private:
     void showCfProperties(QTreeWidgetItem* item);
     void appendOutput(const QString& text);
 
+    /// Right-click menu of the tree: the root node opens the four root
+    /// modules, exactly as the 1C configurator does.
+    void showTreeContextMenu(const QPoint& position);
+    /// Opens a root module in its own read-only tab; does nothing when the
+    /// configuration has no such module.
+    void openRootModule(int moduleIndex);
+    /// Closes the tabs opened for a previously opened base.
+    void closeModuleTabs();
+    /// Root modules of the open base, read once and cached.
+    const std::vector<v8::metadata::cf::RootModule>& rootModules();
+    /// Editor of the current tab when it is a root module tab, otherwise the
+    /// editor of the bundled BSL example.  After a run the «Сообщения» tab is
+    /// active, so the last module tab stays the source of the next run.
+    QPlainTextEdit* currentModuleEditor() const;
+
     v8::metadata::Configuration configuration_;
     std::unique_ptr<v8::metadata::cf::Reader> cfReader_;
     QString cfPath_;
@@ -63,4 +81,13 @@ private:
     QTabWidget* tabs_ = nullptr;
     QWidget* moduleTab_ = nullptr;
     QWidget* outputTab_ = nullptr;
+    std::vector<v8::metadata::cf::RootModule> rootModules_;
+    bool rootModulesLoaded_ = false;
+    /// Module index → tab, so that opening the same module twice selects the
+    /// tab instead of creating a duplicate.
+    QHash<int, QWidget*> moduleTabs_;
+    QHash<QWidget*, QPlainTextEdit*> moduleTabEditors_;
+    /// Last selected module tab: keeps «Выполнить» on the module the user
+    /// opened even after the result switched the view to «Сообщения».
+    QWidget* lastModuleTab_ = nullptr;
 };

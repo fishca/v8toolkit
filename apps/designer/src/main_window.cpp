@@ -1,5 +1,6 @@
 #include "main_window.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <memory>
 
@@ -294,6 +295,11 @@ void MainWindow::buildCentralWidget() {
     connect(treeFilter_, &QLineEdit::textChanged, this,
             [this](const QString& text) { applyTreeFilter(text); });
 
+    // Правая кнопка на корне открывает корневые модули, как в 1С.
+    tree_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(tree_, &QTreeWidget::customContextMenuRequested, this,
+            &MainWindow::showTreeContextMenu);
+
     tabs_ = new QTabWidget(splitter);
 
     moduleTab_ = new QWidget(tabs_);
@@ -345,6 +351,13 @@ void MainWindow::buildCentralWidget() {
     tabs_->addTab(moduleTab_, QStringLiteral("Модуль"));
     tabs_->addTab(properties_, QStringLiteral("Свойства"));
     tabs_->addTab(outputTab_, QStringLiteral("Сообщения"));
+
+    connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
+        QWidget* current = tabs_->currentWidget();
+        if (moduleTabEditors_.contains(current)) {
+            lastModuleTab_ = current;
+        }
+    });
 
     splitter->addWidget(left);
     splitter->addWidget(tabs_);
@@ -527,6 +540,10 @@ bool MainWindow::openPath(const QString& path, FailureReport report) {
 
     cfReader_ = std::move(reader);
     cfPath_ = path;
+    // Модули прошлой базы не должны остаться открытыми в новой.
+    closeModuleTabs();
+    rootModules_.clear();
+    rootModulesLoaded_ = false;
 
     const v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
     populateCfTree();
@@ -989,10 +1006,10 @@ void MainWindow::loadDemoModule() {
 }
 
 void MainWindow::runModule() {
+    const std::u16string source = currentModuleEditor()->toPlainText().toStdU16String();
     output_->clear();
     tabs_->setCurrentWidget(outputTab_);
 
-    const std::u16string source = editor_->toPlainText().toStdU16String();
     v8::base::DiagnosticSink diagnostics;
     const std::unique_ptr<v8::bsl::Module> module = v8::bsl::parseModule(source, diagnostics);
     if (module == nullptr) {
@@ -1018,10 +1035,10 @@ void MainWindow::runModule() {
 }
 
 void MainWindow::checkModule() {
+    const std::u16string source = currentModuleEditor()->toPlainText().toStdU16String();
     tabs_->setCurrentWidget(outputTab_);
     output_->clear();
 
-    const std::u16string source = editor_->toPlainText().toStdU16String();
     v8::base::DiagnosticSink diagnostics;
     const std::unique_ptr<v8::bsl::Module> module = v8::bsl::parseModule(source, diagnostics);
     if (module == nullptr) {
@@ -1107,6 +1124,15 @@ void MainWindow::showCfProperties(QTreeWidgetItem* item) {
         addRow(QStringLiteral("Объектов"),
                QString::number(static_cast<qulonglong>(configuration.objectCount())));
         addRow(QStringLiteral("Категорий"), QString::number(categoryCount));
+        QStringList rootModuleTitles;
+        for (const v8::metadata::cf::RootModule& module : rootModules()) {
+            if (module.present) {
+                rootModuleTitles << toQString(module.title);
+            }
+        }
+        addRow(QStringLiteral("Корневые модули"),
+               rootModuleTitles.isEmpty() ? QStringLiteral("—")
+                                          : rootModuleTitles.join(QStringLiteral(", ")));
         addRow(QStringLiteral("Размер"),
                QLocale().formattedDataSize(static_cast<qint64>(configuration.fileSize)));
     };
@@ -1267,6 +1293,139 @@ void MainWindow::showCfProperties(QTreeWidgetItem* item) {
     addRow(QStringLiteral("Раздел"), toQString(section.title));
     addRow(QStringLiteral("Объект"), toQString(object.displayName()));
     addRow(QStringLiteral("GUID"), toQString(entry->guid));
+}
+
+const std::vector<v8::metadata::cf::RootModule>& MainWindow::rootModules() {
+    if (!rootModulesLoaded_) {
+        rootModules_ = cfReader_ != nullptr ? cfReader_->rootModules()
+                                            : std::vector<v8::metadata::cf::RootModule>();
+        rootModulesLoaded_ = true;
+    }
+    return rootModules_;
+}
+
+QPlainTextEdit* MainWindow::currentModuleEditor() const {
+    QWidget* current = tabs_->currentWidget();
+    if (QPlainTextEdit* editor = moduleTabEditors_.value(current)) {
+        return editor;
+    }
+    if (current == moduleTab_) {
+        return editor_;
+    }
+    if (QPlainTextEdit* editor = moduleTabEditors_.value(lastModuleTab_)) {
+        return editor;
+    }
+    return editor_;
+}
+
+void MainWindow::closeModuleTabs() {
+    const QList<QWidget*> tabs = moduleTabs_.values();
+    for (QWidget* tab : tabs) {
+        const int index = tabs_->indexOf(tab);
+        if (index >= 0) {
+            tabs_->removeTab(index);
+        }
+        moduleTabEditors_.remove(tab);
+        tab->deleteLater();
+    }
+    moduleTabs_.clear();
+    lastModuleTab_ = nullptr;
+    if (moduleTab_ != nullptr) {
+        tabs_->setCurrentWidget(moduleTab_);
+    }
+}
+
+void MainWindow::showTreeContextMenu(const QPoint& position) {
+    if (cfReader_ == nullptr || tree_ == nullptr) {
+        return;
+    }
+    QTreeWidgetItem* item = tree_->itemAt(position);
+    if (item == nullptr ||
+        item->data(0, NodeKindRole).toInt() != static_cast<int>(TreeNodeKind::Root)) {
+        return;
+    }
+
+    // У внешних обработок и отчётов корневых модулей не бывает: без них
+    // контекстное меню не нужно.
+    const std::vector<v8::metadata::cf::RootModule>& modules = rootModules();
+    const auto present =
+        std::count_if(modules.begin(), modules.end(),
+                      [](const v8::metadata::cf::RootModule& module) { return module.present; });
+    if (present == 0) {
+        return;
+    }
+
+    QMenu menu(this);
+    for (int index = 0; index < static_cast<int>(modules.size()); ++index) {
+        const v8::metadata::cf::RootModule& module = modules[index];
+        // Формулировки совпадают с конфигуратором 1С: «Открыть модуль …», где
+        // слово «модуль» — со строчной буквы, а название вкладки — с заглавной.
+        QString label = QStringLiteral("Открыть ") + toQString(module.title);
+        if (label.size() > 8) {
+            label[8] = label.at(8).toLower();
+        }
+        QAction* action = menu.addAction(label);
+        action->setEnabled(module.present);
+        if (!module.present) {
+            action->setToolTip(QStringLiteral("В этой конфигурации модуля нет"));
+            continue;
+        }
+        connect(action, &QAction::triggered, this, [this, index] { openRootModule(index); });
+    }
+    menu.exec(tree_->viewport()->mapToGlobal(position));
+}
+
+void MainWindow::openRootModule(int moduleIndex) {
+    if (cfReader_ == nullptr) {
+        return;
+    }
+    const std::vector<v8::metadata::cf::RootModule>& modules = rootModules();
+    if (moduleIndex < 0 || moduleIndex >= static_cast<int>(modules.size())) {
+        return;
+    }
+    const v8::metadata::cf::RootModule& module = modules[moduleIndex];
+    if (!module.present) {
+        return;
+    }
+
+    if (QWidget* existing = moduleTabs_.value(moduleIndex)) {
+        lastModuleTab_ = existing;
+        tabs_->setCurrentWidget(existing);
+        statusBar()->showMessage(QStringLiteral("Открыт: ") + toQString(module.title));
+        return;
+    }
+
+    auto* tab = new QWidget(tabs_);
+    auto* layout = new QVBoxLayout(tab);
+    auto* hint = new QLabel(QStringLiteral("Только чтение: текст модуля из базы, элемент %1")
+                                .arg(toQString(module.elementName)),
+                            tab);
+    hint->setStyleSheet(QStringLiteral("color: #666;"));
+    hint->setTextInteractionFlags(Qt::TextSelectableByMouse);
+
+    auto* editor = new QPlainTextEdit(tab);
+    QFont editorFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    editorFont.setPointSize(11);
+    editor->setFont(editorFont);
+    editor->setTabStopDistance(QFontMetricsF(editorFont).horizontalAdvance(QLatin1Char(' ')) * 4);
+    editor->setLineWrapMode(QPlainTextEdit::NoWrap);
+    // Записи в базу пока нет (ADR-0011), поэтому текст не редактируется:
+    // правки всё равно негде сохранить.
+    editor->setReadOnly(true);
+    editor->setPlainText(toQString(module.text));
+    (void)new BslHighlighter(editor->document());
+
+    layout->addWidget(hint);
+    layout->addWidget(editor);
+
+    const int tabIndex = tabs_->addTab(tab, toQString(module.title));
+    tabs_->setTabToolTip(tabIndex,
+                         QStringLiteral("%1\nЭлемент: %2")
+                             .arg(toQString(module.title), toQString(module.elementName)));
+    moduleTabs_.insert(moduleIndex, tab);
+    moduleTabEditors_.insert(tab, editor);
+    tabs_->setCurrentWidget(tab);
+    statusBar()->showMessage(QStringLiteral("Открыт: ") + toQString(module.title));
 }
 
 void MainWindow::appendOutput(const QString& text) {

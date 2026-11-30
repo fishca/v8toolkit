@@ -35,6 +35,16 @@ std::vector<std::uint8_t> textBytes(std::u16string_view text) {
     return std::vector<std::uint8_t>(utf8.begin(), utf8.end());
 }
 
+/// A root module as 8.3 stores it: a nested container with `info` and
+/// `text` files, the text being UTF-8 with a BOM.
+std::vector<std::uint8_t> nestedModuleContainer(std::u16string_view text) {
+    std::vector<std::uint8_t> bytes = {0xEF, 0xBB, 0xBF};
+    const std::vector<std::uint8_t> utf8 = textBytes(text);
+    bytes.insert(bytes.end(), utf8.begin(), utf8.end());
+    return v8test::ContainerBuilder::build(
+        15, {{u"info", v8test::bytesOf("0,0"), true, 0}, {u"text", bytes, true, 0}});
+}
+
 /// Writes a synthetic container into the temporary directory so that Reader
 /// can open it by path, and removes the file right after the container has
 /// been read into memory.
@@ -85,6 +95,9 @@ constexpr char16_t kPriceGuid[] = u"55555555-5555-5555-5555-555555555555";
 constexpr char16_t kRowsGuid[] = u"66666666-6666-6666-6666-666666666666";
 constexpr char16_t kQuantityGuid[] = u"77777777-7777-7777-7777-777777777777";
 constexpr char16_t kFormGuid[] = u"88888888-8888-8888-8888-888888888888";
+/// Identity of the configuration object, which names the root module elements
+/// and differs from the `root` element GUID in real bases.
+constexpr char16_t kObjectGuid[] = u"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
 std::u16string descriptor(std::u16string_view guid, std::u16string_view name,
                           std::u16string_view synonym) {
@@ -360,6 +373,90 @@ V8_TEST(cf_reader_reads_extension_configinfo) {
     CHECK_EQ(configuration.name, u"Расширение");
     CHECK_EQ(configuration.categories.size(), std::size_t{1});
     CHECK_EQ(configuration.categories[0].objects.size(), std::size_t{1});
+}
+
+V8_TEST(cf_reader_reads_root_modules) {
+    // `root` names the descriptor element; the module elements are named after
+    // the configuration object's own GUID, which differs from it.
+    const std::u16string config = u"{216," + descriptor(kObjectGuid, u"Тестовая", u"Тестовая") +
+                                  u"," + u"{\"cf4abea6-37b2-11d4-940f-008048da11f9\",1,\"" +
+                                  kCatalogGuid + u"\"}}";
+    const std::u16string prefix = std::u16string(kObjectGuid) + u".";
+
+    const std::vector<v8test::TestElement> elements = {
+        {u"root", textBytes(u"{2," + std::u16string(kRootGuid) + u",}"), true, 0},
+        {kRootGuid, textBytes(config), true, 0},
+        {kCatalogGuid, textBytes(descriptor(kCatalogGuid, u"Товары", u"Товары")), true, 0},
+        {prefix + u"6", nestedModuleContainer(u"// модуль приложения"), true, 0},
+        {prefix + u"7", nestedModuleContainer(u"// модуль сеанса"), true, 0},
+        // Layouts that keep the module text in the element itself.
+        {prefix + u"0", textBytes(u"// модуль обычного приложения"), true, 0},
+    };
+
+    const auto reader = openSynthetic(".cf", elements);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        return;
+    }
+
+    const std::vector<v8::metadata::cf::RootModule> modules = reader->rootModules();
+    CHECK_EQ(modules.size(), std::size_t{4});
+
+    CHECK(modules[0].kind == v8::metadata::cf::RootModuleKind::ManagedApplication);
+    CHECK_EQ(modules[0].title, u"Модуль управляемого приложения");
+    CHECK(modules[0].present);
+    CHECK_EQ(modules[0].elementName, prefix + u"6");
+    CHECK_EQ(modules[0].text, u"// модуль приложения");
+
+    CHECK(modules[1].kind == v8::metadata::cf::RootModuleKind::Session);
+    CHECK_EQ(modules[1].title, u"Модуль сеанса");
+    CHECK(modules[1].present);
+    CHECK_EQ(modules[1].elementName, prefix + u"7");
+    CHECK_EQ(modules[1].text, u"// модуль сеанса");
+
+    CHECK(modules[2].kind == v8::metadata::cf::RootModuleKind::ExternalConnection);
+    CHECK_EQ(modules[2].title, u"Модуль внешнего соединения");
+    CHECK(!modules[2].present);
+    CHECK(modules[2].elementName.empty());
+    CHECK(modules[2].text.empty());
+
+    CHECK(modules[3].kind == v8::metadata::cf::RootModuleKind::OrdinaryApplication);
+    CHECK_EQ(modules[3].title, u"Модуль обычного приложения");
+    CHECK(modules[3].present);
+    CHECK_EQ(modules[3].text, u"// модуль обычного приложения");
+
+    CHECK_EQ(
+        v8::metadata::cf::rootModuleSuffix(v8::metadata::cf::RootModuleKind::ManagedApplication),
+        6);
+    CHECK_EQ(v8::metadata::cf::rootModuleSuffix(v8::metadata::cf::RootModuleKind::Session), 7);
+    CHECK_EQ(
+        v8::metadata::cf::rootModuleSuffix(v8::metadata::cf::RootModuleKind::ExternalConnection),
+        5);
+    CHECK_EQ(
+        v8::metadata::cf::rootModuleSuffix(v8::metadata::cf::RootModuleKind::OrdinaryApplication),
+        0);
+}
+
+V8_TEST(cf_reader_has_no_root_modules_without_descriptor) {
+    // An external processing has no configuration object, hence no root
+    // modules: the list is still four entries, all absent.
+    const std::vector<v8test::TestElement> elements = {
+        {u"root", textBytes(u"{2," + std::u16string(kRootGuid) + u",}"), true, 0},
+        {kRootGuid, textBytes(descriptor(kRootGuid, u"Обработка", u"Обработка")), true, 0},
+    };
+
+    const auto reader = openSynthetic(".epf", elements);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        return;
+    }
+
+    const std::vector<v8::metadata::cf::RootModule> modules = reader->rootModules();
+    CHECK_EQ(modules.size(), std::size_t{4});
+    for (const v8::metadata::cf::RootModule& module : modules) {
+        CHECK(!module.present);
+        CHECK(module.text.empty());
+    }
 }
 
 V8_TEST(cf_reader_opens_real_file_when_configured) {

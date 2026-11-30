@@ -100,8 +100,8 @@ void printUsage() {
     printLine(u"  v8tool 1cd info <файл.1CD>            сведения о базе");
     printLine(u"  v8tool 1cd tables <файл.1CD>          список таблиц");
     printLine(u"  v8tool 1cd fields <файл.1CD> <таблица> описание полей таблицы");
-    printLine(
-        u"  v8tool 1cd dump <файл.1CD> <таблица>  строки (--limit, --offset, --json, --all, --blobs)");
+    printLine(u"  v8tool 1cd dump <файл.1CD> <таблица>  строки (--limit, --offset, --json, --all, "
+              u"--blobs)");
     printLine(u"  v8tool 1cd config <файл.1CD>          конфигурация (--extract <каталог>, "
               u"--limit, --all)");
     printLine(u"");
@@ -110,6 +110,7 @@ void printUsage() {
     printLine(u"  v8tool cf extract <файл> <каталог>          распаковать элементы "
               u"(--name <элемент>)");
     printLine(u"  v8tool cf config <файл.cf|.1CD>             метаданные конфигурации");
+    printLine(u"  v8tool cf modules <файл.cf|.1CD>            корневые модули конфигурации");
     printLine(u"  v8tool cf tree <файл.cf|.1CD>               дерево метаданных (--depth 1..3, "
               u"--limit N, --all, --category)");
     printLine(u"  v8tool cf object <файл.cf|.1CD> <имя|GUID>  состав объекта метаданных");
@@ -533,9 +534,8 @@ std::u16string sanitizeFileName(std::u16string_view name) {
     std::u16string result;
     result.reserve(name.size());
     for (const char16_t ch : name) {
-        const bool invalid = ch < 0x20 || ch == u'<' || ch == u'>' || ch == u':' ||
-                             ch == u'"' || ch == u'/' || ch == u'\\' || ch == u'|' ||
-                             ch == u'?' || ch == u'*';
+        const bool invalid = ch < 0x20 || ch == u'<' || ch == u'>' || ch == u':' || ch == u'"' ||
+                             ch == u'/' || ch == u'\\' || ch == u'|' || ch == u'?' || ch == u'*';
         result.push_back(invalid ? u'_' : ch);
     }
     while (!result.empty() && (result.back() == u'.' || result.back() == u' ')) {
@@ -563,8 +563,7 @@ bool writeBytes(const std::filesystem::path& path, std::span<const std::uint8_t>
     return true;
 }
 
-std::filesystem::path uniqueTargetPath(const std::filesystem::path& dir,
-                                       std::u16string_view name) {
+std::filesystem::path uniqueTargetPath(const std::filesystem::path& dir, std::u16string_view name) {
     const std::u16string base = sanitizeFileName(name);
     std::filesystem::path target = dir / pathFromU16(base);
     if (!std::filesystem::exists(target)) {
@@ -593,8 +592,7 @@ std::u16string payloadKind(std::span<const std::uint8_t> payload) {
     if (payload.size() >= 6 && std::equal(payload.begin(), payload.begin() + 6, "MOXCEL")) {
         return u"MOXCEL";
     }
-    if (payload.size() >= 3 && payload[0] == 0xEF && payload[1] == 0xBB &&
-        payload[2] == 0xBF) {
+    if (payload.size() >= 3 && payload[0] == 0xEF && payload[1] == 0xBB && payload[2] == 0xBF) {
         return u"текст UTF-8";
     }
     return u"двоичные данные";
@@ -627,8 +625,7 @@ int runCfList(const std::filesystem::path& path, std::uint64_t limit) {
         printError(error);
         return 1;
     }
-    printLine(padRight(u"№", 5) + padRight(u"Имя", 40) + padRight(u"Данные", 10) +
-              u"Заголовок");
+    printLine(padRight(u"№", 5) + padRight(u"Имя", 40) + padRight(u"Данные", 10) + u"Заголовок");
     std::uint64_t shown = 0;
     for (const v8::storage::ContainerElement& element : container->elements()) {
         if (shown++ >= limit) {
@@ -701,7 +698,8 @@ int runCfExtract(const std::filesystem::path& path, const std::filesystem::path&
     return 0;
 }
 
-std::u16string entryLine(const v8::metadata::cf::Entry& entry) {    std::u16string line = entry.displayName();
+std::u16string entryLine(const v8::metadata::cf::Entry& entry) {
+    std::u16string line = entry.displayName();
     if (!entry.synonym.empty() && entry.synonym != entry.name) {
         line += u" \"" + entry.synonym + u"\"";
     }
@@ -758,8 +756,7 @@ int runCfConfig(const std::filesystem::path& path) {
     }
     printLine(u"GUID:       " + configuration.configGuid);
     printLine(u"Размер:     " + humanSize(configuration.fileSize));
-    printLine(u"Объектов:   " +
-              u16Number(static_cast<std::uint64_t>(configuration.objectCount())));
+    printLine(u"Объектов:   " + u16Number(static_cast<std::uint64_t>(configuration.objectCount())));
 
     if (!configuration.categories.empty()) {
         printLine(u"");
@@ -898,8 +895,8 @@ int runCfObject(const std::filesystem::path& path, const std::string& query) {
     if (!object->typeText.empty()) {
         printLine(u"Тип:        " + object->typeText);
     }
-    printLine(u"Элемент:    " + (object->elementFound ? object->elementName
-                                                      : std::u16string(u"не найден")));
+    printLine(u"Элемент:    " +
+              (object->elementFound ? object->elementName : std::u16string(u"не найден")));
 
     if (!reader->loadSections(*object)) {
         printError(u"Не удалось прочитать состав объекта.");
@@ -915,10 +912,46 @@ int runCfObject(const std::filesystem::path& path, const std::string& query) {
     return 0;
 }
 
-int runCf(const std::vector<std::string>& args,
-          const std::vector<std::filesystem::path>& paths) {
+int runCfModules(const std::filesystem::path& path) {
+    std::u16string error;
+    const std::unique_ptr<v8::metadata::cf::Reader> reader =
+        v8::metadata::cf::Reader::open(path, &error);
+    if (reader == nullptr) {
+        printError(error);
+        return 1;
+    }
+
+    const v8::metadata::cf::Configuration& configuration = reader->configuration();
+    printLine(u"Файл: " + path.u16string());
+    printLine(u"Имя:  " + configuration.displayName());
+
+    const std::vector<v8::metadata::cf::RootModule> modules = reader->rootModules();
+    std::uint64_t present = 0;
+    for (const v8::metadata::cf::RootModule& module : modules) {
+        if (module.present) {
+            ++present;
+        }
+        printLine(u"");
+        printLine(u"=== " + module.title + u" ===");
+        if (!module.present) {
+            printLine(u"  (в файле нет)");
+            continue;
+        }
+        printLine(u"  Элемент: " + module.elementName + u", символов: " +
+                  u16Number(static_cast<std::uint64_t>(module.text.size())));
+        if (!module.text.empty()) {
+            printLine(module.text);
+        }
+    }
+    printLine(u"");
+    printLine(u"Модулей в файле: " + u16Number(present) + u" из " +
+              u16Number(static_cast<std::uint64_t>(modules.size())));
+    return 0;
+}
+
+int runCf(const std::vector<std::string>& args, const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 3) {
-        printError(u"Укажите подкоманду: info, list, extract, config, tree или object");
+        printError(u"Укажите подкоманду: info, list, extract, config, tree, object или modules");
         return 2;
     }
     const std::string& subcommand = args[2];
@@ -979,6 +1012,13 @@ int runCf(const std::vector<std::string>& args,
             return 2;
         }
         return runCfConfig(paths[3]);
+    }
+    if (subcommand == "modules") {
+        if (args.size() < 4) {
+            printError(u"Не указан файл конфигурации.");
+            return 2;
+        }
+        return runCfModules(paths[3]);
     }
     if (subcommand == "tree") {
         if (args.size() < 4) {
@@ -1094,8 +1134,7 @@ int runOneCdConfig(const std::filesystem::path& path, const std::filesystem::pat
 
         const v8::storage::Value& nameValue =
             record.values[static_cast<std::size_t>(filenameIndex)];
-        const v8::storage::Value& dataValue =
-            record.values[static_cast<std::size_t>(dataIndex)];
+        const v8::storage::Value& dataValue = record.values[static_cast<std::size_t>(dataIndex)];
         std::vector<std::uint8_t> blob;
         if (dataValue.kind == v8::storage::ValueKind::Image ||
             dataValue.kind == v8::storage::ValueKind::Text ||
