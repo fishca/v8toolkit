@@ -106,7 +106,16 @@ void ObjectPalette::setView(const v8::metadata::cf::ObjectView& view) {
         table->setColumnWidth(0, 250);
         table->verticalHeader()->setVisible(false);
         table->setEditTriggers(QAbstractItemView::NoEditTriggers);
-        table->setSelectionBehavior(QAbstractItemView::SelectRows);
+        // Палитра в режиме просмотра — справочная таблица, а не список
+        // действий: синяя заливка выбранной строки (Windows 11) делала из неё
+        // самый яркий объект экрана, хотя читать нужно значения. Как и в 1С,
+        // строка не выделяется и не забирает клавиатурный фокус.
+        table->setSelectionMode(QAbstractItemView::NoSelection);
+        table->setFocusPolicy(Qt::NoFocus);
+        // При наведении ячейка тоже не заливается акцентным синим Windows 11:
+        // подсветка ничего не сообщает, а синий перетягивает внимание
+        // с значений.
+        table->setStyleSheet(QStringLiteral("QTableView::item:hover { background: transparent; }"));
         table->setAlternatingRowColors(true);
         table->setShowGrid(false);
         table->setWordWrap(false);
