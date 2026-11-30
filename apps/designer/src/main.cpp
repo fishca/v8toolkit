@@ -30,7 +30,7 @@ int main(int argc, char** argv) {
     QString startupFile;
     for (int i = 1; i < arguments.size(); ++i) {
         const QString& argument = arguments.at(i);
-        if (argument == QStringLiteral("--screenshot")) {
+        if (argument == QStringLiteral("--screenshot") || argument == QStringLiteral("--select")) {
             ++i;
             continue;
         }
@@ -44,6 +44,13 @@ int main(int argc, char** argv) {
     }
     if (!startupFile.isEmpty()) {
         window.openFile(startupFile);
+    }
+
+    // `--select <текст>` highlights a metadata object and shows its palette, so
+    // `--screenshot` can capture a known object instead of the empty tree.
+    const int selectIndex = arguments.indexOf(QStringLiteral("--select"));
+    if (selectIndex >= 0 && selectIndex + 1 < arguments.size()) {
+        window.selectTreeNode(arguments.at(selectIndex + 1));
     }
 
     const int screenshotIndex = arguments.indexOf(QStringLiteral("--screenshot"));

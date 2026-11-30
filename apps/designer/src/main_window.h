@@ -14,10 +14,13 @@ class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QPoint;
+class QStackedWidget;
 class QTabWidget;
 class QTableWidget;
 class QTreeWidget;
 class QTreeWidgetItem;
+
+class ObjectPalette;
 
 class MainWindow : public QMainWindow {
 public:
@@ -26,6 +29,12 @@ public:
     /// Opens a configuration container or a file infobase.  Returns false and
     /// shows a message when the file cannot be read.
     bool openFile(const QString& path);
+
+    /// Selects the metadata object whose name matches `text` (exact name first,
+    /// then the first name that contains it) and shows its palette, the way a
+    /// click would.  Used by `--select` so screenshots and smoke runs can open a
+    /// known object (ADR-0018).
+    bool selectTreeNode(const QString& text);
 
 private:
     /// Куда сообщать об ошибке открытия: диалог — для выбора файла мышью,
@@ -89,7 +98,11 @@ private:
     QLabel* treeHint_ = nullptr;
     QPlainTextEdit* editor_ = nullptr;
     QPlainTextEdit* output_ = nullptr;
+    /// Вкладка «Свойства»: палитра объекта для узла метаданных и плоская
+    /// таблица для остальных узлов дерева (корень, коллекции, состав).
+    QStackedWidget* propertiesStack_ = nullptr;
     QTableWidget* properties_ = nullptr;
+    ObjectPalette* objectPalette_ = nullptr;
     QTabWidget* tabs_ = nullptr;
     QWidget* moduleTab_ = nullptr;
     QWidget* outputTab_ = nullptr;

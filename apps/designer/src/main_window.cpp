@@ -26,20 +26,24 @@
 #include <QSet>
 #include <QSize>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
+#include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
 
 #include "bsl_highlighter.h"
 #include "cf_catalog.h"
 #include "metadata_icons.h"
+#include "object_palette.h"
 #include "v8/base/diagnostic.h"
 #include "v8/bsl/interpreter.h"
 #include "v8/bsl/parser.h"
+#include "v8/metadata/object_view.h"
 
 namespace {
 
@@ -351,7 +355,8 @@ void MainWindow::buildCentralWidget() {
     moduleLayout->addLayout(toolbar);
     moduleLayout->addWidget(editor_);
 
-    properties_ = new QTableWidget(0, 2, tabs_);
+    propertiesStack_ = new QStackedWidget(tabs_);
+    properties_ = new QTableWidget(0, 2, propertiesStack_);
     properties_->setHorizontalHeaderLabels(
         {QStringLiteral("Свойство"), QStringLiteral("Значение")});
     properties_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
@@ -359,6 +364,11 @@ void MainWindow::buildCentralWidget() {
     properties_->verticalHeader()->setVisible(false);
     properties_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     properties_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    // Выбранный объект метаданных показывает палитру свойств, остальные узлы
+    // дерева — плоскую таблицу сведений (ADR-0018).
+    objectPalette_ = new ObjectPalette(propertiesStack_);
+    propertiesStack_->addWidget(properties_);
+    propertiesStack_->addWidget(objectPalette_);
 
     outputTab_ = new QWidget(tabs_);
     auto* outputLayout = new QVBoxLayout(outputTab_);
@@ -368,7 +378,7 @@ void MainWindow::buildCentralWidget() {
     outputLayout->addWidget(output_);
 
     tabs_->addTab(moduleTab_, QStringLiteral("Модуль"));
-    tabs_->addTab(properties_, QStringLiteral("Свойства"));
+    tabs_->addTab(propertiesStack_, QStringLiteral("Свойства"));
     tabs_->addTab(outputTab_, QStringLiteral("Сообщения"));
 
     connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
@@ -537,6 +547,56 @@ bool MainWindow::openFile(const QString& path) {
     // Запуск из командной строки: об ошибке сообщаем в панели «Сообщения», а не
     // модальным окном, иначе конфигуратор нельзя запустить из скрипта.
     return openPath(path, FailureReport::Output);
+}
+
+bool MainWindow::selectTreeNode(const QString& text) {
+    if (tree_ == nullptr || text.isEmpty()) {
+        return false;
+    }
+
+    // Сначала ищем объект метаданных: имя конфигурации и заголовки коллекций
+    // тоже содержат имена, и без этого «Типы» выбрало бы корень «Типы 1С».
+    // Точное совпадение важнее вхождения: «Номенклатура» — это справочник, а
+    // не общий модуль «НоменклатураВызовСервера».
+    const auto find = [this, &text](bool objectsOnly, bool exact) -> QTreeWidgetItem* {
+        QTreeWidgetItemIterator it(tree_);
+        while (*it != nullptr) {
+            QTreeWidgetItem* item = *it;
+            ++it;
+            if (objectsOnly &&
+                item->data(0, NodeKindRole).toInt() != static_cast<int>(TreeNodeKind::Object)) {
+                continue;
+            }
+            const QString label = item->text(0);
+            const bool match = exact ? label.compare(text, Qt::CaseInsensitive) == 0
+                                     : label.contains(text, Qt::CaseInsensitive);
+            if (match) {
+                return item;
+            }
+        }
+        return nullptr;
+    };
+
+    QTreeWidgetItem* item = find(true, true);
+    if (item == nullptr) {
+        item = find(true, false);
+    }
+    if (item == nullptr) {
+        item = find(false, true);
+    }
+    if (item == nullptr) {
+        item = find(false, false);
+    }
+    if (item == nullptr) {
+        return false;
+    }
+    for (QTreeWidgetItem* parent = item->parent(); parent != nullptr; parent = parent->parent()) {
+        parent->setExpanded(true);
+    }
+    tree_->setCurrentItem(item);
+    tree_->scrollToItem(item);
+    tabs_->setCurrentWidget(propertiesStack_);
+    return true;
 }
 
 bool MainWindow::openPath(const QString& path, FailureReport report) {
@@ -1116,7 +1176,9 @@ void MainWindow::showProperties(int objectIndex, int attributeIndex) {
 
 void MainWindow::showCfProperties(QTreeWidgetItem* item) {
     properties_->setRowCount(0);
+    propertiesStack_->setCurrentWidget(properties_);
     if (cfReader_ == nullptr) {
+        objectPalette_->clear();
         return;
     }
 
@@ -1233,58 +1295,13 @@ void MainWindow::showCfProperties(QTreeWidgetItem* item) {
     v8::metadata::cf::Object& object = category.objects[objectIndex];
 
     if (kind == static_cast<int>(TreeNodeKind::Object)) {
-        cfReader_->loadSections(object);
-        addRow(QStringLiteral("Имя"), toQString(object.name));
-        if (!object.synonym.empty()) {
-            addRow(QStringLiteral("Синоним"), toQString(object.synonym));
-        }
-        if (!object.comment.empty()) {
-            addRow(QStringLiteral("Комментарий"), toQString(object.comment));
-        }
-        addRow(QStringLiteral("Вид"), toQString(object.typeTitle));
-        addRow(QStringLiteral("Коллекция"), toQString(object.categoryTitle));
-        addRow(QStringLiteral("GUID"), toQString(object.guid));
-        addRow(QStringLiteral("Элемент в файле"),
-               toQString(object.elementFound ? object.elementName : u"не найден"));
-
-        QStringList composition;
-        for (const v8::metadata::cf::Section& section : object.sections) {
-            if (section.isEmpty()) {
-                continue;
-            }
-            composition << QStringLiteral("%1 (%2)")
-                               .arg(toQString(section.title))
-                               .arg(static_cast<int>(section.entries.size()));
-        }
-        addRow(QStringLiteral("Состав"), composition.isEmpty()
-                                             ? QStringLiteral("—")
-                                             : composition.join(QStringLiteral(", ")));
-        // Модули объекта в формулировках 1С; справа — состояние элемента в
-        // файле.  Тексты не читаются: для инспектора достаточно наличия и
-        // размера, сами тексты открывает контекстное меню.
-        const std::vector<v8::metadata::cf::ObjectModule> modules =
-            cfReader_->objectModules(object);
-        QStringList moduleRows;
-        for (const v8::metadata::cf::ObjectModule& module : modules) {
-            QString row = toQString(module.title);
-            if (!module.present) {
-                row += QStringLiteral(" (нет в файле)");
-            } else if (module.text.empty()) {
-                row += QStringLiteral(" (пусто)");
-            } else {
-                row +=
-                    QStringLiteral(" (%1 симв.)").arg(static_cast<qulonglong>(module.text.size()));
-            }
-            moduleRows << row;
-        }
-        QString modulesText = moduleRows.isEmpty() ? QStringLiteral("нет у объектов этого вида")
-                                                   : moduleRows.join(QStringLiteral(", "));
-        // У общего модуля текст — единственное содержимое объекта, поэтому
-        // инспектор подсказывает жест, которым 1С его открывает.
-        if (v8::metadata::cf::defaultObjectModuleIndex(category.guid) >= 0) {
-            modulesText += QStringLiteral(" · двойной клик по объекту открывает модуль");
-        }
-        addRow(QStringLiteral("Модули"), modulesText);
+        // Объект метаданных показывает палитру свойств, как конфигуратор 1С:
+        // разделы слева, значения справа.  Пока только просмотр (ADR-0018).
+        // Вкладка «Свойства» активируется сама: выбранный объект — это и есть
+        // то, что пользователь ожидает увидеть.
+        objectPalette_->setView(v8::metadata::cf::buildObjectView(*cfReader_, object));
+        propertiesStack_->setCurrentWidget(objectPalette_);
+        tabs_->setCurrentWidget(propertiesStack_);
         return;
     }
 

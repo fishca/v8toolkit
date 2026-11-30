@@ -10,6 +10,7 @@
 #include "v8/metadata/cf_catalog.h"
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/cf_text.h"
+#include "v8/metadata/object_view.h"
 #include "v8/storage/container.h"
 
 #include "container_builder.h"
@@ -688,4 +689,167 @@ V8_TEST(cf_reader_opens_real_1cd_when_configured) {
     CHECK(!configuration.name.empty());
     CHECK(!configuration.configGuid.empty());
     CHECK(configuration.objectCount() > 0);
+}
+V8_TEST(cf_object_view_describes_a_catalog) {
+    const SyntheticConfiguration synthetic = buildConfiguration();
+    const auto reader = openSynthetic(".cf", synthetic.elements);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        return;
+    }
+
+    v8::metadata::cf::Object* goods = reader->configuration().object(kCatalogGuid);
+    CHECK(goods != nullptr);
+    if (goods == nullptr) {
+        return;
+    }
+
+    const v8::metadata::cf::ObjectView view = v8::metadata::cf::buildObjectView(*reader, *goods);
+    CHECK(!view.isEmpty());
+    CHECK_EQ(view.title, u"Справочник Товары");
+    CHECK_EQ(view.collectionTitle, u"Справочники");
+
+    const v8::metadata::cf::PropertySection* main = view.section(u"Основные");
+    CHECK(main != nullptr);
+    if (main != nullptr) {
+        // Строки палитры постоянны: пустое поле остаётся на месте, как в
+        // палитре свойств конфигуратора 1С.
+        CHECK_EQ(main->rows.size(), std::size_t{4});
+        CHECK_EQ(main->rows[0].title, u"Имя");
+        CHECK_EQ(main->rows[0].value, u"Товары");
+        CHECK_EQ(main->rows[1].title, u"Синоним");
+        CHECK_EQ(main->rows[1].value, u"Товары номенклатуры");
+        CHECK_EQ(main->rows[2].title, u"Комментарий");
+        CHECK(main->rows[2].value.empty());
+        CHECK_EQ(main->rows[3].title, u"Полное имя");
+        CHECK_EQ(main->rows[3].value, u"Справочник.Товары");
+    }
+
+    // Разделы палитры перечислены в порядке дерева, как в конфигураторе 1С.
+    const v8::metadata::cf::PropertySection* attributes = view.section(u"Реквизиты");
+    CHECK(attributes != nullptr);
+    if (attributes != nullptr) {
+        CHECK_EQ(attributes->rows.size(), std::size_t{1});
+        CHECK_EQ(attributes->rows[0].title, u"Цена");
+        CHECK_EQ(attributes->rows[0].value, u"Число(15,2)");
+    }
+
+    const v8::metadata::cf::PropertySection* tabular = view.section(u"Табличные части");
+    CHECK(tabular != nullptr);
+    if (tabular != nullptr) {
+        CHECK_EQ(tabular->rows.size(), std::size_t{1});
+        CHECK_EQ(tabular->rows[0].title, u"Строки");
+        CHECK(tabular->rows[0].value.empty());
+        CHECK_EQ(tabular->rows[0].children.size(), std::size_t{1});
+        CHECK_EQ(tabular->rows[0].children[0].title, u"Количество");
+    }
+
+    const v8::metadata::cf::PropertySection* forms = view.section(u"Формы");
+    CHECK(forms != nullptr);
+    if (forms != nullptr) {
+        CHECK_EQ(forms->rows.size(), std::size_t{1});
+        CHECK_EQ(forms->rows[0].title, u"ФормаТовара");
+        CHECK_EQ(forms->rows[0].value, u"Форма товара");
+    }
+
+    // Модули перечислены даже когда их нет в файле: 1С показывает их в
+    // контекстном меню объекта, и палитра повторяет этот список.
+    const v8::metadata::cf::PropertySection* modules = view.section(u"Модули");
+    CHECK(modules != nullptr);
+    if (modules != nullptr) {
+        CHECK_EQ(modules->rows.size(), std::size_t{2});
+        CHECK_EQ(modules->rows[0].title, u"Модуль объекта");
+        CHECK_EQ(modules->rows[0].value, u"нет в файле");
+        CHECK_EQ(modules->rows[1].title, u"Модуль менеджера");
+    }
+
+    const v8::metadata::cf::PropertySection* other = view.section(u"Прочее");
+    CHECK(other != nullptr);
+    if (other != nullptr) {
+        CHECK_EQ(other->rows[0].title, u"Вид");
+        CHECK_EQ(other->rows[0].value, u"Справочник");
+        CHECK_EQ(other->rows[2].title, u"GUID");
+        CHECK_EQ(other->rows[2].value, std::u16string(kCatalogGuid));
+        CHECK_EQ(other->rows[3].title, u"Элемент в файле");
+        CHECK_EQ(other->rows[3].value, std::u16string(kCatalogGuid));
+    }
+
+    // Заголовки разделов ищутся без учёта регистра, как и остальные тексты 1С.
+    CHECK(view.section(u"реквизиты") != nullptr);
+    CHECK(view.section(u"Модулей") == nullptr);
+}
+
+V8_TEST(cf_object_view_reports_module_presence_and_size) {
+    SyntheticConfiguration synthetic = buildConfiguration();
+    synthetic.elements.push_back({std::u16string(kCatalogGuid) + u".0",
+                                  nestedModuleContainer(u"// модуль объекта"), true, 0});
+    // Модуль-элемент есть, но его текст пуст: 1С показывает пустой редактор,
+    // палитра отличает это от отсутствующего элемента.
+    synthetic.elements.push_back(
+        {std::u16string(kCatalogGuid) + u".3", nestedModuleContainer(u""), true, 0});
+
+    const auto reader = openSynthetic(".cf", synthetic.elements);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        return;
+    }
+
+    v8::metadata::cf::Object* goods = reader->configuration().object(kCatalogGuid);
+    CHECK(goods != nullptr);
+    if (goods == nullptr) {
+        return;
+    }
+
+    const v8::metadata::cf::ObjectView view = v8::metadata::cf::buildObjectView(*reader, *goods);
+    const v8::metadata::cf::PropertySection* modules = view.section(u"Модули");
+    CHECK(modules != nullptr);
+    if (modules == nullptr) {
+        return;
+    }
+    CHECK_EQ(modules->rows.size(), std::size_t{2});
+    CHECK_EQ(modules->rows[0].title, u"Модуль объекта");
+    CHECK_EQ(modules->rows[0].value, u"17 симв.");
+    CHECK_EQ(modules->rows[1].title, u"Модуль менеджера");
+    CHECK_EQ(modules->rows[1].value, u"пусто");
+}
+
+V8_TEST(cf_object_view_of_common_module_has_no_composition) {
+    // У общего модуля нет состава: палитра состоит из «Основные», «Модули» и
+    // «Прочее», а не из пустых разделов.
+    const std::u16string objectText =
+        u"{" + descriptor(kCommonModuleGuid, u"ОбщегоНазначения", u"Общего назначения") + u"}";
+    const std::vector<v8test::TestElement> elements = {
+        {u"root", textBytes(u"{2," + std::u16string(kRootGuid) + u",}"), true, 0},
+        {kRootGuid,
+         textBytes(u"{216," + descriptor(kRootGuid, u"Управление", u"Управление") + u"," +
+                   u"{\"0fe48980-252d-11d6-a3c7-0050bae0a776\",1,\"" + kCommonModuleGuid + u"\"}}"),
+         true, 0},
+        {kCommonModuleGuid, textBytes(objectText), true, 0},
+        {std::u16string(kCommonModuleGuid) + u".0",
+         nestedModuleContainer(u"Процедура Тест()\nКонецПроцедуры"), true, 0},
+    };
+
+    const auto reader = openSynthetic(".cf", elements);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        return;
+    }
+
+    v8::metadata::cf::Object* common = reader->configuration().object(kCommonModuleGuid);
+    CHECK(common != nullptr);
+    if (common == nullptr) {
+        return;
+    }
+
+    const v8::metadata::cf::ObjectView view = v8::metadata::cf::buildObjectView(*reader, *common);
+    CHECK_EQ(view.title, u"Общий модуль ОбщегоНазначения");
+    const v8::metadata::cf::PropertySection* modules = view.section(u"Модули");
+    CHECK(modules != nullptr);
+    if (modules != nullptr) {
+        CHECK_EQ(modules->rows.size(), std::size_t{1});
+        CHECK_EQ(modules->rows[0].title, u"Модуль");
+        CHECK_EQ(modules->rows[0].value, u"31 симв.");
+    }
+    CHECK(view.section(u"Реквизиты") == nullptr);
+    CHECK(view.section(u"Формы") == nullptr);
 }

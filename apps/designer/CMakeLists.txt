@@ -20,7 +20,9 @@ qt_add_executable(v8designer
     src/cf_catalog.cpp
     src/cf_catalog.h
     src/metadata_icons.cpp
-    src/metadata_icons.h)
+    src/metadata_icons.h
+    src/object_palette.cpp
+    src/object_palette.h)
 
 qt_add_resources(v8designer "designer_icons"
     PREFIX "/icons"
