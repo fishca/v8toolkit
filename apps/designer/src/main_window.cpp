@@ -1,13 +1,20 @@
 #include "main_window.h"
 
+#include <filesystem>
+#include <memory>
+
 #include <QAction>
 #include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLocale>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -38,11 +45,17 @@ enum TreeRole {
     NodeKindRole = Qt::UserRole,
     ObjectIndexRole,
     AttributeIndexRole,
+    CategoryIndexRole,
+    SectionIndexRole,
+    EntryIndexRole,
+    ChildEntryIndexRole,
+    SectionsLoadedRole,
 };
 
 enum class TreeNodeKind {
     Root,
     Group,
+    Category,
     Object,
     Section,
     Attribute,
@@ -70,6 +83,117 @@ QString objectKindLabel(v8::metadata::ObjectKind kind) {
     return toQString(v8::metadata::objectKindName(kind));
 }
 
+/// Иконка коллекции метаданных 1С по виду объекта: тип берётся из самой
+/// конфигурации, поэтому дерево работает для любого набора коллекций.
+QString cfCategoryIconName(const v8::metadata::cf::Category& category) {
+    static const QHash<QString, QString> icons = {
+        {QStringLiteral("Константа"), QStringLiteral("constant")},
+        {QStringLiteral("Справочник"), QStringLiteral("catalog")},
+        {QStringLiteral("Документ"), QStringLiteral("document")},
+        {QStringLiteral("Нумератор"), QStringLiteral("documentNumerator")},
+        {QStringLiteral("Журнал документов"), QStringLiteral("documentJournal")},
+        {QStringLiteral("Перечисление"), QStringLiteral("enum")},
+        {QStringLiteral("Отчет"), QStringLiteral("report")},
+        {QStringLiteral("Обработка"), QStringLiteral("dataProcessor")},
+        {QStringLiteral("План обмена"), QStringLiteral("exchangePlan")},
+        {QStringLiteral("План счетов"), QStringLiteral("chartsOfAccount")},
+        {QStringLiteral("План видов характеристик"), QStringLiteral("chartsOfCharacteristicType")},
+        {QStringLiteral("План видов расчета"), QStringLiteral("chartsOfCalculationType")},
+        {QStringLiteral("Регистр сведений"), QStringLiteral("informationRegister")},
+        {QStringLiteral("Регистр накопления"), QStringLiteral("accumulationRegister")},
+        {QStringLiteral("Регистр бухгалтерии"), QStringLiteral("accountingRegister")},
+        {QStringLiteral("Регистр расчета"), QStringLiteral("calculationRegister")},
+        {QStringLiteral("Последовательность"), QStringLiteral("sequence")},
+        {QStringLiteral("Бизнес-процесс"), QStringLiteral("businessProcess")},
+        {QStringLiteral("Задача"), QStringLiteral("task")},
+        {QStringLiteral("Внешний источник данных"), QStringLiteral("externalDataSource")},
+        {QStringLiteral("Общий модуль"), QStringLiteral("commonModule")},
+        {QStringLiteral("Общая форма"), QStringLiteral("form")},
+        {QStringLiteral("Общий макет"), QStringLiteral("template")},
+        {QStringLiteral("Общая картинка"), QStringLiteral("picture")},
+        {QStringLiteral("Общая команда"), QStringLiteral("command")},
+        {QStringLiteral("Группа команд"), QStringLiteral("folder")},
+        {QStringLiteral("Общий реквизит"), QStringLiteral("attribute")},
+        {QStringLiteral("Роль"), QStringLiteral("role")},
+        {QStringLiteral("Подсистема"), QStringLiteral("subsystem")},
+        {QStringLiteral("Параметр сеанса"), QStringLiteral("sessionParameter")},
+        {QStringLiteral("Функциональная опция"), QStringLiteral("filterCriteria")},
+        {QStringLiteral("Параметр функциональной опции"), QStringLiteral("parameter")},
+        {QStringLiteral("Определяемый тип"), QStringLiteral("common")},
+        {QStringLiteral("Критерий отбора"), QStringLiteral("filterCriteria")},
+        {QStringLiteral("Подписка на событие"), QStringLiteral("eventSubscription")},
+        {QStringLiteral("Регламентное задание"), QStringLiteral("scheduledJob")},
+        {QStringLiteral("Хранилище настроек"), QStringLiteral("settingsStorage")},
+        {QStringLiteral("Стиль"), QStringLiteral("style")},
+        {QStringLiteral("Элемент стиля"), QStringLiteral("style")},
+        {QStringLiteral("Язык"), QStringLiteral("language")},
+        {QStringLiteral("Интерфейс"), QStringLiteral("interfaces")},
+        {QStringLiteral("HTTP-сервис"), QStringLiteral("http")},
+        {QStringLiteral("Web-сервис"), QStringLiteral("ws")},
+        {QStringLiteral("WS-ссылка"), QStringLiteral("wsLink")},
+        {QStringLiteral("XDTO-пакет"), QStringLiteral("common")},
+        {QStringLiteral("Бот"), QStringLiteral("bots")},
+        {QStringLiteral("WebSocket-клиент"), QStringLiteral("ws")},
+        {QStringLiteral("Сервис интеграции"), QStringLiteral("http")},
+    };
+    const auto found = icons.constFind(toQString(category.typeTitle));
+    return found == icons.constEnd() ? QStringLiteral("common") : found.value();
+}
+
+QString cfSectionIconName(v8::metadata::cf::SectionKind kind) {
+    switch (kind) {
+    case v8::metadata::cf::SectionKind::Templates:
+        return QStringLiteral("template");
+    case v8::metadata::cf::SectionKind::Commands:
+        return QStringLiteral("command");
+    case v8::metadata::cf::SectionKind::TabularSections:
+        return QStringLiteral("tabularSection");
+    case v8::metadata::cf::SectionKind::Attributes:
+        return QStringLiteral("attribute");
+    case v8::metadata::cf::SectionKind::Forms:
+        return QStringLiteral("form");
+    case v8::metadata::cf::SectionKind::TabularAttributes:
+        return QStringLiteral("column");
+    case v8::metadata::cf::SectionKind::Dimensions:
+        return QStringLiteral("dimension");
+    case v8::metadata::cf::SectionKind::Resources:
+        return QStringLiteral("resource");
+    case v8::metadata::cf::SectionKind::AccountingFlags:
+        return QStringLiteral("accountingFlag");
+    case v8::metadata::cf::SectionKind::SubcontoFlags:
+        return QStringLiteral("extDimensionAccountingFlag");
+    case v8::metadata::cf::SectionKind::Values:
+        return QStringLiteral("enum");
+    case v8::metadata::cf::SectionKind::Columns:
+    case v8::metadata::cf::SectionKind::JournalColumns:
+        return QStringLiteral("column");
+    }
+    return QStringLiteral("common");
+}
+
+QString fillCheckingText(int value) {
+    switch (value) {
+    case 0:
+        return QStringLiteral("не проверять");
+    case 1:
+        return QStringLiteral("ошибка");
+    case 2:
+        return QStringLiteral("предупреждение");
+    default:
+        return QStringLiteral("—");
+    }
+}
+
+QString cfEntryLabel(const v8::metadata::cf::Entry& entry) {
+    QString text = toQString(entry.displayName());
+    if (!entry.typeText.empty()) {
+        text += QStringLiteral(" — ") + toQString(entry.typeText);
+    } else if (!entry.typeTitle.empty()) {
+        text += QStringLiteral(" (") + toQString(entry.typeTitle) + QStringLiteral(")");
+    }
+    return text;
+}
+
 } // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
@@ -89,6 +213,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
 void MainWindow::buildMenu() {
     QMenu* fileMenu = menuBar()->addMenu(QStringLiteral("&Файл"));
+    QAction* openAction = fileMenu->addAction(QStringLiteral("Открыть базу 1CD…"));
+    openAction->setShortcut(QKeySequence::Open);
+    connect(openAction, &QAction::triggered, this, [this] { openDatabase(); });
+    fileMenu->addSeparator();
     QAction* exitAction = fileMenu->addAction(QStringLiteral("Выход"));
     connect(exitAction, &QAction::triggered, this, &QWidget::close);
 
@@ -190,6 +318,10 @@ void MainWindow::buildCentralWidget() {
 
     connect(tree_, &QTreeWidget::itemSelectionChanged, this, [this] {
         QTreeWidgetItem* item = tree_->currentItem();
+        if (cfReader_ != nullptr) {
+            showCfProperties(item);
+            return;
+        }
         if (item == nullptr) {
             showProperties(-1);
             return;
@@ -201,6 +333,17 @@ void MainWindow::buildCentralWidget() {
         }
         const QVariant attributeData = item->data(0, AttributeIndexRole);
         showProperties(objectData.toInt(), attributeData.isValid() ? attributeData.toInt() : -1);
+    });
+
+    connect(tree_, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem* item) {
+        if (cfReader_ == nullptr || item == nullptr) {
+            return;
+        }
+        if (item->data(0, NodeKindRole).toInt() != static_cast<int>(TreeNodeKind::Object) ||
+            !item->data(0, CategoryIndexRole).isValid()) {
+            return;
+        }
+        loadCfSections(item);
     });
 }
 
@@ -269,8 +412,9 @@ void MainWindow::populateTree() {
             }
 
             auto* section = new QTreeWidgetItem(item);
-            section->setText(0, QStringLiteral("Реквизиты (%1)")
-                                    .arg(static_cast<int>(object.attributes.size())));
+            section->setText(
+                0,
+                QStringLiteral("Реквизиты (%1)").arg(static_cast<int>(object.attributes.size())));
             section->setIcon(0, MetadataIcons::icon(QStringLiteral("column")));
             section->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Section));
             section->setData(0, ObjectIndexRole, index);
@@ -280,12 +424,11 @@ void MainWindow::populateTree() {
                  attributeIndex < static_cast<int>(object.attributes.size()); ++attributeIndex) {
                 const auto& attribute = object.attributes[static_cast<std::size_t>(attributeIndex)];
                 auto* attributeItem = new QTreeWidgetItem(section);
-                attributeItem->setText(0, QStringLiteral("%1 (%2)")
-                                              .arg(toQString(attribute.name),
-                                                   toQString(attribute.typeName)));
+                attributeItem->setText(
+                    0, QStringLiteral("%1 (%2)").arg(toQString(attribute.name),
+                                                     toQString(attribute.typeName)));
                 attributeItem->setIcon(0, MetadataIcons::icon(QStringLiteral("column")));
-                attributeItem->setData(0, NodeKindRole,
-                                       static_cast<int>(TreeNodeKind::Attribute));
+                attributeItem->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Attribute));
                 attributeItem->setData(0, ObjectIndexRole, index);
                 attributeItem->setData(0, AttributeIndexRole, attributeIndex);
                 attributeItem->setToolTip(
@@ -296,6 +439,228 @@ void MainWindow::populateTree() {
     }
 
     tree_->setUpdatesEnabled(true);
+}
+
+void MainWindow::openDatabase() {
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Открыть базу 1CD"), QString(),
+        QStringLiteral("Файловые базы 1С (*.1CD *.1cd);;"
+                       "Конфигурации (*.cf *.cfe *.epf *.erf);;Все файлы (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    openPath(path);
+}
+
+bool MainWindow::openFile(const QString& path) {
+    return openPath(path);
+}
+
+bool MainWindow::openPath(const QString& path) {
+    std::u16string error;
+    std::unique_ptr<v8::metadata::cf::Reader> reader =
+        v8::metadata::cf::Reader::open(std::filesystem::path(path.toStdU16String()), &error);
+    if (reader == nullptr) {
+        QMessageBox::warning(this, QStringLiteral("Не удалось открыть файл"), toQString(error));
+        statusBar()->showMessage(
+            QStringLiteral("Не удалось открыть %1").arg(QFileInfo(path).fileName()));
+        return false;
+    }
+
+    cfReader_ = std::move(reader);
+    cfPath_ = path;
+
+    const v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    populateCfTree();
+    showCfProperties(nullptr);
+
+    output_->clear();
+    for (const std::u16string& warning : configuration.warnings) {
+        appendOutput(toQString(warning));
+    }
+
+    setWindowTitle(QStringLiteral("v8toolkit — Конфигуратор — %1").arg(QFileInfo(path).fileName()));
+    tabs_->setCurrentWidget(properties_);
+    statusBar()->showMessage(
+        QStringLiteral("Открыто: %1 — %2, объектов: %3")
+            .arg(QFileInfo(path).fileName(), toQString(configuration.formatLabel))
+            .arg(static_cast<qulonglong>(configuration.objectCount())));
+    return true;
+}
+
+void MainWindow::populateCfTree() {
+    tree_->clear();
+    if (cfReader_ == nullptr) {
+        return;
+    }
+    tree_->setUpdatesEnabled(false);
+
+    const v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+
+    auto* root = new QTreeWidgetItem(tree_);
+    root->setText(0, QStringLiteral("Конфигурация: ") + toQString(configuration.displayName()));
+    root->setIcon(0, MetadataIcons::rootIcon());
+    root->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Root));
+    QString rootTip =
+        QStringLiteral("Файл: %1\nФормат: %2").arg(cfPath_, toQString(configuration.formatLabel));
+    if (!configuration.version.empty()) {
+        rootTip += QStringLiteral("\nВерсия: ") + toQString(configuration.version);
+    }
+    rootTip += QStringLiteral("\nGUID: ") + toQString(configuration.configGuid);
+    rootTip +=
+        QStringLiteral("\nОбъектов: %1").arg(static_cast<qulonglong>(configuration.objectCount()));
+    root->setToolTip(0, rootTip);
+    QFont rootFont = root->font(0);
+    rootFont.setBold(true);
+    root->setFont(0, rootFont);
+    root->setExpanded(true);
+
+    for (int categoryIndex = 0; categoryIndex < static_cast<int>(configuration.categories.size());
+         ++categoryIndex) {
+        const v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+        if (category.isEmpty()) {
+            continue;
+        }
+
+        auto* group = new QTreeWidgetItem(root);
+        group->setText(0, QStringLiteral("%1 (%2)")
+                              .arg(toQString(category.title))
+                              .arg(static_cast<int>(category.objects.size())));
+        group->setIcon(0, MetadataIcons::icon(cfCategoryIconName(category)));
+        group->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Category));
+        group->setData(0, CategoryIndexRole, categoryIndex);
+        group->setToolTip(0, QStringLiteral("Вид объектов: %1").arg(toQString(category.typeTitle)));
+        QFont groupFont = group->font(0);
+        groupFont.setBold(true);
+        group->setFont(0, groupFont);
+
+        const QIcon objectIcon = MetadataIcons::icon(cfCategoryIconName(category));
+        for (int objectIndex = 0; objectIndex < static_cast<int>(category.objects.size());
+             ++objectIndex) {
+            const v8::metadata::cf::Object& object = category.objects[objectIndex];
+            QString text = toQString(object.displayName());
+            if (!object.synonym.empty() && object.synonym != object.name) {
+                text += QStringLiteral(" — ") + toQString(object.synonym);
+            }
+            if (!object.elementFound) {
+                text += QStringLiteral("  [нет в базе]");
+            }
+
+            auto* item = new QTreeWidgetItem(group);
+            item->setText(0, text);
+            item->setIcon(0, objectIcon);
+            item->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Object));
+            item->setData(0, CategoryIndexRole, categoryIndex);
+            item->setData(0, ObjectIndexRole, objectIndex);
+            if (v8::metadata::cf::hasComposition(category.guid)) {
+                // A placeholder gives the item an expander before its
+                // composition has been read; loadCfSections() replaces it.
+                new QTreeWidgetItem(item);
+            }
+            QString tip = QStringLiteral("%1\nВид: %2\nGUID: %3")
+                              .arg(toQString(object.name), toQString(object.typeTitle),
+                                   toQString(object.guid));
+            if (!object.comment.empty()) {
+                tip += QStringLiteral("\nКомментарий: ") + toQString(object.comment);
+            }
+            item->setToolTip(0, tip);
+        }
+    }
+
+    tree_->setUpdatesEnabled(true);
+    tree_->setCurrentItem(root);
+}
+
+void MainWindow::loadCfSections(QTreeWidgetItem* item) {
+    if (cfReader_ == nullptr || item == nullptr) {
+        return;
+    }
+    if (item->data(0, SectionsLoadedRole).toBool()) {
+        return;
+    }
+
+    const QVariant categoryData = item->data(0, CategoryIndexRole);
+    const QVariant objectData = item->data(0, ObjectIndexRole);
+    if (!categoryData.isValid() || !objectData.isValid()) {
+        return;
+    }
+
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    const int categoryIndex = categoryData.toInt();
+    const int objectIndex = objectData.toInt();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+    item->setData(0, SectionsLoadedRole, true);
+
+    // Remove the placeholder that made the item expandable.
+    while (item->childCount() > 0) {
+        delete item->takeChild(0);
+    }
+
+    if (!cfReader_->loadSections(object)) {
+        auto* failed = new QTreeWidgetItem(item);
+        failed->setText(0, QStringLiteral("Не удалось прочитать состав"));
+        return;
+    }
+
+    for (int sectionIndex = 0; sectionIndex < static_cast<int>(object.sections.size());
+         ++sectionIndex) {
+        v8::metadata::cf::Section& section = object.sections[sectionIndex];
+        if (section.isEmpty()) {
+            continue;
+        }
+
+        auto* sectionItem = new QTreeWidgetItem(item);
+        sectionItem->setText(0, QStringLiteral("%1 (%2)")
+                                    .arg(toQString(section.title))
+                                    .arg(static_cast<int>(section.entries.size())));
+        sectionItem->setIcon(0, MetadataIcons::icon(cfSectionIconName(section.kind)));
+        sectionItem->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Section));
+        sectionItem->setData(0, CategoryIndexRole, categoryIndex);
+        sectionItem->setData(0, ObjectIndexRole, objectIndex);
+        sectionItem->setData(0, SectionIndexRole, sectionIndex);
+        sectionItem->setToolTip(
+            0, QStringLiteral("%1 объекта «%2»")
+                   .arg(toQString(section.title), toQString(object.displayName())));
+
+        for (int entryIndex = 0; entryIndex < static_cast<int>(section.entries.size());
+             ++entryIndex) {
+            const v8::metadata::cf::Entry& entry = section.entries[entryIndex];
+            auto* entryItem = new QTreeWidgetItem(sectionItem);
+            entryItem->setText(0, cfEntryLabel(entry));
+            entryItem->setIcon(0, MetadataIcons::icon(cfSectionIconName(section.kind)));
+            entryItem->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Attribute));
+            entryItem->setData(0, CategoryIndexRole, categoryIndex);
+            entryItem->setData(0, ObjectIndexRole, objectIndex);
+            entryItem->setData(0, SectionIndexRole, sectionIndex);
+            entryItem->setData(0, EntryIndexRole, entryIndex);
+
+            for (int childIndex = 0; childIndex < static_cast<int>(entry.children.size());
+                 ++childIndex) {
+                const v8::metadata::cf::Entry& child = entry.children[childIndex];
+                auto* childItem = new QTreeWidgetItem(entryItem);
+                childItem->setText(0, cfEntryLabel(child));
+                childItem->setIcon(0, MetadataIcons::icon(QStringLiteral("column")));
+                childItem->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Attribute));
+                childItem->setData(0, CategoryIndexRole, categoryIndex);
+                childItem->setData(0, ObjectIndexRole, objectIndex);
+                childItem->setData(0, SectionIndexRole, sectionIndex);
+                childItem->setData(0, EntryIndexRole, entryIndex);
+                childItem->setData(0, ChildEntryIndexRole, childIndex);
+            }
+        }
+    }
+
+    if (item->childCount() == 0) {
+        auto* empty = new QTreeWidgetItem(item);
+        empty->setText(0, QStringLiteral("Состав не описан в конфигурации"));
+    }
 }
 
 void MainWindow::loadDemoModule() {
@@ -390,6 +755,171 @@ void MainWindow::showProperties(int objectIndex, int attributeIndex) {
         addRow(QStringLiteral("Выбранный реквизит"), toQString(attribute.name));
         addRow(QStringLiteral("Тип реквизита"), toQString(attribute.typeName));
     }
+}
+
+void MainWindow::showCfProperties(QTreeWidgetItem* item) {
+    properties_->setRowCount(0);
+    if (cfReader_ == nullptr) {
+        return;
+    }
+
+    const auto addRow = [this](const QString& name, const QString& value) {
+        const int row = properties_->rowCount();
+        properties_->insertRow(row);
+        properties_->setItem(row, 0, new QTableWidgetItem(name));
+        properties_->setItem(row, 1, new QTableWidgetItem(value));
+    };
+
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    int categoryCount = 0;
+    for (const v8::metadata::cf::Category& category : configuration.categories) {
+        if (!category.isEmpty()) {
+            ++categoryCount;
+        }
+    }
+
+    const auto addConfigurationRows = [&] {
+        addRow(QStringLiteral("Файл"), cfPath_);
+        addRow(QStringLiteral("Вид"), toQString(configuration.kindTitle));
+        addRow(QStringLiteral("Формат"), toQString(configuration.formatLabel));
+        addRow(QStringLiteral("Имя"), toQString(configuration.displayName()));
+        if (!configuration.synonym.empty()) {
+            addRow(QStringLiteral("Синоним"), toQString(configuration.synonym));
+        }
+        if (!configuration.version.empty()) {
+            addRow(QStringLiteral("Версия"), toQString(configuration.version));
+        }
+        addRow(QStringLiteral("GUID"), toQString(configuration.configGuid));
+        addRow(QStringLiteral("Объектов"),
+               QString::number(static_cast<qulonglong>(configuration.objectCount())));
+        addRow(QStringLiteral("Категорий"), QString::number(categoryCount));
+        addRow(QStringLiteral("Размер"),
+               QLocale().formattedDataSize(static_cast<qint64>(configuration.fileSize)));
+    };
+
+    const int kind = item == nullptr ? static_cast<int>(TreeNodeKind::Root)
+                                     : item->data(0, NodeKindRole).toInt();
+    const QVariant categoryData = item == nullptr ? QVariant() : item->data(0, CategoryIndexRole);
+    if (kind == static_cast<int>(TreeNodeKind::Root) || !categoryData.isValid()) {
+        addConfigurationRows();
+        return;
+    }
+
+    const int categoryIndex = categoryData.toInt();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        addConfigurationRows();
+        return;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+
+    if (kind == static_cast<int>(TreeNodeKind::Category)) {
+        addRow(QStringLiteral("Коллекция"), toQString(category.title));
+        addRow(QStringLiteral("Вид объектов"), toQString(category.typeTitle));
+        addRow(QStringLiteral("Объектов"),
+               QString::number(static_cast<qulonglong>(category.objects.size())));
+        addRow(QStringLiteral("GUID коллекции"), toQString(category.guid));
+        return;
+    }
+
+    const QVariant objectData = item->data(0, ObjectIndexRole);
+    if (!objectData.isValid()) {
+        addConfigurationRows();
+        return;
+    }
+    const int objectIndex = objectData.toInt();
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        addConfigurationRows();
+        return;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+
+    if (kind == static_cast<int>(TreeNodeKind::Object)) {
+        cfReader_->loadSections(object);
+        addRow(QStringLiteral("Имя"), toQString(object.name));
+        if (!object.synonym.empty()) {
+            addRow(QStringLiteral("Синоним"), toQString(object.synonym));
+        }
+        if (!object.comment.empty()) {
+            addRow(QStringLiteral("Комментарий"), toQString(object.comment));
+        }
+        addRow(QStringLiteral("Вид"), toQString(object.typeTitle));
+        addRow(QStringLiteral("Коллекция"), toQString(object.categoryTitle));
+        addRow(QStringLiteral("GUID"), toQString(object.guid));
+        addRow(QStringLiteral("Элемент в файле"),
+               toQString(object.elementFound ? object.elementName : u"не найден"));
+
+        QStringList composition;
+        for (const v8::metadata::cf::Section& section : object.sections) {
+            if (section.isEmpty()) {
+                continue;
+            }
+            composition << QStringLiteral("%1 (%2)")
+                               .arg(toQString(section.title))
+                               .arg(static_cast<int>(section.entries.size()));
+        }
+        addRow(QStringLiteral("Состав"), composition.isEmpty()
+                                             ? QStringLiteral("—")
+                                             : composition.join(QStringLiteral(", ")));
+        addRow(QStringLiteral("Модули"), QStringLiteral("не извлекаются (M1)"));
+        return;
+    }
+
+    const QVariant sectionData = item->data(0, SectionIndexRole);
+    if (!sectionData.isValid()) {
+        addConfigurationRows();
+        return;
+    }
+    const int sectionIndex = sectionData.toInt();
+    if (sectionIndex < 0 || sectionIndex >= static_cast<int>(object.sections.size())) {
+        addConfigurationRows();
+        return;
+    }
+    const v8::metadata::cf::Section& section = object.sections[sectionIndex];
+
+    if (kind == static_cast<int>(TreeNodeKind::Section)) {
+        addRow(QStringLiteral("Раздел"), toQString(section.title));
+        addRow(QStringLiteral("Объект"), toQString(object.displayName()));
+        addRow(QStringLiteral("Элементов"),
+               QString::number(static_cast<qulonglong>(section.entries.size())));
+        return;
+    }
+
+    const QVariant entryData = item->data(0, EntryIndexRole);
+    if (!entryData.isValid()) {
+        return;
+    }
+    const int entryIndex = entryData.toInt();
+    if (entryIndex < 0 || entryIndex >= static_cast<int>(section.entries.size())) {
+        return;
+    }
+    const v8::metadata::cf::Entry* entry = &section.entries[entryIndex];
+    const QVariant childData = item->data(0, ChildEntryIndexRole);
+    if (childData.isValid()) {
+        const int childIndex = childData.toInt();
+        if (childIndex >= 0 && childIndex < static_cast<int>(entry->children.size())) {
+            entry = &entry->children[childIndex];
+        }
+    }
+
+    addRow(QStringLiteral("Название"), toQString(entry->displayName()));
+    if (!entry->synonym.empty()) {
+        addRow(QStringLiteral("Синоним"), toQString(entry->synonym));
+    }
+    if (!entry->comment.empty()) {
+        addRow(QStringLiteral("Комментарий"), toQString(entry->comment));
+    }
+    if (!entry->typeTitle.empty()) {
+        addRow(QStringLiteral("Вид элемента"), toQString(entry->typeTitle));
+    }
+    if (!entry->typeText.empty()) {
+        addRow(QStringLiteral("Тип значения"), toQString(entry->typeText));
+    }
+    if (entry->fillChecking >= 0) {
+        addRow(QStringLiteral("Проверка заполнения"), fillCheckingText(entry->fillChecking));
+    }
+    addRow(QStringLiteral("Раздел"), toQString(section.title));
+    addRow(QStringLiteral("Объект"), toQString(object.displayName()));
+    addRow(QStringLiteral("GUID"), toQString(entry->guid));
 }
 
 void MainWindow::appendOutput(const QString& text) {

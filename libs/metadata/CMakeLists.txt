@@ -1,6 +1,7 @@
 add_library(v8_metadata STATIC
     src/cf_catalog.cpp
     src/cf_configuration.cpp
+    src/cf_source.cpp
     src/cf_text.cpp
     src/configuration.cpp)
 

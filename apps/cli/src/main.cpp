@@ -105,14 +105,14 @@ void printUsage() {
     printLine(u"  v8tool 1cd config <файл.1CD>          конфигурация (--extract <каталог>, "
               u"--limit, --all)");
     printLine(u"");
-    printLine(u"  v8tool cf info <файл.cf|.cfe|.epf|.erf>   сведения о контейнере");
-    printLine(u"  v8tool cf list <файл> [--limit N]         элементы контейнера");
-    printLine(u"  v8tool cf extract <файл> <каталог>        распаковать элементы "
+    printLine(u"  v8tool cf info <файл.cf|.cfe|.epf|.erf>     сведения о контейнере");
+    printLine(u"  v8tool cf list <файл> [--limit N]           элементы контейнера");
+    printLine(u"  v8tool cf extract <файл> <каталог>          распаковать элементы "
               u"(--name <элемент>)");
-    printLine(u"  v8tool cf config <файл>                   метаданные конфигурации");
-    printLine(u"  v8tool cf tree <файл>                     дерево метаданных (--depth 1..3, "
+    printLine(u"  v8tool cf config <файл.cf|.1CD>             метаданные конфигурации");
+    printLine(u"  v8tool cf tree <файл.cf|.1CD>               дерево метаданных (--depth 1..3, "
               u"--limit N, --all, --category)");
-    printLine(u"  v8tool cf object <файл> <имя|GUID>        состав объекта метаданных");
+    printLine(u"  v8tool cf object <файл.cf|.1CD> <имя|GUID>  состав объекта метаданных");
     printLine(u"  v8tool help                 эта справка");
 }
 

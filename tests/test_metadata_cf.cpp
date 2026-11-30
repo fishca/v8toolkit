@@ -389,3 +389,25 @@ V8_TEST(cf_reader_opens_real_file_when_configured) {
     }
     CHECK(false);
 }
+
+V8_TEST(cf_reader_opens_real_1cd_when_configured) {
+    const std::string path = v8test::envValue("V8TOOLKIT_1CD_FIXTURE");
+    if (path.empty()) {
+        return;
+    }
+
+    std::u16string error;
+    const auto reader = v8::metadata::cf::Reader::open(path, &error);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+
+    const v8::metadata::cf::Configuration& configuration = reader->configuration();
+    CHECK_EQ(configuration.formatVersion, 0);
+    CHECK(configuration.formatLabel.rfind(u"1CD ", 0) == 0);
+    CHECK(!configuration.name.empty());
+    CHECK(!configuration.configGuid.empty());
+    CHECK(configuration.objectCount() > 0);
+}

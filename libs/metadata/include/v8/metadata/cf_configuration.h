@@ -12,12 +12,9 @@
 #include "v8/metadata/cf_catalog.h"
 #include "v8/metadata/cf_text.h"
 
-namespace v8::storage {
-class Container;
-struct ContainerElement;
-} // namespace v8::storage
-
 namespace v8::metadata::cf {
+
+class Source;
 
 /// What the opened container holds; taken from the file extension, as 1C
 /// itself does, and refined by the content when the extension is unknown.
@@ -118,12 +115,12 @@ struct Configuration {
     std::vector<std::u16string> categoryTitles() const;
 };
 
-/// Reads a `.cf`/`.cfe`/`.epf`/`.erf` container and builds the metadata model
+/// Reads a configuration from an element source and builds the metadata model
 /// from its descriptor texts (ported from qtv8reader, MIT).
 ///
 /// Only reading is implemented: the reader never writes and never trusts a
-/// declared size, all container access goes through the bounds-checked
-/// storage::Container.
+/// declared size, all storage access goes through bounds-checked
+/// `storage::Container` or `storage::Database` code (ADR-0010, ADR-0012).
 class Reader {
 public:
     Reader(const Reader&) = delete;
@@ -132,13 +129,21 @@ public:
     Reader& operator=(Reader&&) = delete;
     ~Reader();
 
+    /// Opens a `.cf`/`.cfe`/`.epf`/`.erf` container or a `.1CD` file infobase;
+    /// the layout is chosen by the file signature, not by the extension.
     static std::unique_ptr<Reader> open(const std::filesystem::path& path,
+                                        std::u16string* error = nullptr);
+
+    /// Opens metadata from an already created source.  `path` is kept for
+    /// display and for the file-kind rules of `.epf`/`.erf`; it may be empty
+    /// for an in-memory source.
+    static std::unique_ptr<Reader> open(std::unique_ptr<Source> source,
+                                        const std::filesystem::path& path = {},
                                         std::u16string* error = nullptr);
 
     bool isOpen() const;
     const Configuration& configuration() const;
     Configuration& configuration();
-    const v8::storage::Container& container() const;
 
     bool readElementText(std::u16string_view elementName, std::u16string* text,
                          std::u16string* error = nullptr) const;
@@ -172,7 +177,7 @@ private:
     };
 
     Reader();
-    bool openContainer(const std::filesystem::path& path, std::u16string* error);
+    bool load(const std::filesystem::path& path, std::u16string* error);
     bool readRootGuid(std::u16string* rootGuid);
     bool parseElementTree(std::u16string_view elementName, TextNode* root) const;
     void buildConfigurationMetadata(const TextNode& configRoot);
@@ -200,7 +205,7 @@ private:
     ReferenceName referenceName(std::u16string_view guid);
     void addWarning(std::u16string message);
 
-    std::unique_ptr<v8::storage::Container> container_;
+    std::unique_ptr<Source> source_;
     Configuration configuration_;
     std::map<std::u16string, TypeObject> typeIndex_;
     std::map<std::u16string, ReferenceName> referenceNames_;

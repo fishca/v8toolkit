@@ -17,6 +17,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0009](0009-1cd-reader.md) | Чтение файловой базы 1CD | accepted |
 | [0010](0010-container-reader.md) | Чтение контейнеров 1C:V8 (`.cf`, `.cfe`, `.epf`, `.erf`) | accepted |
 | [0011](0011-cf-metadata-reader.md) | Чтение метаданных из `.cf`, `.cfe`, `.epf`, `.erf` | accepted |
+| [0012](0012-1cd-configuration.md) | Чтение конфигурации из файловой базы 1CD | accepted |
 
 ## Шаблон
 

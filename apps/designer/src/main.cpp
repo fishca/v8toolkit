@@ -17,6 +17,28 @@ int main(int argc, char** argv) {
     window.show();
 
     const QStringList arguments = QCoreApplication::arguments();
+
+    // First non-option argument is the file to open, so the designer can be
+    // started as `v8designer base.1CD` from a shell or a file manager.
+    QString startupFile;
+    for (int i = 1; i < arguments.size(); ++i) {
+        const QString& argument = arguments.at(i);
+        if (argument == QStringLiteral("--screenshot")) {
+            ++i;
+            continue;
+        }
+        if (argument == QStringLiteral("--smoke-test")) {
+            continue;
+        }
+        if (!argument.startsWith(QLatin1Char('-'))) {
+            startupFile = argument;
+            break;
+        }
+    }
+    if (!startupFile.isEmpty()) {
+        window.openFile(startupFile);
+    }
+
     const int screenshotIndex = arguments.indexOf(QStringLiteral("--screenshot"));
     if (screenshotIndex >= 0 && screenshotIndex + 1 < arguments.size()) {
         const QString path = arguments.at(screenshotIndex + 1);

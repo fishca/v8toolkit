@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "v8/base/string_utils.h"
+#include "v8/metadata/cf_configuration.h"
 #include "v8/storage/bytes.h"
 #include "v8/storage/database.h"
 
@@ -546,12 +547,224 @@ V8_TEST(onecd_reads_real_fixture_when_available) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// A file infobase whose CONFIG table holds a tiny configuration: the same
+// elements a .cf container stores, compressed as raw DEFLATE.
+// ---------------------------------------------------------------------------
 
+namespace {
 
+constexpr char16_t kConfigRootGuid[] = u"11111111-1111-1111-1111-111111111111";
+constexpr char16_t kConfigCatalogGuid[] = u"22222222-2222-2222-2222-222222222222";
+constexpr char16_t kConfigPriceGuid[] = u"33333333-3333-3333-3333-333333333333";
 
+/// Layout of a CONFIG row: deletion flag, FILENAME (NVC, 100 chars) and
+/// BINARYDATA (NT, blob reference).
+constexpr std::size_t kConfigRecordLength = 213;
 
+std::u16string configDescriptor(std::u16string_view guid, std::u16string_view name,
+                                std::u16string_view synonym) {
+    return u"{1,{0,0," + std::u16string(guid) + u"},\"" + std::u16string(name) + u"\",{\"ru\",\"" +
+           std::u16string(synonym) + u"\"},\"\"}";
+}
 
+/// A single uncompressed DEFLATE block (BFINAL=1, BTYPE=00): exercises the
+/// decompression path without needing a compressor.
+std::vector<std::uint8_t> deflateStored(std::span<const std::uint8_t> data) {
+    std::vector<std::uint8_t> out = {0x01};
+    const std::uint16_t size = static_cast<std::uint16_t>(data.size());
+    out.push_back(static_cast<std::uint8_t>(size & 0xFF));
+    out.push_back(static_cast<std::uint8_t>(size >> 8));
+    out.push_back(static_cast<std::uint8_t>(~size & 0xFF));
+    out.push_back(static_cast<std::uint8_t>((~size >> 8) & 0xFF));
+    out.insert(out.end(), data.begin(), data.end());
+    return out;
+}
 
+std::vector<std::uint8_t> deflateText(std::u16string_view text) {
+    const std::string utf8 = v8::base::toUtf8(text);
+    return deflateStored(std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(utf8.data()), utf8.size()));
+}
 
+struct ConfigPayload {
+    std::u16string name;
+    std::vector<std::uint8_t> data;
+};
 
+struct ConfigBlobs {
+    std::vector<std::uint8_t> bytes;
+    /// First blob chunk of each payload; 0 for a payload with no blob.
+    std::vector<std::uint32_t> chunk;
+};
 
+ConfigBlobs buildConfigBlobs(const std::vector<ConfigPayload>& payloads) {
+    std::vector<std::vector<std::uint8_t>> records;
+    ConfigBlobs blobs;
+    blobs.chunk.resize(payloads.size(), 0);
+    for (std::size_t i = 0; i < payloads.size(); ++i) {
+        const std::vector<std::uint8_t>& data = payloads[i].data;
+        if (data.empty()) {
+            continue;
+        }
+        blobs.chunk[i] = static_cast<std::uint32_t>(records.size() + 1);
+        for (std::size_t offset = 0; offset < data.size(); offset += 250) {
+            const std::size_t count = std::min<std::size_t>(250, data.size() - offset);
+            records.emplace_back(data.begin() + static_cast<std::ptrdiff_t>(offset),
+                                 data.begin() + static_cast<std::ptrdiff_t>(offset + count));
+        }
+    }
+
+    blobs.bytes.assign((records.size() + 1) * 256, std::uint8_t{0});
+    for (std::size_t i = 0; i < records.size(); ++i) {
+        const std::size_t offset = (i + 1) * 256;
+        const std::uint32_t next = (i + 1 < records.size()) ? static_cast<std::uint32_t>(i + 2) : 0;
+        Fixture::putU32(blobs.bytes, offset, next);
+        blobs.bytes[offset + 4] = static_cast<std::uint8_t>(records[i].size() & 0xFF);
+        blobs.bytes[offset + 5] = static_cast<std::uint8_t>(records[i].size() >> 8);
+        std::memcpy(blobs.bytes.data() + offset + 6, records[i].data(), records[i].size());
+    }
+    return blobs;
+}
+
+std::vector<std::uint8_t> configRow(const ConfigPayload& payload, std::uint32_t chunk) {
+    std::vector<std::uint8_t> row(kConfigRecordLength, std::uint8_t{0});
+    row[0] = 0;
+    const std::vector<std::uint8_t> name = utf16le(payload.name);
+    row[1] = 1; // FILENAME is not NULL
+    row[2] = static_cast<std::uint8_t>(payload.name.size() & 0xFF);
+    row[3] = static_cast<std::uint8_t>(payload.name.size() >> 8);
+    std::memcpy(row.data() + 4, name.data(), name.size());
+    row[204] = 1; // BINARYDATA is not NULL
+    Fixture::putU32(row, 205, chunk);
+    Fixture::putU32(row, 209, static_cast<std::uint32_t>(payload.data.size()));
+    return row;
+}
+
+std::string configTableDescriptor(std::uint32_t dataBlock, std::uint32_t blobBlock) {
+    return std::string(R"desc({"CONFIG",0,
+{"Fields",
+{"FILENAME","NVC",1,100,0,"CI"},
+{"BINARYDATA","NT",1,0,0,"CI"}},
+{"Indexes"},
+{"Recordlock","0"},
+{"Files",)desc") +
+           std::to_string(dataBlock) + "," + std::to_string(blobBlock) + ",0}}";
+}
+
+std::vector<std::uint8_t> buildConfigurationDatabase() {
+    const std::u16string attribute = u"{" + configDescriptor(kConfigPriceGuid, u"Цена", u"Цена") +
+                                     u",{\"Pattern\",{\"N\",15,2}}}";
+    const std::u16string catalog =
+        u"{" + configDescriptor(kConfigCatalogGuid, u"Товары", u"Товары номенклатуры") + u"," +
+        u"{cf4abea7-37b2-11d4-940f-008048da11f9,1," + attribute + u"}}";
+    const std::u16string config =
+        u"{216," +
+        configDescriptor(kConfigRootGuid, u"УправлениеТорговлей", u"Управление торговлей") +
+        u",\"\",{cf4abea6-37b2-11d4-940f-008048da11f9,1,\"" + kConfigCatalogGuid + u"\"}}";
+
+    const std::vector<ConfigPayload> payloads = {
+        {u"root", deflateText(u"{2," + std::u16string(kConfigRootGuid) + u",}")},
+        {u"version", deflateText(u"{216,0,{80327,0}}")},
+        {kConfigRootGuid, deflateText(config)},
+        {kConfigCatalogGuid, deflateText(catalog)},
+    };
+    const ConfigBlobs blobs = buildConfigBlobs(payloads);
+
+    std::vector<std::uint8_t> rows;
+    rows.reserve(payloads.size() * kConfigRecordLength);
+    for (std::size_t i = 0; i < payloads.size(); ++i) {
+        const std::vector<std::uint8_t> row = configRow(payloads[i], blobs.chunk[i]);
+        rows.insert(rows.end(), row.begin(), row.end());
+    }
+
+    Fixture fixture;
+    fixture.alloc();                                // 0: file header
+    fixture.alloc();                                // 1: free pages object
+    const std::uint32_t rootPage = fixture.alloc(); // 2: root object
+
+    const std::uint32_t dataBlock = writeObject838(fixture, rows, true);
+    const std::uint32_t blobBlock = writeObject838(fixture, blobs.bytes, false);
+
+    std::vector<std::uint8_t> rootHeader(32 + 4 + 4, std::uint8_t{0});
+    std::memcpy(rootHeader.data(), "ru_RU", 5);
+    Fixture::putU32(rootHeader, 32, 1);
+    Fixture::putU32(rootHeader, 36, 2);
+    const std::string descriptor = configTableDescriptor(dataBlock, blobBlock);
+    const std::vector<std::uint8_t> descriptorBytes(descriptor.begin(), descriptor.end());
+    writeObject838At(fixture, rootPage, blobStream({rootHeader, descriptorBytes}), false);
+    fixture.writeHeader({8, 3, 8, 0}, kPageSize);
+    return fixture.bytes();
+}
+
+void checkConfigurationFromDatabase(const v8::metadata::cf::Reader& reader) {
+    const v8::metadata::cf::Configuration& configuration = reader.configuration();
+    CHECK_EQ(configuration.formatVersion, 0);
+    CHECK_EQ(configuration.formatLabel, std::u16string(u"1CD 8.3.8.0"));
+    CHECK_EQ(configuration.name, std::u16string(u"УправлениеТорговлей"));
+    CHECK_EQ(configuration.synonym, std::u16string(u"Управление торговлей"));
+    CHECK_EQ(configuration.version, std::u16string(u"80327"));
+    CHECK_EQ(configuration.formatVersion, 0);
+    CHECK_EQ(configuration.objectCount(), std::size_t{1});
+    CHECK_EQ(configuration.categories.size(), std::size_t{1});
+    if (configuration.categories.empty()) {
+        return;
+    }
+    const v8::metadata::cf::Category& category = configuration.categories[0];
+    CHECK_EQ(category.title, std::u16string(u"Справочники"));
+    CHECK_EQ(category.objects.size(), std::size_t{1});
+    if (category.objects.empty()) {
+        return;
+    }
+    const v8::metadata::cf::Object& object = category.objects[0];
+    CHECK(object.elementFound);
+    CHECK_EQ(object.synonym, std::u16string(u"Товары номенклатуры"));
+}
+
+} // namespace
+
+V8_TEST(onecd_configuration_reader_builds_metadata) {
+    const std::vector<std::uint8_t> bytes = buildConfigurationDatabase();
+    TempFile file("v8toolkit-config-db.1CD");
+    file.write(bytes);
+
+    std::u16string error;
+    const auto reader = v8::metadata::cf::Reader::open(file.path(), &error);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        std::cerr << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+
+    checkConfigurationFromDatabase(*reader);
+
+    v8::metadata::cf::Configuration& configuration = reader->configuration();
+    if (configuration.categories.empty() || configuration.categories[0].objects.empty()) {
+        return;
+    }
+    v8::metadata::cf::Object& object = configuration.categories[0].objects[0];
+    CHECK(reader->loadSections(object));
+    const v8::metadata::cf::Section* attributes =
+        object.section(v8::metadata::cf::SectionKind::Attributes);
+    CHECK(attributes != nullptr);
+    if (attributes != nullptr) {
+        CHECK_EQ(attributes->entries.size(), std::size_t{1});
+        CHECK_EQ(attributes->entries[0].name, std::u16string(u"Цена"));
+        CHECK_EQ(attributes->entries[0].typeText, std::u16string(u"Число(15,2)"));
+    }
+}
+
+V8_TEST(onecd_configuration_reader_ignores_file_extension) {
+    const std::vector<std::uint8_t> bytes = buildConfigurationDatabase();
+    TempFile file("v8toolkit-config-db.bin");
+    file.write(bytes);
+
+    std::u16string error;
+    const auto reader = v8::metadata::cf::Reader::open(file.path(), &error);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        std::cerr << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+    CHECK_EQ(reader->configuration().name, std::u16string(u"УправлениеТорговлей"));
+}

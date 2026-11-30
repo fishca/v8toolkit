@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "v8/base/string_utils.h"
-#include "v8/storage/container.h"
+#include "v8/metadata/cf_source.h"
 
 namespace v8::metadata::cf {
 namespace {
@@ -538,15 +538,31 @@ Reader::Reader() = default;
 Reader::~Reader() = default;
 
 std::unique_ptr<Reader> Reader::open(const std::filesystem::path& path, std::u16string* error) {
+    std::unique_ptr<Source> source = openSource(path, error);
+    if (source == nullptr) {
+        return nullptr;
+    }
+    return open(std::move(source), path, error);
+}
+
+std::unique_ptr<Reader> Reader::open(std::unique_ptr<Source> source,
+                                     const std::filesystem::path& path, std::u16string* error) {
     auto reader = std::unique_ptr<Reader>(new Reader());
-    if (!reader->openContainer(path, error)) {
+    if (source == nullptr) {
+        if (error != nullptr) {
+            *error = u"Не указан источник метаданных";
+        }
+        return nullptr;
+    }
+    reader->source_ = std::move(source);
+    if (!reader->load(path, error)) {
         return nullptr;
     }
     return reader;
 }
 
 bool Reader::isOpen() const {
-    return container_ != nullptr && container_->isOpen();
+    return source_ != nullptr;
 }
 
 const Configuration& Reader::configuration() const {
@@ -557,17 +573,9 @@ Configuration& Reader::configuration() {
     return configuration_;
 }
 
-const v8::storage::Container& Reader::container() const {
-    return *container_;
-}
-
-bool Reader::openContainer(const std::filesystem::path& path, std::u16string* error) {
+bool Reader::load(const std::filesystem::path& path, std::u16string* error) {
     if (error != nullptr) {
         error->clear();
-    }
-    container_ = v8::storage::Container::open(path, error);
-    if (container_ == nullptr) {
-        return false;
     }
 
     configuration_ = Configuration();
@@ -576,10 +584,9 @@ bool Reader::openContainer(const std::filesystem::path& path, std::u16string* er
     rootDescriptorGuid_.clear();
 
     configuration_.sourcePath = path;
-    configuration_.formatVersion =
-        container_->info().format == v8::storage::ContainerFormat::Format16 ? 16 : 15;
-    configuration_.formatLabel = v8::storage::containerFormatName(container_->info().format);
-    configuration_.fileSize = container_->info().file_size;
+    configuration_.formatVersion = source_->formatVersion();
+    configuration_.formatLabel = source_->formatLabel();
+    configuration_.fileSize = source_->fileSize();
     configuration_.kind = kindForPath(path);
     configuration_.kindTitle = configurationKindTitle(configuration_.kind);
 
@@ -637,9 +644,9 @@ bool Reader::openContainer(const std::filesystem::path& path, std::u16string* er
         }
     }
 
-    if (const v8::storage::ContainerElement* versionElement = container_->find(u"version")) {
+    if (source_->exists(u"version")) {
         std::vector<std::uint8_t> payload;
-        if (container_->readPayload(*versionElement, payload, nullptr, nullptr)) {
+        if (source_->read(u"version", &payload, nullptr)) {
             std::u16string versionText;
             if (readPayloadText(payload, &versionText, nullptr)) {
                 TextNode versionRoot;
@@ -662,7 +669,7 @@ bool Reader::readRootGuid(std::u16string* rootGuid) {
     }
 
     TextNode rootText;
-    if (container_->find(u"root") != nullptr) {
+    if (source_->exists(u"root")) {
         if (!parseElementTree(u"root", &rootText)) {
             addWarning(u"Не удалось разобрать элемент «root»");
             return false;
@@ -692,7 +699,7 @@ bool Reader::readRootGuid(std::u16string* rootGuid) {
 
     // Extensions (.cfe) keep the reference to the configuration object in the
     // `configinfo` element.
-    if (container_->find(u"configinfo") != nullptr) {
+    if (source_->exists(u"configinfo")) {
         if (!parseElementTree(u"configinfo", &rootText)) {
             addWarning(u"Не удалось разобрать элемент «configinfo»");
             return false;
@@ -719,17 +726,12 @@ bool Reader::parseElementTree(std::u16string_view elementName, TextNode* root) c
     if (root != nullptr) {
         *root = TextNode();
     }
-    if (container_ == nullptr) {
-        return false;
-    }
-
-    const v8::storage::ContainerElement* element = container_->find(elementName);
-    if (element == nullptr) {
+    if (source_ == nullptr) {
         return false;
     }
 
     std::vector<std::uint8_t> payload;
-    if (!container_->readPayload(*element, payload, nullptr, nullptr) || payload.empty()) {
+    if (!source_->read(elementName, &payload, nullptr) || payload.empty()) {
         return false;
     }
 
@@ -756,23 +758,15 @@ bool Reader::readElementText(std::u16string_view elementName, std::u16string* te
     if (error != nullptr) {
         error->clear();
     }
-    if (container_ == nullptr) {
+    if (source_ == nullptr) {
         if (error != nullptr) {
-            *error = u"Контейнер не открыт";
-        }
-        return false;
-    }
-
-    const v8::storage::ContainerElement* element = container_->find(elementName);
-    if (element == nullptr) {
-        if (error != nullptr) {
-            *error = u"Элемент «" + std::u16string(elementName) + u"» не найден";
+            *error = u"Источник метаданных не открыт";
         }
         return false;
     }
 
     std::vector<std::uint8_t> payload;
-    if (!container_->readPayload(*element, payload, nullptr, error)) {
+    if (!source_->read(elementName, &payload, error)) {
         return false;
     }
     return readPayloadText(payload, text, error);
@@ -969,7 +963,7 @@ Object Reader::buildObject(const std::u16string& guid, const CategoryInfo& info)
     object.categoryTitle = info.title;
     object.typeTitle = info.typeTitle;
 
-    if (container_->find(guid) == nullptr) {
+    if (!source_->exists(guid)) {
         return object;
     }
     object.elementFound = true;
