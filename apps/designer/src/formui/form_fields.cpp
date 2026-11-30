@@ -1,0 +1,576 @@
+#include "form_fields.h"
+
+#include "form_style.h"
+
+#include <QCalendarWidget>
+#include <QEnterEvent>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QListWidget>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QVBoxLayout>
+
+#include <algorithm>
+
+namespace v8::formui {
+
+namespace {
+
+/// Встроенная кнопка поля: тёплый прямоугольник с точками или календарём,
+/// как в 1С, либо белая кнопка списка со стрелкой вниз.
+class FieldButtonWidget final : public QWidget {
+public:
+    explicit FieldButtonWidget(LineEdit::FieldButton kind, QWidget* parent)
+        : QWidget(parent), kind_(kind) {
+        setAttribute(Qt::WA_Hover, true);
+        setCursor(Qt::ArrowCursor);
+    }
+
+    std::function<void()> onClicked;
+
+    QSize sizeHint() const override {
+        return QSize(14, style::kFieldHeight - 2);
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, false);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        const QRectF frame = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        const QPointF center = frame.center();
+
+        // Кнопка живёт внутри рамки поля: своей рамки и градиента у неё нет,
+        // иначе справа от поля появлялся бы второй, «вложенный» прямоугольник.
+        if (hovered_ || pressed_) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(style::kHover);
+            painter.drawRoundedRect(frame.adjusted(1, 1, -1, -1), 3, 3);
+        }
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(style::kMuted);
+
+        if (kind_ == LineEdit::FieldButton::List) {
+            painter.drawLine(center + QPointF(-4, -2), center + QPointF(0, 2));
+            painter.drawLine(center + QPointF(0, 2), center + QPointF(4, -2));
+        } else if (kind_ == LineEdit::FieldButton::Calendar) {
+            const QRectF cal(center.x() - 4.5, center.y() - 4.5, 9.0, 9.0);
+            painter.drawRect(QRectF(cal.left(), cal.top() + 2.0, cal.width(), cal.height() - 2.0));
+            painter.drawLine(QPointF(cal.left(), cal.top() + 4.0),
+                             QPointF(cal.right(), cal.top() + 4.0));
+            painter.drawLine(QPointF(cal.left() + 2.0, cal.top()),
+                             QPointF(cal.left() + 2.0, cal.top() + 3.0));
+            painter.drawLine(QPointF(cal.right() - 2.0, cal.top()),
+                             QPointF(cal.right() - 2.0, cal.top() + 3.0));
+        } else {
+            painter.setBrush(style::kMuted);
+            for (int i = 0; i < 3; ++i) {
+                painter.drawEllipse(QPointF(center.x() - 4.0 + i * 4.0, center.y()), 1.2, 1.2);
+            }
+            painter.setBrush(Qt::NoBrush);
+        }
+    }
+
+    void enterEvent(QEnterEvent*) override {
+        hovered_ = true;
+        update();
+    }
+
+    void leaveEvent(QEvent*) override {
+        hovered_ = false;
+        pressed_ = false;
+        update();
+    }
+
+    void mousePressEvent(QMouseEvent* event) override {
+        if (event->button() == Qt::LeftButton) {
+            pressed_ = true;
+            update();
+        }
+    }
+
+    void mouseReleaseEvent(QMouseEvent* event) override {
+        if (event->button() != Qt::LeftButton) {
+            return;
+        }
+        const bool pressed = pressed_;
+        pressed_ = false;
+        update();
+        if (pressed && rect().contains(event->position().toPoint()) && onClicked) {
+            onClicked();
+        }
+    }
+
+private:
+    LineEdit::FieldButton kind_;
+    bool hovered_ = false;
+    bool pressed_ = false;
+};
+
+/// Общий список выбора для поля списка и поля с кнопкой выбора: белая
+/// панель с рамкой #a0a0a0 и синим выделением строки.
+void showItemsPopup(QWidget* anchor, const QStringList& items, int currentIndex,
+                    const std::function<void(int)>& onSelected) {
+    auto* popup = new QFrame(anchor, Qt::Popup);
+    popup->setObjectName(QStringLiteral("cfPopup"));
+    popup->setFrameShape(QFrame::NoFrame);
+    popup->setStyleSheet(QStringLiteral("QFrame#cfPopup { border: 1px solid %1; background: %2; }"
+                                        "QListWidget { border: 0px; background: %2; color: %3;"
+                                        " outline: 0; }"
+                                        "QListWidget::item { padding: 2px 6px; min-height: 18px; }"
+                                        "QListWidget::item:selected { background: %4; color: %3; }")
+                             .arg(style::kFieldBorder.name(), style::kFieldBackground.name(),
+                                  style::kText.name(), style::kSelected.name()));
+
+    auto* list = new QListWidget(popup);
+    list->addItems(items);
+    list->setFont(style::font());
+    list->setCurrentRow(currentIndex);
+
+    auto* layout = new QVBoxLayout(popup);
+    layout->setContentsMargins(1, 1, 1, 1);
+    layout->addWidget(list);
+
+    const int rowHeight = list->fontMetrics().height() + 8;
+    const int rows = static_cast<int>(items.size());
+    popup->setFixedWidth(std::max(anchor->width(), 160));
+    popup->setFixedHeight(std::min(240, rowHeight * rows + 4));
+    popup->move(anchor->mapToGlobal(QPoint(0, anchor->height())));
+    popup->setAttribute(Qt::WA_DeleteOnClose);
+
+    QObject::connect(list, &QListWidget::clicked, popup,
+                     [popup, onSelected](const QModelIndex& index) {
+                         onSelected(index.row());
+                         popup->close();
+                     });
+    popup->show();
+}
+
+} // namespace
+
+Label::Label(const QString& text, QWidget* parent) : QLabel(text, parent) {
+    setFont(style::font());
+    QPalette colors = palette();
+    colors.setColor(QPalette::WindowText, style::kText);
+    setPalette(colors);
+}
+
+void Label::setBold(bool bold) {
+    setFont(style::font(style::kFontPixels, bold));
+}
+
+void Label::setMuted(bool muted) {
+    QPalette colors = palette();
+    colors.setColor(QPalette::WindowText, muted ? style::kMuted : style::kText);
+    setPalette(colors);
+}
+
+void Label::setLink(bool link) {
+    QFont textFont = style::font();
+    textFont.setUnderline(link);
+    setFont(textFont);
+    QPalette colors = palette();
+    colors.setColor(QPalette::WindowText, link ? style::kLink : style::kText);
+    setPalette(colors);
+}
+
+void Label::setHeading(bool heading) {
+    setFont(style::font(style::kFontPixels, heading));
+    QPalette colors = palette();
+    colors.setColor(QPalette::WindowText, heading ? style::kHeading : style::kText);
+    setPalette(colors);
+}
+
+void Label::setTitle(bool title) {
+    setFont(style::font(title ? style::kFontTitlePixels : style::kFontPixels, title));
+    QPalette colors = palette();
+    colors.setColor(QPalette::WindowText, title ? style::kHeading : style::kText);
+    setPalette(colors);
+}
+
+FieldRow::FieldRow(const QString& caption, QWidget* field, QWidget* parent)
+    : QWidget(parent), field_(field) {
+    auto* layout = new QHBoxLayout(this);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(4);
+
+    caption_ = new Label(caption + QStringLiteral(":"), this);
+    const bool tallField = field_->minimumHeight() > style::kFieldHeight + 4;
+    caption_->setAlignment(Qt::AlignRight | (tallField ? Qt::AlignTop : Qt::AlignVCenter));
+    if (tallField) {
+        caption_->setContentsMargins(0, 3, 0, 0);
+    }
+    caption_->setFixedWidth(120);
+    field_->setParent(this);
+
+    layout->addWidget(caption_);
+    layout->addWidget(field_);
+    layout->addStretch(1);
+}
+
+void FieldRow::setCaptionWidth(int width) {
+    caption_->setFixedWidth(width);
+}
+
+LineEdit::LineEdit(QWidget* parent) : QLineEdit(parent) {
+    setFrame(false);
+    setFixedHeight(style::kFieldHeight);
+    setFont(style::font());
+    setTextMargins(4, 0, 4, 0);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    updatePalette();
+    // Fluent-рамка: 4 px радиуса и одна обводка.  Высота остаётся 25 px,
+    // поэтому поле не съезжает относительно сетки формы 1С.
+    setStyleSheet(QStringLiteral("QLineEdit { background: %1; border: 1px solid %2;"
+                                 " border-radius: %3px; color: %4; }"
+                                 "QLineEdit:focus { border-color: %5; }"
+                                 "QLineEdit:read-only { background: %6; }"
+                                 "QLineEdit:disabled { background: %6; color: %7; }")
+                      .arg(style::kFieldBackground.name(), style::kFieldBorder.name(),
+                           QString::number(style::kFieldRadius), style::kText.name(),
+                           style::kFocus.name(), style::kReadonlyBackground.name(),
+                           style::kDisabledText.name()));
+}
+
+void LineEdit::setFieldButton(FieldButton button) {
+    if (buttonKind_ == button && button_ != nullptr) {
+        return;
+    }
+    buttonKind_ = button;
+    if (button_ != nullptr) {
+        button_->deleteLater();
+        button_ = nullptr;
+    }
+    if (button == FieldButton::None) {
+        setTextMargins(4, 0, 4, 0);
+        update();
+        return;
+    }
+
+    auto* widget = new FieldButtonWidget(button, this);
+    widget->onClicked = [this] { activateFieldButton(); };
+    widget->show();
+    button_ = widget;
+    setTextMargins(4, 0, 20, 0);
+    positionFieldButton();
+    update();
+}
+
+void LineEdit::setFieldButtonHandler(std::function<void()> handler) {
+    buttonHandler_ = std::move(handler);
+}
+
+void LineEdit::activateFieldButton() {
+    if (buttonHandler_) {
+        buttonHandler_();
+    }
+    onFieldButtonClicked();
+}
+
+void LineEdit::onFieldButtonClicked() {}
+
+void LineEdit::positionFieldButton() {
+    if (button_ == nullptr) {
+        return;
+    }
+    button_->setGeometry(width() - 16, 1, 14, height() - 2);
+}
+
+void LineEdit::resizeEvent(QResizeEvent* event) {
+    QLineEdit::resizeEvent(event);
+    positionFieldButton();
+}
+
+void LineEdit::focusInEvent(QFocusEvent* event) {
+    QLineEdit::focusInEvent(event);
+    update();
+}
+
+void LineEdit::focusOutEvent(QFocusEvent* event) {
+    QLineEdit::focusOutEvent(event);
+    update();
+}
+
+void LineEdit::changeEvent(QEvent* event) {
+    QLineEdit::changeEvent(event);
+    if (event->type() == QEvent::EnabledChange || event->type() == QEvent::ReadOnlyChange) {
+        updatePalette();
+    }
+}
+
+void LineEdit::updatePalette() {
+    QPalette colors = palette();
+    if (!isEnabled()) {
+        colors.setColor(QPalette::Base, style::kReadonlyBackground);
+        colors.setColor(QPalette::Text, style::kDisabledText);
+    } else if (isReadOnly()) {
+        colors.setColor(QPalette::Base, style::kReadonlyBackground);
+        colors.setColor(QPalette::Text, style::kText);
+    } else {
+        colors.setColor(QPalette::Base, style::kFieldBackground);
+        colors.setColor(QPalette::Text, style::kText);
+    }
+    colors.setColor(QPalette::Highlight, style::kSelected);
+    colors.setColor(QPalette::HighlightedText, style::kText);
+    colors.setColor(QPalette::PlaceholderText, style::kMuted);
+    setPalette(colors);
+}
+
+void LineEdit::paintEvent(QPaintEvent* event) {
+    // Рамку и скругление рисует QSS: своя квадратная обводка поверх неё
+    // давала двойной контур и срезала углы.
+    QLineEdit::paintEvent(event);
+}
+
+TextEdit::TextEdit(QWidget* parent) : QPlainTextEdit(parent) {
+    setFont(style::font());
+    setFrameShape(QFrame::NoFrame);
+    QPalette editorColors = palette();
+    editorColors.setColor(QPalette::Base, style::kFieldBackground);
+    editorColors.setColor(QPalette::Text, style::kText);
+    editorColors.setColor(QPalette::Highlight, style::kSelected);
+    editorColors.setColor(QPalette::HighlightedText, style::kText);
+    editorColors.setColor(QPalette::PlaceholderText, style::kMuted);
+    setPalette(editorColors);
+    const QString sheet =
+        QStringLiteral("QPlainTextEdit { background: %1; border: 1px solid %2; color: %3;"
+                       " border-radius: %4px; padding: 3px; }"
+                       "QPlainTextEdit:focus { border-color: %5; }")
+            .arg(style::kFieldBackground.name(), style::kFieldBorder.name(), style::kText.name(),
+                 QString::number(style::kFieldRadius), style::kFocus.name());
+    setStyleSheet(sheet);
+}
+
+ComboField::ComboField(QWidget* parent) : LineEdit(parent) {
+    setFieldButton(FieldButton::List);
+}
+
+void ComboField::setItems(const QStringList& items) {
+    items_ = items;
+    if (currentIndex_ >= items_.size()) {
+        currentIndex_ = -1;
+    }
+    if (currentIndex_ < 0 && !items_.isEmpty()) {
+        setCurrentIndex(0);
+    } else {
+        setCurrentIndex(currentIndex_);
+    }
+}
+
+void ComboField::setCurrentIndex(int index) {
+    if (index < -1 || index >= items_.size()) {
+        index = -1;
+    }
+    currentIndex_ = index;
+    setText(index >= 0 ? items_.at(index) : QString());
+}
+
+QString ComboField::currentText() const {
+    return currentIndex_ >= 0 && currentIndex_ < items_.size() ? items_.at(currentIndex_)
+                                                               : QString();
+}
+
+void ComboField::onFieldButtonClicked() {
+    if (items_.isEmpty()) {
+        return;
+    }
+    showItemsPopup(this, items_, currentIndex_, [this](int index) {
+        setCurrentIndex(index);
+        setFocus();
+    });
+}
+
+ChoiceField::ChoiceField(QWidget* parent) : LineEdit(parent) {
+    setFieldButton(FieldButton::Choice);
+}
+
+void ChoiceField::setItems(const QStringList& items) {
+    items_ = items;
+    if (currentIndex_ >= items_.size()) {
+        currentIndex_ = -1;
+    }
+    if (currentIndex_ < 0 && !items_.isEmpty()) {
+        setCurrentIndex(0);
+    } else {
+        setCurrentIndex(currentIndex_);
+    }
+}
+
+void ChoiceField::setCurrentIndex(int index) {
+    if (index < -1 || index >= items_.size()) {
+        index = -1;
+    }
+    currentIndex_ = index;
+    setText(index >= 0 ? items_.at(index) : QString());
+}
+
+QString ChoiceField::currentText() const {
+    return currentIndex_ >= 0 && currentIndex_ < items_.size() ? items_.at(currentIndex_)
+                                                               : QString();
+}
+
+void ChoiceField::onFieldButtonClicked() {
+    if (items_.isEmpty()) {
+        return;
+    }
+    showItemsPopup(this, items_, currentIndex_, [this](int index) {
+        setCurrentIndex(index);
+        setFocus();
+    });
+}
+
+DateField::DateField(QWidget* parent) : LineEdit(parent), date_(QDate::currentDate()) {
+    setFieldButton(FieldButton::Calendar);
+    setDate(date_);
+}
+
+void DateField::setDate(const QDate& date) {
+    date_ = date;
+    setText(date_.isValid() ? date_.toString(QStringLiteral("dd.MM.yyyy")) : QString());
+}
+
+void DateField::onFieldButtonClicked() {
+    auto* popup = new QFrame(this, Qt::Popup);
+    popup->setObjectName(QStringLiteral("cfDatePopup"));
+    popup->setFrameShape(QFrame::NoFrame);
+    popup->setStyleSheet(
+        QStringLiteral("QFrame#cfDatePopup { border: 1px solid %1; background: %2; }"
+                       "QCalendarWidget QWidget { background: %2; color: %3; }"
+                       "QCalendarWidget QAbstractItemView:enabled { background: %2;"
+                       " color: %3; selection-background-color: %4;"
+                       " selection-color: %3; }"
+                       "QCalendarWidget QAbstractItemView:disabled { color: %6; }"
+                       "QCalendarWidget QWidget#qt_calendar_navigationbar"
+                       " { background: %5; }"
+                       "QCalendarWidget QToolButton { color: %3; background: transparent;"
+                       " border: none; }"
+                       "QCalendarWidget QSpinBox { color: %3; background: %2;"
+                       " selection-background-color: %4; selection-color: %3;"
+                       " border: 1px solid %1; }")
+            .arg(style::kFieldBorder.name(), style::kFieldBackground.name(), style::kText.name(),
+                 style::kSelected.name(), style::kTableHeader.name(),
+                 style::kDisabledText.name()));
+
+    auto* calendar = new QCalendarWidget(popup);
+    calendar->setFont(style::font(style::kFontSmallPixels));
+    QPalette calendarColors = calendar->palette();
+    calendarColors.setColor(QPalette::Window, style::kFieldBackground);
+    calendarColors.setColor(QPalette::WindowText, style::kText);
+    calendarColors.setColor(QPalette::Base, style::kFieldBackground);
+    calendarColors.setColor(QPalette::Text, style::kText);
+    calendarColors.setColor(QPalette::Button, style::kTableHeader);
+    calendarColors.setColor(QPalette::ButtonText, style::kText);
+    calendarColors.setColor(QPalette::Highlight, style::kSelected);
+    calendarColors.setColor(QPalette::HighlightedText, style::kText);
+    calendarColors.setColor(QPalette::Disabled, QPalette::Text, style::kDisabledText);
+    calendar->setPalette(calendarColors);
+    calendar->setGridVisible(false);
+    calendar->setVerticalHeaderFormat(QCalendarWidget::NoVerticalHeader);
+    calendar->setSelectedDate(date_);
+
+    auto* layout = new QVBoxLayout(popup);
+    layout->setContentsMargins(2, 2, 2, 2);
+    layout->addWidget(calendar);
+
+    popup->setFixedSize(calendar->sizeHint() + QSize(8, 8));
+    popup->move(mapToGlobal(QPoint(0, height())));
+    popup->setAttribute(Qt::WA_DeleteOnClose);
+
+    QObject::connect(calendar, &QCalendarWidget::clicked, popup, [this, popup](const QDate& date) {
+        setDate(date);
+        popup->close();
+        setFocus();
+    });
+    popup->show();
+}
+
+CheckBox::CheckBox(const QString& text, QWidget* parent) : QAbstractButton(parent) {
+    setText(text);
+    setCheckable(true);
+    setFont(style::font());
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+}
+
+QSize CheckBox::sizeHint() const {
+    const QFontMetrics metrics(font());
+    return QSize(style::kCheckSize + 6 + metrics.horizontalAdvance(text()) + 2, 17);
+}
+
+QSize CheckBox::minimumSizeHint() const {
+    return sizeHint();
+}
+
+void CheckBox::paintEvent(QPaintEvent*) {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    const int top = (height() - style::kCheckSize) / 2;
+    const QRectF box(0.5, top + 0.5, style::kCheckSize - 1, style::kCheckSize - 1);
+    const bool checked = isChecked();
+    if (checked && isEnabled()) {
+        // Fluent: отмеченный флажок заливается акцентом, галочка — цветом,
+        // контрастным к заливке.  Размер 15×15 не меняется.
+        painter.setPen(style::kFocus);
+        painter.setBrush(style::kFocus);
+        painter.drawRoundedRect(box, style::kCheckRadius, style::kCheckRadius);
+        QPen checkPen(style::kPrimaryText, 2.0);
+        checkPen.setCapStyle(Qt::RoundCap);
+        checkPen.setJoinStyle(Qt::RoundJoin);
+        painter.setPen(checkPen);
+        QPainterPath check;
+        check.moveTo(box.left() + 3.2, box.top() + 7.8);
+        check.lineTo(box.left() + 6.0, box.top() + 10.6);
+        check.lineTo(box.left() + 11.5, box.top() + 4.0);
+        painter.drawPath(check);
+    } else {
+        painter.setPen(isEnabled() ? style::kFieldBorder : style::kButtonDisabledBorder);
+        painter.setBrush(isEnabled() ? style::kFieldBackground : style::kReadonlyBackground);
+        painter.drawRoundedRect(box, style::kCheckRadius, style::kCheckRadius);
+    }
+
+    painter.setPen(isEnabled() ? style::kText : style::kDisabledText);
+    painter.setFont(font());
+    const QRect textRect(style::kCheckSize + 6, 0, width() - style::kCheckSize - 6, height());
+    painter.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, text());
+}
+
+RadioButton::RadioButton(const QString& text, QWidget* parent) : QAbstractButton(parent) {
+    setText(text);
+    setCheckable(true);
+    setAutoExclusive(true);
+    setFont(style::font());
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+}
+
+QSize RadioButton::sizeHint() const {
+    const QFontMetrics metrics(font());
+    return QSize(style::kCheckSize + 6 + metrics.horizontalAdvance(text()) + 2, 17);
+}
+
+QSize RadioButton::minimumSizeHint() const {
+    return sizeHint();
+}
+
+void RadioButton::paintEvent(QPaintEvent*) {
+    QPainter painter(this);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const int top = (height() - style::kCheckSize) / 2;
+    const QRectF circle(0.5, top + 0.5, style::kCheckSize - 1, style::kCheckSize - 1);
+    painter.setPen(isEnabled() ? (isChecked() ? style::kFocus : style::kFieldBorder)
+                               : style::kButtonDisabledBorder);
+    painter.setBrush(isEnabled() ? style::kFieldBackground : style::kReadonlyBackground);
+    painter.drawEllipse(circle);
+    if (isChecked()) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(isEnabled() ? style::kFocus : style::kDisabledText);
+        painter.drawEllipse(circle.center(), 3.0, 3.0);
+    }
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    painter.setPen(isEnabled() ? style::kText : style::kDisabledText);
+    painter.setFont(font());
+    const QRect textRect(style::kCheckSize + 6, 0, width() - style::kCheckSize - 6, height());
+    painter.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, text());
+}
+
+} // namespace v8::formui

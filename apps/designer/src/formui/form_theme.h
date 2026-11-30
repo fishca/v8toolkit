@@ -1,0 +1,125 @@
+#pragma once
+
+#include <QColor>
+#include <QString>
+
+#include <vector>
+
+/// Гаммы собственных элементов управления формы.
+///
+/// Один и тот же набор контролов рисуется цветами выбранной гаммы.  Цвета
+/// сгруппированы по ролям, а не по виджетам: палитра описывает поверхность,
+/// поля, акцент, кнопки, закладки и таблицу, и любой контрол берёт из неё
+/// свои пять-десять ролей.  Так новая гамма — это один набор значений в
+/// `form_theme.cpp`, а не правки в paintEvent каждого класса.
+namespace v8::formui {
+
+struct Palette {
+    // Поверхность формы и текст.  Текст не чёрный: у каждой гаммы свой
+    // оттенок чернил, а headingText — более тёмный акцент для заголовков,
+    // шапки таблицы и активной закладки.  Контраст всех текстовых ролей
+    // проверяется в ADR-0021: body/muted/heading/link не ниже 4,5:1,
+    // disabled — не ниже 3:1.
+    QColor formBackground;
+    QColor text;
+    QColor muted;
+    QColor headingText;
+    QColor disabledText;
+
+    // Поля ввода и общие линии.
+    QColor fieldBackground;
+    QColor fieldBorder;
+    QColor readonlyBackground;
+    QColor border;
+    QColor borderStrong;
+    QColor focus;
+    QColor link;
+    QColor selected;
+    QColor hover;
+    QColor success;
+    QColor danger;
+
+    // Встроенная кнопка поля: список, выбор, календарь.
+    QColor fieldButtonTop;
+    QColor fieldButtonBottom;
+    QColor fieldButtonHoverTop;
+    QColor fieldButtonHoverBottom;
+
+    // Обычная выпуклая кнопка.
+    QColor buttonFaceBottom;
+    QColor buttonBorder;
+    QColor buttonBorderBottom;
+    QColor buttonHoverTop;
+    QColor buttonHoverBottom;
+    QColor buttonHoverBorder;
+    QColor buttonDownTop;
+    QColor buttonDownBottom;
+    QColor buttonDownBorder;
+
+    // Кнопка по умолчанию.
+    QColor buttonPrimaryTop;
+    QColor buttonPrimaryBottom;
+    QColor buttonPrimaryBorder;
+    QColor buttonPrimaryBorderBottom;
+    QColor primaryText;
+
+    QColor buttonDisabledFace;
+    QColor buttonDisabledBorder;
+
+    // Закладки и таблица.
+    QColor tabBackground;
+    QColor tabBorder;
+    QColor tableHeader;
+    QColor tableGrid;
+    QColor tableBorder;
+    QColor tableAlternate;
+};
+
+/// Светлое и тёмное оформление одной и той же гаммы.  Тёмная палитра не
+/// хранится отдельным списком значений: она выводится из светлой (см.
+/// `form_theme.cpp`), поэтому новая гамма по-прежнему задаётся одним набором
+/// цветов, а обе темы остаются согласованными по оттенку.
+enum class Appearance { Light, Dark };
+
+struct Theme {
+    QString id;
+    QString name;
+    QString description;
+    Palette light;
+    Palette dark;
+};
+
+/// Все гаммы в порядке показа в галерее.
+const std::vector<Theme>& themes();
+
+/// Гамма по идентификатору или `nullptr`, если такого идентификатора нет.
+const Theme* findTheme(const QString& id);
+
+/// Гамма по умолчанию, пока пользователь не выбрал другую.
+QString defaultThemeId();
+
+/// Текущая палитра: её читают все элементы управления при отрисовке.
+const Palette& activePalette();
+
+/// Текущая гамма (id, имя, описание, светлая и тёмная палитры).
+const Theme& currentTheme();
+
+/// Светлая или тёмная половина текущей гаммы.
+Appearance appearance();
+void setAppearance(Appearance mode);
+
+/// Выбор оформления: сохранённый, иначе системный (Windows «Светлая/Тёмная»),
+/// иначе светлый.
+Appearance savedAppearance();
+void saveAppearance(Appearance mode);
+
+/// Делает гамму текущей.  `false` — неизвестный id, палитра не меняется.
+bool setTheme(const QString& id);
+
+/// Сохранённая основная гамма из настроек или гамма по умолчанию.
+QString savedThemeId();
+
+/// Запоминает гамму как основную для следующих запусков.
+void saveThemeAsDefault(const QString& id);
+
+} // namespace v8::formui

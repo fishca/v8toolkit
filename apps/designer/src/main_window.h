@@ -11,10 +11,12 @@
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/configuration.h"
 
+class QAction;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QPoint;
+class QPushButton;
 class QStackedWidget;
 class QTabWidget;
 class QTableWidget;
@@ -46,6 +48,10 @@ public:
     /// Opens a template of a metadata object by names (`--open-template`).
     bool openTemplateByName(const QString& objectQuery, const QString& templateQuery);
 
+    /// Открывает вкладку «Элементы управления» с галереей собственных
+    /// контролов формы; пункт меню «Вид» и `--gallery` ведут сюда же.
+    void openControlGallery();
+
 private:
     /// Куда сообщать об ошибке открытия: диалог — для выбора файла мышью,
     /// панель «Сообщения» — для аргумента командной строки, где модальное окно
@@ -54,6 +60,16 @@ private:
 
     void buildMenu();
     void buildCentralWidget();
+    /// Перекрашивает оболочку и (при rebuildViews) пересобирает открытые
+    /// формы и галерею: их палитры читаются при создании контролов.
+    /// `includeGallery = false` нужен, когда перестройку галереи уже
+    /// инициировала она сама.
+    void applyAppearance(bool rebuildViews = true, bool includeGallery = true);
+    void toggleAppearance();
+    void chooseFormTheme(const QString& id);
+    void updateThemeChecks();
+    /// Подпись справа в командной панели: модуль, форма, галерея или свойства.
+    void updateCommandHint();
     void openDatabase();
     void openDatabaseFolder();
     bool openPath(const QString& path, FailureReport report);
@@ -132,6 +148,12 @@ private:
     QTreeWidget* tree_ = nullptr;
     QLineEdit* treeFilter_ = nullptr;
     QLabel* treeHint_ = nullptr;
+    QLabel* pageSubtitle_ = nullptr;
+    QLabel* commandHint_ = nullptr;
+    QPushButton* themeButton_ = nullptr;
+    QLabel* themeStatus_ = nullptr;
+    QAction* darkAction_ = nullptr;
+    QHash<QString, QAction*> themeActions_;
     QPlainTextEdit* editor_ = nullptr;
     QPlainTextEdit* output_ = nullptr;
     /// Вкладка «Свойства»: палитра объекта для узла метаданных и плоская

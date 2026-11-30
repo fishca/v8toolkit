@@ -12,6 +12,19 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+#include "formui/form_style.h"
+#include "shell/fluent.h"
+
+namespace {
+
+QLabel* mutedLabel(QWidget* parent, const QString& text = QString()) {
+    auto* label = new QLabel(text, parent);
+    label->setStyleSheet(QStringLiteral("color: ") + v8::shell::tokens().secondary.name());
+    return label;
+}
+
+} // namespace
+
 namespace {
 
 QString toQString(const std::u16string& text) {
@@ -27,15 +40,12 @@ ObjectPalette::ObjectPalette(QWidget* parent) : QWidget(parent) {
 
     auto* header = new QHBoxLayout();
     title_ = new QLabel(this);
-    QFont titleFont = title_->font();
-    titleFont.setBold(true);
-    titleFont.setPointSize(titleFont.pointSize() + 2);
-    title_->setFont(titleFont);
+    title_->setFont(v8::formui::style::font(18, true));
+    title_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kHeading.name());
 
     // Виджет пока только читает: редактирование появится на следующем этапе,
     // и подпись честно говорит, что поля неактивны (ADR-0018).
-    badge_ = new QLabel(QStringLiteral("режим просмотра"), this);
-    badge_->setStyleSheet(QStringLiteral("color: #666;"));
+    badge_ = mutedLabel(this, QStringLiteral("режим просмотра"));
     badge_->setToolTip(
         QStringLiteral("Свойства объекта пока читаются только для просмотра.\n"
                        "Редактирование и сохранение в базу появятся на следующем этапе."));
@@ -44,18 +54,16 @@ ObjectPalette::ObjectPalette(QWidget* parent) : QWidget(parent) {
     header->addStretch();
     header->addWidget(badge_);
 
-    subtitle_ = new QLabel(this);
-    subtitle_->setStyleSheet(QStringLiteral("color: #666;"));
+    subtitle_ = mutedLabel(this);
 
     sections_ = new QListWidget(this);
+    sections_->setObjectName(QStringLiteral("objectSections"));
     sections_->setFixedWidth(210);
     sections_->setFrameShape(QFrame::NoFrame);
-    sections_->setStyleSheet(QStringLiteral("QListWidget::item { padding: 6px 10px; }"));
 
     pages_ = new QStackedWidget(this);
 
-    placeholder_ = new QLabel(QStringLiteral("Выберите объект в дереве метаданных."), this);
-    placeholder_->setStyleSheet(QStringLiteral("color: #666;"));
+    placeholder_ = mutedLabel(this, QStringLiteral("Выберите объект в дереве метаданных."));
 
     auto* body = new QHBoxLayout();
     body->setSpacing(12);
@@ -167,7 +175,11 @@ void ObjectPalette::addTableRow(QTableWidget* table, const v8::metadata::cf::Pro
     }
     if (row.value.empty()) {
         valueItem->setText(QStringLiteral("—"));
-        valueItem->setForeground(QColor(QStringLiteral("#888")));
+        // Цвет берётся из палитры таблицы: при смене темы он не останется
+        // светло-серым на тёмном фоне.
+        QFont italic = valueItem->font();
+        italic.setItalic(true);
+        valueItem->setFont(italic);
     }
     table->setItem(index, 0, nameItem);
     table->setItem(index, 1, valueItem);
@@ -182,4 +194,22 @@ void ObjectPalette::showSection(int index) {
         return;
     }
     pages_->setCurrentIndex(index);
+}
+
+void ObjectPalette::refreshAppearance() {
+    if (title_ != nullptr) {
+        title_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kHeading.name());
+    }
+    const QString muted = QStringLiteral("color: ") + v8::shell::tokens().secondary.name();
+    for (QLabel* label : {badge_, subtitle_, placeholder_}) {
+        if (label != nullptr) {
+            label->setStyleSheet(muted);
+        }
+    }
+    for (int index = 0; index < pages_->count(); ++index) {
+        if (QWidget* page = pages_->widget(index)) {
+            page->update();
+        }
+    }
+    update();
 }

@@ -22,6 +22,9 @@ public:
     /// Дерево ничего не выбрало: палитра показывает приглашение.
     void clear();
 
+    /// Перекрашивает подписи после смены светлой/тёмной темы.
+    void refreshAppearance();
+
 private:
     void addTableRow(QTableWidget* table, const v8::metadata::cf::PropertyRow& row, int depth);
     void showSection(int index);

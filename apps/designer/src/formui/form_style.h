@@ -1,0 +1,115 @@
+#pragma once
+
+#include "form_theme.h"
+
+#include <QColor>
+#include <QFont>
+#include <QString>
+
+/// Метрики управляемой формы 1С:Предприятие 8.3 и цвета текущей гаммы.
+///
+/// Размеры сняты с эталонных снимков конфигуратора и совпадают с метриками
+/// рендерера qtv8reader (MIT, тот же автор): высота поля 25 px, кнопки 26 px,
+/// флажок 15×15, закладка 26 px.  Свои элементы управления рисуются вручную:
+/// системный стиль Windows не даёт ни нужных пропорций, ни рамки с градиентом
+/// кнопки.
+///
+/// Цвета больше не константы одной палитры: каждая ссылка читает активную
+/// гамму (`formui::activePalette()`).  Гаммы и их роли описаны в
+/// `form_theme.h`, значения — в `form_theme.cpp`.  Чтобы сменить гамму,
+/// достаточно `formui::setTheme(<id>)` и перерисовать/пересоздать контролы.
+namespace v8::formui::style {
+
+// Поверхность формы и текст.
+inline const QColor& kFormBackground = activePalette().formBackground;
+inline const QColor& kText = activePalette().text;
+inline const QColor& kMuted = activePalette().muted;
+inline const QColor& kHeading = activePalette().headingText;
+inline const QColor& kDisabledText = activePalette().disabledText;
+
+// Поля ввода.
+inline const QColor& kFieldBackground = activePalette().fieldBackground;
+inline const QColor& kFieldBorder = activePalette().fieldBorder;
+inline const QColor& kReadonlyBackground = activePalette().readonlyBackground;
+inline const QColor& kBorder = activePalette().border;
+inline const QColor& kBorderStrong = activePalette().borderStrong;
+inline const QColor& kFocus = activePalette().focus;
+inline const QColor& kLink = activePalette().link;
+inline const QColor& kSelected = activePalette().selected;
+inline const QColor& kHover = activePalette().hover;
+inline const QColor& kGreen = activePalette().success;
+inline const QColor& kDanger = activePalette().danger;
+
+// Встроенная кнопка поля: список, выбор, календарь.
+inline const QColor& kFieldButtonTop = activePalette().fieldButtonTop;
+inline const QColor& kFieldButtonBottom = activePalette().fieldButtonBottom;
+inline const QColor& kFieldButtonHoverTop = activePalette().fieldButtonHoverTop;
+inline const QColor& kFieldButtonHoverBottom = activePalette().fieldButtonHoverBottom;
+
+// Обычная кнопка: белый градиент, подсветка акцентом, нажатое состояние.
+inline const QColor& kButtonBorder = activePalette().buttonBorder;
+inline const QColor& kButtonBorderBottom = activePalette().buttonBorderBottom;
+inline const QColor& kButtonFaceBottom = activePalette().buttonFaceBottom;
+inline const QColor& kButtonHoverBorder = activePalette().buttonHoverBorder;
+inline const QColor& kButtonHoverTop = activePalette().buttonHoverTop;
+inline const QColor& kButtonHoverBottom = activePalette().buttonHoverBottom;
+inline const QColor& kButtonDownTop = activePalette().buttonDownTop;
+inline const QColor& kButtonDownBottom = activePalette().buttonDownBottom;
+inline const QColor& kButtonDownBorder = activePalette().buttonDownBorder;
+
+// Кнопка по умолчанию.
+inline const QColor& kButtonPrimaryTop = activePalette().buttonPrimaryTop;
+inline const QColor& kButtonPrimaryBottom = activePalette().buttonPrimaryBottom;
+inline const QColor& kButtonPrimaryBorder = activePalette().buttonPrimaryBorder;
+inline const QColor& kButtonPrimaryBorderBottom = activePalette().buttonPrimaryBorderBottom;
+inline const QColor& kPrimaryText = activePalette().primaryText;
+inline const QColor& kButtonDisabledFace = activePalette().buttonDisabledFace;
+inline const QColor& kButtonDisabledBorder = activePalette().buttonDisabledBorder;
+
+// Закладки и таблица.
+inline const QColor& kTabBackground = activePalette().tabBackground;
+inline const QColor& kTabBorder = activePalette().tabBorder;
+inline const QColor& kTableHeader = activePalette().tableHeader;
+inline const QColor& kTableGrid = activePalette().tableGrid;
+inline const QColor& kTableBorder = activePalette().tableBorder;
+inline const QColor& kTableAlternate = activePalette().tableAlternate;
+
+// Метрики 1С 8.3, в логических пикселях.  Кегль подобран под метрики:
+// Segoe UI 14 px по высоте строчных совпадает с Arial 13 px, которым сняты
+// эталонные размеры, поэтому поля 25 px и строки таблицы 20 px не меняются.
+inline constexpr int kFontPixels = 14;
+inline constexpr int kFontSmallPixels = 13;
+inline constexpr int kFontTitlePixels = 20;
+inline constexpr int kFieldHeight = 25;
+inline constexpr int kButtonHeight = 26;
+inline constexpr int kFlatButtonHeight = 25;
+inline constexpr int kCheckSize = 15;
+inline constexpr int kRowGap = 9;
+inline constexpr int kTableHeaderHeight = 24;
+inline constexpr int kTableRowHeight = 20;
+inline constexpr int kCommandBarHeight = 27;
+inline constexpr int kTabHeight = 26;
+
+// Fluent-геометрия внутри метрик 1С: поля, кнопки и флажки получают радиус
+// 4 px, но высоты остаются эталонными (25/26/15 px), поэтому координаты
+// элементов формы не меняются.
+inline constexpr qreal kFieldRadius = 4.0;
+inline constexpr qreal kButtonRadius = 4.0;
+inline constexpr qreal kCheckRadius = 3.0;
+
+/// Шрифт формы: Segoe UI Variable Text с откатом на Segoe UI, Noto Sans и
+/// Arial.  Пиксельный размер, а не пункты: метрики 1С сняты в пикселях.
+/// 14 px Segoe UI оптически равен Arial 13 px (та же высота строчных), но
+/// шире примерно на 4 %; полужирный — DemiBold 600, а не Bold 700, чтобы
+/// заголовки не выглядели тяжёлыми.
+inline QFont font(int pixels = kFontPixels, bool bold = false) {
+    QFont value;
+    value.setFamilies({QStringLiteral("Segoe UI Variable Text"),
+                       QStringLiteral("Segoe UI"), QStringLiteral("Noto Sans"),
+                       QStringLiteral("Arial")});
+    value.setPixelSize(pixels);
+    value.setWeight(bold ? QFont::DemiBold : QFont::Normal);
+    return value;
+}
+
+} // namespace v8::formui::style

@@ -25,6 +25,9 @@ ADR фиксирует **почему** решение принято, каки�
 | [0017](0017-common-module-viewing.md) | Показ общего модуля по двойному клику | accepted |
 | [0018](0018-object-palette.md) | Палитра свойств объекта метаданных (просмотр) | accepted |
 | [0019](0019-forms-and-mxl-viewing.md) | Отображение управляемых форм и макетов MXL из базы | accepted |
+| [0020](0020-form-controls-and-palettes.md) | Свои элементы управления формы и цветовые гаммы | accepted, дополнен [0021](0021-form-typography.md) и [0022](0022-fluent-shell-and-dark-theme.md) |
+| [0021](0021-form-typography.md) | Типографика контролов формы: шрифт, кегли и роли текста | accepted, дополнен [0022](0022-fluent-shell-and-dark-theme.md) |
+| [0022](0022-fluent-shell-and-dark-theme.md) | Fluent-оболочка конфигуратора, Fluent-облик форм и тёмная тема | accepted |
 
 ## Шаблон
 

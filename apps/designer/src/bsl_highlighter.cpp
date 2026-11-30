@@ -1,7 +1,10 @@
 #include "bsl_highlighter.h"
 
+#include "formui/form_theme.h"
+
 #include <QColor>
 #include <QFont>
+#include <QSet>
 #include <QStringList>
 #include <QTextDocument>
 
@@ -19,9 +22,32 @@ QTextCharFormat makeFormat(const QString& color, bool bold = false, bool italic 
     return format;
 }
 
+QSet<BslHighlighter*>& registry() {
+    static QSet<BslHighlighter*> highlighters;
+    return highlighters;
+}
+
 } // namespace
 
 BslHighlighter::BslHighlighter(QTextDocument* document) : QSyntaxHighlighter(document) {
+    registry().insert(this);
+    buildFormats();
+}
+
+BslHighlighter::~BslHighlighter() {
+    registry().remove(this);
+}
+
+void BslHighlighter::updatePaletteForAll() {
+    for (BslHighlighter* highlighter : registry()) {
+        highlighter->buildFormats();
+        highlighter->rehighlight();
+    }
+}
+
+void BslHighlighter::buildFormats() {
+    rules_.clear();
+    const bool dark = v8::formui::appearance() == v8::formui::Appearance::Dark;
     const QStringList keywords = {
         "Если",
         "Тогда",
@@ -94,17 +120,21 @@ BslHighlighter::BslHighlighter(QTextDocument* document) : QSyntaxHighlighter(doc
     rules_.push_back(
         Rule{QRegularExpression(keywordPattern, QRegularExpression::CaseInsensitiveOption |
                                                     QRegularExpression::UseUnicodePropertiesOption),
-             makeFormat(QStringLiteral("#1f4e79"), true)});
+             makeFormat(dark ? QStringLiteral("#82B1FF") : QStringLiteral("#1f4e79"), true)});
 
     rules_.push_back(Rule{QRegularExpression(QStringLiteral("\\b\\d+(?:\\.\\d+)?\\b")),
-                          makeFormat(QStringLiteral("#098658"))});
+                          makeFormat(dark ? QStringLiteral("#B5E8A0")
+                                          : QStringLiteral("#098658"))});
     rules_.push_back(Rule{QRegularExpression(QStringLiteral("'\\d{8}(?:\\d{6})?'")),
-                          makeFormat(QStringLiteral("#7a3e9d"))});
+                          makeFormat(dark ? QStringLiteral("#D9A7F5")
+                                          : QStringLiteral("#7a3e9d"))});
 
     stringPattern_ = QRegularExpression(QStringLiteral("\"(?:[^\"]|\"\")*\""));
     commentPattern_ = QRegularExpression(QStringLiteral("//[^\n]*"));
-    stringFormat_ = makeFormat(QStringLiteral("#a31515"));
-    commentFormat_ = makeFormat(QStringLiteral("#008000"), false, true);
+    stringFormat_ =
+        makeFormat(dark ? QStringLiteral("#F2A3A3") : QStringLiteral("#a31515"));
+    commentFormat_ =
+        makeFormat(dark ? QStringLiteral("#7FBF8F") : QStringLiteral("#008000"), false, true);
 }
 
 void BslHighlighter::highlightBlock(const QString& text) {

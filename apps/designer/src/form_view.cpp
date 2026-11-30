@@ -28,6 +28,7 @@
 #include <QVBoxLayout>
 
 #include "bsl_highlighter.h"
+#include "formui/form_style.h"
 
 namespace {
 
@@ -117,14 +118,12 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     layout->setContentsMargins(12, 10, 12, 10);
 
     header_ = new QLabel(this);
-    QFont headerFont = header_->font();
-    headerFont.setBold(true);
-    headerFont.setPointSize(headerFont.pointSize() + 2);
-    header_->setFont(headerFont);
+    header_->setFont(v8::formui::style::font(20, true));
+    header_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kHeading.name());
     header_->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
     hint_ = new QLabel(this);
-    hint_->setStyleSheet(QStringLiteral("color: #666;"));
+    hint_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kMuted.name());
     hint_->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
     tabs_ = new QTabWidget(this);
@@ -230,6 +229,17 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
     tabs_->setTabText(2, QStringLiteral("Команды (%1)").arg(commands_->rowCount()));
 }
 
+void FormView::refreshAppearance() {
+    if (header_ != nullptr) {
+        header_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kHeading.name());
+    }
+    if (hint_ != nullptr) {
+        hint_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kMuted.name());
+    }
+    fillPreview();
+    update();
+}
+
 void FormView::fillTree() {
     tree_->clear();
     for (const v8::form::Item& item : form_.items) {
@@ -292,7 +302,7 @@ void FormView::fillPreview() {
     addItemsToLayout(previewLayout_, form_.items);
     if (previewLayout_->count() == 0) {
         auto* empty = new QLabel(QStringLiteral("В форме нет видимых элементов."), previewContent_);
-        empty->setStyleSheet(QStringLiteral("color: #666;"));
+        empty->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kMuted.name());
         previewLayout_->addWidget(empty);
     }
     previewLayout_->addStretch(1);

@@ -1,0 +1,328 @@
+#include "fluent.h"
+
+#include "formui/form_theme.h"
+
+#include <QApplication>
+#include <QCoreApplication>
+#include <QPalette>
+#include <QWidget>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
+#ifdef Q_OS_WIN
+#define NOMINMAX
+#include <dwmapi.h>
+#include <windows.h>
+#endif
+
+namespace v8::shell {
+
+namespace {
+
+QColor rgb(std::uint32_t value) {
+    return QColor(static_cast<int>((value >> 16) & 0xFFu), static_cast<int>((value >> 8) & 0xFFu),
+                  static_cast<int>(value & 0xFFu));
+}
+
+QColor mix(const QColor& a, const QColor& b, qreal t) {
+    const qreal k = std::clamp(t, 0.0, 1.0);
+    return QColor::fromRgbF(a.redF() * (1.0 - k) + b.redF() * k,
+                            a.greenF() * (1.0 - k) + b.greenF() * k,
+                            a.blueF() * (1.0 - k) + b.blueF() * k);
+}
+
+qreal luminance(const QColor& color) {
+    const auto channel = [](qreal value) {
+        return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * channel(color.redF()) + 0.7152 * channel(color.greenF()) +
+           0.0722 * channel(color.blueF());
+}
+
+qreal contrast(const QColor& a, const QColor& b) {
+    const qreal first = luminance(a);
+    const qreal second = luminance(b);
+    return (std::max(first, second) + 0.05) / (std::min(first, second) + 0.05);
+}
+
+QColor bestTextOn(const QColor& background) {
+    const QColor white(0xFF, 0xFF, 0xFF);
+    const QColor black(0x00, 0x00, 0x00);
+    return contrast(background, white) >= contrast(background, black) ? white : black;
+}
+
+Tokens buildTokens() {
+    const v8::formui::Palette& palette = v8::formui::activePalette();
+    const QColor accent = palette.focus;
+    const QColor white(0xFF, 0xFF, 0xFF);
+    const QColor black(0x00, 0x00, 0x00);
+
+    if (v8::formui::appearance() == v8::formui::Appearance::Dark) {
+        const QColor darkAccent = mix(accent, white, 0.25);
+        return {
+            .window = rgb(0x202020),
+            .layer = rgb(0x272727),
+            .layerAlt = rgb(0x2D2D2D),
+            .text = rgb(0xFFFFFF),
+            .secondary = rgb(0xC7C7C7),
+            .tertiary = rgb(0x9A9A9A),
+            .stroke = rgb(0x3A3A3A),
+            .controlStroke = rgb(0x4A4A4A),
+            .controlFill = rgb(0x2D2D2D),
+            .controlHover = rgb(0x383838),
+            .accent = darkAccent,
+            .accentHover = mix(darkAccent, white, 0.10),
+            .accentPressed = mix(darkAccent, black, 0.10),
+            .onAccent = bestTextOn(darkAccent),
+            .selection = mix(darkAccent, rgb(0x272727), 0.82),
+            .danger = mix(palette.danger, white, 0.35),
+            .success = mix(palette.success, white, 0.35),
+        };
+    }
+
+    return {
+        .window = rgb(0xF3F3F3),
+        .layer = rgb(0xFFFFFF),
+        .layerAlt = rgb(0xF9F9F9),
+        .text = rgb(0x1A1A1A),
+        .secondary = rgb(0x5C5C5C),
+        // 12-px подписи должны проходить 4,5:1; #7A7A7A давал 3,87:1.
+        .tertiary = rgb(0x6B6B6B),
+        .stroke = rgb(0xE3E3E3),
+        .controlStroke = rgb(0xD6D6D6),
+        .controlFill = rgb(0xFFFFFF),
+        .controlHover = rgb(0xF2F2F2),
+        .accent = accent,
+        .accentHover = mix(accent, black, 0.08),
+        .accentPressed = mix(accent, black, 0.16),
+        .onAccent = bestTextOn(accent),
+        .selection = mix(accent, rgb(0xFFFFFF), 0.90),
+        .danger = palette.danger,
+        .success = palette.success,
+    };
+}
+
+QPalette buildPalette(const Tokens& t) {
+    QPalette palette;
+    palette.setColor(QPalette::Window, t.window);
+    palette.setColor(QPalette::WindowText, t.text);
+    palette.setColor(QPalette::Base, t.layer);
+    palette.setColor(QPalette::AlternateBase, t.layerAlt);
+    palette.setColor(QPalette::Text, t.text);
+    palette.setColor(QPalette::Button, t.layer);
+    palette.setColor(QPalette::ButtonText, t.text);
+    palette.setColor(QPalette::Highlight, t.accent);
+    palette.setColor(QPalette::HighlightedText, t.onAccent);
+    palette.setColor(QPalette::ToolTipBase, t.layer);
+    palette.setColor(QPalette::ToolTipText, t.text);
+    palette.setColor(QPalette::PlaceholderText, t.tertiary);
+    palette.setColor(QPalette::Link, t.accent);
+    palette.setColor(QPalette::Mid, t.stroke);
+    palette.setColor(QPalette::Dark, t.controlStroke);
+    palette.setColor(QPalette::Light, t.layer);
+    palette.setColor(QPalette::Disabled, QPalette::Text, t.tertiary);
+    palette.setColor(QPalette::Disabled, QPalette::WindowText, t.tertiary);
+    palette.setColor(QPalette::Disabled, QPalette::ButtonText, t.tertiary);
+    palette.setColor(QPalette::Disabled, QPalette::Base, t.layerAlt);
+    return palette;
+}
+
+} // namespace
+
+namespace {
+
+Tokens& mutableTokens() {
+    static Tokens value = buildTokens();
+    return value;
+}
+
+} // namespace
+
+const Tokens& tokens() {
+    return mutableTokens();
+}
+
+void refresh() {
+    mutableTokens() = buildTokens();
+}
+
+QFont font(int pixels, bool semibold) {
+    QFont value;
+    value.setFamilies({QStringLiteral("Segoe UI Variable Text"), QStringLiteral("Segoe UI"),
+                       QStringLiteral("Noto Sans"), QStringLiteral("Arial")});
+    value.setPixelSize(pixels);
+    value.setWeight(semibold ? QFont::DemiBold : QFont::Normal);
+    return value;
+}
+
+QString styleSheet() {
+    const Tokens& t = tokens();
+    QString sheet = QStringLiteral(R"(
+QMainWindow#mainWindow { background: @window; }
+QWidget#contentRoot { background: @window; }
+QWidget#pageHeader { background: @window; }
+QWidget#commandBar { background: @window; }
+QWidget#navPanel { background: @layer; border: 1px solid @stroke; border-radius: 8px; }
+QLabel#pageTitle { font-size: 28px; font-weight: 600; color: @text; }
+QLabel#pageSubtitle { font-size: 14px; color: @secondary; }
+QLabel#navTitle { font-size: 14px; font-weight: 600; color: @text; }
+QLabel#navHint { font-size: 12px; color: @tertiary; }
+QLabel#statusTheme { font-size: 12px; color: @tertiary; padding-right: 10px; }
+QLabel#commandHint { font-size: 12px; color: @tertiary; }
+QLabel#contentHint { font-size: 12px; color: @secondary; }
+
+QMenuBar#mainMenuBar { background: @window; border-bottom: 1px solid @stroke; padding: 2px 6px; }
+QMenuBar#mainMenuBar::item { background: transparent; color: @text; padding: 6px 10px; border-radius: 4px; }
+QMenuBar#mainMenuBar::item:selected { background: @controlHover; }
+QMenuBar#mainMenuBar::item:pressed { background: @controlHover; }
+QMenu { background: @layer; color: @text; border: 1px solid @stroke; border-radius: 8px; padding: 4px; }
+QMenu::item { padding: 6px 28px 6px 12px; border-radius: 4px; }
+QMenu::item:selected { background: @selection; color: @text; }
+QMenu::item:disabled { color: @tertiary; }
+QMenu::separator { height: 1px; background: @stroke; margin: 4px 8px; }
+
+QPushButton#primaryButton {
+    background: @accent; color: @onAccent; border: 1px solid @accent;
+    border-radius: 4px; padding: 0 14px; min-height: 30px; font-weight: 600;
+}
+QPushButton#primaryButton:hover { background: @accentHover; border-color: @accentHover; }
+QPushButton#primaryButton:pressed { background: @accentPressed; border-color: @accentPressed; }
+QPushButton#primaryButton:disabled { background: @stroke; border-color: @stroke; color: @tertiary; }
+QPushButton#secondaryButton, QPushButton#themeButton {
+    background: @controlFill; color: @text; border: 1px solid @controlStroke;
+    border-radius: 4px; padding: 0 12px; min-height: 30px;
+}
+QPushButton#secondaryButton:hover, QPushButton#themeButton:hover { background: @controlHover; }
+QPushButton#secondaryButton:pressed, QPushButton#themeButton:pressed { background: @layerAlt; }
+
+QLineEdit#treeFilter {
+    background: @controlFill; color: @text; border: 1px solid @controlStroke;
+    border-radius: 4px; min-height: 30px; padding: 0 8px;
+    selection-background-color: @accent; selection-color: @onAccent;
+}
+QLineEdit#treeFilter:focus { border-color: @accent; }
+
+QTreeWidget#metadataTree { background: transparent; border: none; color: @text; outline: 0; }
+QTreeWidget#metadataTree::item { padding: 6px 6px; border-radius: 4px; }
+QTreeWidget#metadataTree::item:hover { background: @controlHover; }
+QTreeWidget#metadataTree::item:selected { background: @selection; color: @text; }
+QTreeWidget#metadataTree::branch { background: transparent; }
+
+QListWidget#objectSections { background: transparent; border: none; outline: 0; color: @text; }
+QListWidget#objectSections::item { padding: 6px 10px; border-radius: 4px; }
+QListWidget#objectSections::item:hover { background: @controlHover; }
+QListWidget#objectSections::item:selected { background: @selection; color: @text; }
+
+QTabWidget#documentTabs::pane { border: 1px solid @stroke; border-radius: 8px; background: @layer; top: -1px; }
+QTabWidget#documentTabs QTabBar::tab {
+    background: transparent; color: @secondary; padding: 9px 16px; margin-right: 2px;
+    border: none; border-bottom: 2px solid transparent;
+}
+QTabWidget#documentTabs QTabBar::tab:hover { background: @controlHover; border-radius: 4px 4px 0 0; }
+QTabWidget#documentTabs QTabBar::tab:selected {
+    color: @text; border-bottom: 2px solid @accent; font-weight: 600;
+}
+
+QTableWidget#propertiesTable {
+    background: @layer; alternate-background-color: @layerAlt; color: @text;
+    border: none; gridline-color: @stroke; outline: 0;
+    selection-background-color: @selection; selection-color: @text;
+}
+QTableWidget#propertiesTable::item { padding: 4px 8px; }
+QTableWidget#propertiesTable QHeaderView::section {
+    background: @layer; color: @secondary; border: none;
+    border-bottom: 1px solid @stroke; padding: 6px 8px; font-size: 12px; font-weight: 600;
+}
+
+QPlainTextEdit#moduleEditor, QPlainTextEdit#outputView {
+    background: @layer; color: @text; border: none; padding: 6px 8px;
+    selection-background-color: @accent; selection-color: @onAccent;
+}
+
+QStatusBar#mainStatus { background: @window; border-top: 1px solid @stroke; color: @secondary; font-size: 12px; }
+QStatusBar#mainStatus::item { border: none; }
+
+QSplitter::handle { background: transparent; }
+QSplitter::handle:hover { background: @stroke; }
+
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: @controlStroke; border-radius: 3px; min-height: 24px; }
+QScrollBar::handle:vertical:hover { background: @tertiary; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+QScrollBar::handle:horizontal { background: @controlStroke; border-radius: 3px; min-width: 24px; }
+QScrollBar::handle:horizontal:hover { background: @tertiary; }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }
+
+QToolTip { background: @layer; color: @text; border: 1px solid @stroke; padding: 4px 8px; }
+
+QMessageBox { background: @layer; }
+QMessageBox QLabel { color: @text; }
+QMessageBox QPushButton {
+    background: @controlFill; color: @text; border: 1px solid @controlStroke;
+    border-radius: 4px; padding: 0 12px; min-height: 30px;
+}
+QMessageBox QPushButton:hover { background: @controlHover; }
+)");
+
+    sheet.replace(QStringLiteral("@window"), t.window.name());
+    sheet.replace(QStringLiteral("@layerAlt"), t.layerAlt.name());
+    sheet.replace(QStringLiteral("@layer"), t.layer.name());
+    sheet.replace(QStringLiteral("@text"), t.text.name());
+    sheet.replace(QStringLiteral("@secondary"), t.secondary.name());
+    sheet.replace(QStringLiteral("@tertiary"), t.tertiary.name());
+    sheet.replace(QStringLiteral("@controlStroke"), t.controlStroke.name());
+    sheet.replace(QStringLiteral("@controlFill"), t.controlFill.name());
+    sheet.replace(QStringLiteral("@controlHover"), t.controlHover.name());
+    sheet.replace(QStringLiteral("@accentPressed"), t.accentPressed.name());
+    sheet.replace(QStringLiteral("@accentHover"), t.accentHover.name());
+    sheet.replace(QStringLiteral("@onAccent"), t.onAccent.name());
+    sheet.replace(QStringLiteral("@accent"), t.accent.name());
+    sheet.replace(QStringLiteral("@selection"), t.selection.name());
+    sheet.replace(QStringLiteral("@stroke"), t.stroke.name());
+    return sheet;
+}
+
+void apply() {
+    refresh();
+    if (auto* app = qobject_cast<QApplication*>(QCoreApplication::instance())) {
+        // Шрифт ставится приложению, а не через QSS: иначе таблица стилей
+        // перебила бы моноширинный шрифт редактора.
+        app->setFont(font(14));
+        app->setPalette(buildPalette(tokens()));
+        app->setStyleSheet(styleSheet());
+    }
+}
+
+void applyWindowFrame(QWidget* window) {
+#ifdef Q_OS_WIN
+    if (window == nullptr) {
+        return;
+    }
+    const HWND handle = reinterpret_cast<HWND>(window->winId());
+    const BOOL dark = v8::formui::appearance() == v8::formui::Appearance::Dark ? TRUE : FALSE;
+    // DWMWA_USE_IMMERSIVE_DARK_MODE = 20; в сборках до 20H1 атрибут был 19.
+    if (FAILED(DwmSetWindowAttribute(handle, 20, &dark, sizeof(dark)))) {
+        DwmSetWindowAttribute(handle, 19, &dark, sizeof(dark));
+    }
+    SetWindowPos(handle, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+#else
+    Q_UNUSED(window);
+#endif
+}
+
+QString appearanceName() {
+    return v8::formui::appearance() == v8::formui::Appearance::Dark ? QStringLiteral("Тёмная")
+                                                                   : QStringLiteral("Светлая");
+}
+
+QString themeDescription() {
+    return v8::formui::currentTheme().name + QStringLiteral(" · ") + appearanceName();
+}
+
+} // namespace v8::shell

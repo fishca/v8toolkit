@@ -5,6 +5,7 @@
 #include <memory>
 
 #include <QAction>
+#include <QActionGroup>
 #include <QCoreApplication>
 #include <QFile>
 #include <QFileDialog>
@@ -28,6 +29,7 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStatusBar>
+#include <QStyledItemDelegate>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -39,9 +41,12 @@
 #include "bsl_highlighter.h"
 #include "cf_catalog.h"
 #include "form_view.h"
+#include "formui/form_theme.h"
+#include "formui/gallery.h"
 #include "metadata_icons.h"
 #include "mxl_view.h"
 #include "object_palette.h"
+#include "shell/fluent.h"
 #include "v8/base/diagnostic.h"
 #include "v8/base/string_utils.h"
 #include "v8/bsl/interpreter.h"
@@ -51,6 +56,19 @@
 #include "v8/mxl/mxl_reader.h"
 
 namespace {
+
+/// Строка дерева в духе WinUI compact: 32 px вместо 24.  Высота задаётся
+/// делегатом, потому что QSS не умеет менять sizeHint строки.
+class TreeRowDelegate : public QStyledItemDelegate {
+public:
+    explicit TreeRowDelegate(QObject* parent = nullptr) : QStyledItemDelegate(parent) {}
+
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+        QSize size = QStyledItemDelegate::sizeHint(option, index);
+        size.setHeight(32);
+        return size;
+    }
+};
 
 /// Роли узлов дерева. Значение Qt::UserRole больше не используется напрямую:
 /// индексы объекта и реквизита хранятся раздельно, чтобы клик по реквизиту
@@ -244,19 +262,28 @@ QString fillCheckingText(int value) {
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     configuration_ = v8::metadata::demoConfiguration();
 
+    setObjectName(QStringLiteral("mainWindow"));
     setWindowTitle(QStringLiteral("v8toolkit — Конфигуратор (M0)"));
-    resize(1200, 800);
+    resize(1280, 840);
 
     buildMenu();
     buildCentralWidget();
     populateTree();
     loadDemoModule();
     showProperties(-1);
+    updateCommandHint();
 
+    statusBar()->setObjectName(QStringLiteral("mainStatus"));
+    themeStatus_ = new QLabel(statusBar());
+    themeStatus_->setObjectName(QStringLiteral("statusTheme"));
+    statusBar()->addPermanentWidget(themeStatus_);
+
+    applyAppearance(false);
     statusBar()->showMessage(QStringLiteral("Готово. M0: подмножество BSL и демо-метаданные."));
 }
 
 void MainWindow::buildMenu() {
+    menuBar()->setObjectName(QStringLiteral("mainMenuBar"));
     QMenu* fileMenu = menuBar()->addMenu(QStringLiteral("&Файл"));
     QAction* openAction = fileMenu->addAction(QStringLiteral("Открыть файл базы 1CD…"));
     openAction->setShortcut(QKeySequence::Open);
@@ -287,6 +314,33 @@ void MainWindow::buildMenu() {
         }
     });
 
+    QMenu* viewMenu = menuBar()->addMenu(QStringLiteral("&Вид"));
+
+    darkAction_ = viewMenu->addAction(QStringLiteral("Тёмное оформление"));
+    darkAction_->setCheckable(true);
+    darkAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+D")));
+    connect(darkAction_, &QAction::triggered, this, [this] { toggleAppearance(); });
+
+    viewMenu->addSeparator();
+    QMenu* themesMenu = viewMenu->addMenu(QStringLiteral("Гамма формы"));
+    auto* themesGroup = new QActionGroup(this);
+    themesGroup->setExclusive(true);
+    for (const v8::formui::Theme& theme : v8::formui::themes()) {
+        QAction* action = themesMenu->addAction(theme.name);
+        action->setCheckable(true);
+        action->setChecked(theme.id == v8::formui::currentTheme().id);
+        const QString id = theme.id;
+        connect(action, &QAction::triggered, this, [this, id] { chooseFormTheme(id); });
+        themesGroup->addAction(action);
+        themeActions_.insert(id, action);
+    }
+
+    viewMenu->addSeparator();
+    QAction* galleryAction =
+        viewMenu->addAction(QStringLiteral("Галерея элементов управления"));
+    galleryAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+G")));
+    connect(galleryAction, &QAction::triggered, this, [this] { openControlGallery(); });
+
     QMenu* configurationMenu = menuBar()->addMenu(QStringLiteral("&Конфигурация"));
     QAction* runAction = configurationMenu->addAction(QStringLiteral("Выполнить модуль"));
     runAction->setShortcut(QKeySequence(Qt::Key_F5));
@@ -305,42 +359,119 @@ void MainWindow::buildMenu() {
                 "<b>v8toolkit</b> — открытое ядро платформы в духе 1С.<br>"
                 "Версия %1<br><br>"
                 "M0: дерево метаданных, формы и макеты из базы, редактор модуля,<br>"
-                "интерпретатор подмножества BSL.<br>"
+                "интерпретатор подмножества BSL, галерея контролов формы,<br>"
+                "светлая и тёмная темы.<br>"
                 "Язык: C++20, Qt 6. Лицензия: MIT.")
                 .arg(QCoreApplication::applicationVersion()));
     });
 }
 
 void MainWindow::buildCentralWidget() {
-    auto* splitter = new QSplitter(Qt::Horizontal, this);
+    auto* root = new QWidget(this);
+    root->setObjectName(QStringLiteral("contentRoot"));
+    auto* rootLayout = new QVBoxLayout(root);
+    rootLayout->setContentsMargins(0, 0, 0, 0);
+    rootLayout->setSpacing(0);
+
+    // Заголовок страницы в духе WinUI: крупный заголовок, подпись и одно
+    // действие справа.  Высота шапки задаётся содержимым, а не тулбаром.
+    auto* header = new QWidget(root);
+    header->setObjectName(QStringLiteral("pageHeader"));
+    auto* headerLayout = new QHBoxLayout(header);
+    headerLayout->setContentsMargins(24, 16, 24, 6);
+    headerLayout->setSpacing(12);
+
+    auto* titleBlock = new QVBoxLayout();
+    titleBlock->setSpacing(2);
+    auto* pageTitle = new QLabel(QStringLiteral("Конфигуратор"), header);
+    pageTitle->setObjectName(QStringLiteral("pageTitle"));
+    pageTitle->setFont(v8::shell::font(28, true));
+    pageSubtitle_ = new QLabel(QStringLiteral("Демонстрационная конфигурация · M0"), header);
+    pageSubtitle_->setObjectName(QStringLiteral("pageSubtitle"));
+    titleBlock->addWidget(pageTitle);
+    titleBlock->addWidget(pageSubtitle_);
+    headerLayout->addLayout(titleBlock);
+    headerLayout->addStretch(1);
+
+    themeButton_ = new QPushButton(header);
+    themeButton_->setObjectName(QStringLiteral("themeButton"));
+    themeButton_->setCursor(Qt::PointingHandCursor);
+    connect(themeButton_, &QPushButton::clicked, this, [this] { toggleAppearance(); });
+    headerLayout->addWidget(themeButton_);
+    rootLayout->addWidget(header);
+
+    // Командная панель: основное действие, вторичное и переход в галерею.
+    auto* commandBar = new QWidget(root);
+    commandBar->setObjectName(QStringLiteral("commandBar"));
+    auto* commandLayout = new QHBoxLayout(commandBar);
+    commandLayout->setContentsMargins(24, 0, 24, 10);
+    commandLayout->setSpacing(8);
+
+    auto* runButton = new QPushButton(QStringLiteral("Выполнить (F5)"), commandBar);
+    runButton->setObjectName(QStringLiteral("primaryButton"));
+    runButton->setFont(v8::shell::font(14, true));
+    runButton->setShortcut(QKeySequence(Qt::Key_F5));
+    runButton->setCursor(Qt::PointingHandCursor);
+    connect(runButton, &QPushButton::clicked, this, [this] { runModule(); });
+
+    auto* checkButton = new QPushButton(QStringLiteral("Проверить (F7)"), commandBar);
+    checkButton->setObjectName(QStringLiteral("secondaryButton"));
+    checkButton->setShortcut(QKeySequence(Qt::Key_F7));
+    checkButton->setCursor(Qt::PointingHandCursor);
+    connect(checkButton, &QPushButton::clicked, this, [this] { checkModule(); });
+
+    auto* galleryButton = new QPushButton(QStringLiteral("Галерея"), commandBar);
+    galleryButton->setObjectName(QStringLiteral("secondaryButton"));
+    galleryButton->setCursor(Qt::PointingHandCursor);
+    connect(galleryButton, &QPushButton::clicked, this, [this] { openControlGallery(); });
+
+    commandHint_ = new QLabel(QStringLiteral("BSL · модуль"), commandBar);
+    commandHint_->setObjectName(QStringLiteral("commandHint"));
+
+    commandLayout->addWidget(runButton);
+    commandLayout->addWidget(checkButton);
+    commandLayout->addSpacing(8);
+    commandLayout->addWidget(galleryButton);
+    commandLayout->addStretch(1);
+    commandLayout->addWidget(commandHint_);
+    rootLayout->addWidget(commandBar);
+
+    auto* content = new QWidget(root);
+    auto* contentLayout = new QVBoxLayout(content);
+    contentLayout->setContentsMargins(24, 2, 24, 16);
+    contentLayout->setSpacing(0);
+
+    auto* splitter = new QSplitter(Qt::Horizontal, content);
 
     auto* left = new QWidget(splitter);
+    left->setObjectName(QStringLiteral("navPanel"));
     auto* leftLayout = new QVBoxLayout(left);
-    leftLayout->setContentsMargins(0, 0, 0, 0);
+    leftLayout->setContentsMargins(12, 12, 12, 10);
+    leftLayout->setSpacing(8);
 
-    auto* treeTitle = new QLabel(QStringLiteral("<b>Объекты метаданных</b>"), left);
-    treeTitle->setContentsMargins(8, 8, 8, 4);
+    auto* treeTitle = new QLabel(QStringLiteral("Объекты метаданных"), left);
+    treeTitle->setObjectName(QStringLiteral("navTitle"));
 
     treeFilter_ = new QLineEdit(left);
-    treeFilter_->setPlaceholderText(QStringLiteral("Поиск по объектам и метаданным (Ctrl+F)…"));
+    treeFilter_->setObjectName(QStringLiteral("treeFilter"));
+    treeFilter_->setPlaceholderText(QStringLiteral("Поиск по объектам и реквизитам…"));
     treeFilter_->setClearButtonEnabled(true);
-    auto* filterRow = new QHBoxLayout();
-    filterRow->setContentsMargins(8, 0, 8, 4);
-    filterRow->addWidget(treeFilter_);
 
     tree_ = new QTreeWidget(left);
+    tree_->setObjectName(QStringLiteral("metadataTree"));
     tree_->setHeaderHidden(true);
-    tree_->setMinimumWidth(340);
+    tree_->setMinimumWidth(300);
     tree_->setIconSize(QSize(16, 16));
     tree_->setUniformRowHeights(true);
+    tree_->setItemDelegate(new TreeRowDelegate(tree_));
+    tree_->setFrameShape(QFrame::NoFrame);
 
     treeHint_ = new QLabel(left);
+    treeHint_->setObjectName(QStringLiteral("navHint"));
     treeHint_->setWordWrap(true);
-    treeHint_->setContentsMargins(8, 4, 8, 8);
-    treeHint_->setStyleSheet(QStringLiteral("color: #666;"));
 
     leftLayout->addWidget(treeTitle);
-    leftLayout->addLayout(filterRow);
+    leftLayout->addWidget(treeFilter_);
     leftLayout->addWidget(tree_, 1);
     leftLayout->addWidget(treeHint_);
 
@@ -359,46 +490,38 @@ void MainWindow::buildCentralWidget() {
             [this](QTreeWidgetItem* item, int) { activateCfObject(item); });
 
     tabs_ = new QTabWidget(splitter);
+    tabs_->setObjectName(QStringLiteral("documentTabs"));
+    tabs_->setDocumentMode(true);
 
     moduleTab_ = new QWidget(tabs_);
     auto* moduleLayout = new QVBoxLayout(moduleTab_);
-    auto* toolbar = new QHBoxLayout();
-
-    auto* runButton = new QPushButton(QStringLiteral("Выполнить (F5)"), moduleTab_);
-    runButton->setShortcut(QKeySequence(Qt::Key_F5));
-    connect(runButton, &QPushButton::clicked, this, [this] { runModule(); });
-
-    auto* checkButton = new QPushButton(QStringLiteral("Проверить"), moduleTab_);
-    connect(checkButton, &QPushButton::clicked, this, [this] { checkModule(); });
-
-    auto* pathLabel = new QLabel(QStringLiteral("examples/demo-module.bsl"), moduleTab_);
-    pathLabel->setStyleSheet(QStringLiteral("color: #666;"));
-
-    toolbar->addWidget(runButton);
-    toolbar->addWidget(checkButton);
-    toolbar->addStretch();
-    toolbar->addWidget(pathLabel);
+    moduleLayout->setContentsMargins(0, 0, 0, 0);
+    moduleLayout->setSpacing(0);
 
     editor_ = new QPlainTextEdit(moduleTab_);
+    editor_->setObjectName(QStringLiteral("moduleEditor"));
     QFont editorFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     editorFont.setPointSize(11);
     editor_->setFont(editorFont);
     editor_->setTabStopDistance(QFontMetricsF(editorFont).horizontalAdvance(QLatin1Char(' ')) * 4);
     editor_->setLineWrapMode(QPlainTextEdit::NoWrap);
     (void)new BslHighlighter(editor_->document());
-
-    moduleLayout->addLayout(toolbar);
     moduleLayout->addWidget(editor_);
 
     propertiesStack_ = new QStackedWidget(tabs_);
     properties_ = new QTableWidget(0, 2, propertiesStack_);
+    properties_->setObjectName(QStringLiteral("propertiesTable"));
     properties_->setHorizontalHeaderLabels(
         {QStringLiteral("Свойство"), QStringLiteral("Значение")});
     properties_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     properties_->horizontalHeader()->setStretchLastSection(true);
+    properties_->horizontalHeader()->setFixedHeight(34);
     properties_->verticalHeader()->setVisible(false);
+    properties_->verticalHeader()->setDefaultSectionSize(30);
     properties_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     properties_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    properties_->setAlternatingRowColors(true);
+    properties_->setShowGrid(false);
     // Выбранный объект метаданных показывает палитру свойств, остальные узлы
     // дерева — плоскую таблицу сведений (ADR-0018).
     objectPalette_ = new ObjectPalette(propertiesStack_);
@@ -407,7 +530,9 @@ void MainWindow::buildCentralWidget() {
 
     outputTab_ = new QWidget(tabs_);
     auto* outputLayout = new QVBoxLayout(outputTab_);
+    outputLayout->setContentsMargins(0, 0, 0, 0);
     output_ = new QPlainTextEdit(outputTab_);
+    output_->setObjectName(QStringLiteral("outputView"));
     output_->setReadOnly(true);
     output_->setFont(editorFont);
     outputLayout->addWidget(output_);
@@ -421,15 +546,19 @@ void MainWindow::buildCentralWidget() {
         if (moduleTabEditors_.contains(current)) {
             lastModuleTab_ = current;
         }
+        updateCommandHint();
     });
 
     splitter->addWidget(left);
     splitter->addWidget(tabs_);
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
-    splitter->setSizes({380, 820});
+    splitter->setSizes({320, 900});
 
-    setCentralWidget(splitter);
+    contentLayout->addWidget(splitter, 1);
+    rootLayout->addWidget(content, 1);
+
+    setCentralWidget(root);
 
     connect(tree_, &QTreeWidget::itemSelectionChanged, this, [this] {
         QTreeWidgetItem* item = tree_->currentItem();
@@ -669,6 +798,9 @@ bool MainWindow::openPath(const QString& path, FailureReport report) {
     }
 
     setWindowTitle(QStringLiteral("v8toolkit — Конфигуратор — %1").arg(QFileInfo(path).fileName()));
+    if (pageSubtitle_ != nullptr) {
+        pageSubtitle_->setText(QStringLiteral("Файловая база · ") + QFileInfo(path).fileName());
+    }
     tabs_->setCurrentWidget(properties_);
     statusBar()->showMessage(
         QStringLiteral("Открыто: %1 — %2, объектов: %3")
@@ -1921,6 +2053,18 @@ void MainWindow::openObjectPayload(const v8::metadata::cf::Object& object) {
     }
 }
 
+void MainWindow::openControlGallery() {
+    auto* gallery = new v8::formui::ControlGallery(tabs_);
+    // Галерея сама пересобирает страницу после переключения; окно должно
+    // подхватить новый акцент и перекрасить остальные открытые формы.
+    connect(gallery, &v8::formui::ControlGallery::themeChanged, this,
+            [this] { applyAppearance(true, false); });
+    connect(gallery, &v8::formui::ControlGallery::appearanceChanged, this,
+            [this] { applyAppearance(true, false); });
+    addContentTab(QStringLiteral("formui-gallery"),
+                  QStringLiteral("Элементы управления"), gallery);
+}
+
 QWidget* MainWindow::addContentTab(const QString& key, const QString& title, QWidget* content) {
     if (QWidget* existing = contentTabs_.value(key)) {
         tabs_->setCurrentWidget(existing);
@@ -2013,7 +2157,7 @@ void MainWindow::openTemplateTab(const QString& title, const QString& elementNam
             .arg(static_cast<qulonglong>(payload.size())),
         page);
     hint->setWordWrap(true);
-    hint->setStyleSheet(QStringLiteral("color: #666;"));
+    hint->setObjectName(QStringLiteral("contentHint"));
     hint->setTextInteractionFlags(Qt::TextSelectableByMouse);
     auto* edit = new QPlainTextEdit(page);
     edit->setReadOnly(true);
@@ -2068,7 +2212,7 @@ void MainWindow::openModuleTab(const QString& title, const QString& elementName,
         present ? QStringLiteral("Только чтение: текст модуля из базы, элемент %1").arg(elementName)
                 : QStringLiteral("Модуль не заполнен: элемента %1 в файле нет").arg(elementName);
     auto* hint = new QLabel(hintText, tab);
-    hint->setStyleSheet(QStringLiteral("color: #666;"));
+    hint->setObjectName(QStringLiteral("contentHint"));
     hint->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
     auto* editor = new QPlainTextEdit(tab);
@@ -2096,4 +2240,94 @@ void MainWindow::openModuleTab(const QString& title, const QString& elementName,
 
 void MainWindow::appendOutput(const QString& text) {
     output_->appendPlainText(text);
+}
+
+void MainWindow::applyAppearance(bool rebuildViews, bool includeGallery) {
+    v8::shell::apply();
+    BslHighlighter::updatePaletteForAll();
+
+    if (themeButton_ != nullptr) {
+        const bool dark = v8::formui::appearance() == v8::formui::Appearance::Dark;
+        themeButton_->setText(dark ? QStringLiteral("Светлая тема")
+                                   : QStringLiteral("Тёмная тема"));
+        themeButton_->setToolTip(dark ? QStringLiteral("Переключить на светлое оформление")
+                                      : QStringLiteral("Переключить на тёмное оформление"));
+    }
+    if (themeStatus_ != nullptr) {
+        themeStatus_->setText(v8::shell::themeDescription());
+    }
+    updateThemeChecks();
+
+    if (rebuildViews) {
+        // Контролы формы кешируют палитру и QSS при создании, поэтому смена
+        // темы пересобирает превью, а не только перерисовывает его.
+        for (QWidget* tab : contentTabs_) {
+            if (auto* view = dynamic_cast<FormView*>(tab)) {
+                view->refreshAppearance();
+            }
+        }
+        if (includeGallery) {
+            if (auto* gallery = findChild<v8::formui::ControlGallery*>()) {
+                gallery->refreshAppearance();
+            }
+        }
+    }
+    if (objectPalette_ != nullptr) {
+        objectPalette_->refreshAppearance();
+    }
+
+    update();
+    v8::shell::applyWindowFrame(this);
+}
+
+void MainWindow::toggleAppearance() {
+    const auto next = v8::formui::appearance() == v8::formui::Appearance::Dark
+                          ? v8::formui::Appearance::Light
+                          : v8::formui::Appearance::Dark;
+    v8::formui::setAppearance(next);
+    v8::formui::saveAppearance(next);
+    applyAppearance(true);
+}
+
+void MainWindow::chooseFormTheme(const QString& id) {
+    if (id == v8::formui::currentTheme().id) {
+        updateThemeChecks();
+        return;
+    }
+    if (!v8::formui::setTheme(id)) {
+        return;
+    }
+    v8::formui::saveThemeAsDefault(id);
+    applyAppearance(true);
+}
+
+void MainWindow::updateThemeChecks() {
+    if (darkAction_ != nullptr) {
+        darkAction_->setChecked(v8::formui::appearance() == v8::formui::Appearance::Dark);
+    }
+    for (auto it = themeActions_.cbegin(); it != themeActions_.cend(); ++it) {
+        it.value()->setChecked(it.key() == v8::formui::currentTheme().id);
+    }
+}
+
+void MainWindow::updateCommandHint() {
+    if (commandHint_ == nullptr || tabs_ == nullptr) {
+        return;
+    }
+    QWidget* current = tabs_->currentWidget();
+    QString hint = QStringLiteral("M0 · демо-конфигурация");
+    if (current == moduleTab_ || moduleTabEditors_.contains(current)) {
+        hint = QStringLiteral("BSL · модуль");
+    } else if (dynamic_cast<FormView*>(current) != nullptr) {
+        hint = QStringLiteral("Управляемая форма · только чтение");
+    } else if (dynamic_cast<v8::formui::ControlGallery*>(current) != nullptr) {
+        hint = QStringLiteral("Галерея контролов");
+    } else if (current == propertiesStack_) {
+        hint = QStringLiteral("Свойства объекта");
+    } else if (current == outputTab_) {
+        hint = QStringLiteral("Сообщения");
+    } else if (current != nullptr) {
+        hint = QStringLiteral("Просмотр");
+    }
+    commandHint_->setText(hint);
 }

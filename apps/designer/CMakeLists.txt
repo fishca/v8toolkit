@@ -26,13 +26,39 @@ qt_add_executable(v8designer
     src/mxl_view.cpp
     src/mxl_view.h
     src/object_palette.cpp
-    src/object_palette.h)
+    src/object_palette.h
+    src/shell/fluent.cpp
+    src/shell/fluent.h
+    src/formui/form_style.h
+    src/formui/form_theme.cpp
+    src/formui/form_theme.h
+    src/formui/form_icons.cpp
+    src/formui/form_icons.h
+    src/formui/form_fields.cpp
+    src/formui/form_fields.h
+    src/formui/form_buttons.cpp
+    src/formui/form_buttons.h
+    src/formui/form_containers.cpp
+    src/formui/form_containers.h
+    src/formui/form_indicators.cpp
+    src/formui/form_indicators.h
+    src/formui/form_table.cpp
+    src/formui/form_table.h
+    src/formui/gallery.cpp
+    src/formui/gallery.h)
 
 qt_add_resources(v8designer "designer_icons"
     PREFIX "/icons"
     FILES ${V8_DESIGNER_ICON_FILES})
 
+target_include_directories(v8designer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
 target_link_libraries(v8designer PRIVATE Qt6::Widgets v8::bsl v8::metadata v8::form v8::mxl)
+
+if(WIN32)
+    # Тёмная шапка окна Windows 11: DwmSetWindowAttribute.
+    target_link_libraries(v8designer PRIVATE dwmapi)
+endif()
 
 target_compile_definitions(v8designer PRIVATE
     V8_EXAMPLE_DIR="${CMAKE_SOURCE_DIR}/examples")

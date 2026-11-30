@@ -2,13 +2,19 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QDebug>
 #include <QIcon>
 #include <QImageWriter>
 #include <QPixmap>
+#include <QPushButton>
+#include <QScrollArea>
 #include <QStringList>
 #include <QTimer>
 
+#include "formui/form_theme.h"
+#include "formui/gallery.h"
 #include "main_window.h"
+#include "shell/fluent.h"
 #include "v8/base/version.h"
 
 int main(int argc, char** argv) {
@@ -20,10 +26,50 @@ int main(int argc, char** argv) {
         QString::fromStdString(std::string(v8::base::kVersion)));
     application.setWindowIcon(QIcon(QStringLiteral(":/icons/v8toolkit_256.png")));
 
+    const QStringList arguments = QCoreApplication::arguments();
+
+    // Гамма и светлая/тёмная половина — сохранённые пользователем; параметры
+    // --theme и --appearance переопределяют их для одного запуска (снимки
+    // документации и smoke-прогоны).
+    v8::formui::setTheme(v8::formui::savedThemeId());
+    const int themeIndex = arguments.indexOf(QStringLiteral("--theme"));
+    if (themeIndex >= 0 && themeIndex + 1 < arguments.size()) {
+        const QString theme = arguments.at(themeIndex + 1);
+        if (!v8::formui::setTheme(theme)) {
+            qWarning("v8designer: неизвестная гамма формы: %s", qUtf8Printable(theme));
+        }
+    }
+
+    v8::formui::setAppearance(v8::formui::savedAppearance());
+    const int appearanceIndex = arguments.indexOf(QStringLiteral("--appearance"));
+    if (appearanceIndex >= 0 && appearanceIndex + 1 < arguments.size()) {
+        const QString mode = arguments.at(appearanceIndex + 1);
+        if (mode == QStringLiteral("dark")) {
+            v8::formui::setAppearance(v8::formui::Appearance::Dark);
+        } else if (mode == QStringLiteral("light")) {
+            v8::formui::setAppearance(v8::formui::Appearance::Light);
+        } else {
+            qWarning("v8designer: неизвестное оформление: %s", qUtf8Printable(mode));
+        }
+    } else if (arguments.contains(QStringLiteral("--dark"))) {
+        v8::formui::setAppearance(v8::formui::Appearance::Dark);
+    }
+
     MainWindow window;
     window.show();
+    // Тёмная шапка ставится после показа: до создания нативного окна DWM
+    // атрибут применить некуда.
+    v8::shell::applyWindowFrame(&window);
 
-    const QStringList arguments = QCoreApplication::arguments();
+    // Смоук-переключатель темы: нажимает ту же кнопку, что и пользователь,
+    // поэтому проверяет полный путь «кнопка → перекраска → пересборка».
+    if (arguments.contains(QStringLiteral("--toggle-appearance"))) {
+        QTimer::singleShot(250, &window, [&window] {
+            if (auto* button = window.findChild<QPushButton*>(QStringLiteral("themeButton"))) {
+                button->click();
+            }
+        });
+    }
 
     // First non-option argument is the file to open, so the designer can be
     // started as `v8designer base.1CD` from a shell or a file manager.
@@ -31,14 +77,14 @@ int main(int argc, char** argv) {
     for (int i = 1; i < arguments.size(); ++i) {
         const QString& argument = arguments.at(i);
         if (argument == QStringLiteral("--screenshot") || argument == QStringLiteral("--select") ||
-            argument == QStringLiteral("--open-form") ||
+            argument == QStringLiteral("--theme") || argument == QStringLiteral("--appearance") ||
+            argument == QStringLiteral("--gallery-screenshot")) {
+            ++i;
+            continue;
+        }
+        if (argument == QStringLiteral("--open-form") ||
             argument == QStringLiteral("--open-template")) {
-            if (argument == QStringLiteral("--open-form") ||
-                argument == QStringLiteral("--open-template")) {
-                i += 2;
-            } else {
-                ++i;
-            }
+            i += 2;
             continue;
         }
         if (argument == QStringLiteral("--smoke-test")) {
@@ -49,6 +95,7 @@ int main(int argc, char** argv) {
             break;
         }
     }
+
     if (!startupFile.isEmpty()) {
         window.openFile(startupFile);
     }
@@ -71,12 +118,56 @@ int main(int argc, char** argv) {
     // `--open-template <объект> <макет>` — то же для табличного документа MXL.
     const int templateIndex = arguments.indexOf(QStringLiteral("--open-template"));
     if (templateIndex >= 0 && templateIndex + 2 < arguments.size()) {
-        window.openTemplateByName(arguments.at(templateIndex + 1),
-                                  arguments.at(templateIndex + 2));
+        window.openTemplateByName(arguments.at(templateIndex + 1), arguments.at(templateIndex + 2));
+    }
+
+    // `--gallery` открывает галерею собственных контролов формы — тот же
+    // экран, что пункт меню «Вид», но из командной строки: так снимаются
+    // снимки для документации.  `--gallery-screenshot <файл>` снимает всю
+    // страницу галереи, без дерева и закладок окна: снимки всех гамм
+    // сравнимы между собой.
+    const int galleryShotIndex = arguments.indexOf(QStringLiteral("--gallery-screenshot"));
+    const QString galleryShotPath = galleryShotIndex >= 0 && galleryShotIndex + 1 < arguments.size()
+                                        ? arguments.at(galleryShotIndex + 1)
+                                        : QString();
+    if (arguments.contains(QStringLiteral("--gallery")) || !galleryShotPath.isEmpty()) {
+        window.resize(galleryShotPath.isEmpty() ? QSize(1500, 980) : QSize(1600, 1000));
+        window.openControlGallery();
     }
 
     const int screenshotIndex = arguments.indexOf(QStringLiteral("--screenshot"));
-    if (screenshotIndex >= 0 && screenshotIndex + 1 < arguments.size()) {
+    if (!galleryShotPath.isEmpty()) {
+        QTimer::singleShot(700, &application, [&window, galleryShotPath] {
+            QString failure;
+            if (auto* gallery = window.findChild<v8::formui::ControlGallery*>()) {
+                // Снимаем всю страницу, а не только видимую часть прокрутки:
+                // иначе нижняя подсказка и часть разделов выпадают из снимка
+                // документации, хотя на экране доступны прокруткой.
+                QWidget* page = gallery;
+                if (auto* scroll = gallery->findChild<QScrollArea*>()) {
+                    if (scroll->widget() != nullptr) {
+                        page = scroll->widget();
+                    }
+                }
+                const QPixmap pixmap = page->grab();
+                if (pixmap.isNull()) {
+                    failure = QStringLiteral("страница галереи не отрисована");
+                } else {
+                    QImageWriter writer(galleryShotPath);
+                    if (!writer.write(pixmap.toImage())) {
+                        failure = writer.errorString();
+                    }
+                }
+            } else {
+                failure = QStringLiteral("вкладка галереи не открыта");
+            }
+            if (!failure.isEmpty()) {
+                qWarning("v8designer: снимок галереи не записан в %s: %s",
+                         qUtf8Printable(galleryShotPath), qUtf8Printable(failure));
+            }
+            QCoreApplication::quit();
+        });
+    } else if (screenshotIndex >= 0 && screenshotIndex + 1 < arguments.size()) {
         const QString path = arguments.at(screenshotIndex + 1);
         QTimer::singleShot(600, &application, [&window, path] {
             const QPixmap pixmap = window.grab();
@@ -92,8 +183,8 @@ int main(int argc, char** argv) {
             if (!failure.isEmpty()) {
                 // Молчаливая неудача хуже ошибки: снимок нужен для
                 // документации, и понять, что он не записался, иначе нечем.
-                qWarning("v8designer: снимок окна не записан в %s: %s",
-                         qUtf8Printable(path), qUtf8Printable(failure));
+                qWarning("v8designer: снимок окна не записан в %s: %s", qUtf8Printable(path),
+                         qUtf8Printable(failure));
             }
             QCoreApplication::quit();
         });

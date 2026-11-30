@@ -771,7 +771,7 @@ MxlView::MxlView(QWidget* parent) : QWidget(parent) {
     });
 
     hint_ = new QLabel(this);
-    hint_->setStyleSheet(QStringLiteral("color: #666;"));
+    hint_->setObjectName(QStringLiteral("contentHint"));
     hint_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     hint_->setWordWrap(true);
 

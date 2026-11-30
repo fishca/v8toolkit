@@ -1,0 +1,243 @@
+#include "form_icons.h"
+
+#include "form_style.h"
+
+#include <QFont>
+#include <QLinearGradient>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPen>
+#include <QPolygonF>
+#include <QtMath>
+
+#include <algorithm>
+
+namespace v8::formui {
+
+namespace {
+
+/// Монохромные пиктограммы команд рисуются вторичным цветом текста гаммы,
+/// поэтому не выбиваются из подписи.  Смысловые цвета (создать, изменить,
+/// удалить) остаются своими: это не текст, а команда.
+const QColor kPrinter(210, 210, 210);
+
+} // namespace
+
+void paintGlyph(QPainter& painter, Glyph glyph, const QRectF& rect) {
+    if (glyph == Glyph::None || rect.isEmpty()) {
+        return;
+    }
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    const QPointF c = rect.center();
+    const double s = rect.width();
+    const double stroke = std::max(1.2, s * 0.08);
+
+    switch (glyph) {
+    case Glyph::Create:
+    case Glyph::CreateBasedOn: {
+        // Зелёный круг с белым плюсом — команда «Создать» в 1С.
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(style::kGreen);
+        painter.drawEllipse(rect);
+        const QPen plus(Qt::white, stroke, Qt::SolidLine, Qt::RoundCap);
+        painter.setPen(plus);
+        painter.drawLine(QPointF(c.x() - s * 0.22, c.y()), QPointF(c.x() + s * 0.22, c.y()));
+        painter.drawLine(QPointF(c.x(), c.y() - s * 0.22), QPointF(c.x(), c.y() + s * 0.22));
+        if (glyph == Glyph::CreateBasedOn) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(style::kGreen);
+            painter.drawEllipse(QPointF(rect.right() - 2.0, rect.top() + 2.0), 3.5, 3.5);
+            painter.setPen(QPen(Qt::white, 1.2));
+            painter.drawLine(QPointF(rect.right() - 4.5, rect.top() + 2.0),
+                             QPointF(rect.right() + 0.5, rect.top() + 2.0));
+            painter.drawLine(QPointF(rect.right() - 2.0, rect.top() - 0.5),
+                             QPointF(rect.right() - 2.0, rect.top() + 4.5));
+        }
+        break;
+    }
+    case Glyph::Copy: {
+        const QRectF sheet(rect.left() + s * 0.18, rect.top() + s * 0.08, s * 0.5, s * 0.62);
+        painter.setPen(QPen(QColor(90, 110, 130), stroke));
+        painter.setBrush(Qt::white);
+        painter.drawRect(sheet);
+        QPolygonF fold;
+        fold << QPointF(sheet.right(), sheet.top())
+             << QPointF(sheet.right(), sheet.top() + s * 0.16)
+             << QPointF(sheet.right() - s * 0.16, sheet.top());
+        painter.setBrush(QColor(205, 215, 225));
+        painter.drawPolygon(fold);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(QColor(160, 160, 160), std::max(0.8, stroke * 0.7)));
+        for (int i = 0; i < 3; ++i) {
+            const double y = sheet.top() + s * (0.24 + i * 0.12);
+            painter.drawLine(QPointF(sheet.left() + s * 0.08, y),
+                             QPointF(sheet.right() - s * 0.12, y));
+        }
+        const QPointF plus(rect.right() - s * 0.24, rect.bottom() - s * 0.24);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(style::kGreen);
+        painter.drawEllipse(plus, s * 0.25, s * 0.25);
+        painter.setPen(QPen(Qt::white, stroke, Qt::SolidLine, Qt::RoundCap));
+        painter.drawLine(QPointF(plus.x() - s * 0.12, plus.y()),
+                         QPointF(plus.x() + s * 0.12, plus.y()));
+        painter.drawLine(QPointF(plus.x(), plus.y() - s * 0.12),
+                         QPointF(plus.x(), plus.y() + s * 0.12));
+        painter.setBrush(Qt::NoBrush);
+        break;
+    }
+    case Glyph::Change: {
+        // Оранжевый карандаш — «Изменить».
+        painter.setPen(QPen(QColor(245, 145, 30), stroke, Qt::SolidLine, Qt::RoundCap));
+        painter.drawLine(QPointF(rect.left() + s * 0.2, rect.bottom() - s * 0.2),
+                         QPointF(rect.right() - s * 0.2, rect.top() + s * 0.2));
+        painter.setPen(QPen(QColor(90, 90, 90), stroke * 0.8));
+        painter.drawLine(QPointF(rect.left() + s * 0.18, rect.bottom() - s * 0.18),
+                         QPointF(rect.left() + s * 0.35, rect.bottom() - s * 0.35));
+        break;
+    }
+    case Glyph::Pencil: {
+        painter.setPen(QPen(QColor(70, 150, 90), stroke, Qt::SolidLine, Qt::RoundCap));
+        painter.drawLine(QPointF(rect.left() + s * 0.2, rect.bottom() - s * 0.2),
+                         QPointF(rect.right() - s * 0.2, rect.top() + s * 0.2));
+        painter.setPen(QPen(QColor(120, 90, 50), stroke * 0.8));
+        painter.drawLine(QPointF(rect.left() + s * 0.18, rect.bottom() - s * 0.18),
+                         QPointF(rect.left() + s * 0.32, rect.bottom() - s * 0.32));
+        break;
+    }
+    case Glyph::Print: {
+        painter.setPen(QPen(style::kMuted, stroke));
+        painter.setBrush(kPrinter);
+        const QRectF body(rect.left() + s * 0.12, rect.top() + s * 0.35, s * 0.76, s * 0.42);
+        painter.drawRoundedRect(body, 1.5, 1.5);
+        painter.setBrush(Qt::white);
+        painter.drawRect(QRectF(rect.left() + s * 0.25, rect.top() + s * 0.08, s * 0.5, s * 0.3));
+        painter.drawRect(QRectF(rect.left() + s * 0.25, rect.top() + s * 0.62, s * 0.5, s * 0.3));
+        painter.setBrush(Qt::NoBrush);
+        break;
+    }
+    case Glyph::Search: {
+        painter.setPen(QPen(style::kMuted, stroke, Qt::SolidLine, Qt::RoundCap));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(QPointF(c.x() - s * 0.06, c.y() - s * 0.06), s * 0.28, s * 0.28);
+        painter.drawLine(QPointF(c.x() + s * 0.16, c.y() + s * 0.16),
+                         QPointF(rect.right() - s * 0.12, rect.bottom() - s * 0.12));
+        break;
+    }
+    case Glyph::Filter: {
+        // Воронка отбора: широкая горловина сверху и узкий патрубок снизу.
+        QPolygonF funnel;
+        funnel << QPointF(rect.left() + s * 0.1, rect.top() + s * 0.16)
+               << QPointF(rect.right() - s * 0.1, rect.top() + s * 0.16)
+               << QPointF(c.x() + s * 0.1, c.y() + s * 0.04)
+               << QPointF(c.x() + s * 0.1, rect.bottom() - s * 0.1)
+               << QPointF(c.x() - s * 0.1, rect.bottom() - s * 0.1)
+               << QPointF(c.x() - s * 0.1, c.y() + s * 0.04);
+        painter.setPen(QPen(style::kMuted, std::max(1.0, stroke * 0.9)));
+        painter.setBrush(QColor(222, 222, 222));
+        painter.drawPolygon(funnel);
+        painter.setBrush(Qt::NoBrush);
+        break;
+    }
+    case Glyph::Save: {
+        // Дискета: тёмная шторка сверху и белая этикетка снизу.
+        const QRectF body(rect.left() + s * 0.14, rect.top() + s * 0.1, s * 0.72, s * 0.8);
+        painter.setPen(QPen(style::kMuted, std::max(1.0, stroke * 0.9)));
+        painter.setBrush(QColor(232, 232, 232));
+        painter.drawRoundedRect(body, 1.5, 1.5);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(120, 120, 120));
+        painter.drawRect(QRectF(c.x() - s * 0.14, rect.top() + s * 0.1, s * 0.28, s * 0.26));
+        painter.setBrush(Qt::white);
+        painter.drawRect(QRectF(rect.left() + s * 0.28, c.y() + s * 0.02, s * 0.44, s * 0.28));
+        painter.setPen(QPen(QColor(150, 150, 150), 0.9));
+        painter.drawLine(QPointF(rect.left() + s * 0.34, c.y() + s * 0.12),
+                         QPointF(rect.left() + s * 0.66, c.y() + s * 0.12));
+        painter.drawLine(QPointF(rect.left() + s * 0.34, c.y() + s * 0.2),
+                         QPointF(rect.left() + s * 0.66, c.y() + s * 0.2));
+        painter.setBrush(Qt::NoBrush);
+        break;
+    }
+    case Glyph::Delete: {
+        painter.setPen(QPen(style::kDanger, stroke, Qt::SolidLine, Qt::RoundCap));
+        painter.drawLine(QPointF(rect.left() + s * 0.26, rect.top() + s * 0.26),
+                         QPointF(rect.right() - s * 0.26, rect.bottom() - s * 0.26));
+        painter.drawLine(QPointF(rect.left() + s * 0.26, rect.bottom() - s * 0.26),
+                         QPointF(rect.right() - s * 0.26, rect.top() + s * 0.26));
+        break;
+    }
+    case Glyph::Refresh: {
+        const QRectF arc(rect.left() + s * 0.14, rect.top() + s * 0.14, s * 0.72, s * 0.72);
+        painter.setPen(QPen(style::kMuted, stroke, Qt::SolidLine, Qt::RoundCap));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawArc(arc, 40 * 16, 280 * 16);
+        const double radius = arc.width() / 2.0;
+        const double angle = qDegreesToRadians(40.0);
+        const QPointF end(arc.center().x() + radius * qCos(angle),
+                          arc.center().y() - radius * qSin(angle));
+        const QPointF tangent(-qSin(angle), -qCos(angle));
+        const QPointF normal(qCos(angle), -qSin(angle));
+        const QPointF tip = end + tangent * (s * 0.18);
+        const QPointF base = end - tangent * (s * 0.04);
+        QPolygonF head;
+        head << tip << (base + normal * (s * 0.13)) << (base - normal * (s * 0.13));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(style::kMuted);
+        painter.drawPolygon(head);
+        painter.setBrush(Qt::NoBrush);
+        break;
+    }
+    case Glyph::Help: {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(style::kLink);
+        painter.drawEllipse(rect.adjusted(s * 0.08, s * 0.08, -s * 0.08, -s * 0.08));
+        painter.setPen(Qt::white);
+        QFont font = painter.font();
+        font.setBold(true);
+        font.setPixelSize(static_cast<int>(s * 0.7));
+        painter.setFont(font);
+        painter.drawText(rect, Qt::AlignCenter, QStringLiteral("?"));
+        break;
+    }
+    case Glyph::More: {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(style::kMuted);
+        for (int i = 0; i < 3; ++i) {
+            painter.drawEllipse(QPointF(c.x() - s * 0.24 + i * s * 0.24, c.y()), s * 0.07,
+                                s * 0.07);
+        }
+        painter.setBrush(Qt::NoBrush);
+        break;
+    }
+    case Glyph::List: {
+        painter.setPen(QPen(style::kMuted, stroke));
+        for (int i = 0; i < 3; ++i) {
+            const double y = rect.top() + s * (0.25 + i * 0.25);
+            painter.drawLine(QPointF(rect.left() + s * 0.35, y),
+                             QPointF(rect.right() - s * 0.1, y));
+            painter.drawEllipse(QPointF(rect.left() + s * 0.15, y), s * 0.06, s * 0.06);
+        }
+        break;
+    }
+    case Glyph::Up:
+    case Glyph::Down: {
+        const bool up = glyph == Glyph::Up;
+        painter.setPen(QPen(style::kMuted, 1.2));
+        const double y1 = up ? rect.bottom() - s * 0.2 : rect.top() + s * 0.2;
+        const double y2 = up ? rect.top() + s * 0.2 : rect.bottom() - s * 0.2;
+        painter.drawLine(QPointF(c.x(), y1), QPointF(c.x(), y2));
+        const double head = up ? y2 : y1;
+        const double direction = up ? 1.0 : -1.0;
+        painter.drawLine(QPointF(c.x(), head),
+                         QPointF(c.x() - s * 0.14, head + direction * s * 0.16));
+        painter.drawLine(QPointF(c.x(), head),
+                         QPointF(c.x() + s * 0.14, head + direction * s * 0.16));
+        break;
+    }
+    case Glyph::None:
+        break;
+    }
+    painter.restore();
+}
+
+} // namespace v8::formui

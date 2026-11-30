@@ -26,6 +26,10 @@ public:
     /// `elementName` — элемент базы, из которого прочитаны данные.
     void setForm(const v8::form::Form& form, const QString& title, const QString& elementName);
 
+    /// Пересобирает превью после смены светлой/тёмной темы: контролы формы
+    /// читают палитру при создании.
+    void refreshAppearance();
+
 private:
     void fillTree();
     void fillPreview();
