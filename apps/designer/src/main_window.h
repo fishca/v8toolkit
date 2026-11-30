@@ -25,10 +25,16 @@ public:
     bool openFile(const QString& path);
 
 private:
+    /// Куда сообщать об ошибке открытия: диалог — для выбора файла мышью,
+    /// панель «Сообщения» — для аргумента командной строки, где модальное окно
+    /// недопустимо.
+    enum class FailureReport { Dialog, Output };
+
     void buildMenu();
     void buildCentralWidget();
     void openDatabase();
-    bool openPath(const QString& path);
+    void openDatabaseFolder();
+    bool openPath(const QString& path, FailureReport report);
     void populateTree();
     void populateCfTree();
     QTreeWidgetItem* addCfCategoryItem(QTreeWidgetItem* parent, int categoryIndex);

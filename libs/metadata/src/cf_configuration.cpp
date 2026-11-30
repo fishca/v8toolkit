@@ -538,11 +538,26 @@ Reader::Reader() = default;
 Reader::~Reader() = default;
 
 std::unique_ptr<Reader> Reader::open(const std::filesystem::path& path, std::u16string* error) {
-    std::unique_ptr<Source> source = openSource(path, error);
+    if (error != nullptr) {
+        error->clear();
+    }
+
+    // A file infobase is named by its folder, so both the folder and the
+    // `1Cv8.1CD` inside it open the same configuration.
+    std::u16string resolveError;
+    const std::filesystem::path databasePath = resolveFileInfobasePath(path, &resolveError);
+    if (databasePath.empty()) {
+        if (error != nullptr) {
+            *error = resolveError.empty() ? u"Не удалось определить файл базы" : resolveError;
+        }
+        return nullptr;
+    }
+
+    std::unique_ptr<Source> source = openSource(databasePath, error);
     if (source == nullptr) {
         return nullptr;
     }
-    return open(std::move(source), path, error);
+    return open(std::move(source), databasePath, error);
 }
 
 std::unique_ptr<Reader> Reader::open(std::unique_ptr<Source> source,

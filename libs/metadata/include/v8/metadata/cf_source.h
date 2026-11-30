@@ -56,6 +56,18 @@ public:
     virtual std::uint64_t fileSize() const = 0;
 };
 
+/// Name 1C gives the data file of a file infobase; the folder is the base.
+inline constexpr std::u16string_view kFileInfobaseDataName = u"1Cv8.1CD";
+
+/// Resolves a file infobase folder to the `1Cv8.1CD` it holds.  1C names a
+/// file base by its folder, so both the folder and the data file itself are
+/// accepted: a directory is resolved to the data file inside it (the name is
+/// matched without regard to case, as in 1C), anything else is returned
+/// unchanged.  When the folder holds no data file the result is empty and
+/// `error` explains what the folder lacks.
+std::filesystem::path resolveFileInfobasePath(const std::filesystem::path& path,
+                                              std::u16string* error = nullptr);
+
 /// Opens a `1C:V8` container.  `.cfu` files (a container compressed as a
 /// whole) are recognised by `storage::Container` and unpacked transparently.
 std::unique_ptr<Source> openContainerSource(const std::filesystem::path& path,
@@ -68,7 +80,8 @@ std::unique_ptr<Source> openDatabaseSource(const std::filesystem::path& path,
 
 /// Picks the source by the file signature: `1CDBMSV8` means a file infobase,
 /// anything else is tried as a container.  The extension is not trusted, so
-/// a renamed base still opens.
+/// a renamed base still opens.  A file infobase folder is resolved first, so
+/// the folder and the `1Cv8.1CD` inside it are interchangeable.
 std::unique_ptr<Source> openSource(const std::filesystem::path& path,
                                    std::u16string* error = nullptr);
 

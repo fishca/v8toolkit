@@ -1,6 +1,7 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QIcon>
+#include <QImageWriter>
 #include <QPixmap>
 #include <QStringList>
 #include <QTimer>
@@ -43,7 +44,22 @@ int main(int argc, char** argv) {
     if (screenshotIndex >= 0 && screenshotIndex + 1 < arguments.size()) {
         const QString path = arguments.at(screenshotIndex + 1);
         QTimer::singleShot(600, &application, [&window, path] {
-            window.grab().save(path);
+            const QPixmap pixmap = window.grab();
+            QString failure;
+            if (pixmap.isNull()) {
+                failure = QStringLiteral("окно не отрисовано");
+            } else {
+                QImageWriter writer(path);
+                if (!writer.write(pixmap.toImage())) {
+                    failure = writer.errorString();
+                }
+            }
+            if (!failure.isEmpty()) {
+                // Молчаливая неудача хуже ошибки: снимок нужен для
+                // документации, и понять, что он не записался, иначе нечем.
+                qWarning("v8designer: снимок окна не записан в %s: %s",
+                         qUtf8Printable(path), qUtf8Printable(failure));
+            }
             QCoreApplication::quit();
         });
     } else if (arguments.contains(QStringLiteral("--smoke-test"))) {

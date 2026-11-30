@@ -208,9 +208,13 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
 void MainWindow::buildMenu() {
     QMenu* fileMenu = menuBar()->addMenu(QStringLiteral("&Файл"));
-    QAction* openAction = fileMenu->addAction(QStringLiteral("Открыть базу 1CD…"));
+    QAction* openAction = fileMenu->addAction(QStringLiteral("Открыть файл базы 1CD…"));
     openAction->setShortcut(QKeySequence::Open);
     connect(openAction, &QAction::triggered, this, [this] { openDatabase(); });
+    // Файловая база 1С — это папка, поэтому её можно открыть и как папку.
+    QAction* openFolderAction =
+        fileMenu->addAction(QStringLiteral("Открыть папку файловой базы 1С…"));
+    connect(openFolderAction, &QAction::triggered, this, [this] { openDatabaseFolder(); });
     fileMenu->addSeparator();
     QAction* exitAction = fileMenu->addAction(QStringLiteral("Выход"));
     connect(exitAction, &QAction::triggered, this, &QWidget::close);
@@ -478,27 +482,46 @@ void MainWindow::populateTree() {
 
 void MainWindow::openDatabase() {
     const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("Открыть базу 1CD"), QString(),
+        this, QStringLiteral("Открыть файл базы 1CD"), QString(),
         QStringLiteral("Файловые базы 1С (*.1CD *.1cd);;"
                        "Конфигурации (*.cf *.cfe *.epf *.erf);;Все файлы (*)"));
     if (path.isEmpty()) {
         return;
     }
-    openPath(path);
+    openPath(path, FailureReport::Dialog);
+}
+
+void MainWindow::openDatabaseFolder() {
+    const QString path = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("Открыть папку файловой базы 1С"), QString(),
+        QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+    if (path.isEmpty()) {
+        return;
+    }
+    openPath(path, FailureReport::Dialog);
 }
 
 bool MainWindow::openFile(const QString& path) {
-    return openPath(path);
+    // Запуск из командной строки: об ошибке сообщаем в панели «Сообщения», а не
+    // модальным окном, иначе конфигуратор нельзя запустить из скрипта.
+    return openPath(path, FailureReport::Output);
 }
 
-bool MainWindow::openPath(const QString& path) {
+bool MainWindow::openPath(const QString& path, FailureReport report) {
     std::u16string error;
     std::unique_ptr<v8::metadata::cf::Reader> reader =
         v8::metadata::cf::Reader::open(std::filesystem::path(path.toStdU16String()), &error);
     if (reader == nullptr) {
-        QMessageBox::warning(this, QStringLiteral("Не удалось открыть файл"), toQString(error));
-        statusBar()->showMessage(
-            QStringLiteral("Не удалось открыть %1").arg(QFileInfo(path).fileName()));
+        const QString message = toQString(error);
+        if (report == FailureReport::Dialog) {
+            QMessageBox::warning(this, QStringLiteral("Не удалось открыть базу"), message);
+        } else {
+            output_->clear();
+            appendOutput(message);
+            tabs_->setCurrentWidget(outputTab_);
+        }
+        statusBar()->showMessage(QStringLiteral("Не удалось открыть %1 — %2")
+                                     .arg(QFileInfo(path).fileName(), message));
         return false;
     }
 

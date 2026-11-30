@@ -241,6 +241,41 @@ private:
 
 } // namespace
 
+std::filesystem::path resolveFileInfobasePath(const std::filesystem::path& path,
+                                              std::u16string* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+
+    std::error_code ignored;
+    if (!std::filesystem::is_directory(path, ignored) || ignored) {
+        return path;
+    }
+
+    std::filesystem::path dataFile;
+    std::filesystem::directory_iterator iterator(path, ignored);
+    if (!ignored) {
+        for (const std::filesystem::directory_entry& entry : iterator) {
+            if (!entry.is_regular_file(ignored) || ignored) {
+                ignored.clear();
+                continue;
+            }
+            if (v8::base::equalsIgnoreCase(entry.path().filename().u16string(),
+                                           kFileInfobaseDataName)) {
+                dataFile = entry.path();
+                break;
+            }
+        }
+    }
+
+    if (dataFile.empty()) {
+        setError(error, u"В папке «" + path.u16string() + u"» нет файла " +
+                            std::u16string(kFileInfobaseDataName) +
+                            u" — это не папка файловой базы 1С");
+    }
+    return dataFile;
+}
+
 std::unique_ptr<Source> openContainerSource(const std::filesystem::path& path,
                                             std::u16string* error) {
     return ContainerSource::open(path, error);
@@ -252,16 +287,25 @@ std::unique_ptr<Source> openDatabaseSource(const std::filesystem::path& path,
 }
 
 std::unique_ptr<Source> openSource(const std::filesystem::path& path, std::u16string* error) {
+    // Файловая база адресуется папкой: внутри неё лежит 1Cv8.1CD вместе с
+    // журналом и служебными файлами.
+    std::u16string resolveError;
+    const std::filesystem::path databasePath = resolveFileInfobasePath(path, &resolveError);
+    if (databasePath.empty()) {
+        setError(error, resolveError);
+        return nullptr;
+    }
+
     char signature[kDatabaseSignatureSize] = {};
-    std::ifstream stream(path, std::ios::binary);
+    std::ifstream stream(databasePath, std::ios::binary);
     if (stream.is_open()) {
         stream.read(signature, static_cast<std::streamsize>(sizeof(signature)));
     }
     if (stream.gcount() == static_cast<std::streamsize>(sizeof(signature)) &&
         std::memcmp(signature, kDatabaseSignature, sizeof(signature)) == 0) {
-        return openDatabaseSource(path, error);
+        return openDatabaseSource(databasePath, error);
     }
-    return openContainerSource(path, error);
+    return openContainerSource(databasePath, error);
 }
 
 } // namespace v8::metadata::cf

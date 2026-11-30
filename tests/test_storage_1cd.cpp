@@ -11,6 +11,7 @@
 
 #include "v8/base/string_utils.h"
 #include "v8/metadata/cf_configuration.h"
+#include "v8/metadata/cf_source.h"
 #include "v8/storage/bytes.h"
 #include "v8/storage/database.h"
 
@@ -767,4 +768,118 @@ V8_TEST(onecd_configuration_reader_ignores_file_extension) {
         return;
     }
     CHECK_EQ(reader->configuration().name, std::u16string(u"УправлениеТорговлей"));
+}
+
+namespace {
+
+/// 1C names a file infobase by its folder, so a base is a directory holding
+/// `1Cv8.1CD` next to its journal and session data.
+class TempFolder {
+public:
+    explicit TempFolder(const char* name) {
+        path_ = std::filesystem::current_path() / name;
+        std::error_code ignored;
+        std::filesystem::remove_all(path_, ignored);
+        std::filesystem::create_directories(path_, ignored);
+    }
+    ~TempFolder() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path_, ignored);
+    }
+
+    TempFolder(const TempFolder&) = delete;
+    TempFolder& operator=(const TempFolder&) = delete;
+
+    const std::filesystem::path& path() const {
+        return path_;
+    }
+
+    std::filesystem::path touch(const char* name) const {
+        const std::filesystem::path file = path_ / name;
+        std::ofstream stream(file, std::ios::binary | std::ios::trunc);
+        stream.put('\0');
+        return file;
+    }
+
+    std::filesystem::path write(const char* name, std::span<const std::uint8_t> bytes) const {
+        const std::filesystem::path file = path_ / name;
+        std::ofstream stream(file, std::ios::binary | std::ios::trunc);
+        stream.write(reinterpret_cast<const char*>(bytes.data()),
+                     static_cast<std::streamsize>(bytes.size()));
+        return file;
+    }
+
+private:
+    std::filesystem::path path_;
+};
+
+} // namespace
+
+V8_TEST(onecd_opens_file_infobase_folder) {
+    const std::vector<std::uint8_t> bytes = buildConfigurationDatabase();
+    TempFolder folder("v8toolkit-1cd-folder");
+    folder.write("1Cv8.1CD", bytes);
+
+    std::u16string error;
+    const std::unique_ptr<v8::metadata::cf::Source> source =
+        v8::metadata::cf::openSource(folder.path(), &error);
+    CHECK(source != nullptr);
+    if (source == nullptr) {
+        std::cerr << v8::base::toUtf8(error) << '\n';
+    }
+
+    const auto reader = v8::metadata::cf::Reader::open(folder.path(), &error);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        std::cerr << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+
+    checkConfigurationFromDatabase(*reader);
+    CHECK_EQ(reader->configuration().sourcePath.filename().u16string(),
+             std::u16string(v8::metadata::cf::kFileInfobaseDataName));
+}
+
+V8_TEST(onecd_resolves_folder_data_file_by_any_case) {
+    TempFolder folder("v8toolkit-1cd-folder-case");
+    const std::filesystem::path dataFile = folder.touch("1cv8.1cd");
+
+    std::u16string error;
+    const std::filesystem::path resolved =
+        v8::metadata::cf::resolveFileInfobasePath(folder.path(), &error);
+    CHECK(error.empty());
+    CHECK(resolved == dataFile);
+}
+
+V8_TEST(onecd_ignores_auxiliary_databases_in_folder) {
+    TempFolder folder("v8toolkit-1cd-folder-aux");
+    folder.touch("1Cv8snc.1CD");
+    folder.touch("1Cv8tmp.1CD");
+    const std::filesystem::path dataFile = folder.touch("1Cv8.1CD");
+
+    std::u16string error;
+    const std::filesystem::path resolved =
+        v8::metadata::cf::resolveFileInfobasePath(folder.path(), &error);
+    CHECK(error.empty());
+    CHECK(resolved == dataFile);
+}
+
+V8_TEST(onecd_reports_folder_without_data_file) {
+    TempFolder folder("v8toolkit-1cd-folder-empty");
+    folder.touch("1Cv8Log");
+
+    std::u16string error;
+    const std::filesystem::path resolved =
+        v8::metadata::cf::resolveFileInfobasePath(folder.path(), &error);
+    CHECK(resolved.empty());
+    CHECK(!error.empty());
+}
+
+V8_TEST(onecd_keeps_plain_file_path) {
+    TempFolder folder("v8toolkit-1cd-folder-file");
+    const std::filesystem::path file = folder.touch("copied-base.1CD");
+
+    std::u16string error;
+    CHECK(v8::metadata::cf::resolveFileInfobasePath(file, &error) == file);
+    CHECK(error.empty());
 }
