@@ -5,6 +5,7 @@
 #include <memory>
 
 #include <QAction>
+#include <QCoreApplication>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -263,9 +264,11 @@ void MainWindow::buildMenu() {
         QMessageBox::about(
             this, QStringLiteral("О программе"),
             QStringLiteral(
-                "<b>v8toolkit</b> — открытое ядро платформы в духе 1С.<br><br>"
+                "<b>v8toolkit</b> — открытое ядро платформы в духе 1С.<br>"
+                "Версия %1<br><br>"
                 "M0: дерево метаданных, редактор модуля, интерпретатор подмножества BSL.<br>"
-                "Язык: C++20, Qt 6. Лицензия: MIT."));
+                "Язык: C++20, Qt 6. Лицензия: MIT.")
+                .arg(QCoreApplication::applicationVersion()));
     });
 }
 

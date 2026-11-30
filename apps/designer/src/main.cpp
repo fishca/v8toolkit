@@ -1,3 +1,5 @@
+#include <string>
+
 #include <QApplication>
 #include <QCoreApplication>
 #include <QIcon>
@@ -7,11 +9,15 @@
 #include <QTimer>
 
 #include "main_window.h"
+#include "v8/base/version.h"
 
 int main(int argc, char** argv) {
     QApplication application(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("v8designer"));
-    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.0"));
+    // Единственный источник версии — CMake project(VERSION): CLI и
+    // конфигуратор печатают одно и то же число.
+    QCoreApplication::setApplicationVersion(
+        QString::fromStdString(std::string(v8::base::kVersion)));
     application.setWindowIcon(QIcon(QStringLiteral(":/icons/v8toolkit_256.png")));
 
     MainWindow window;
