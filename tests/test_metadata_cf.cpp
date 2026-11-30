@@ -95,6 +95,7 @@ constexpr char16_t kPriceGuid[] = u"55555555-5555-5555-5555-555555555555";
 constexpr char16_t kRowsGuid[] = u"66666666-6666-6666-6666-666666666666";
 constexpr char16_t kQuantityGuid[] = u"77777777-7777-7777-7777-777777777777";
 constexpr char16_t kFormGuid[] = u"88888888-8888-8888-8888-888888888888";
+constexpr char16_t kCommonModuleGuid[] = u"90909090-9090-4090-8090-909090909090";
 /// Identity of the configuration object, which names the root module elements
 /// and differs from the `root` element GUID in real bases.
 constexpr char16_t kObjectGuid[] = u"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -290,6 +291,15 @@ V8_TEST(cf_catalog_knows_object_module_slots) {
     // Перечисления и роли модулей не имеют — контекстное меню им не нужно.
     CHECK(slots(u"f6a80749-5ad7-400b-8519-39dc5dff2542").empty());
     CHECK(slots(u"09736b02-9cac-4e3f-b4f7-d3e9576ab948").empty());
+
+    // Двойной клик открывает модуль только у общего модуля: у остальных видов
+    // он лишь один из пунктов контекстного меню (ADR-0017).
+    CHECK_EQ(v8::metadata::cf::defaultObjectModuleIndex(u"0fe48980-252d-11d6-a3c7-0050bae0a776"),
+             0);
+    CHECK_EQ(v8::metadata::cf::defaultObjectModuleIndex(u"CF4ABEA6-37B2-11D4-940F-008048DA11F9"),
+             -1);
+    CHECK_EQ(v8::metadata::cf::defaultObjectModuleIndex(u"f6a80749-5ad7-400b-8519-39dc5dff2542"),
+             -1);
 }
 
 V8_TEST(cf_reader_reads_object_modules) {
@@ -353,6 +363,57 @@ V8_TEST(cf_reader_reads_object_modules) {
             CHECK(!module.present);
             CHECK(module.text.empty());
         }
+    }
+}
+
+V8_TEST(cf_reader_reads_common_module_text) {
+    // 8.3 keeps a common module's only text in `<guid>.0`, and the collection
+    // is an ordinary metadata category.  This is the data the designer's
+    // double click shows (ADR-0017).
+    const std::u16string config = u"{216," + descriptor(kRootGuid, u"Тестовая", u"Тестовая") +
+                                  u",{\"0fe48980-252d-11d6-a3c7-0050bae0a776\",1,\"" +
+                                  kCommonModuleGuid + u"\"}}";
+    const std::u16string elementName = std::u16string(kCommonModuleGuid) + u".0";
+
+    const std::vector<v8test::TestElement> elements = {
+        {u"root", textBytes(u"{2," + std::u16string(kRootGuid) + u",}"), true, 0},
+        {kRootGuid, textBytes(config), true, 0},
+        {kCommonModuleGuid,
+         textBytes(descriptor(kCommonModuleGuid, u"ОбщегоНазначения", u"Общего назначения")), true,
+         0},
+        {elementName, nestedModuleContainer(u"// общий модуль"), true, 0},
+    };
+
+    const auto reader = openSynthetic(".cf", elements);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        return;
+    }
+
+    const v8::metadata::cf::Configuration& configuration = reader->configuration();
+    const v8::metadata::cf::Category* category =
+        configuration.category(u"0fe48980-252d-11d6-a3c7-0050bae0a776");
+    CHECK(category != nullptr);
+    if (category == nullptr) {
+        return;
+    }
+    CHECK_EQ(category->title, u"Общие модули");
+    CHECK_EQ(category->objects.size(), std::size_t{1});
+    if (category->objects.empty()) {
+        return;
+    }
+
+    const v8::metadata::cf::Object& object = category->objects[0];
+    CHECK_EQ(object.name, u"ОбщегоНазначения");
+    CHECK_EQ(v8::metadata::cf::defaultObjectModuleIndex(category->guid), 0);
+
+    const std::vector<v8::metadata::cf::ObjectModule> modules = reader->objectModules(object);
+    CHECK_EQ(modules.size(), std::size_t{1});
+    if (!modules.empty()) {
+        CHECK_EQ(modules[0].title, u"Модуль");
+        CHECK_EQ(modules[0].elementName, elementName);
+        CHECK(modules[0].present);
+        CHECK_EQ(modules[0].text, u"// общий модуль");
     }
 }
 

@@ -52,6 +52,10 @@ private:
     void checkModule();
     void showProperties(int objectIndex, int attributeIndex = -1);
     void showCfProperties(QTreeWidgetItem* item);
+    /// Double click / Enter on a tree object: a common module opens its own
+    /// source, as in the 1C configurator; every other object keeps showing
+    /// properties.  A common module is a leaf — it has no composition.
+    void activateCfObject(QTreeWidgetItem* item);
     void appendOutput(const QString& text);
 
     /// Right-click menu of the tree: the root node opens the four root

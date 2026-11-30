@@ -8,6 +8,11 @@
 namespace v8::metadata::cf {
 namespace {
 
+// GUID of the «Общие модули» collection.  It is the only kind whose double
+// click opens the module text: the module is the object's whole content
+// (ADR-0017).  Both the category table and the module-slot table use it.
+constexpr char16_t kCommonModulesGuid[] = u"0fe48980-252d-11d6-a3c7-0050bae0a776";
+
 struct CategoryDefinition {
     const char16_t* guid;
     const char16_t* title;
@@ -40,7 +45,7 @@ const CategoryDefinition kCategoryDefinitions[] = {
     {u"5274d9fc-9c3a-4a71-8f5e-a0db8ab23de5", u"Внешние источники данных",
      u"Внешний источник данных"},
 
-    {u"0fe48980-252d-11d6-a3c7-0050bae0a776", u"Общие модули", u"Общий модуль"},
+    {kCommonModulesGuid, u"Общие модули", u"Общий модуль"},
     {u"07ee8426-87f1-11d5-b99c-0050bae0a95d", u"Общие формы", u"Общая форма"},
     {u"0c89c792-16c3-11d5-b96b-0050bae0a95d", u"Общие макеты", u"Общий макет"},
     {u"7dcd43d9-aca5-4926-b549-1842e6a4e8cf", u"Общие картинки", u"Общая картинка"},
@@ -367,7 +372,7 @@ const std::map<std::u16string, std::vector<ObjectModuleSlot>>& moduleSlots() {
             {{u"Модуль объекта", 6}, {u"Модуль менеджера", 7}});
 
         // Common modules keep their only module in .0.
-        add(u"0fe48980-252d-11d6-a3c7-0050bae0a776", {{u"Модуль", 0}});
+        add(kCommonModulesGuid, {{u"Модуль", 0}});
 
         // Common commands keep the command module in .2.
         add(u"2f1a5187-fb0e-4b05-9489-dc5dd6412348", {{u"Модуль команды", 2}});
@@ -412,6 +417,15 @@ const std::vector<ObjectModuleSlot>& objectModuleSlots(std::u16string_view categ
     static const std::vector<ObjectModuleSlot> none;
     const auto it = moduleSlots().find(lowerCase(categoryGuid));
     return it != moduleSlots().end() ? it->second : none;
+}
+
+int defaultObjectModuleIndex(std::u16string_view categoryGuid) {
+    if (!equalsIgnoreCase(kCommonModulesGuid, categoryGuid)) {
+        return -1;
+    }
+    // The slot table above gives a common module exactly one module.  The check
+    // stays so that a future table change cannot produce a dangling index.
+    return objectModuleSlots(categoryGuid).empty() ? -1 : 0;
 }
 
 std::u16string sectionGuid(SectionKind kind) {

@@ -310,6 +310,12 @@ void MainWindow::buildCentralWidget() {
     connect(tree_, &QTreeWidget::customContextMenuRequested, this,
             &MainWindow::showTreeContextMenu);
 
+    // Двойной клик (и Enter) по общему модулю открывает его текст: у общего
+    // модуля нет ни состава, ни свойств, которые стоило бы показать, — 1С тоже
+    // показывает редактор модуля (ADR-0017).
+    connect(tree_, &QTreeWidget::itemActivated, this,
+            [this](QTreeWidgetItem* item, int) { activateCfObject(item); });
+
     tabs_ = new QTabWidget(splitter);
 
     moduleTab_ = new QWidget(tabs_);
@@ -781,9 +787,16 @@ QTreeWidgetItem* MainWindow::addCfObjectItem(QTreeWidgetItem* parent, int catego
     if (!object.elementFound) {
         tip += QStringLiteral("\nЭлемент контейнера не найден");
     }
+    // Общий модуль — лист дерева: состава у него нет, а текст открывается
+    // двойным кликом.  Заглушка «…» иначе показывала бы на каждом общем модуле
+    // «(состав не найден)» и предлагала раскрыть то, чего не существует.
+    const bool opensModule = v8::metadata::cf::defaultObjectModuleIndex(category.guid) >= 0;
+    if (opensModule) {
+        tip += QStringLiteral("\nДвойной клик открывает модуль");
+    }
     item->setToolTip(0, tip);
 
-    if (object.elementFound) {
+    if (object.elementFound && !opensModule) {
         // Заглушка даёт узлу раскрыватель; состав читается при раскрытии
         // и заменяет её (см. loadCfSections).
         auto* placeholder = new QTreeWidgetItem(item);
@@ -1261,9 +1274,14 @@ void MainWindow::showCfProperties(QTreeWidgetItem* item) {
             }
             moduleRows << row;
         }
-        addRow(QStringLiteral("Модули"), moduleRows.isEmpty()
-                                             ? QStringLiteral("нет у объектов этого вида")
-                                             : moduleRows.join(QStringLiteral(", ")));
+        QString modulesText = moduleRows.isEmpty() ? QStringLiteral("нет у объектов этого вида")
+                                                   : moduleRows.join(QStringLiteral(", "));
+        // У общего модуля текст — единственное содержимое объекта, поэтому
+        // инспектор подсказывает жест, которым 1С его открывает.
+        if (v8::metadata::cf::defaultObjectModuleIndex(category.guid) >= 0) {
+            modulesText += QStringLiteral(" · двойной клик по объекту открывает модуль");
+        }
+        addRow(QStringLiteral("Модули"), modulesText);
         return;
     }
 
@@ -1467,6 +1485,39 @@ void MainWindow::openRootModule(int moduleIndex) {
     }
     openModuleTab(toQString(module.title), toQString(module.elementName), toQString(module.text),
                   true);
+}
+
+void MainWindow::activateCfObject(QTreeWidgetItem* item) {
+    if (cfReader_ == nullptr || item == nullptr) {
+        return;
+    }
+    if (item->data(0, NodeKindRole).toInt() != static_cast<int>(TreeNodeKind::Object)) {
+        return;
+    }
+    const QVariant categoryData = item->data(0, CategoryIndexRole);
+    const QVariant objectData = item->data(0, ObjectIndexRole);
+    if (!categoryData.isValid() || !objectData.isValid()) {
+        return;
+    }
+    const int categoryIndex = categoryData.toInt();
+    const int objectIndex = objectData.toInt();
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return;
+    }
+    const v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return;
+    }
+
+    // Модуль открывается двойным кликом только у видов, где он и есть всё
+    // содержимое объекта; у справочника двойной клик оставляет свойства, как в
+    // 1С, где модули открываются своим действием.
+    const int moduleIndex = v8::metadata::cf::defaultObjectModuleIndex(category.guid);
+    if (moduleIndex < 0) {
+        return;
+    }
+    openObjectModule(categoryIndex, objectIndex, moduleIndex);
 }
 
 void MainWindow::openObjectModule(int categoryIndex, int objectIndex, int moduleIndex) {
