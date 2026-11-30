@@ -492,6 +492,47 @@ V8_TEST(cf_reader_builds_metadata_from_container) {
     }
 }
 
+V8_TEST(cf_reader_reads_form_payload_by_reference) {
+    SyntheticConfiguration synthetic = buildConfiguration();
+    const std::u16string formBody = u"{4,{50,0},\"\",{4,0},{0,0}}";
+    const std::u16string payloadName = v8::metadata::cf::referencePayloadName(kFormGuid);
+    CHECK_EQ(payloadName, std::u16string(kFormGuid) + u".0");
+    synthetic.elements.push_back({payloadName, textBytes(formBody), true, 0});
+
+    const auto reader = openSynthetic(".cf", synthetic.elements);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        return;
+    }
+
+    v8::metadata::cf::Configuration& configuration = reader->configuration();
+    v8::metadata::cf::Category* catalogs =
+        configuration.category(u"cf4abea6-37b2-11d4-940f-008048da11f9");
+    CHECK(catalogs != nullptr);
+    if (catalogs == nullptr || catalogs->objects.empty()) {
+        return;
+    }
+    v8::metadata::cf::Object& goods = catalogs->objects[0];
+    CHECK(reader->loadSections(goods));
+    const v8::metadata::cf::Section* forms = goods.section(v8::metadata::cf::SectionKind::Forms);
+    CHECK(forms != nullptr);
+    if (forms == nullptr || forms->entries.empty()) {
+        return;
+    }
+    const v8::metadata::cf::Entry& entry = forms->entries[0];
+
+    std::vector<std::uint8_t> payload;
+    std::u16string error;
+    CHECK(reader->readElementPayload(v8::metadata::cf::referencePayloadName(entry.guid), &payload,
+                                     &error));
+    CHECK_EQ(payload, textBytes(formBody));
+    CHECK(error.empty());
+
+    const bool missing = reader->readElementPayload(u"missing.0", &payload, &error);
+    CHECK(!missing);
+    CHECK(!error.empty());
+}
+
 V8_TEST(cf_reader_recognises_external_processing) {
     const std::u16string objectText =
         u"{" + descriptor(kCatalogGuid, u"ЗагрузкаТоваров", u"Загрузка товаров") + u"," +

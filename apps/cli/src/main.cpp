@@ -19,8 +19,10 @@
 #include "v8/bsl/interpreter.h"
 #include "v8/bsl/lexer.h"
 #include "v8/bsl/parser.h"
+#include "v8/form/form.h"
 #include "v8/metadata/cf_catalog.h"
 #include "v8/metadata/cf_configuration.h"
+#include "v8/mxl/mxl_reader.h"
 #include "v8/storage/bytes.h"
 #include "v8/storage/container.h"
 #include "v8/storage/database.h"
@@ -116,6 +118,11 @@ void printUsage() {
     printLine(u"  v8tool cf tree <файл.cf|.1CD>               дерево метаданных (--depth 1..3, "
               u"--limit N, --all, --category)");
     printLine(u"  v8tool cf object <файл.cf|.1CD> <имя|GUID>  состав объекта метаданных");
+    printLine(u"  v8tool cf form <файл.cf|.1CD> <объект>      формы объекта или разбор одной");
+    printLine(u"                                                (--form <имя|GUID>): элементы, "
+              u"реквизиты, команды");
+    printLine(u"  v8tool cf mxl <файл.cf|.1CD> <объект>       макеты объекта или сводка MXL");
+    printLine(u"                                                (--template <имя|GUID>)");
     printLine(u"  v8tool help                 эта справка");
 }
 
@@ -1072,6 +1079,311 @@ int runCfModules(const std::filesystem::path& path, const std::string& objectQue
     return 0;
 }
 
+const v8::metadata::cf::Entry* findCompositionEntry(const v8::metadata::cf::Object& object,
+                                                   v8::metadata::cf::SectionKind kind,
+                                                   const std::u16string& query) {
+    const v8::metadata::cf::Section* section = object.section(kind);
+    if (section == nullptr) {
+        return nullptr;
+    }
+    const std::u16string guid = v8::metadata::cf::normalizeGuidText(query);
+    for (const v8::metadata::cf::Entry& entry : section->entries) {
+        if (!guid.empty() && entry.guid == guid) {
+            return &entry;
+        }
+        if (v8::base::equalsIgnoreCase(entry.name, query) ||
+            v8::base::equalsIgnoreCase(entry.synonym, query) ||
+            v8::base::equalsIgnoreCase(entry.displayName(), query)) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+std::u16string formItemKindTitle(const v8::form::Item& item) {
+    if (item.type == v8::form::ItemType::Group) {
+        return v8::form::groupKindTitle(item.groupKind);
+    }
+    if (item.type == v8::form::ItemType::Field) {
+        return v8::form::fieldKindTitle(item.fieldKind);
+    }
+    return v8::form::itemTypeTitle(item.type);
+}
+
+std::uint64_t countFormItems(const std::vector<v8::form::Item>& items) {
+    std::uint64_t count = 0;
+    for (const v8::form::Item& item : items) {
+        count += 1 + countFormItems(item.children);
+    }
+    return count;
+}
+
+void printFormItems(const std::vector<v8::form::Item>& items, int depth) {
+    const std::u16string indent(static_cast<std::size_t>(depth * 2), u' ');
+    for (const v8::form::Item& item : items) {
+        std::u16string line = indent + u"[" + formItemKindTitle(item) + u"] ";
+        line += item.name.empty() ? std::u16string(u"(без имени)") : item.name;
+        line += u" · код " + u16Number(static_cast<std::uint64_t>(item.typeCode));
+        if (item.fieldKindCode > 0) {
+            line += u" · вид поля " + u16Number(static_cast<std::uint64_t>(item.fieldKindCode));
+        }
+        if (!item.title.empty() && item.title != item.name) {
+            line += u" \"" + item.title + u"\"";
+        }
+        if (item.groupKind >= 0) {
+            line += u" · вид группы " + u16Number(static_cast<std::uint64_t>(item.groupKind));
+        }
+        if (!item.visible) {
+            line += u" · скрыт";
+        }
+        printLine(line);
+        printFormItems(item.children, depth + 1);
+    }
+}
+
+int runCfForm(const std::filesystem::path& path, const std::string& objectQuery,
+              const std::string& formQuery) {
+    std::u16string error;
+    const std::unique_ptr<v8::metadata::cf::Reader> reader =
+        v8::metadata::cf::Reader::open(path, &error);
+    if (reader == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::cf::Configuration& configuration = reader->configuration();
+    v8::metadata::cf::Object* object = findCfObject(configuration, objectQuery);
+    if (object == nullptr) {
+        printError(u"Объект не найден: " + v8::base::fromUtf8(objectQuery));
+        return 1;
+    }
+    if (!reader->loadSections(*object)) {
+        printError(u"Не удалось прочитать состав объекта.");
+        return 1;
+    }
+    const v8::metadata::cf::Section* forms =
+        object->section(v8::metadata::cf::SectionKind::Forms);
+    if (forms == nullptr || forms->isEmpty()) {
+        printError(u"У объекта нет форм: " + object->displayName());
+        return 1;
+    }
+
+    if (formQuery.empty()) {
+        printLine(u"Объект: " + object->displayName());
+        printLine(u"Формы (" + u16Number(static_cast<std::uint64_t>(forms->entries.size())) +
+                  u"):");
+        for (const v8::metadata::cf::Entry& entry : forms->entries) {
+            std::u16string line = u"  " + entry.displayName();
+            if (!entry.guid.empty()) {
+                line += u" [" + entry.guid + u"]";
+            }
+            printLine(line);
+        }
+        return 0;
+    }
+
+    const std::u16string query = v8::base::fromUtf8(formQuery);
+    const v8::metadata::cf::Entry* entry =
+        findCompositionEntry(*object, v8::metadata::cf::SectionKind::Forms, query);
+    if (entry == nullptr) {
+        printError(u"Форма не найдена: " + query);
+        return 1;
+    }
+    if (entry->guid.empty()) {
+        printError(u"У формы нет GUID: " + entry->displayName());
+        return 1;
+    }
+
+    const std::u16string elementName = v8::metadata::cf::referencePayloadName(entry->guid);
+    std::vector<std::uint8_t> payload;
+    if (!reader->readElementPayload(elementName, &payload, &error)) {
+        printError(u"Не удалось прочитать " + elementName + u": " + error);
+        return 1;
+    }
+    v8::form::Form form;
+    if (!v8::form::parseForm(payload, &form, &error)) {
+        printError(u"Форма «" + entry->displayName() + u"» не разобрана: " + error);
+        return 1;
+    }
+
+    printLine(u"Объект:     " + object->displayName());
+    printLine(u"Форма:      " + entry->displayName());
+    if (!entry->guid.empty()) {
+        printLine(u"GUID:       " + entry->guid);
+    }
+    printLine(u"Элемент:    " + elementName + u", байт: " +
+              u16Number(static_cast<std::uint64_t>(payload.size())));
+    printLine(u"Версия:     " + u16Number(static_cast<std::uint64_t>(form.formatVersion)));
+    if (!form.title.empty()) {
+        printLine(u"Заголовок:  " + form.title);
+    }
+    printLine(u"Элементов:  " +
+              u16Number(countFormItems(form.items)));
+    printLine(u"Реквизитов: " + u16Number(static_cast<std::uint64_t>(form.attributes.size())) +
+              u", команд: " + u16Number(static_cast<std::uint64_t>(form.commands.size())) +
+              u", модуль: " + u16Number(static_cast<std::uint64_t>(form.moduleText.size())) +
+              u" симв.");
+    printLine(u"");
+    printLine(u"Элементы:");
+    printFormItems(form.items, 1);
+    if (!form.attributes.empty()) {
+        printLine(u"");
+        printLine(u"Реквизиты формы:");
+        for (const v8::form::Attribute& attribute : form.attributes) {
+            std::u16string line = u"  " + attribute.name;
+            if (!attribute.synonym.empty()) {
+                line += u" \"" + attribute.synonym + u"\"";
+            }
+            if (!attribute.typeHint.empty()) {
+                line += u" — " + attribute.typeHint;
+            }
+            printLine(line);
+        }
+    }
+    if (!form.commands.empty()) {
+        printLine(u"");
+        printLine(u"Команды формы:");
+        for (const v8::form::Command& command : form.commands) {
+            std::u16string line = u"  " + command.name;
+            if (!command.synonym.empty()) {
+                line += u" \"" + command.synonym + u"\"";
+            }
+            printLine(line);
+        }
+    }
+    return 0;
+}
+
+int runCfMxl(const std::filesystem::path& path, const std::string& objectQuery,
+             const std::string& templateQuery) {
+    std::u16string error;
+    const std::unique_ptr<v8::metadata::cf::Reader> reader =
+        v8::metadata::cf::Reader::open(path, &error);
+    if (reader == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::cf::Configuration& configuration = reader->configuration();
+    v8::metadata::cf::Object* object = findCfObject(configuration, objectQuery);
+    if (object == nullptr) {
+        printError(u"Объект не найден: " + v8::base::fromUtf8(objectQuery));
+        return 1;
+    }
+    if (!reader->loadSections(*object)) {
+        printError(u"Не удалось прочитать состав объекта.");
+        return 1;
+    }
+    const v8::metadata::cf::Section* templates =
+        object->section(v8::metadata::cf::SectionKind::Templates);
+    if (templates == nullptr || templates->isEmpty()) {
+        printError(u"У объекта нет макетов: " + object->displayName());
+        return 1;
+    }
+
+    const auto readPayload = [&](const v8::metadata::cf::Entry& entry,
+                                 std::vector<std::uint8_t>* payload) {
+        if (entry.guid.empty()) {
+            return false;
+        }
+        return reader->readElementPayload(v8::metadata::cf::referencePayloadName(entry.guid),
+                                          payload, &error);
+    };
+
+    if (templateQuery.empty()) {
+        printLine(u"Объект: " + object->displayName());
+        printLine(u"Макеты (" + u16Number(static_cast<std::uint64_t>(templates->entries.size())) +
+                  u"):");
+        for (const v8::metadata::cf::Entry& entry : templates->entries) {
+            std::u16string line = u"  " + entry.displayName();
+            std::vector<std::uint8_t> payload;
+            if (!readPayload(entry, &payload)) {
+                line += u" — не прочитан: " + error;
+            } else if (payload.empty()) {
+                line += u" — пусто";
+            } else if (v8::mxl::looksLikeMxl(payload)) {
+                v8::mxl::Document document;
+                std::u16string mxlError;
+                if (v8::mxl::parseBytes(payload, &document, &mxlError)) {
+                    line += u" — MXL " +
+                            u16Number(static_cast<std::uint64_t>(document.rowCount())) +
+                            u"×" + u16Number(static_cast<std::uint64_t>(document.maxColumn() + 1));
+                } else {
+                    line += u" — MXL с ошибкой: " + mxlError;
+                }
+            } else {
+                line += u" — двоичные данные, " +
+                        u16Number(static_cast<std::uint64_t>(payload.size())) + u" байт";
+            }
+            printLine(line);
+        }
+        return 0;
+    }
+
+    const std::u16string query = v8::base::fromUtf8(templateQuery);
+    const v8::metadata::cf::Entry* entry =
+        findCompositionEntry(*object, v8::metadata::cf::SectionKind::Templates, query);
+    if (entry == nullptr) {
+        printError(u"Макет не найден: " + query);
+        return 1;
+    }
+    std::vector<std::uint8_t> payload;
+    if (!readPayload(*entry, &payload)) {
+        printError(u"Не удалось прочитать макет: " + error);
+        return 1;
+    }
+
+    printLine(u"Объект:   " + object->displayName());
+    printLine(u"Макет:    " + entry->displayName());
+    if (!entry->guid.empty()) {
+        printLine(u"Элемент:  " + v8::metadata::cf::referencePayloadName(entry->guid) +
+                  u", байт: " + u16Number(static_cast<std::uint64_t>(payload.size())));
+    }
+    if (payload.empty()) {
+        printLine(u"Данные макета в файле отсутствуют.");
+        return 0;
+    }
+    if (!v8::mxl::looksLikeMxl(payload)) {
+        printLine(u"Формат:   двоичные данные (табличный документ MXL не обнаружен)");
+        return 0;
+    }
+    v8::mxl::Document document;
+    if (!v8::mxl::parseBytes(payload, &document, &error)) {
+        printError(u"Табличный документ не разобран: " + error);
+        return 1;
+    }
+    printLine(u"Формат:   MXL " + u16Number(static_cast<std::uint64_t>(document.versionMajor)) +
+              u"." + u16Number(static_cast<std::uint64_t>(document.versionMinor)) + u"." +
+              u16Number(static_cast<std::uint64_t>(document.versionSub)));
+    printLine(u"Строк:    " + u16Number(static_cast<std::uint64_t>(document.rowCount())) +
+              u", колонок: " + u16Number(static_cast<std::uint64_t>(document.maxColumn() + 1)) +
+              u", последняя строка: " +
+              u16Number(static_cast<std::uint64_t>(document.maxRowIndex())));
+    printLine(u"Форматов: " + u16Number(static_cast<std::uint64_t>(document.formats.size())) +
+              u", шрифтов: " + u16Number(static_cast<std::uint64_t>(document.fonts.size())) +
+              u", объединений: " + u16Number(static_cast<std::uint64_t>(document.merges.size())));
+    printLine(u"Колонок в раскладке: " +
+              u16Number(static_cast<std::uint64_t>(document.defaultGroup.columns.size())) +
+              u", доп. групп: " +
+              u16Number(static_cast<std::uint64_t>(document.extraGroups.size())) + u", строк с "
+              u"доп. группой: " +
+              u16Number(static_cast<std::uint64_t>(document.rowGroups.size())));
+    if (!document.namedAreas.empty()) {
+        printLine(u"Области:");
+        for (const v8::mxl::NamedArea& area : document.namedAreas) {
+            printLine(u"  " + area.name + u" — " + area.boundsText());
+        }
+    }
+    if (document.printSettings.valid) {
+        const v8::mxl::PrintSettings& settings = document.printSettings;
+        std::u16string line = u"Печать:   ";
+        line += settings.pageSize.empty() ? std::u16string(u"размер по умолчанию")
+                                          : settings.pageSize;
+        line += settings.orientation == 2 ? u", альбомная" : u", книжная";
+        line += u", масштаб " + u16Number(static_cast<std::uint64_t>(settings.scale)) + u"%";
+        printLine(line);
+    }
+    return 0;
+}
+
 int runCf(const std::vector<std::string>& args, const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 3) {
         printError(u"Укажите подкоманду: info, list, extract, config, tree, object или modules");
@@ -1222,6 +1534,44 @@ int runCf(const std::vector<std::string>& args, const std::vector<std::filesyste
             return 2;
         }
         return runCfObject(paths[3], args[4]);
+    }
+    if (subcommand == "form") {
+        if (args.size() < 5) {
+            printError(u"Укажите файл конфигурации и объект.");
+            return 2;
+        }
+        std::string form;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--form" && i + 1 < args.size()) {
+                form = args[++i];
+            } else if (arg.rfind("--form=", 0) == 0) {
+                form = arg.substr(7);
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+                return 2;
+            }
+        }
+        return runCfForm(paths[3], args[4], form);
+    }
+    if (subcommand == "mxl") {
+        if (args.size() < 5) {
+            printError(u"Укажите файл конфигурации и объект.");
+            return 2;
+        }
+        std::string templateName;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--template" && i + 1 < args.size()) {
+                templateName = args[++i];
+            } else if (arg.rfind("--template=", 0) == 0) {
+                templateName = arg.substr(11);
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+                return 2;
+            }
+        }
+        return runCfMxl(paths[3], args[4], templateName);
     }
     printError(u"Неизвестная подкоманда cf: " + v8::base::fromUtf8(subcommand));
     return 2;

@@ -789,6 +789,24 @@ bool Reader::readElementText(std::u16string_view elementName, std::u16string* te
     return readPayloadText(payload, text, error);
 }
 
+bool Reader::readElementPayload(std::u16string_view elementName,
+                                std::vector<std::uint8_t>* payload,
+                                std::u16string* error) const {
+    if (payload != nullptr) {
+        payload->clear();
+    }
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (source_ == nullptr) {
+        if (error != nullptr) {
+            *error = u"Источник метаданных не открыт";
+        }
+        return false;
+    }
+    return source_->read(elementName, payload, error);
+}
+
 bool Reader::readPayloadText(std::span<const std::uint8_t> payload, std::u16string* text,
                              std::u16string* error) const {
     if (text != nullptr) {
@@ -821,6 +839,12 @@ bool Reader::readObjectText(const Object& object, std::u16string* text,
                             std::u16string* error) const {
     const std::u16string& name = object.elementName.empty() ? object.guid : object.elementName;
     return readElementText(name, text, error);
+}
+
+std::u16string referencePayloadName(std::u16string_view guid) {
+    std::u16string name(guid);
+    name += u".0";
+    return name;
 }
 
 std::u16string rootModuleTitle(RootModuleKind kind) {

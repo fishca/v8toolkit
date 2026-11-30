@@ -38,12 +38,17 @@
 
 #include "bsl_highlighter.h"
 #include "cf_catalog.h"
+#include "form_view.h"
 #include "metadata_icons.h"
+#include "mxl_view.h"
 #include "object_palette.h"
 #include "v8/base/diagnostic.h"
+#include "v8/base/string_utils.h"
 #include "v8/bsl/interpreter.h"
 #include "v8/bsl/parser.h"
+#include "v8/form/form.h"
 #include "v8/metadata/object_view.h"
+#include "v8/mxl/mxl_reader.h"
 
 namespace {
 
@@ -74,6 +79,35 @@ enum class TreeNodeKind {
 
 QString toQString(const std::u16string& text) {
     return QString::fromStdU16String(text);
+}
+
+/// Hex-представление двоичного макета: конфигуратор 1С для двоичных данных
+/// открывает редактор, здесь достаточно первых строк для опознания.
+QString hexPreview(const std::vector<std::uint8_t>& bytes, std::size_t limit) {
+    const std::size_t count = std::min(bytes.size(), limit);
+    QString text;
+    text.reserve(static_cast<int>(count * 4));
+    for (std::size_t offset = 0; offset < count; offset += 16) {
+        text += QStringLiteral("%1  ").arg(static_cast<qulonglong>(offset), 8, 16,
+                                         QLatin1Char('0'));
+        const std::size_t end = std::min(offset + 16, count);
+        for (std::size_t index = offset; index < end; ++index) {
+            text += QStringLiteral("%1 ").arg(bytes[index], 2, 16, QLatin1Char('0'));
+        }
+        for (std::size_t index = end; index < offset + 16; ++index) {
+            text += QStringLiteral("   ");
+        }
+        text += QStringLiteral(" ");
+        for (std::size_t index = offset; index < end; ++index) {
+            const std::uint8_t byte = bytes[index];
+            text += (byte >= 0x20 && byte < 0x7F) ? QChar(byte) : QChar(u'.');
+        }
+        text += QLatin1Char('\n');
+    }
+    if (bytes.size() > count) {
+        text += QStringLiteral("…\n");
+    }
+    return text;
 }
 
 /// Пункт контекстного меню модуля в формулировке 1С: «Открыть модуль …», где
@@ -956,6 +990,11 @@ void MainWindow::loadCfSections(QTreeWidgetItem* item) {
             if (!entry.comment.empty()) {
                 entryTip += QStringLiteral("\nКомментарий: ") + toQString(entry.comment);
             }
+            if (section.kind == v8::metadata::cf::SectionKind::Forms) {
+                entryTip += QStringLiteral("\nДвойной клик — открыть форму");
+            } else if (section.kind == v8::metadata::cf::SectionKind::Templates) {
+                entryTip += QStringLiteral("\nДвойной клик — открыть макет");
+            }
             entryItem->setToolTip(0, entryTip);
 
             for (int childIndex = 0; childIndex < static_cast<int>(entry.children.size());
@@ -1397,6 +1436,19 @@ void MainWindow::closeModuleTabs() {
         tab->deleteLater();
     }
     moduleTabs_.clear();
+
+    // Вкладки форм и макетов принадлежат прежней базе: их содержимое больше
+    // не соответствует открытому файлу.
+    const QList<QWidget*> content = contentTabs_.values();
+    for (QWidget* tab : content) {
+        const int index = tabs_->indexOf(tab);
+        if (index >= 0) {
+            tabs_->removeTab(index);
+        }
+        tab->deleteLater();
+    }
+    contentTabs_.clear();
+
     lastModuleTab_ = nullptr;
     if (moduleTab_ != nullptr) {
         tabs_->setCurrentWidget(moduleTab_);
@@ -1446,6 +1498,50 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         return;
     }
 
+    if (kind == static_cast<int>(TreeNodeKind::Attribute)) {
+        // Форма и макет открываются своим действием, как в конфигураторе 1С:
+        // двойной клик тоже работает, но пункт меню делает это очевидным.
+        const QVariant categoryData = item->data(0, CategoryIndexRole);
+        const QVariant objectData = item->data(0, ObjectIndexRole);
+        const QVariant sectionData = item->data(0, SectionIndexRole);
+        const QVariant entryData = item->data(0, EntryIndexRole);
+        if (!categoryData.isValid() || !objectData.isValid() || !sectionData.isValid() ||
+            !entryData.isValid()) {
+            return;
+        }
+        const int categoryIndex = categoryData.toInt();
+        const int objectIndex = objectData.toInt();
+        v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+        if (categoryIndex < 0 ||
+            categoryIndex >= static_cast<int>(configuration.categories.size())) {
+            return;
+        }
+        v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+        if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+            return;
+        }
+        v8::metadata::cf::Object& object = category.objects[objectIndex];
+        const int sectionIndex = sectionData.toInt();
+        if (sectionIndex < 0 || sectionIndex >= static_cast<int>(object.sections.size())) {
+            return;
+        }
+        const v8::metadata::cf::Section& section = object.sections[sectionIndex];
+        QString actionText;
+        if (section.kind == v8::metadata::cf::SectionKind::Forms) {
+            actionText = QStringLiteral("Открыть форму");
+        } else if (section.kind == v8::metadata::cf::SectionKind::Templates) {
+            actionText = QStringLiteral("Открыть макет");
+        } else {
+            return;
+        }
+
+        QMenu menu(this);
+        QAction* action = menu.addAction(actionText);
+        connect(action, &QAction::triggered, this, [this, item] { openCfEntry(item); });
+        menu.exec(tree_->viewport()->mapToGlobal(anchor));
+        return;
+    }
+
     if (kind != static_cast<int>(TreeNodeKind::Object)) {
         return;
     }
@@ -1470,11 +1566,23 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
     v8::metadata::cf::Object& object = category.objects[objectIndex];
 
     const std::vector<v8::metadata::cf::ObjectModule> modules = cfReader_->objectModules(object);
-    if (modules.empty()) {
+    const bool opensBody =
+        object.typeTitle == u"Общая форма" || object.typeTitle == u"Общий макет";
+    if (modules.empty() && !opensBody) {
         return;
     }
 
     QMenu menu(this);
+    if (opensBody) {
+        QAction* action = menu.addAction(object.typeTitle == u"Общая форма"
+                                             ? QStringLiteral("Открыть форму")
+                                             : QStringLiteral("Открыть макет"));
+        connect(action, &QAction::triggered, this,
+                [this, &object] { openObjectPayload(object); });
+        if (!modules.empty()) {
+            menu.addSeparator();
+        }
+    }
     for (int index = 0; index < static_cast<int>(modules.size()); ++index) {
         const v8::metadata::cf::ObjectModule& module = modules[index];
         QAction* action = menu.addAction(openModuleLabel(module.title));
@@ -1511,7 +1619,15 @@ void MainWindow::activateCfObject(QTreeWidgetItem* item) {
     if (cfReader_ == nullptr || item == nullptr) {
         return;
     }
-    if (item->data(0, NodeKindRole).toInt() != static_cast<int>(TreeNodeKind::Object)) {
+    const int kind = item->data(0, NodeKindRole).toInt();
+    // Двойной клик по форме или макету открывает их содержимое, как в
+    // конфигураторе 1С: у этих узлов нет своего модуля, и раньше они вели
+    // только в палитру свойств (ADR-0019).
+    if (kind == static_cast<int>(TreeNodeKind::Attribute)) {
+        openCfEntry(item);
+        return;
+    }
+    if (kind != static_cast<int>(TreeNodeKind::Object)) {
         return;
     }
     const QVariant categoryData = item->data(0, CategoryIndexRole);
@@ -1529,6 +1645,14 @@ void MainWindow::activateCfObject(QTreeWidgetItem* item) {
     if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
         return;
     }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+
+    // У общих форм и общих макетов нет состава: тело объекта — это и есть
+    // форма или макет, поэтому конфигуратор 1С открывает их по двойному клику.
+    if (object.typeTitle == u"Общая форма" || object.typeTitle == u"Общий макет") {
+        openObjectPayload(object);
+        return;
+    }
 
     // Модуль открывается двойным кликом только у видов, где он и есть всё
     // содержимое объекта; у справочника двойной клик оставляет свойства, как в
@@ -1538,6 +1662,368 @@ void MainWindow::activateCfObject(QTreeWidgetItem* item) {
         return;
     }
     openObjectModule(categoryIndex, objectIndex, moduleIndex);
+}
+
+void MainWindow::openCfEntry(QTreeWidgetItem* item) {
+    if (cfReader_ == nullptr || item == nullptr) {
+        return;
+    }
+    if (item->data(0, NodeKindRole).toInt() != static_cast<int>(TreeNodeKind::Attribute)) {
+        return;
+    }
+    const QVariant categoryData = item->data(0, CategoryIndexRole);
+    const QVariant objectData = item->data(0, ObjectIndexRole);
+    const QVariant sectionData = item->data(0, SectionIndexRole);
+    const QVariant entryData = item->data(0, EntryIndexRole);
+    if (!categoryData.isValid() || !objectData.isValid() || !sectionData.isValid() ||
+        !entryData.isValid()) {
+        return;
+    }
+
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    const int categoryIndex = categoryData.toInt();
+    const int objectIndex = objectData.toInt();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+
+    const int sectionIndex = sectionData.toInt();
+    if (sectionIndex < 0 || sectionIndex >= static_cast<int>(object.sections.size())) {
+        return;
+    }
+    const v8::metadata::cf::Section& section = object.sections[sectionIndex];
+    if (section.kind != v8::metadata::cf::SectionKind::Forms &&
+        section.kind != v8::metadata::cf::SectionKind::Templates) {
+        return;
+    }
+
+    const int entryIndex = entryData.toInt();
+    if (entryIndex < 0 || entryIndex >= static_cast<int>(section.entries.size())) {
+        return;
+    }
+    const v8::metadata::cf::Entry& entry = section.entries[entryIndex];
+
+    QString title = toQString(entry.displayName());
+    if (title.isEmpty()) {
+        title = toQString(entry.guid);
+    }
+    if (entry.guid.empty()) {
+        showContentMessage(title, title,
+                           QStringLiteral("В файле нет GUID элемента: содержимое не найдено."));
+        return;
+    }
+
+    const std::u16string elementName = v8::metadata::cf::referencePayloadName(entry.guid);
+    std::vector<std::uint8_t> payload;
+    std::u16string error;
+    if (!cfReader_->readElementPayload(elementName, &payload, &error)) {
+        showContentMessage(toQString(elementName), title,
+                           QStringLiteral("Не удалось прочитать элемент %1:\n%2")
+                               .arg(toQString(elementName), toQString(error)));
+        return;
+    }
+
+    const QString key = toQString(elementName);
+    if (section.kind == v8::metadata::cf::SectionKind::Forms) {
+        openFormTab(title, key, payload);
+    } else {
+        openTemplateTab(title, key, payload);
+    }
+}
+
+bool MainWindow::openFormByName(const QString& objectQuery, const QString& formQuery) {
+    return openContentByName(objectQuery, formQuery, v8::metadata::cf::SectionKind::Forms);
+}
+
+bool MainWindow::openTemplateByName(const QString& objectQuery, const QString& templateQuery) {
+    return openContentByName(objectQuery, templateQuery, v8::metadata::cf::SectionKind::Templates);
+}
+
+void MainWindow::selectCfObjectNode(const v8::metadata::cf::Object& object) {
+    if (tree_ == nullptr || cfReader_ == nullptr) {
+        return;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    int categoryIndex = -1;
+    int objectIndex = -1;
+    for (int c = 0;
+         c < static_cast<int>(configuration.categories.size()) && categoryIndex < 0; ++c) {
+        v8::metadata::cf::Category& category = configuration.categories[c];
+        for (int o = 0; o < static_cast<int>(category.objects.size()); ++o) {
+            if (&category.objects[o] == &object) {
+                categoryIndex = c;
+                objectIndex = o;
+                break;
+            }
+        }
+    }
+    if (categoryIndex < 0 || objectIndex < 0) {
+        return;
+    }
+    QTreeWidgetItemIterator it(tree_);
+    while (*it != nullptr) {
+        QTreeWidgetItem* item = *it;
+        ++it;
+        if (item->data(0, NodeKindRole).toInt() != static_cast<int>(TreeNodeKind::Object)) {
+            continue;
+        }
+        if (item->data(0, CategoryIndexRole).toInt() != categoryIndex ||
+            item->data(0, ObjectIndexRole).toInt() != objectIndex) {
+            continue;
+        }
+        for (QTreeWidgetItem* parent = item->parent(); parent != nullptr;
+             parent = parent->parent()) {
+            parent->setExpanded(true);
+        }
+        tree_->setCurrentItem(item);
+        tree_->scrollToItem(item);
+        return;
+    }
+}
+
+bool MainWindow::openContentByName(const QString& objectQuery, const QString& entryQuery,
+                                   v8::metadata::cf::SectionKind kind) {
+    if (cfReader_ == nullptr || objectQuery.isEmpty()) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    const std::u16string query = objectQuery.toStdU16String();
+    const std::u16string foldedQuery = v8::base::foldCase(query);
+
+    const auto sameName = [](const v8::metadata::cf::Object& object, std::u16string_view value) {
+        return v8::base::equalsIgnoreCase(object.name, value) ||
+               v8::base::equalsIgnoreCase(object.synonym, value) ||
+               v8::base::equalsIgnoreCase(object.displayName(), value);
+    };
+    v8::metadata::cf::Object* object = nullptr;
+    v8::metadata::cf::Object* preferred = nullptr;
+    const std::u16string_view bodyType =
+        kind == v8::metadata::cf::SectionKind::Forms ? u"Общая форма" : u"Общий макет";
+    for (v8::metadata::cf::Category& category : configuration.categories) {
+        for (v8::metadata::cf::Object& candidate : category.objects) {
+            if (!sameName(candidate, query)) {
+                continue;
+            }
+            // Имя может совпасть у объектов разных коллекций (общая форма и
+            // план обмена «АвтономнаяРабота»): для формы/макета предпочитаем
+            // объект, который сам является телом.
+            if (candidate.typeTitle == bodyType) {
+                preferred = &candidate;
+                break;
+            }
+            if (object == nullptr) {
+                object = &candidate;
+            }
+        }
+        if (preferred != nullptr) {
+            break;
+        }
+    }
+    if (preferred != nullptr) {
+        object = preferred;
+    }
+    if (object == nullptr) {
+        for (v8::metadata::cf::Category& category : configuration.categories) {
+            for (v8::metadata::cf::Object& candidate : category.objects) {
+                if (v8::base::foldCase(candidate.displayName()).find(foldedQuery) !=
+                    std::u16string::npos) {
+                    object = &candidate;
+                    break;
+                }
+            }
+            if (object != nullptr) {
+                break;
+            }
+        }
+    }
+    if (object == nullptr || !cfReader_->loadSections(*object)) {
+        return false;
+    }
+    // Общая форма и общий макет — сами себе тело: состава у них нет.
+    if ((kind == v8::metadata::cf::SectionKind::Forms && object->typeTitle == u"Общая форма") ||
+        (kind == v8::metadata::cf::SectionKind::Templates &&
+         object->typeTitle == u"Общий макет")) {
+        selectCfObjectNode(*object);
+        openObjectPayload(*object);
+        return true;
+    }
+    const v8::metadata::cf::Section* section = object->section(kind);
+    if (section == nullptr) {
+        return false;
+    }
+    const std::u16string entryName = entryQuery.toStdU16String();
+    const std::u16string foldedEntry = v8::base::foldCase(entryName);
+    const v8::metadata::cf::Entry* entry = nullptr;
+    for (const v8::metadata::cf::Entry& candidate : section->entries) {
+        if (v8::base::equalsIgnoreCase(candidate.name, entryName) ||
+            v8::base::equalsIgnoreCase(candidate.synonym, entryName) ||
+            v8::base::equalsIgnoreCase(candidate.displayName(), entryName) ||
+            (!candidate.guid.empty() &&
+             v8::base::equalsIgnoreCase(candidate.guid, entryName))) {
+            entry = &candidate;
+            break;
+        }
+    }
+    if (entry == nullptr) {
+        for (const v8::metadata::cf::Entry& candidate : section->entries) {
+            if (v8::base::foldCase(candidate.displayName()).find(foldedEntry) !=
+                std::u16string::npos) {
+                entry = &candidate;
+                break;
+            }
+        }
+    }
+    if (entry == nullptr || entry->guid.empty()) {
+        return false;
+    }
+    const std::u16string elementName = v8::metadata::cf::referencePayloadName(entry->guid);
+    std::vector<std::uint8_t> payload;
+    std::u16string error;
+    if (!cfReader_->readElementPayload(elementName, &payload, &error)) {
+        return false;
+    }
+    const QString title = toQString(entry->displayName());
+    const QString key = toQString(elementName);
+    selectCfObjectNode(*object);
+    if (kind == v8::metadata::cf::SectionKind::Forms) {
+        openFormTab(title, key, payload);
+    } else {
+        openTemplateTab(title, key, payload);
+    }
+    return true;
+}
+
+void MainWindow::openObjectPayload(const v8::metadata::cf::Object& object) {
+    if (cfReader_ == nullptr || object.guid.empty()) {
+        return;
+    }
+    const std::u16string elementName = v8::metadata::cf::referencePayloadName(object.guid);
+    std::vector<std::uint8_t> payload;
+    std::u16string error;
+    if (!cfReader_->readElementPayload(elementName, &payload, &error)) {
+        showContentMessage(toQString(elementName), toQString(object.displayName()),
+                           QStringLiteral("Не удалось прочитать элемент %1:\n%2")
+                               .arg(toQString(elementName), toQString(error)));
+        return;
+    }
+    const QString title = toQString(object.displayName());
+    const QString key = toQString(elementName);
+    if (object.typeTitle == u"Общая форма") {
+        openFormTab(title, key, payload);
+    } else {
+        openTemplateTab(title, key, payload);
+    }
+}
+
+QWidget* MainWindow::addContentTab(const QString& key, const QString& title, QWidget* content) {
+    if (QWidget* existing = contentTabs_.value(key)) {
+        tabs_->setCurrentWidget(existing);
+        statusBar()->showMessage(QStringLiteral("Открыт: ") + title);
+        if (content != nullptr) {
+            content->deleteLater();
+        }
+        return existing;
+    }
+    const int index = tabs_->addTab(content, title);
+    contentTabs_.insert(key, content);
+    tabs_->setTabToolTip(index, QStringLiteral("%1\nЭлемент: %2").arg(title, key));
+    tabs_->setCurrentWidget(content);
+    statusBar()->showMessage(QStringLiteral("Открыт: ") + title);
+    return content;
+}
+
+void MainWindow::showContentMessage(const QString& key, const QString& title, const QString& text) {
+    auto* page = new QWidget(tabs_);
+    auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(16, 16, 16, 16);
+    auto* label = new QLabel(text, page);
+    label->setWordWrap(true);
+    label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    label->setAlignment(Qt::AlignTop | Qt::AlignLeft);
+    layout->addWidget(label);
+    layout->addStretch(1);
+    addContentTab(key, title, page);
+}
+
+void MainWindow::openFormTab(const QString& title, const QString& elementName,
+                             const std::vector<std::uint8_t>& payload) {
+    v8::form::Form form;
+    std::u16string error;
+    if (!v8::form::parseForm(payload, &form, &error)) {
+        QString hint;
+        if (!v8::form::looksLikeForm(payload)) {
+            hint = QStringLiteral("\nДанные не похожи на управляемую форму: возможно, это "
+                                  "обычная (не управляемая) форма или двоичные данные — "
+                                  "такие формы проект пока не показывает.\n");
+        }
+        showContentMessage(
+            elementName, title + QStringLiteral(" — ошибка"),
+            QStringLiteral("Не удалось разобрать управляемую форму.\n\nЭлемент: %1\n"
+                           "Размер данных: %2 байт.\n%3\n%4")
+                .arg(elementName)
+                .arg(static_cast<qulonglong>(payload.size()))
+                .arg(hint, toQString(error)));
+        return;
+    }
+
+    auto* view = new FormView(tabs_);
+    view->setForm(form, title, elementName);
+    addContentTab(elementName, title, view);
+}
+
+void MainWindow::openTemplateTab(const QString& title, const QString& elementName,
+                                 const std::vector<std::uint8_t>& payload) {
+    if (payload.empty()) {
+        showContentMessage(elementName, title + QStringLiteral(" — пусто"),
+                           QStringLiteral("Элемент %1 пуст: данных макета в файле нет.")
+                               .arg(elementName));
+        return;
+    }
+
+    if (v8::mxl::looksLikeMxl(payload)) {
+        v8::mxl::Document document;
+        std::u16string error;
+        if (!v8::mxl::parseBytes(payload, &document, &error)) {
+            showContentMessage(elementName, title + QStringLiteral(" — ошибка"),
+                               QStringLiteral("Не удалось разобрать табличный документ MXL.\n\n"
+                                              "Элемент: %1\nРазмер данных: %2 байт.\n\n%3")
+                                   .arg(elementName)
+                                   .arg(static_cast<qulonglong>(payload.size()))
+                                   .arg(toQString(error)));
+            return;
+        }
+        auto* view = new MxlView(tabs_);
+        view->setDocument(document, elementName);
+        addContentTab(elementName, title, view);
+        return;
+    }
+
+    // Остальные макеты 1С держит в двоичном виде: конфигуратор открывает их
+    // редактором двоичных данных.  Показываем размер и начало данных.
+    auto* page = new QWidget(tabs_);
+    auto* layout = new QVBoxLayout(page);
+    auto* hint = new QLabel(
+        QStringLiteral("Двоичные данные макета: %1 байт. Табличный документ MXL не найден.")
+            .arg(static_cast<qulonglong>(payload.size())),
+        page);
+    hint->setWordWrap(true);
+    hint->setStyleSheet(QStringLiteral("color: #666;"));
+    hint->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    auto* edit = new QPlainTextEdit(page);
+    edit->setReadOnly(true);
+    QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    font.setPointSize(10);
+    edit->setFont(font);
+    edit->setLineWrapMode(QPlainTextEdit::NoWrap);
+    edit->setPlainText(hexPreview(payload, 4096));
+    layout->addWidget(hint);
+    layout->addWidget(edit, 1);
+    addContentTab(elementName, title, page);
 }
 
 void MainWindow::openObjectModule(int categoryIndex, int objectIndex, int moduleIndex) {

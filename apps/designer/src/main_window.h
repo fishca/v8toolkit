@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -36,6 +37,15 @@ public:
     /// known object (ADR-0018).
     bool selectTreeNode(const QString& text);
 
+    /// Opens a form of a metadata object by names, e.g.
+    /// ("Контролы", "ПоляВвода") from `--open-form`.  Used for screenshots and
+    /// smoke runs, so the form tab is opened through the same code path as a
+    /// double click (ADR-0019).
+    bool openFormByName(const QString& objectQuery, const QString& formQuery);
+
+    /// Opens a template of a metadata object by names (`--open-template`).
+    bool openTemplateByName(const QString& objectQuery, const QString& templateQuery);
+
 private:
     /// Куда сообщать об ошибке открытия: диалог — для выбора файла мышью,
     /// панель «Сообщения» — для аргумента командной строки, где модальное окно
@@ -65,6 +75,32 @@ private:
     /// source, as in the 1C configurator; every other object keeps showing
     /// properties.  A common module is a leaf — it has no composition.
     void activateCfObject(QTreeWidgetItem* item);
+    /// Opens the content of a form or template entry referenced by the tree:
+    /// 1C keeps the body in `<guid>.0` of the element source (ADR-0019).
+    void openCfEntry(QTreeWidgetItem* item);
+    /// Common part of `openFormByName`/`openTemplateByName`: finds the object
+    /// and the composition entry, reads the payload and opens the tab.
+    bool openContentByName(const QString& objectQuery, const QString& entryQuery,
+                           v8::metadata::cf::SectionKind kind);
+    /// Opens the body of a common form or common template: these objects are
+    /// themselves the body, without a composition reference.
+    void openObjectPayload(const v8::metadata::cf::Object& object);
+    /// Highlights the tree node of the object that `openContentByName` found, so
+    /// `--open-form`/`--open-template` shows the same object it opened even when
+    /// two collections have objects with the same name.
+    void selectCfObjectNode(const v8::metadata::cf::Object& object);
+    /// Opens a parsed managed form in its own read-only tab.
+    void openFormTab(const QString& title, const QString& elementName,
+                     const std::vector<std::uint8_t>& payload);
+    /// Opens a spreadsheet document (MXL) in its own read-only tab; binary
+    /// templates are shown as a hex preview.
+    void openTemplateTab(const QString& title, const QString& elementName,
+                         const std::vector<std::uint8_t>& payload);
+    /// Adds (or activates) a content tab keyed by `key`; returns the widget.
+    QWidget* addContentTab(const QString& key, const QString& title, QWidget* content);
+    /// Shows a read-only message in a content tab, e.g. why a form cannot be
+    /// opened or that a template holds binary data.
+    void showContentMessage(const QString& key, const QString& title, const QString& text);
     void appendOutput(const QString& text);
 
     /// Right-click menu of the tree: the root node opens the four root
@@ -111,6 +147,9 @@ private:
     /// Module element (`<guid>.0`, …) → tab, so that opening the same module
     /// twice selects the tab instead of creating a duplicate.
     QHash<QString, QWidget*> moduleTabs_;
+    /// Content tabs of forms and templates, keyed by the element name
+    /// (`<guid>.0`), so the same form never opens twice.
+    QHash<QString, QWidget*> contentTabs_;
     QHash<QWidget*, QPlainTextEdit*> moduleTabEditors_;
     /// Last selected module tab: keeps «Выполнить» on the module the user
     /// opened even after the result switched the view to «Сообщения».

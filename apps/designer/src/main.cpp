@@ -30,8 +30,15 @@ int main(int argc, char** argv) {
     QString startupFile;
     for (int i = 1; i < arguments.size(); ++i) {
         const QString& argument = arguments.at(i);
-        if (argument == QStringLiteral("--screenshot") || argument == QStringLiteral("--select")) {
-            ++i;
+        if (argument == QStringLiteral("--screenshot") || argument == QStringLiteral("--select") ||
+            argument == QStringLiteral("--open-form") ||
+            argument == QStringLiteral("--open-template")) {
+            if (argument == QStringLiteral("--open-form") ||
+                argument == QStringLiteral("--open-template")) {
+                i += 2;
+            } else {
+                ++i;
+            }
             continue;
         }
         if (argument == QStringLiteral("--smoke-test")) {
@@ -51,6 +58,21 @@ int main(int argc, char** argv) {
     const int selectIndex = arguments.indexOf(QStringLiteral("--select"));
     if (selectIndex >= 0 && selectIndex + 1 < arguments.size()) {
         window.selectTreeNode(arguments.at(selectIndex + 1));
+    }
+
+    // `--open-form <объект> <форма>` открывает вкладку формы через тот же путь,
+    // что и двойной клик: снимок показывает настоящий экран, а не отдельную
+    // ветку кода (ADR-0019).
+    const int formIndex = arguments.indexOf(QStringLiteral("--open-form"));
+    if (formIndex >= 0 && formIndex + 2 < arguments.size()) {
+        window.openFormByName(arguments.at(formIndex + 1), arguments.at(formIndex + 2));
+    }
+
+    // `--open-template <объект> <макет>` — то же для табличного документа MXL.
+    const int templateIndex = arguments.indexOf(QStringLiteral("--open-template"));
+    if (templateIndex >= 0 && templateIndex + 2 < arguments.size()) {
+        window.openTemplateByName(arguments.at(templateIndex + 1),
+                                  arguments.at(templateIndex + 2));
     }
 
     const int screenshotIndex = arguments.indexOf(QStringLiteral("--screenshot"));

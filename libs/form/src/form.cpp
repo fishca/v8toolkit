@@ -1,0 +1,916 @@
+// Ported in part from qtv8reader (MIT), original: src/core/FormReader.cpp.
+//
+// Разбор двоичной записи управляемой формы: заголовок, дерево элементов,
+// реквизиты, команды и модуль.  В модель v8::form::Form входят только они;
+// стили, картинки, шрифты, геометрия и пути к данным остаются за рамками
+// разбора — их в модели нет.
+
+#include "v8/form/form.h"
+
+#include "v8/metadata/cf_text.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace v8::form {
+namespace {
+
+using metadata::cf::TextNode;
+
+constexpr std::size_t kNoIndex = static_cast<std::size_t>(-1);
+
+bool isSpaceChar(char16_t ch) {
+    switch (ch) {
+    case u' ':
+    case u'\t':
+    case u'\r':
+    case u'\n':
+    case u'\v':
+    case u'\f':
+    case 0x00A0:
+        return true;
+    default:
+        return false;
+    }
+}
+
+std::u16string_view trimView(std::u16string_view text) {
+    std::size_t begin = 0;
+    std::size_t end = text.size();
+    while (begin < end && isSpaceChar(text[begin])) {
+        ++begin;
+    }
+    while (end > begin && isSpaceChar(text[end - 1])) {
+        --end;
+    }
+    return text.substr(begin, end - begin);
+}
+
+bool hasFormPrefix(std::u16string_view text) {
+    return text.compare(0, 3, u"{3,") == 0 || text.compare(0, 3, u"{4,") == 0;
+}
+
+int toInt(std::int64_t value) {
+    return static_cast<int>(value);
+}
+
+int integerChild(const TextNode& node, std::size_t index) {
+    const TextNode* child = node.child(index);
+    if (child == nullptr || !child->isInteger()) {
+        return -1;
+    }
+    return toInt(child->toInteger());
+}
+
+int layoutInteger(const TextNode& layout, std::size_t index) {
+    return integerChild(layout, index);
+}
+
+// Класс элемента формы записан числом, и у одного и того же класса тегов
+// Form.xml встречается несколько чисел: при изменении записи класса платформа
+// выдаёт ему новый код, старый больше не пишет.  Коды идут семействами, и
+// внутри семейства номер обозначает только этот класс.
+bool isFieldCode(int typeCode) {
+    return typeCode == 32 || typeCode == 33 || typeCode == 34
+        || typeCode == 35 || typeCode == 37;
+}
+
+bool isButtonCode(int typeCode) {
+    return typeCode == 25 || typeCode == 28 || typeCode == 29
+        || typeCode == 30 || typeCode == 31;
+}
+
+bool isTableCode(int typeCode) {
+    return typeCode == 48 || typeCode == 49 || typeCode == 50
+        || typeCode == 51 || typeCode == 53 || typeCode == 54
+        || typeCode == 55;
+}
+
+bool isDecorationCode(int typeCode) {
+    return typeCode == 8 || typeCode == 10 || typeCode == 11 || typeCode == 12;
+}
+
+bool isGroupCode(int typeCode) {
+    return typeCode == 19 || typeCode == 21 || typeCode == 22;
+}
+
+bool isAdditionCode(int typeCode) {
+    return typeCode == 3 || typeCode == 4 || typeCode == 5;
+}
+
+bool isItemNode(const TextNode& node) {
+    if (!node.isList() || node.children.size() < 2) {
+        return false;
+    }
+    const TextNode* code = node.child(0);
+    const TextNode* ref = node.child(1);
+    return code != nullptr && code->isInteger() && ref != nullptr && ref->isList()
+        && ref->children.size() >= 2 && ref->child(0)->isInteger()
+        && ref->child(1)->isGuid();
+}
+
+bool isServiceToken(std::u16string_view value) {
+    constexpr std::u16string_view kTokens[] = {
+        u"Pattern", u"S", u"#", u"B", u"N", u"D",
+        u"U",       u"G", u"L", u"T", u"F", u"P",
+    };
+    for (const std::u16string_view token : kTokens) {
+        if (value == token) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool isIdentifierScalar(const TextNode& node) {
+    if (!node.isScalar()) {
+        return false;
+    }
+    const std::u16string value = node.scalar();
+    if (value.empty() || (value[0] >= u'0' && value[0] <= u'9') || value[0] == u'-') {
+        return false;
+    }
+    if (node.isGuid()) {
+        return false;
+    }
+    return !isServiceToken(value);
+}
+
+std::u16string findName(const TextNode& node, std::size_t start,
+                        std::size_t* nameIndex = nullptr) {
+    for (std::size_t i = start; i < node.children.size(); ++i) {
+        const TextNode* child = node.child(i);
+        if (child != nullptr && isIdentifierScalar(*child)) {
+            if (nameIndex != nullptr) {
+                *nameIndex = i;
+            }
+            return child->scalar();
+        }
+    }
+    if (nameIndex != nullptr) {
+        *nameIndex = kNoIndex;
+    }
+    return std::u16string();
+}
+
+// В контейнере переводы строк записаны парой \r\n, а Form.xml — одним \n.
+// Платформа показывает одинаковый текст, поэтому выравниваем: иначе подсказки
+// и заголовки расходятся с эталоном при сверке моделей.
+std::u16string normalizedText(const std::u16string& text) {
+    std::u16string united;
+    united.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char16_t ch = text[i];
+        if (ch == u'\r') {
+            if (i + 1 < text.size() && text[i + 1] == u'\n') {
+                ++i;
+            }
+            united += u'\n';
+        } else {
+            united += ch;
+        }
+    }
+
+    // Хвостовые пробелы строк выгрузка Form.xml не сохраняет.
+    std::u16string result;
+    result.reserve(united.size());
+    std::size_t start = 0;
+    for (;;) {
+        std::size_t end = united.find(u'\n', start);
+        const bool hasNewline = end != std::u16string::npos;
+        if (!hasNewline) {
+            end = united.size();
+        }
+        std::size_t contentEnd = end;
+        while (contentEnd > start
+               && (united[contentEnd - 1] == u' ' || united[contentEnd - 1] == u'\t')) {
+            --contentEnd;
+        }
+        result.append(united, start, contentEnd - start);
+        if (!hasNewline) {
+            break;
+        }
+        result += u'\n';
+        start = end + 1;
+    }
+    return result;
+}
+
+// Ищет первый локализованный текст {"ru", "..."} в дочерних списках,
+// не заходя в дочерние элементы формы.
+std::u16string localizedText(const TextNode& node, int depth = 0) {
+    if (depth > 3 || !node.isList()) {
+        return std::u16string();
+    }
+    for (const TextNode& child : node.children) {
+        if (!child.isList() || child.children.size() < 2) {
+            continue;
+        }
+        if (isItemNode(child)) {
+            continue;
+        }
+        const TextNode* lang = child.child(0);
+        const TextNode* value = child.child(1);
+        if (lang != nullptr && value != nullptr && lang->isScalar() && value->isScalar()
+            && lang->scalar() == u"ru" && !value->scalar().empty()) {
+            return normalizedText(value->scalar());
+        }
+        const std::u16string nested = localizedText(child, depth + 1);
+        if (!nested.empty()) {
+            return nested;
+        }
+    }
+    return std::u16string();
+}
+
+// Заголовок и подсказка элемента записаны одинаковыми записями:
+// пустая — ["1","0"], с текстом — ["1","1",["ru","…"]].  В дереве рядом
+// бывают и другие записи, поэтому проверяем форму, а не только текст.
+bool localizedRecord(const TextNode& node, std::u16string* text) {
+    if (!node.isList() || node.children.size() < 2) {
+        return false;
+    }
+    const TextNode* flag = node.child(0);
+    const TextNode* kind = node.child(1);
+    if (flag == nullptr || !flag->isScalar() || flag->scalar() != u"1") {
+        return false;
+    }
+    if (kind == nullptr || !kind->isScalar()) {
+        return false;
+    }
+    const std::u16string code = kind->scalar();
+    if (code == u"0" && node.children.size() == 2) {
+        text->clear();
+        return true;
+    }
+    if (code == u"1" && node.children.size() >= 3) {
+        *text = localizedText(node);
+        return true;
+    }
+    return false;
+}
+
+// Представление значения из списка выбора: локализованный текст лежит глубже,
+// чем в свойствах элемента ({1, 1, {"ru", "..."}} внутри типизированной
+// ссылки), поэтому идём по вложенным спискам до самого значения.
+void collectLocalizedDeep(const TextNode& node, std::u16string* out, int depth = 0) {
+    if (depth > 8 || !out->empty() || !node.isList()) {
+        return;
+    }
+    if (node.children.size() == 3) {
+        const TextNode* first = node.child(0);
+        const TextNode* second = node.child(1);
+        const TextNode* pair = node.child(2);
+        if (first != nullptr && first->isInteger() && second != nullptr && second->isInteger()
+            && pair != nullptr && pair->isList() && pair->children.size() == 2) {
+            const TextNode* lang = pair->child(0);
+            const TextNode* text = pair->child(1);
+            if (lang != nullptr && text != nullptr && lang->isScalar() && text->isScalar()
+                && lang->scalar() == u"ru" && !text->scalar().empty()) {
+                *out = text->scalar();
+                return;
+            }
+        }
+    }
+    for (const TextNode& child : node.children) {
+        collectLocalizedDeep(child, out, depth + 1);
+        if (!out->empty()) {
+            return;
+        }
+    }
+}
+
+// Подпись элемента списка выбора — типизированное значение {"S", "Первый"}:
+// у строкового реквизита оно лежит ссылкой на значение внутри записи формы
+// ("#", GUID, {0, 1, {S, текст}, …}).  collectLocalizedDeep ищет заголовок в
+// виде {1, 1, {ru, текст}} и такое значение не находит, поэтому переключатель
+// оставался без подписей и рендерер рисовал «<Значение 1>».
+void collectTypedValueText(const TextNode& node, std::u16string* out, int depth = 0) {
+    if (depth > 8 || !out->empty() || !node.isList()) {
+        return;
+    }
+    if (node.children.size() >= 2) {
+        const TextNode* kind = node.child(0);
+        const TextNode* value = node.child(1);
+        if (kind != nullptr && kind->isScalar() && value != nullptr && value->isScalar()
+            && (kind->scalar() == u"S" || kind->scalar() == u"N"
+                || kind->scalar() == u"B")
+            && !value->scalar().empty()) {
+            *out = value->scalar();
+            return;
+        }
+    }
+    for (const TextNode& child : node.children) {
+        collectTypedValueText(child, out, depth + 1);
+        if (!out->empty()) {
+            return;
+        }
+    }
+}
+
+// Список выбора поля хранится в записи макета блоком
+// {3, количество, "", значение, флаги, "", значение, флаги, ...}.
+// Представления заданы в самой форме, поэтому подписи переключателей можно
+// взять отсюда: у остальных элементов представления приходят из метаданных
+// и в форме не записаны.
+bool readChoiceBlock(const TextNode& node, std::vector<std::u16string>* target, int depth = 0) {
+    if (!node.isList() || depth > 6) {
+        return false;
+    }
+    if (node.children.size() >= 5) {
+        const TextNode* code = node.child(0);
+        const TextNode* count = node.child(1);
+        if (code != nullptr && code->isScalar() && code->scalar() == u"3"
+            && count != nullptr && count->isInteger()) {
+            const int items = toInt(count->toInteger());
+            if (items > 0
+                && node.children.size() == static_cast<std::size_t>(2 + 3 * items)) {
+                std::vector<std::u16string> names;
+                names.reserve(static_cast<std::size_t>(items));
+                for (int i = 1; i <= items; ++i) {
+                    std::u16string text;
+                    const TextNode* value =
+                        node.child(static_cast<std::size_t>(2 * i + 1));
+                    if (value != nullptr) {
+                        collectLocalizedDeep(*value, &text);
+                        if (text.empty()) {
+                            collectTypedValueText(*value, &text);
+                        }
+                    }
+                    names.push_back(std::move(text));
+                }
+                *target = std::move(names);
+                return true;
+            }
+        }
+    }
+    for (const TextNode& child : node.children) {
+        if (readChoiceBlock(child, target, depth + 1)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Узел макета группы {23|28|29, ...}: в нём лежат ориентация (1), выделение
+// (3), показ заголовка (4) и поведение (10–12).  Код узла зависит от сборки,
+// которой сделана форма; по составу полей записи они совпадают.  Второе поле
+// узла — целое (ориентация), и по нему узел отличается от элемента-ребёнка:
+// у того второе поле — ссылка {номер, GUID}.
+const TextNode* findLayoutNode(const TextNode& node) {
+    for (std::size_t i = 2; i < node.children.size(); ++i) {
+        const TextNode& child = node.children[i];
+        if (!child.isList() || child.children.size() <= 2) {
+            continue;
+        }
+        const TextNode* first = child.child(0);
+        if (first == nullptr) {
+            continue;
+        }
+        const bool isLayout = (first->isInteger()
+                               && (first->toInteger() == 29 || first->toInteger() == 28
+                                   || first->toInteger() == 23))
+            || (first->isScalar()
+                && (first->scalar() == u"29" || first->scalar() == u"28"
+                    || first->scalar() == u"23"));
+        if (!isLayout) {
+            continue;
+        }
+        // Второе поле макета — целое, у элемента-ребёнка — ссылка {номер, GUID}.
+        const TextNode* orientation = child.child(1);
+        if (orientation == nullptr || !orientation->isInteger()) {
+            continue;
+        }
+        return &child;
+    }
+    return nullptr;
+}
+
+// Версия сериализации формы — корневой код списка: 4 у формата платформы
+// 8.3, 3 у форм, записанных более старой платформой.  Обе версии кладут
+// заголовок вторым элементом, модуль — третьим, реквизиты — четвёртым,
+// команды — шестым, а поля заголовка, которые читает разбор (автозаголовок —
+// 9, заголовок — 10, командная панель — 17), стоят на тех же местах.
+int formFormatVersion(const TextNode& root) {
+    if (!root.isList() || root.children.empty()) {
+        return -1;
+    }
+    const TextNode* marker = root.child(0);
+    if (marker == nullptr || !marker->isInteger()) {
+        return -1;
+    }
+    const int version = toInt(marker->toInteger());
+    return version == 3 || version == 4 ? version : -1;
+}
+
+FieldKind fieldKindFromCode(int code) {
+    switch (code) {
+    case 1:
+        return FieldKind::Label;
+    case 2:
+        return FieldKind::Input;
+    case 3:
+        return FieldKind::CheckBox;
+    case 4:
+        return FieldKind::Picture;
+    case 5:
+        return FieldKind::RadioButton;
+    case 6:
+        return FieldKind::SpreadSheetDocument;
+    case 7:
+        return FieldKind::TextDocument;
+    case 8:
+        return FieldKind::Calendar;
+    case 9:
+        return FieldKind::ProgressBar;
+    case 10:
+        return FieldKind::TrackBar;
+    case 11:
+        return FieldKind::Chart;
+    case 14:
+        return FieldKind::GraphicalSchema;
+    case 15:
+        return FieldKind::HTMLDocument;
+    case 17:
+        return FieldKind::FormattedDocument;
+    case 19:
+        return FieldKind::Planner;
+    case 20:
+        return FieldKind::PDFDocument;
+    default:
+        return FieldKind::Unknown;
+    }
+}
+
+Item parseItem(const TextNode& node) {
+    Item item;
+    item.typeCode = integerChild(node, 0);
+
+    std::size_t nameIndex = kNoIndex;
+    item.name = findName(node, 2, &nameIndex);
+
+    // Код вида группы и дополнения панели (строка поиска, состояние просмотра,
+    // управление поиском) записан перед именем.
+    if ((isGroupCode(item.typeCode) || isAdditionCode(item.typeCode))
+        && nameIndex != kNoIndex && nameIndex > 2) {
+        item.groupKind = integerChild(node, nameIndex - 1);
+    }
+
+    // У полей заголовок и подсказка стоят на фиксированных местах, у
+    // остальных видов — первыми двумя локализованными записями после имени.
+    item.title = localizedText(node);
+
+    if (isFieldCode(item.typeCode) && nameIndex != kNoIndex) {
+        // Сразу после имени — TitleLocation (0 — None, 1 — Auto, 2 — Left,
+        // 3 — Top, 4 — Right, 5 — Bottom), через 37 полей — Visible.
+        if (const TextNode* location = node.child(nameIndex + 1)) {
+            if (location->isInteger()) {
+                const int value = toInt(location->toInteger());
+                if (value >= 0 && value <= 5) {
+                    item.titleLocation = static_cast<TitleLocation>(value);
+                    item.showTitle = item.titleLocation != TitleLocation::None;
+                }
+            }
+        }
+        if (const TextNode* visible = node.child(nameIndex + 37)) {
+            if (visible->isInteger()) {
+                item.visible = visible->toInteger() != 0;
+            }
+        }
+        // Заголовок и подсказка поля стоят на фиксированных местах после
+        // TitleLocation: +3 — Title, +4 — ToolTip.  Искать первый
+        // локализованный текст по всему узлу нельзя: если заголовка в форме
+        // нет, он подставит подсказку.
+        item.title.clear();
+        if (const TextNode* title = node.child(nameIndex + 3)) {
+            item.title = localizedText(*title);
+        }
+        if (const TextNode* tooltip = node.child(nameIndex + 4)) {
+            item.tooltip = localizedText(*tooltip);
+        }
+    } else if (nameIndex != kNoIndex) {
+        // У групп, страниц, декораций, таблиц, кнопок и дополнений панели
+        // заголовок и подсказка — две соседние записи сразу после имени.
+        // Пустые записи тоже присутствуют, поэтому берём первые две по форме,
+        // не заходя во вложенные элементы (контекстное меню, расширенная
+        // подсказка) — иначе их тексты попадут в заголовок.
+        bool haveTitle = false;
+        for (std::size_t i = nameIndex + 1;
+             i < node.children.size() && i <= nameIndex + 8; ++i) {
+            const TextNode* child = node.child(i);
+            if (child == nullptr || isItemNode(*child)) {
+                break;
+            }
+            std::u16string text;
+            if (!localizedRecord(*child, &text)) {
+                continue;
+            }
+            if (!haveTitle) {
+                item.title = std::move(text);
+                haveTitle = true;
+            } else {
+                item.tooltip = std::move(text);
+                break;
+            }
+        }
+    }
+
+    // Вид поля (InputField, LabelField, CheckBoxField, PictureField, ...)
+    // лежит целым числом непосредственно перед именем элемента.  Сверено с
+    // Form.xml по 583 полям 26 форм: коды 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+    // 14, 15, 17, 19, 20 совпали во всех полях без исключений.
+    if (isFieldCode(item.typeCode) && nameIndex != kNoIndex && nameIndex >= 2) {
+        const TextNode* kind = node.child(nameIndex - 1);
+        if (kind != nullptr && kind->isInteger()) {
+            item.fieldKindCode = toInt(kind->toInteger());
+            item.fieldKind = fieldKindFromCode(item.fieldKindCode);
+        }
+        // Подписи списка выбора (у переключателей — по одной на элемент).
+        readChoiceBlock(node, &item.choiceItems);
+    }
+
+    // Ориентация группы — второй элемент узла макета (1 — горизонтальная).
+    // По умолчанию платформа считает обычную группу горизонтальной, поэтому
+    // группа без узла макета тоже горизонтальная.
+    if (isGroupCode(item.typeCode)) {
+        if (const TextNode* layout = findLayoutNode(node)) {
+            item.orientation = layoutInteger(*layout, 1);
+            // Режим ориентации группы: 0 — вертикально, 1 — горизонтально,
+            // 2 — горизонтально, если помещается (Group в XML не пишется),
+            // 3 — всегда горизонтально.
+            const int mode = layoutInteger(*layout, 27);
+            if (mode >= 0) {
+                item.groupMode = mode;
+            }
+            const int representation = layoutInteger(*layout, 3);
+            if (representation >= 0 && representation <= 3) {
+                item.representation =
+                    static_cast<GroupRepresentation>(representation);
+            }
+            const int showTitle = layoutInteger(*layout, 4);
+            if (showTitle >= 0) {
+                item.showTitle = showTitle != 0;
+            }
+            const int behaviorFlag = layoutInteger(*layout, 10);
+            const int collapsible = layoutInteger(*layout, 11);
+            const int collapsedSwitch = layoutInteger(*layout, 12);
+            // Начальное состояние раскрытия группы (Collapsed) — двенадцатое
+            // поле узла макета: 1 — группа свёрнута при открытии формы.
+            if (collapsedSwitch == 1) {
+                item.collapsed = true;
+            }
+            // Поведение группы: всплывающее задано двенадцатым полем записи,
+            // раскрываемое — им же вместе с одиннадцатым.  Обычное поведение
+            // платформа пишет в Form.xml только когда оно задано явно (десятое
+            // поле равно нулю).
+            if (collapsedSwitch == 1) {
+                item.behavior = collapsible == 1 ? GroupBehavior::Collapsible
+                                                 : GroupBehavior::PopUp;
+                item.hasBehavior = true;
+            } else if (behaviorFlag == 0) {
+                item.behavior = GroupBehavior::Usual;
+                item.hasBehavior = true;
+            }
+        }
+    }
+
+    // Ориентация страницы: у тега Page нет узла макета {29,…} обычной группы,
+    // вместо него в записи лежит блок {18,…}, семнадцатое поле которого задаёт
+    // Group: 0 — вертикальная (по умолчанию), 1 — Horizontal,
+    // 2 — HorizontalIfPossible, 3 — AlwaysHorizontal.  Показ заголовка
+    // страницы (ShowTitle) — седьмое поле блока: 0 — заголовок скрыт.
+    if (isGroupCode(item.typeCode) && item.groupKind == 4) {
+        for (const TextNode& child : node.children) {
+            if (!child.isList() || child.children.empty()) {
+                continue;
+            }
+            const TextNode* tag = child.child(0);
+            if (tag == nullptr || !tag->isScalar() || tag->scalar() != u"18") {
+                continue;
+            }
+            if (const TextNode* mode = child.child(17)) {
+                if (mode->isInteger()) {
+                    item.pageMode = toInt(mode->toInteger());
+                }
+            }
+            if (const TextNode* showTitle = child.child(6)) {
+                if (showTitle->isInteger()) {
+                    item.showTitle = showTitle->toInteger() != 0;
+                }
+            }
+            break;
+        }
+    }
+
+    // Класс элемента: один и тот же тег Form.xml платформа писала разными
+    // кодами в зависимости от сборки, выпустившей форму.  Код 2 у
+    // автоматической командной панели от сборки не зависит.  Колонки таблицы —
+    // это те же узлы-поля внутри элемента-таблицы, поэтому отдельный вид
+    // Column разбор не выдаёт: вид колонки определяется родителем.
+    if (isGroupCode(item.typeCode)) {
+        item.type = ItemType::Group;
+    } else if (isFieldCode(item.typeCode)) {
+        item.type = ItemType::Field;
+    } else if (isButtonCode(item.typeCode)) {
+        item.type = ItemType::Button;
+    } else if (isTableCode(item.typeCode)) {
+        item.type = ItemType::Table;
+    } else if (isDecorationCode(item.typeCode)) {
+        item.type = ItemType::Decoration;
+    } else if (isAdditionCode(item.typeCode)) {
+        item.type = ItemType::Search;
+    } else if (item.typeCode == 2) {
+        item.type = ItemType::AutoCommandBar;
+    } else {
+        item.type = ItemType::Other;
+    }
+
+    for (const TextNode& child : node.children) {
+        if (isItemNode(child)) {
+            item.children.push_back(parseItem(child));
+        }
+    }
+    return item;
+}
+
+// Дочерние элементы командной панели, группы кнопок и подменю — кнопки.
+// Современная платформа пишет их тем же кодом поля (например, 34), но без
+// вида поля; по коду они неотличимы от полей, а по месту — однозначно кнопки:
+// 1С рисует их кнопками командной панели (сверено на «Номенклатуре» 8.3.27).
+void markCommandBarButtons(std::vector<Item>* items, int parentGroupKind) {
+    for (Item& item : *items) {
+        if ((parentGroupKind == 9 || parentGroupKind == 6 || parentGroupKind == 1) &&
+            item.type == ItemType::Field && item.fieldKindCode <= 0) {
+            item.type = ItemType::Button;
+        }
+        const int groupKind = item.type == ItemType::Group ? item.groupKind : -1;
+        markCommandBarButtons(&item.children, groupKind);
+    }
+}
+
+} // namespace
+
+bool looksLikeForm(std::span<const std::uint8_t> payload) {
+    const std::optional<std::u16string> decoded = metadata::cf::decodeText(payload);
+    if (!decoded.has_value()) {
+        return false;
+    }
+    const std::u16string_view text = trimView(*decoded);
+    if (!hasFormPrefix(text)) {
+        return false;
+    }
+    TextNode root;
+    metadata::cf::TextError parseError;
+    if (!metadata::cf::parseText(text, root, &parseError)) {
+        return false;
+    }
+    return formFormatVersion(root) >= 0;
+}
+
+bool parseForm(std::span<const std::uint8_t> payload, Form* form,
+               std::u16string* error) {
+    const auto fail = [error](std::u16string_view message) {
+        if (error != nullptr) {
+            *error = std::u16string(message);
+        }
+        return false;
+    };
+    if (form == nullptr) {
+        return fail(u"Не передан получатель формы.");
+    }
+    *form = Form();
+
+    const std::optional<std::u16string> decoded = metadata::cf::decodeText(payload);
+    if (!decoded.has_value() || decoded->empty()) {
+        return fail(u"Не удалось декодировать форму.");
+    }
+
+    TextNode root;
+    metadata::cf::TextError parseError;
+    if (!metadata::cf::parseText(*decoded, root, &parseError)) {
+        return fail(u"Не удалось разобрать форму: " + parseError.toString());
+    }
+
+    const int formatVersion = formFormatVersion(root);
+    if (formatVersion < 0) {
+        return fail(u"Неизвестный формат формы: ожидался корневой элемент "
+                    u"управляемой формы (3 или 4).");
+    }
+    form->formatVersion = formatVersion;
+
+    const TextNode* header = root.child(1);
+    if (header == nullptr || !header->isList()) {
+        return fail(u"В форме отсутствует заголовок (элемент 2).");
+    }
+
+    // Положение командной панели формы: семнадцатое поле заголовка —
+    // 0 None, 1 Auto (по умолчанию), 2 Top, 3 Bottom.
+    if (const TextNode* location = header->child(17)) {
+        if (location->isInteger()) {
+            const int value = toInt(location->toInteger());
+            if (value >= 0 && value <= 3) {
+                form->commandBarLocation = value;
+            }
+        }
+    }
+
+    // Заголовок окна: девятое поле заголовка — «Автозаголовок» (0 — false,
+    // 1 — значение по умолчанию), десятое — собственный заголовок формы.
+    if (const TextNode* autoTitle = header->child(9)) {
+        if (autoTitle->isInteger()) {
+            form->autoTitle = autoTitle->toInteger() != 0;
+        }
+    }
+    if (const TextNode* title = header->child(10)) {
+        form->title = localizedText(*title);
+    }
+
+    if (const TextNode* module = root.child(2)) {
+        if (module->isScalar()) {
+            form->moduleText = module->scalar();
+        }
+    }
+
+    // Элементы формы — прямые дочерние элементы заголовка формы.
+    for (const TextNode& child : header->children) {
+        if (isItemNode(child)) {
+            form->items.push_back(parseItem(child));
+        }
+    }
+    // На случай нестандартной вложенности: ищем список, состоящий из элементов.
+    if (form->items.empty()) {
+        for (const TextNode& child : header->children) {
+            if (!child.isList() || child.children.empty()) {
+                continue;
+            }
+            std::size_t itemCount = 0;
+            for (const TextNode& nested : child.children) {
+                if (isItemNode(nested)) {
+                    ++itemCount;
+                }
+            }
+            if (itemCount == 0) {
+                continue;
+            }
+            for (const TextNode& nested : child.children) {
+                if (isItemNode(nested)) {
+                    form->items.push_back(parseItem(nested));
+                }
+            }
+            break;
+        }
+    }
+
+    markCommandBarButtons(&form->items, -1);
+
+    // Реквизиты формы: первые два элемента раздела — служебные, записи идут
+    // с третьего.  Заголовок реквизита лежит четвёртым элементом записи
+    // (["1","0"] — без заголовка, ["1","1",["ru","…"]] — с ним).
+    if (const TextNode* attributes = root.child(3)) {
+        if (attributes->isList()) {
+            for (std::size_t i = 2; i < attributes->children.size(); ++i) {
+                const TextNode* entry = attributes->child(i);
+                if (entry == nullptr || !entry->isList()) {
+                    continue;
+                }
+                Attribute attribute;
+                attribute.name = findName(*entry, 2);
+                if (attribute.name.empty()) {
+                    continue;
+                }
+                if (const TextNode* title = entry->child(4)) {
+                    std::u16string text;
+                    if (localizedRecord(*title, &text)) {
+                        attribute.synonym = std::move(text);
+                    } else {
+                        attribute.synonym = localizedText(*entry);
+                    }
+                } else {
+                    attribute.synonym = localizedText(*entry);
+                }
+                form->attributes.push_back(std::move(attribute));
+            }
+        }
+    }
+
+    // Команды формы: тот же служебный префикс раздела.  У записи команды
+    // первым идёт {идентификатор, GUID коллекции}, имя — сразу за ссылкой.
+    if (const TextNode* commands = root.child(5)) {
+        if (commands->isList()) {
+            for (std::size_t i = 2; i < commands->children.size(); ++i) {
+                const TextNode* entry = commands->child(i);
+                if (entry == nullptr || !entry->isList() || entry->children.size() < 2) {
+                    continue;
+                }
+                const TextNode* reference = entry->child(1);
+                if (reference == nullptr || !reference->isList()) {
+                    continue;
+                }
+                Command command;
+                command.name = findName(*entry, 2);
+                if (command.name.empty()) {
+                    continue;
+                }
+                command.synonym = localizedText(*entry);
+                form->commands.push_back(std::move(command));
+            }
+        }
+    }
+
+    if (form->items.empty() && form->moduleText.empty()) {
+        return fail(u"Форма не содержит элементов.");
+    }
+    return true;
+}
+
+std::u16string itemTypeTitle(ItemType type) {
+    switch (type) {
+    case ItemType::Group:
+        return u"Группа";
+    case ItemType::Field:
+        return u"Поле";
+    case ItemType::Button:
+        return u"Кнопка";
+    case ItemType::Table:
+        return u"Таблица";
+    case ItemType::Decoration:
+        return u"Декорация";
+    case ItemType::Column:
+        return u"Колонка";
+    case ItemType::Search:
+        return u"Строка поиска";
+    case ItemType::AutoCommandBar:
+        return u"Командная панель";
+    case ItemType::Other:
+        break;
+    }
+    return u"Прочее";
+}
+
+std::u16string fieldKindTitle(FieldKind kind) {
+    switch (kind) {
+    case FieldKind::Label:
+        return u"Надпись";
+    case FieldKind::Input:
+        return u"Поле ввода";
+    case FieldKind::CheckBox:
+        return u"Флажок";
+    case FieldKind::Picture:
+        return u"Поле картинки";
+    case FieldKind::RadioButton:
+        return u"Переключатель";
+    case FieldKind::SpreadSheetDocument:
+        return u"Табличный документ";
+    case FieldKind::TextDocument:
+        return u"Текстовый документ";
+    case FieldKind::Calendar:
+        return u"Календарь";
+    case FieldKind::ProgressBar:
+        return u"Индикатор";
+    case FieldKind::TrackBar:
+        return u"Полоса прокрутки";
+    case FieldKind::Chart:
+        return u"Диаграмма";
+    case FieldKind::GraphicalSchema:
+        return u"Графическая схема";
+    case FieldKind::HTMLDocument:
+        return u"HTML-документ";
+    case FieldKind::FormattedDocument:
+        return u"Форматированный документ";
+    case FieldKind::Planner:
+        return u"Планировщик";
+    case FieldKind::PDFDocument:
+        return u"PDF-документ";
+    case FieldKind::Unknown:
+        break;
+    }
+    return u"Поле";
+}
+
+std::u16string groupKindTitle(int groupKind) {
+    switch (groupKind) {
+    case 9:
+        return u"Командная панель";
+    case 6:
+        return u"Группа кнопок";
+    case 8:
+        return u"Контекстное меню";
+    case 1:
+        return u"Подменю";
+    case 3:
+        return u"Страницы";
+    case 4:
+        return u"Страница";
+    case 5:
+        return u"Обычная группа";
+    default:
+        return u"Группа";
+    }
+}
+
+} // namespace v8::form

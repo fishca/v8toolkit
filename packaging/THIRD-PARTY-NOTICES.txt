@@ -14,6 +14,12 @@ Qt 6 (Core, Gui, Widgets)
   Иконки перекрашены в палитру, близкую к 1С:Предприятие, и отрендерены в PNG.
   Текст лицензии: LICENSE-METADATA-ICONS.txt (входит в поставку).
 
+qtv8reader (https://github.com/fishca/qtv8reader)
+  Copyright (c) 2026 fishca, лицензия MIT.
+  Из проекта портированы разбор метаданных `.cf`/`.1CD`, разбор управляемых
+  форм (libs/form) и табличных документов MXL (libs/mxl), а также часть
+  просмотра в конфигураторе. В файлах указан исходный файл-первоисточник.
+
 MinGW-w64 runtime (libgcc, libstdc++, libwinpthread) — только Windows-сборки
   Copyright (C) Free Software Foundation, Inc.
   Распространяется под GNU GPL с исключением для runtime-библиотек.

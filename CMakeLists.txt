@@ -30,6 +30,8 @@ add_subdirectory(libs/base)
 add_subdirectory(libs/storage)
 add_subdirectory(libs/bsl)
 add_subdirectory(libs/metadata)
+add_subdirectory(libs/form)
+add_subdirectory(libs/mxl)
 add_subdirectory(apps/cli)
 
 if(V8_BUILD_TESTS)

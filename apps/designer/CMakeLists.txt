@@ -21,6 +21,10 @@ qt_add_executable(v8designer
     src/cf_catalog.h
     src/metadata_icons.cpp
     src/metadata_icons.h
+    src/form_view.cpp
+    src/form_view.h
+    src/mxl_view.cpp
+    src/mxl_view.h
     src/object_palette.cpp
     src/object_palette.h)
 
@@ -28,7 +32,7 @@ qt_add_resources(v8designer "designer_icons"
     PREFIX "/icons"
     FILES ${V8_DESIGNER_ICON_FILES})
 
-target_link_libraries(v8designer PRIVATE Qt6::Widgets v8::bsl v8::metadata)
+target_link_libraries(v8designer PRIVATE Qt6::Widgets v8::bsl v8::metadata v8::form v8::mxl)
 
 target_compile_definitions(v8designer PRIVATE
     V8_EXAMPLE_DIR="${CMAKE_SOURCE_DIR}/examples")

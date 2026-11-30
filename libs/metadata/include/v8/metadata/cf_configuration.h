@@ -161,6 +161,11 @@ struct ObjectModule {
     bool present = false;
 };
 
+/// Element name that stores the body of a form, template or command
+/// referenced by `guid`: 1C keeps the descriptor in `<guid>` and the body in
+/// `<guid>.0` (a spreadsheet document or the binary form description).
+std::u16string referencePayloadName(std::u16string_view guid);
+
 /// Reads a configuration from an element source and builds the metadata model
 /// from its descriptor texts (ported from qtv8reader, MIT).
 ///
@@ -193,6 +198,12 @@ public:
 
     bool readElementText(std::u16string_view elementName, std::u16string* text,
                          std::u16string* error = nullptr) const;
+    /// Reads the inflated bytes of an arbitrary element.  Forms and templates
+    /// are stored as references: the descriptor is `<guid>`, the body is
+    /// `<guid>.0`, so the metadata model keeps only the reference.
+    bool readElementPayload(std::u16string_view elementName,
+                            std::vector<std::uint8_t>* payload,
+                            std::u16string* error = nullptr) const;
     bool readPayloadText(std::span<const std::uint8_t> payload, std::u16string* text,
                          std::u16string* error = nullptr) const;
     bool readObjectText(const Object& object, std::u16string* text,

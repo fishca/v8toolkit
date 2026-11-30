@@ -108,13 +108,25 @@
     Элемент: 60a6f9a9-2886-4126-8867-57019f80c8c2.3, символов: 1234
   ```
 
+- **Формы и макеты из базы (просмотр):** двойной клик по узлу «Формы»
+  открывает управляемую форму: дерево элементов, макет из Qt-виджетов,
+  реквизиты, команды и модуль формы; по узлу «Макеты» — табличный документ MXL
+  с сеткой, форматами, объединениями, областями и масштабом. Тело читается из
+  элемента `<GUID>.0` контейнера или `CONFIG`-таблицы, разбор — Qt-независимые
+  `libs/form` и `libs/mxl` (порт MIT-проекта `qtv8reader`, ADR-0019). Только
+  чтение; точная раскладка 1С, стили и пути к данным полей — следующие шаги.
+
+  ![Просмотр управляемой формы в конфигураторе v8toolkit](docs/images/designer-form-view.png)
+
+  ![Табличный документ MXL из макета](docs/images/designer-mxl-view.png)
+
 - **CLI `v8tool`:** `version`, `check`, `lex`, `run`; `1cd
   info/tables/fields/dump/config`; `cf
-  info/list/extract/config/tree/object/modules`.
-- **Тесты:** 82 unit-теста (GUID, Decimal, UTF-16/UTF-8, лексер, парсер,
+  info/list/extract/config/tree/object/modules/form/mxl`.
+- **Тесты:** 107 unit-тестов (GUID, Decimal, UTF-16/UTF-8, лексер, парсер,
   интерпретатор, метаданные, текст 1С и категории `.cf`, DEFLATE, страницы,
   синтетические базы 1CD двух раскладок и конфигурация в таблице `CONFIG`,
-  контейнеры 1.5/1.6, вложенность и цепочки блоков).
+  контейнеры 1.5/1.6, вложенность и цепочки блоков, управляемые формы и MXL).
 
 Демо-модуль из `examples/demo-module.bsl` выглядит так:
 
@@ -193,8 +205,10 @@ CMake-пресеты: `cmake --preset windows-core` (или `windows-ui`, `linux
 libs/base        GUID, Decimal, UTF-16/UTF-8, диагностика
 libs/bsl         лексер, парсер, AST, значения, интерпретатор
 libs/metadata    модель метаданных и чтение конфигурации из `.cf`/`.1CD`
+libs/form        разбор управляемых форм: элементы, реквизиты, команды, модуль
+libs/mxl         табличные документы 1С (MXL8): строки, форматы, области, печать
 apps/cli         v8tool: version / check / lex / run / 1cd / cf
-apps/designer    Qt-конфигуратор (дерево, свойства, редактор, запуск)
+apps/designer    Qt-конфигуратор (дерево, формы, макеты, свойства, модули)
 tests            минимальный тестовый каркас + CTest
 examples         модули BSL для запуска и демонстрации
 docs             архитектура, совместимость, roadmap, ADR
@@ -212,6 +226,7 @@ docs             архитектура, совместимость, roadmap, AD
 | [docs/architecture/01-layers.md](docs/architecture/01-layers.md) | Слои, зависимости, потоки данных, расширяемость |
 | [docs/architecture/02-metadata-and-formats.md](docs/architecture/02-metadata-and-formats.md) | Метаданные, EDT XML, `.cf`, `.1CD`, lossless-подход |
 | [docs/internal/1c-metadata-format.md](docs/internal/1c-metadata-format.md) | Текст 1С внутри `.cf`: коллекции, описатели, состав объекта |
+| [docs/internal/1c-form-and-mxl.md](docs/internal/1c-form-and-mxl.md) | Тела форм и макетов: `<GUID>.0`, формат формы, MXL8 |
 | [docs/architecture/03-language.md](docs/architecture/03-language.md) | Грамматика и семантика BSL, отклонения, план рантайма |
 | [docs/architecture/04-storage.md](docs/architecture/04-storage.md) | SQLite-схема, транзакции, реструктуризация |
 | [docs/architecture/05-forms.md](docs/architecture/05-forms.md) | Управляемые формы и Qt-рендеринг |
@@ -232,5 +247,8 @@ MIT, см. [LICENSE](LICENSE). Проект не аффилирован с ОО�
 [vscode-1c-metadata-viewer](https://github.com/zerobig/vscode-1c-metadata-viewer)
 под лицензией MIT; текст — в
 [apps/designer/resources/icons/metadata/LICENSE-METADATA-ICONS.txt](apps/designer/resources/icons/metadata/LICENSE-METADATA-ICONS.txt).
+Часть разбора форматов и просмотра портирована из
+[qtv8reader](https://github.com/fishca/qtv8reader) (MIT, тот же автор); в файлах
+исходников указан первоисточник.
 Полный перечень сторонних компонентов — в
 [packaging/THIRD-PARTY-NOTICES.txt](packaging/THIRD-PARTY-NOTICES.txt).

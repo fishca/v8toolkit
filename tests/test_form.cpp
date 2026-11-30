@@ -1,0 +1,521 @@
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "v8/base/string_utils.h"
+#include "v8/form/form.h"
+
+#include "test_framework.h"
+
+namespace {
+
+// Синтетическая управляемая форма собирается как текст формата 1С и
+// превращается в UTF-8 байты: разбор проверяется без файлов базы.
+constexpr char16_t kFormGuid[] = u"02023637-7868-4a5f-8576-835a76e0c9ba";
+constexpr char16_t kItemGuid[] = u"11111111-1111-1111-1111-111111111111";
+constexpr char16_t kZeroGuid[] = u"00000000-0000-0000-0000-000000000000";
+
+std::u16string number(int value) {
+    return v8::base::fromUtf8(std::to_string(value));
+}
+
+std::u16string quoted(std::u16string_view text) {
+    std::u16string result = u"\"";
+    for (const char16_t ch : text) {
+        if (ch == u'"') {
+            result += u'"';
+        }
+        result += ch;
+    }
+    result += u'"';
+    return result;
+}
+
+/// Запись заголовка/подсказки: пустая — {1,0}, с текстом — {1,1,{"ru","…"}}.
+std::u16string localized(std::u16string_view text) {
+    if (text.empty()) {
+        return u"{1,0}";
+    }
+    return u"{1,1,{\"ru\"," + quoted(text) + u"}}";
+}
+
+std::u16string joinSlots(const std::vector<std::u16string>& values) {
+    std::u16string result = u"{";
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (i != 0) {
+            result += u',';
+        }
+        result += values[i];
+    }
+    result += u'}';
+    return result;
+}
+
+std::u16string itemRef(int id) {
+    return u"{" + number(id) + u"," + kItemGuid + u"}";
+}
+
+/// Поле: вид поля — целое перед именем, заголовок/подсказка — через три
+/// поля после TitleLocation, видимость — через 37 полей после имени.
+std::u16string fieldItem(int id, std::u16string_view name, int fieldKind,
+                         std::u16string_view title, int titleLocation, bool visible,
+                         std::u16string_view choice = {}) {
+    std::vector<std::u16string> fields(44, u"0");
+    fields[0] = u"37";
+    fields[1] = itemRef(id);
+    fields[5] = number(fieldKind);
+    fields[6] = std::u16string(name);
+    fields[7] = number(titleLocation);
+    fields[9] = localized(title);
+    fields[43] = visible ? u"1" : u"0";
+    if (!choice.empty()) {
+        fields[39] = std::u16string(choice);
+    }
+    return joinSlots(fields);
+}
+
+/// Узел макета группы {29,…}: ориентация (1), выделение (3), показ заголовка
+/// (4), поведение (10–12), режим ориентации (27).
+std::u16string layoutRecord(int orientation, int representation, int showTitle,
+                            int behaviorFlag, int collapsible, int collapsedSwitch,
+                            int groupMode) {
+    std::vector<std::u16string> fields(29, u"0");
+    fields[0] = u"29";
+    fields[1] = number(orientation);
+    fields[3] = number(representation);
+    fields[4] = number(showTitle);
+    fields[10] = number(behaviorFlag);
+    fields[11] = number(collapsible);
+    fields[12] = number(collapsedSwitch);
+    fields[27] = number(groupMode);
+    return joinSlots(fields);
+}
+
+/// Блок страницы {18,…}: режим ориентации — семнадцатое поле, показ
+/// заголовка — седьмое.
+std::u16string pageBlock(int pageMode, bool showTitle) {
+    std::vector<std::u16string> fields(18, u"0");
+    fields[0] = u"18";
+    fields[6] = showTitle ? u"1" : u"0";
+    fields[17] = number(pageMode);
+    return joinSlots(fields);
+}
+
+std::u16string groupItem(int id, std::u16string_view name, int groupKind,
+                         std::u16string_view title,
+                         const std::vector<std::u16string>& children,
+                         std::u16string_view layout = {}) {
+    std::vector<std::u16string> fields(22, u"0");
+    fields[0] = u"22";
+    fields[1] = itemRef(id);
+    fields[5] = number(groupKind);
+    fields[6] = std::u16string(name);
+    fields[7] = localized(title);
+    fields[8] = localized(u"");
+    if (!layout.empty()) {
+        fields[20] = std::u16string(layout);
+    }
+    fields.insert(fields.end(), children.begin(), children.end());
+    return joinSlots(fields);
+}
+
+std::u16string buttonItem(int id, std::u16string_view name, std::u16string_view title) {
+    std::vector<std::u16string> fields = {
+        u"31", itemRef(id), u"0", u"0", u"0", u"0",
+        std::u16string(name), localized(title), localized(u"")};
+    return joinSlots(fields);
+}
+
+std::u16string tableItem(int id, std::u16string_view name, std::u16string_view title,
+                         const std::vector<std::u16string>& children) {
+    std::vector<std::u16string> fields = {
+        u"55", itemRef(id), u"0", u"0", u"0", u"0",
+        std::u16string(name), localized(title), localized(u"")};
+    fields.insert(fields.end(), children.begin(), children.end());
+    return joinSlots(fields);
+}
+
+/// Значение списка выбора — типизированная строка {"S", "…"}, на которую
+/// ссылается запись формы.
+std::u16string choiceValue(std::u16string_view caption) {
+    return u"{\"#\"," + std::u16string(kItemGuid)
+        + u",{\"0\",\"1\",{\"S\"," + quoted(caption) + u"},"
+        + kZeroGuid + u"," + kZeroGuid + u",{\"1\",\"0\"}}}";
+}
+
+/// Блок списка выбора {8,{3, количество, "", значение, …, флаги…}}.
+std::u16string choiceBlock(const std::vector<std::u16string>& captions) {
+    const int items = static_cast<int>(captions.size());
+    std::u16string block = u"{3," + number(items);
+    for (const std::u16string& caption : captions) {
+        block += u",\"\"," + choiceValue(caption);
+    }
+    for (int i = 0; i < items; ++i) {
+        block += u",0";
+    }
+    block += u'}';
+    return u"{8," + block + u"}";
+}
+
+std::u16string attributeEntry(int id, std::u16string_view name,
+                              std::u16string_view title) {
+    return u"{9,{" + number(id) + u"},0," + quoted(name) + u"," + localized(title)
+        + u",{\"Pattern\",{\"S\",\"20\",\"1\"}},{0,0}}";
+}
+
+std::u16string commandEntry(int id, std::u16string_view name,
+                            std::u16string_view title) {
+    return u"{9,{" + number(id) + u"," + kItemGuid + u"}," + quoted(name) + u","
+        + localized(title) + u",{\"1\",\"0\"}}";
+}
+
+/// Раздел реквизитов/команд: первые два элемента — служебные.
+std::u16string listSection(int headerCode, const std::vector<std::u16string>& entries) {
+    std::u16string result =
+        u"{" + number(headerCode) + u"," + number(static_cast<int>(entries.size()));
+    for (const std::u16string& entry : entries) {
+        result += u"," + entry;
+    }
+    result += u'}';
+    return result;
+}
+
+std::u16string formHeader(std::u16string_view title, bool autoTitle,
+                          int commandBarLocation,
+                          const std::vector<std::u16string>& items) {
+    std::vector<std::u16string> fields(22, u"0");
+    fields[0] = u"50";
+    fields[8] = kFormGuid;
+    fields[9] = autoTitle ? u"1" : u"0";
+    fields[10] = localized(title);
+    fields[17] = number(commandBarLocation);
+    fields.insert(fields.end(), items.begin(), items.end());
+    return joinSlots(fields);
+}
+
+std::u16string formPayload(int version, const std::u16string& header,
+                           std::u16string_view module, const std::u16string& attributes,
+                           const std::u16string& commands) {
+    return u"{" + number(version) + u"," + header + u"," + quoted(module) + u","
+        + attributes + u",{0,0}," + commands + u",{0,0},{0,0},0,0}";
+}
+
+std::vector<std::uint8_t> utf8Bytes(std::u16string_view text) {
+    const std::string utf8 = v8::base::toUtf8(text);
+    return std::vector<std::uint8_t>(utf8.begin(), utf8.end());
+}
+
+/// Те же байты с BOM — так выглядят файлы `<guid>.0` в контейнере.
+std::vector<std::uint8_t> bomBytes(std::u16string_view text) {
+    std::vector<std::uint8_t> bytes = {0xEF, 0xBB, 0xBF};
+    const std::vector<std::uint8_t> body = utf8Bytes(text);
+    bytes.insert(bytes.end(), body.begin(), body.end());
+    return bytes;
+}
+
+struct SyntheticForm {
+    std::u16string module;
+    std::vector<std::uint8_t> payload;
+};
+
+std::u16string buildVersion4Form(std::u16string* module) {
+    const std::vector<std::u16string> usualGroupChildren = {
+        fieldItem(2, u"ПолеСтрока", 2, u"Строка", 2, true),
+        fieldItem(3, u"ПолеФлажок", 3, u"Флажок", 0, false),
+        buttonItem(4, u"КнопкаДействие", u"Действие"),
+        fieldItem(5, u"ПереключательВыбор", 5, u"Выбор", 1, true,
+                  choiceBlock({u"Первый", u"Второй"})),
+    };
+    const std::vector<std::u16string> pageChildren = {
+        groupItem(7, u"СтраницаПервая", 4, u"Первая", {}, pageBlock(3, false)),
+    };
+    const std::vector<std::u16string> tableChildren = {
+        fieldItem(9, u"КолонкаКод", 2, u"Код", 1, true),
+        fieldItem(10, u"КолонкаНаименование", 2, u"Наименование", 1, true),
+    };
+    const std::vector<std::u16string> items = {
+        groupItem(0, u"ФормаКоманднаяПанель", 9, u"", {}),
+        groupItem(1, u"ГруппаПоля", 5, u"Поля", usualGroupChildren,
+                  layoutRecord(1, 1, 1, 1, 1, 1, 3)),
+        groupItem(6, u"Страницы", 3, u"", pageChildren),
+        tableItem(8, u"ТаблицаСписок", u"Список", tableChildren),
+    };
+    const std::vector<std::u16string> attributes = {
+        attributeEntry(1, u"Строка", u"Строка"),
+        attributeEntry(2, u"Число", u"Число"),
+    };
+    const std::vector<std::u16string> commands = {
+        commandEntry(1, u"КомандаПервая", u"Первая"),
+    };
+
+    *module = u"Процедура Тест()\nКонецПроцедуры";
+    return formPayload(4, formHeader(u"Заголовок формы", false, 2, items), *module,
+                       listSection(4, attributes), listSection(0, commands));
+}
+
+std::u16string buildVersion3Form() {
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"ПолеВвода", 2, u"Значение", 1, true),
+    };
+    return formPayload(3, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                       listSection(0, {}));
+}
+
+} // namespace
+
+V8_TEST(form_parse_version4) {
+    std::u16string module;
+    const std::u16string text = buildVersion4Form(&module);
+    const std::vector<std::uint8_t> payload = bomBytes(text);
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(payload, &form, &error));
+    CHECK(error.empty());
+
+    CHECK_EQ(form.formatVersion, 4);
+    CHECK_EQ(form.title, u"Заголовок формы");
+    CHECK_EQ(form.autoTitle, false);
+    CHECK_EQ(form.commandBarLocation, 2);
+    CHECK_EQ(form.moduleText, module);
+    CHECK_EQ(form.items.size(), std::size_t{4});
+
+    // Автоматическая командная панель: группа вида 9 без элементов.
+    const v8::form::Item& autoBar = form.items[0];
+    CHECK_EQ(autoBar.type, v8::form::ItemType::Group);
+    CHECK_EQ(autoBar.typeCode, 22);
+    CHECK_EQ(autoBar.groupKind, 9);
+    CHECK_EQ(autoBar.name, u"ФормаКоманднаяПанель");
+    CHECK(autoBar.title.empty());
+    CHECK(autoBar.children.empty());
+
+    // Обычная группа: горизонтальная, с рамкой и заголовком, раскрываемая.
+    const v8::form::Item& group = form.items[1];
+    CHECK_EQ(group.type, v8::form::ItemType::Group);
+    CHECK_EQ(group.groupKind, 5);
+    CHECK_EQ(group.name, u"ГруппаПоля");
+    CHECK_EQ(group.title, u"Поля");
+    CHECK_EQ(group.orientation, 1);
+    CHECK_EQ(group.groupMode, 3);
+    CHECK_EQ(group.representation, v8::form::GroupRepresentation::Strong);
+    CHECK_EQ(group.showTitle, true);
+    CHECK_EQ(group.behavior, v8::form::GroupBehavior::Collapsible);
+    CHECK_EQ(group.hasBehavior, true);
+    CHECK_EQ(group.collapsed, true);
+    CHECK_EQ(group.children.size(), std::size_t{4});
+
+    // Поле ввода с подписью слева.
+    const v8::form::Item& input = group.children[0];
+    CHECK_EQ(input.type, v8::form::ItemType::Field);
+    CHECK_EQ(input.name, u"ПолеСтрока");
+    CHECK_EQ(input.title, u"Строка");
+    CHECK_EQ(input.fieldKindCode, 2);
+    CHECK_EQ(input.fieldKind, v8::form::FieldKind::Input);
+    CHECK_EQ(input.titleLocation, v8::form::TitleLocation::Left);
+    CHECK_EQ(input.showTitle, true);
+    CHECK_EQ(input.visible, true);
+    CHECK(input.tooltip.empty());
+
+    // Флажок без подписи и скрытый в форме.
+    const v8::form::Item& checkBox = group.children[1];
+    CHECK_EQ(checkBox.fieldKind, v8::form::FieldKind::CheckBox);
+    CHECK_EQ(checkBox.titleLocation, v8::form::TitleLocation::None);
+    CHECK_EQ(checkBox.showTitle, false);
+    CHECK_EQ(checkBox.visible, false);
+
+    // Кнопка: заголовок берётся из второй записи после имени.
+    const v8::form::Item& button = group.children[2];
+    CHECK_EQ(button.type, v8::form::ItemType::Button);
+    CHECK_EQ(button.name, u"КнопкаДействие");
+    CHECK_EQ(button.title, u"Действие");
+
+    // Переключатель: подписи списка выбора читаются из самой формы.
+    const v8::form::Item& radio = group.children[3];
+    CHECK_EQ(radio.fieldKind, v8::form::FieldKind::RadioButton);
+    CHECK_EQ(radio.choiceItems.size(), std::size_t{2});
+    CHECK_EQ(radio.choiceItems[0], u"Первый");
+    CHECK_EQ(radio.choiceItems[1], u"Второй");
+
+    // Страницы: группа-контейнер вида 3 и страница вида 4 с блоком {18,…}.
+    const v8::form::Item& pages = form.items[2];
+    CHECK_EQ(pages.type, v8::form::ItemType::Group);
+    CHECK_EQ(pages.groupKind, 3);
+    CHECK_EQ(pages.name, u"Страницы");
+    CHECK_EQ(pages.children.size(), std::size_t{1});
+    const v8::form::Item& page = pages.children[0];
+    CHECK_EQ(page.groupKind, 4);
+    CHECK_EQ(page.name, u"СтраницаПервая");
+    CHECK_EQ(page.title, u"Первая");
+    CHECK_EQ(page.showTitle, false);
+    CHECK_EQ(page.pageMode, 3);
+
+    // Таблица с колонками-полями.
+    const v8::form::Item& table = form.items[3];
+    CHECK_EQ(table.type, v8::form::ItemType::Table);
+    CHECK_EQ(table.name, u"ТаблицаСписок");
+    CHECK_EQ(table.title, u"Список");
+    CHECK_EQ(table.children.size(), std::size_t{2});
+    CHECK_EQ(table.children[0].type, v8::form::ItemType::Field);
+    CHECK_EQ(table.children[0].name, u"КолонкаКод");
+    CHECK_EQ(table.children[0].title, u"Код");
+    CHECK_EQ(table.children[1].name, u"КолонкаНаименование");
+
+    // Реквизиты и команды.
+    CHECK_EQ(form.attributes.size(), std::size_t{2});
+    CHECK_EQ(form.attributes[0].name, u"Строка");
+    CHECK_EQ(form.attributes[0].synonym, u"Строка");
+    CHECK(form.attributes[0].typeHint.empty());
+    CHECK_EQ(form.attributes[1].name, u"Число");
+    CHECK_EQ(form.attributes[1].synonym, u"Число");
+    CHECK_EQ(form.commands.size(), std::size_t{1});
+    CHECK_EQ(form.commands[0].name, u"КомандаПервая");
+    CHECK_EQ(form.commands[0].synonym, u"Первая");
+}
+
+V8_TEST(form_parse_version3) {
+    const std::vector<std::uint8_t> payload = utf8Bytes(buildVersion3Form());
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(payload, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.formatVersion, 3);
+    CHECK(form.title.empty());
+    CHECK_EQ(form.autoTitle, true);
+    CHECK_EQ(form.items.size(), std::size_t{1});
+    CHECK_EQ(form.items[0].name, u"ПолеВвода");
+    CHECK_EQ(form.items[0].title, u"Значение");
+    CHECK_EQ(form.items[0].fieldKind, v8::form::FieldKind::Input);
+}
+
+V8_TEST(form_rejects_foreign_data) {
+    v8::form::Form form;
+    std::u16string error;
+
+    const std::vector<std::uint8_t> notAForm = utf8Bytes(u"совсем не форма");
+    CHECK(!v8::form::parseForm(notAForm, &form, &error));
+    CHECK(!error.empty());
+
+    error.clear();
+    const std::vector<std::uint8_t> brokenBraces = utf8Bytes(u"{4,{1,2");
+    CHECK(!v8::form::parseForm(brokenBraces, &form, &error));
+    CHECK(!error.empty());
+
+    error.clear();
+    const std::vector<std::uint8_t> oldVersion = utf8Bytes(u"{2,{1},0}");
+    CHECK(!v8::form::parseForm(oldVersion, &form, &error));
+    CHECK(error.find(u"формат") != std::u16string::npos);
+
+    error.clear();
+    const std::vector<std::uint8_t> empty;
+    CHECK(!v8::form::parseForm(empty, &form, &error));
+    CHECK(!error.empty());
+
+    // Разбор прошёл, но в форме нет ни элементов, ни модуля.
+    error.clear();
+    const std::u16string emptyForm = formPayload(
+        4, formHeader(u"", true, 1, {}), u"", listSection(4, {}), listSection(0, {}));
+    CHECK(!v8::form::parseForm(utf8Bytes(emptyForm), &form, &error));
+    CHECK(error.find(u"элементов") != std::u16string::npos);
+}
+
+V8_TEST(form_looks_like_form) {
+    std::u16string module;
+    const std::u16string version4 = buildVersion4Form(&module);
+    const std::u16string version3 = buildVersion3Form();
+
+    CHECK(v8::form::looksLikeForm(bomBytes(version4)));
+    CHECK(v8::form::looksLikeForm(utf8Bytes(version3)));
+    CHECK(!v8::form::looksLikeForm(utf8Bytes(u"совсем не форма")));
+    CHECK(!v8::form::looksLikeForm(utf8Bytes(u"{2,{1},0}")));
+    CHECK(!v8::form::looksLikeForm(utf8Bytes(u"{4,{1,2")));
+    CHECK(!v8::form::looksLikeForm(std::vector<std::uint8_t>{}));
+}
+
+V8_TEST(form_marks_command_bar_children_as_buttons) {
+    using v8::form::ItemType;
+
+    // Современная платформа пишет кнопку командной панели кодом поля 34 без
+    // вида поля: по записи это неотличимо от поля, но место в панели делает
+    // её кнопкой.  Отдельное поле с видом ввода остаётся полем.
+    std::vector<std::u16string> buttonFields(44, u"0");
+    buttonFields[0] = u"34";
+    buttonFields[1] = itemRef(2);
+    buttonFields[5] = u"0";
+    buttonFields[6] = u"ФормаОбщаяКомандаИсторияИзменений";
+    buttonFields[7] = u"1";
+    const std::vector<std::u16string> barChildren = {
+        joinSlots(buttonFields),
+        fieldItem(3, u"ПолеСтрока", 2, u"Строка", 1, true),
+    };
+    const std::vector<std::u16string> items = {
+        groupItem(1, u"ФормаКоманднаяПанель", 9, u"", barChildren),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{1});
+    if (form.items.empty()) {
+        return;
+    }
+    CHECK(form.items[0].type == ItemType::Group);
+    CHECK_EQ(form.items[0].children.size(), std::size_t{2});
+    if (form.items[0].children.size() != 2) {
+        return;
+    }
+    CHECK(form.items[0].children[0].type == ItemType::Button);
+    CHECK_EQ(form.items[0].children[0].name, u"ФормаОбщаяКомандаИсторияИзменений");
+    CHECK(form.items[0].children[1].type == ItemType::Field);
+}
+
+V8_TEST(form_titles) {
+    using v8::form::FieldKind;
+    using v8::form::ItemType;
+
+    CHECK_EQ(v8::form::itemTypeTitle(ItemType::Group), u"Группа");
+    CHECK_EQ(v8::form::itemTypeTitle(ItemType::Field), u"Поле");
+    CHECK_EQ(v8::form::itemTypeTitle(ItemType::Button), u"Кнопка");
+    CHECK_EQ(v8::form::itemTypeTitle(ItemType::Table), u"Таблица");
+    CHECK_EQ(v8::form::itemTypeTitle(ItemType::Decoration), u"Декорация");
+    CHECK_EQ(v8::form::itemTypeTitle(ItemType::Column), u"Колонка");
+    CHECK_EQ(v8::form::itemTypeTitle(ItemType::Search), u"Строка поиска");
+    CHECK_EQ(v8::form::itemTypeTitle(ItemType::AutoCommandBar), u"Командная панель");
+    CHECK_EQ(v8::form::itemTypeTitle(ItemType::Other), u"Прочее");
+
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::Label), u"Надпись");
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::Input), u"Поле ввода");
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::CheckBox), u"Флажок");
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::Picture), u"Поле картинки");
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::RadioButton), u"Переключатель");
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::SpreadSheetDocument),
+             u"Табличный документ");
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::TextDocument), u"Текстовый документ");
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::Calendar), u"Календарь");
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::ProgressBar), u"Индикатор");
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::TrackBar), u"Полоса прокрутки");
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::Chart), u"Диаграмма");
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::GraphicalSchema),
+             u"Графическая схема");
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::HTMLDocument), u"HTML-документ");
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::FormattedDocument),
+             u"Форматированный документ");
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::Planner), u"Планировщик");
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::PDFDocument), u"PDF-документ");
+    CHECK_EQ(v8::form::fieldKindTitle(FieldKind::Unknown), u"Поле");
+
+    CHECK_EQ(v8::form::groupKindTitle(9), u"Командная панель");
+    CHECK_EQ(v8::form::groupKindTitle(6), u"Группа кнопок");
+    CHECK_EQ(v8::form::groupKindTitle(8), u"Контекстное меню");
+    CHECK_EQ(v8::form::groupKindTitle(5), u"Обычная группа");
+    CHECK_EQ(v8::form::groupKindTitle(4), u"Страница");
+    CHECK_EQ(v8::form::groupKindTitle(3), u"Страницы");
+    CHECK_EQ(v8::form::groupKindTitle(1), u"Подменю");
+    CHECK_EQ(v8::form::groupKindTitle(0), u"Группа");
+}
