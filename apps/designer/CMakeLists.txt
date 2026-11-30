@@ -17,6 +17,8 @@ qt_add_executable(v8designer
     src/main_window.h
     src/bsl_highlighter.cpp
     src/bsl_highlighter.h
+    src/cf_catalog.cpp
+    src/cf_catalog.h
     src/metadata_icons.cpp
     src/metadata_icons.h)
 

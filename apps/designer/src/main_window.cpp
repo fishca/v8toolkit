@@ -14,12 +14,14 @@
 #include <QHash>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
 #include <QLocale>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSet>
 #include <QSize>
 #include <QSplitter>
 #include <QStatusBar>
@@ -31,6 +33,7 @@
 #include <QVBoxLayout>
 
 #include "bsl_highlighter.h"
+#include "cf_catalog.h"
 #include "metadata_icons.h"
 #include "v8/base/diagnostic.h"
 #include "v8/bsl/interpreter.h"
@@ -50,6 +53,8 @@ enum TreeRole {
     EntryIndexRole,
     ChildEntryIndexRole,
     SectionsLoadedRole,
+    /// GUID объекта или коллекции: по нему ищет фильтр дерева, как в 1С.
+    ItemGuidRole,
 };
 
 enum class TreeNodeKind {
@@ -83,9 +88,9 @@ QString objectKindLabel(v8::metadata::ObjectKind kind) {
     return toQString(v8::metadata::objectKindName(kind));
 }
 
-/// Иконка коллекции метаданных 1С по виду объекта: тип берётся из самой
+/// Иконка коллекции метаданных 1С по виду объекта: вид берётся из самой
 /// конфигурации, поэтому дерево работает для любого набора коллекций.
-QString cfCategoryIconName(const v8::metadata::cf::Category& category) {
+QString cfCategoryIconName(const QString& typeTitle) {
     static const QHash<QString, QString> icons = {
         {QStringLiteral("Константа"), QStringLiteral("constant")},
         {QStringLiteral("Справочник"), QStringLiteral("catalog")},
@@ -136,7 +141,7 @@ QString cfCategoryIconName(const v8::metadata::cf::Category& category) {
         {QStringLiteral("WebSocket-клиент"), QStringLiteral("ws")},
         {QStringLiteral("Сервис интеграции"), QStringLiteral("http")},
     };
-    const auto found = icons.constFind(toQString(category.typeTitle));
+    const auto found = icons.constFind(typeTitle);
     return found == icons.constEnd() ? QStringLiteral("common") : found.value();
 }
 
@@ -184,16 +189,6 @@ QString fillCheckingText(int value) {
     }
 }
 
-QString cfEntryLabel(const v8::metadata::cf::Entry& entry) {
-    QString text = toQString(entry.displayName());
-    if (!entry.typeText.empty()) {
-        text += QStringLiteral(" — ") + toQString(entry.typeText);
-    } else if (!entry.typeTitle.empty()) {
-        text += QStringLiteral(" (") + toQString(entry.typeTitle) + QStringLiteral(")");
-    }
-    return text;
-}
-
 } // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
@@ -219,6 +214,24 @@ void MainWindow::buildMenu() {
     fileMenu->addSeparator();
     QAction* exitAction = fileMenu->addAction(QStringLiteral("Выход"));
     connect(exitAction, &QAction::triggered, this, &QWidget::close);
+
+    QMenu* editMenu = menuBar()->addMenu(QStringLiteral("&Правка"));
+    QAction* findAction = editMenu->addAction(QStringLiteral("Поиск в дереве метаданных"));
+    findAction->setShortcut(QKeySequence::Find);
+    connect(findAction, &QAction::triggered, this, [this] {
+        if (treeFilter_ == nullptr) {
+            return;
+        }
+        treeFilter_->setFocus();
+        treeFilter_->selectAll();
+    });
+    QAction* resetFilterAction = editMenu->addAction(QStringLiteral("Сбросить фильтр дерева"));
+    resetFilterAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+F")));
+    connect(resetFilterAction, &QAction::triggered, this, [this] {
+        if (treeFilter_ != nullptr) {
+            treeFilter_->clear();
+        }
+    });
 
     QMenu* configurationMenu = menuBar()->addMenu(QStringLiteral("&Конфигурация"));
     QAction* runAction = configurationMenu->addAction(QStringLiteral("Выполнить модуль"));
@@ -248,15 +261,34 @@ void MainWindow::buildCentralWidget() {
     auto* leftLayout = new QVBoxLayout(left);
     leftLayout->setContentsMargins(0, 0, 0, 0);
 
-    auto* treeTitle = new QLabel(QStringLiteral("<b>Дерево метаданных</b>"), left);
+    auto* treeTitle = new QLabel(QStringLiteral("<b>Объекты метаданных</b>"), left);
     treeTitle->setContentsMargins(8, 8, 8, 4);
+
+    treeFilter_ = new QLineEdit(left);
+    treeFilter_->setPlaceholderText(QStringLiteral("Поиск по объектам и метаданным (Ctrl+F)…"));
+    treeFilter_->setClearButtonEnabled(true);
+    auto* filterRow = new QHBoxLayout();
+    filterRow->setContentsMargins(8, 0, 8, 4);
+    filterRow->addWidget(treeFilter_);
+
     tree_ = new QTreeWidget(left);
     tree_->setHeaderHidden(true);
-    tree_->setMinimumWidth(280);
+    tree_->setMinimumWidth(340);
     tree_->setIconSize(QSize(16, 16));
     tree_->setUniformRowHeights(true);
+
+    treeHint_ = new QLabel(left);
+    treeHint_->setWordWrap(true);
+    treeHint_->setContentsMargins(8, 4, 8, 8);
+    treeHint_->setStyleSheet(QStringLiteral("color: #666;"));
+
     leftLayout->addWidget(treeTitle);
-    leftLayout->addWidget(tree_);
+    leftLayout->addLayout(filterRow);
+    leftLayout->addWidget(tree_, 1);
+    leftLayout->addWidget(treeHint_);
+
+    connect(treeFilter_, &QLineEdit::textChanged, this,
+            [this](const QString& text) { applyTreeFilter(text); });
 
     tabs_ = new QTabWidget(splitter);
 
@@ -293,6 +325,7 @@ void MainWindow::buildCentralWidget() {
     properties_ = new QTableWidget(0, 2, tabs_);
     properties_->setHorizontalHeaderLabels(
         {QStringLiteral("Свойство"), QStringLiteral("Значение")});
+    properties_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     properties_->horizontalHeader()->setStretchLastSection(true);
     properties_->verticalHeader()->setVisible(false);
     properties_->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -313,6 +346,7 @@ void MainWindow::buildCentralWidget() {
     splitter->addWidget(tabs_);
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
+    splitter->setSizes({380, 820});
 
     setCentralWidget(splitter);
 
@@ -439,6 +473,7 @@ void MainWindow::populateTree() {
     }
 
     tree_->setUpdatesEnabled(true);
+    updateTreeHint();
 }
 
 void MainWindow::openDatabase() {
@@ -491,84 +526,219 @@ bool MainWindow::openPath(const QString& path) {
 void MainWindow::populateCfTree() {
     tree_->clear();
     if (cfReader_ == nullptr) {
+        updateTreeHint();
         return;
     }
     tree_->setUpdatesEnabled(false);
 
     const v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    const bool isConfiguration =
+        configuration.kind == v8::metadata::cf::ConfigurationKind::Configuration;
+    // Внешние обработки и отчёты описывают одну коллекцию: пустых стандартных
+    // веток у них не бывает.
+    const bool showEmptyBranches =
+        isConfiguration || configuration.kind == v8::metadata::cf::ConfigurationKind::Extension;
 
+    // Корень: 1С показывает имя конфигурации без служебных пометок.
     auto* root = new QTreeWidgetItem(tree_);
-    root->setText(0, QStringLiteral("Конфигурация: ") + toQString(configuration.displayName()));
+    const QString displayName = toQString(configuration.displayName());
+    root->setText(0, isConfiguration ? displayName
+                                     : QStringLiteral("%1 (%2)").arg(
+                                           displayName, toQString(configuration.kindTitle)));
     root->setIcon(0, MetadataIcons::rootIcon());
     root->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Root));
     QString rootTip =
-        QStringLiteral("Файл: %1\nФормат: %2").arg(cfPath_, toQString(configuration.formatLabel));
+        QStringLiteral("%1\nФайл: %2").arg(toQString(configuration.kindTitle), cfPath_);
+    if (!configuration.formatLabel.empty()) {
+        rootTip += QStringLiteral("\nФормат: ") + toQString(configuration.formatLabel);
+    }
     if (!configuration.version.empty()) {
         rootTip += QStringLiteral("\nВерсия: ") + toQString(configuration.version);
     }
-    rootTip += QStringLiteral("\nGUID: ") + toQString(configuration.configGuid);
+    if (!configuration.configGuid.empty()) {
+        rootTip += QStringLiteral("\nGUID: ") + toQString(configuration.configGuid);
+    }
     rootTip +=
         QStringLiteral("\nОбъектов: %1").arg(static_cast<qulonglong>(configuration.objectCount()));
     root->setToolTip(0, rootTip);
     QFont rootFont = root->font(0);
     rootFont.setBold(true);
     root->setFont(0, rootFont);
-    root->setExpanded(true);
 
-    for (int categoryIndex = 0; categoryIndex < static_cast<int>(configuration.categories.size());
-         ++categoryIndex) {
-        const v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
-        if (category.isEmpty()) {
-            continue;
+    // Порядок коллекций в файле произвольный, поэтому индексируем их по GUID
+    // и расставляем ветки так, как это делает конфигуратор 1С.
+    QHash<QString, int> categoryByGuid;
+    for (int index = 0; index < static_cast<int>(configuration.categories.size()); ++index) {
+        const QString guid = toQString(configuration.categories[index].guid).toLower();
+        if (!guid.isEmpty() && !categoryByGuid.contains(guid)) {
+            categoryByGuid.insert(guid, index);
         }
+    }
+    QSet<int> shown;
 
-        auto* group = new QTreeWidgetItem(root);
-        group->setText(0, QStringLiteral("%1 (%2)")
-                              .arg(toQString(category.title))
-                              .arg(static_cast<int>(category.objects.size())));
-        group->setIcon(0, MetadataIcons::icon(cfCategoryIconName(category)));
-        group->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Category));
-        group->setData(0, CategoryIndexRole, categoryIndex);
-        group->setToolTip(0, QStringLiteral("Вид объектов: %1").arg(toQString(category.typeTitle)));
-        QFont groupFont = group->font(0);
-        groupFont.setBold(true);
-        group->setFont(0, groupFont);
-
-        const QIcon objectIcon = MetadataIcons::icon(cfCategoryIconName(category));
-        for (int objectIndex = 0; objectIndex < static_cast<int>(category.objects.size());
-             ++objectIndex) {
-            const v8::metadata::cf::Object& object = category.objects[objectIndex];
-            QString text = toQString(object.displayName());
-            if (!object.synonym.empty() && object.synonym != object.name) {
-                text += QStringLiteral(" — ") + toQString(object.synonym);
-            }
-            if (!object.elementFound) {
-                text += QStringLiteral("  [нет в базе]");
-            }
-
-            auto* item = new QTreeWidgetItem(group);
-            item->setText(0, text);
-            item->setIcon(0, objectIcon);
-            item->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Object));
-            item->setData(0, CategoryIndexRole, categoryIndex);
-            item->setData(0, ObjectIndexRole, objectIndex);
-            if (v8::metadata::cf::hasComposition(category.guid)) {
-                // A placeholder gives the item an expander before its
-                // composition has been read; loadCfSections() replaces it.
-                new QTreeWidgetItem(item);
-            }
-            QString tip = QStringLiteral("%1\nВид: %2\nGUID: %3")
-                              .arg(toQString(object.name), toQString(object.typeTitle),
-                                   toQString(object.guid));
-            if (!object.comment.empty()) {
-                tip += QStringLiteral("\nКомментарий: ") + toQString(object.comment);
-            }
-            item->setToolTip(0, tip);
+    bool hasCommon = false;
+    for (const v8::metadata::cf::Category& category : configuration.categories) {
+        if (CfCatalog::isCommon(toQString(category.guid))) {
+            hasCommon = true;
+            break;
         }
     }
 
+    // «Общие» — первая группа: модули, формы, роли, языки.
+    if (showEmptyBranches || hasCommon) {
+        auto* commonItem = new QTreeWidgetItem(root);
+        commonItem->setText(0, QStringLiteral("Общие"));
+        commonItem->setIcon(0, MetadataIcons::groupIcon());
+        commonItem->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Group));
+        commonItem->setToolTip(0, QStringLiteral("Общие объекты конфигурации"));
+        QFont commonFont = commonItem->font(0);
+        commonFont.setBold(true);
+        commonItem->setFont(0, commonFont);
+
+        for (const QString& guid : CfCatalog::commonVisibleBranches()) {
+            const int index = categoryByGuid.value(guid, -1);
+            if (index >= 0) {
+                addCfCategoryItem(commonItem, index);
+                shown.insert(index);
+            } else if (showEmptyBranches) {
+                addCfPlaceholderItem(commonItem, guid);
+            }
+        }
+    }
+
+    // Остальные стандартные ветки в порядке 1С.
+    QTreeWidgetItem* documentsItem = nullptr;
+    for (const QString& guid : CfCatalog::topLevelOrder()) {
+        const int index = categoryByGuid.value(guid, -1);
+        if (index >= 0) {
+            QTreeWidgetItem* categoryItem = addCfCategoryItem(root, index);
+            shown.insert(index);
+            if (CfCatalog::isDocuments(guid)) {
+                documentsItem = categoryItem;
+            }
+        } else if (showEmptyBranches) {
+            addCfPlaceholderItem(root, guid);
+        }
+    }
+
+    // Нумераторы и последовательности — первые подветки «Документов».
+    if (documentsItem != nullptr) {
+        int insertIndex = 0;
+        for (const QString& guid : CfCatalog::documentsChildOrder()) {
+            const int index = categoryByGuid.value(guid, -1);
+            if (index < 0) {
+                continue;
+            }
+            QTreeWidgetItem* subItem = addCfCategoryItem(documentsItem, index);
+            subItem = documentsItem->takeChild(documentsItem->indexOfChild(subItem));
+            documentsItem->insertChild(insertIndex++, subItem);
+            shown.insert(index);
+        }
+    }
+
+    // Коллекции, которых нет в каталоге (или устаревшие, как «Интерфейсы»),
+    // остаются в конце в порядке файла, чтобы ничего не потерять.
+    for (int index = 0; index < static_cast<int>(configuration.categories.size()); ++index) {
+        if (!shown.contains(index)) {
+            addCfCategoryItem(root, index);
+        }
+    }
+
+    // По умолчанию дерево выглядит как в 1С: раскрыт только корень.
+    root->setExpanded(true);
     tree_->setUpdatesEnabled(true);
+
+    applyTreeFilter(treeFilter_ != nullptr ? treeFilter_->text() : QString());
+    updateTreeHint();
     tree_->setCurrentItem(root);
+}
+
+QTreeWidgetItem* MainWindow::addCfCategoryItem(QTreeWidgetItem* parent, int categoryIndex) {
+    const v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    const v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    const QString title = toQString(category.title);
+    const QString typeTitle = toQString(category.typeTitle);
+    const QString guid = toQString(category.guid);
+
+    auto* item = new QTreeWidgetItem(parent);
+    item->setText(0, title);
+    item->setIcon(0, MetadataIcons::icon(cfCategoryIconName(typeTitle)));
+    item->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Category));
+    item->setData(0, CategoryIndexRole, categoryIndex);
+    item->setData(0, ItemGuidRole, guid);
+    item->setToolTip(0, QStringLiteral("%1\nТип объекта: %2\nGUID: %3\nОбъектов: %4")
+                            .arg(title, typeTitle, guid)
+                            .arg(static_cast<qulonglong>(category.objects.size())));
+    QFont font = item->font(0);
+    font.setBold(true);
+    item->setFont(0, font);
+
+    for (int objectIndex = 0; objectIndex < static_cast<int>(category.objects.size());
+         ++objectIndex) {
+        addCfObjectItem(item, categoryIndex, objectIndex);
+    }
+    return item;
+}
+
+QTreeWidgetItem* MainWindow::addCfPlaceholderItem(QTreeWidgetItem* parent, const QString& guid) {
+    const CfCatalog::CategoryInfo* info = CfCatalog::category(guid);
+    const QString title = info != nullptr ? info->title : guid;
+    const QString typeTitle = info != nullptr ? info->typeTitle : QString();
+
+    auto* item = new QTreeWidgetItem(parent);
+    item->setText(0, title);
+    item->setIcon(0, MetadataIcons::icon(cfCategoryIconName(typeTitle)));
+    item->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Category));
+    item->setData(0, ItemGuidRole, guid);
+    item->setToolTip(
+        0,
+        QStringLiteral("%1\nТип объекта: %2\nGUID: %3\nОбъектов: 0").arg(title, typeTitle, guid));
+    QFont font = item->font(0);
+    font.setBold(true);
+    item->setFont(0, font);
+    return item;
+}
+
+QTreeWidgetItem* MainWindow::addCfObjectItem(QTreeWidgetItem* parent, int categoryIndex,
+                                             int objectIndex) {
+    const v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    const v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+
+    auto* item = new QTreeWidgetItem(parent);
+    item->setText(0, toQString(object.displayName()));
+    item->setIcon(0, MetadataIcons::icon(cfCategoryIconName(toQString(category.typeTitle))));
+    item->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Object));
+    item->setData(0, CategoryIndexRole, categoryIndex);
+    item->setData(0, ObjectIndexRole, objectIndex);
+    item->setData(0, ItemGuidRole, toQString(object.guid));
+    item->setData(0, SectionsLoadedRole, false);
+
+    QString tip = QStringLiteral("%1: %2\nGUID: %3")
+                      .arg(toQString(object.typeTitle), toQString(object.displayName()),
+                           toQString(object.guid));
+    if (!object.typeText.empty()) {
+        tip += QStringLiteral("\nТип: ") + toQString(object.typeText);
+    }
+    if (!object.synonym.empty() && object.synonym != object.name) {
+        tip += QStringLiteral("\nСиноним: ") + toQString(object.synonym);
+    }
+    if (!object.comment.empty()) {
+        tip += QStringLiteral("\nКомментарий: ") + toQString(object.comment);
+    }
+    if (!object.elementFound) {
+        tip += QStringLiteral("\nЭлемент контейнера не найден");
+    }
+    item->setToolTip(0, tip);
+
+    if (object.elementFound) {
+        // Заглушка даёт узлу раскрыватель; состав читается при раскрытии
+        // и заменяет её (см. loadCfSections).
+        auto* placeholder = new QTreeWidgetItem(item);
+        placeholder->setText(0, QStringLiteral("…"));
+        placeholder->setFlags(placeholder->flags() & ~Qt::ItemIsSelectable);
+    }
+    return item;
 }
 
 void MainWindow::loadCfSections(QTreeWidgetItem* item) {
@@ -598,7 +768,7 @@ void MainWindow::loadCfSections(QTreeWidgetItem* item) {
     v8::metadata::cf::Object& object = category.objects[objectIndex];
     item->setData(0, SectionsLoadedRole, true);
 
-    // Remove the placeholder that made the item expandable.
+    // Заглушка «…» больше не нужна: её место занимает состав объекта.
     while (item->childCount() > 0) {
         delete item->takeChild(0);
     }
@@ -606,6 +776,7 @@ void MainWindow::loadCfSections(QTreeWidgetItem* item) {
     if (!cfReader_->loadSections(object)) {
         auto* failed = new QTreeWidgetItem(item);
         failed->setText(0, QStringLiteral("Не удалось прочитать состав"));
+        failed->setFlags(failed->flags() & ~Qt::ItemIsSelectable);
         return;
     }
 
@@ -625,15 +796,17 @@ void MainWindow::loadCfSections(QTreeWidgetItem* item) {
         sectionItem->setData(0, CategoryIndexRole, categoryIndex);
         sectionItem->setData(0, ObjectIndexRole, objectIndex);
         sectionItem->setData(0, SectionIndexRole, sectionIndex);
-        sectionItem->setToolTip(
-            0, QStringLiteral("%1 объекта «%2»")
-                   .arg(toQString(section.title), toQString(object.displayName())));
+        sectionItem->setToolTip(0, QStringLiteral("%1\nGUID раздела: %2")
+                                       .arg(toQString(section.title), toQString(section.guid)));
+        QFont sectionFont = sectionItem->font(0);
+        sectionFont.setBold(true);
+        sectionItem->setFont(0, sectionFont);
 
         for (int entryIndex = 0; entryIndex < static_cast<int>(section.entries.size());
              ++entryIndex) {
             const v8::metadata::cf::Entry& entry = section.entries[entryIndex];
             auto* entryItem = new QTreeWidgetItem(sectionItem);
-            entryItem->setText(0, cfEntryLabel(entry));
+            entryItem->setText(0, toQString(entry.displayName()));
             entryItem->setIcon(0, MetadataIcons::icon(cfSectionIconName(section.kind)));
             entryItem->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Attribute));
             entryItem->setData(0, CategoryIndexRole, categoryIndex);
@@ -641,11 +814,27 @@ void MainWindow::loadCfSections(QTreeWidgetItem* item) {
             entryItem->setData(0, SectionIndexRole, sectionIndex);
             entryItem->setData(0, EntryIndexRole, entryIndex);
 
+            QString entryTip = QStringLiteral("%1: %2").arg(toQString(entry.typeTitle),
+                                                            toQString(entry.displayName()));
+            if (!entry.typeText.empty()) {
+                entryTip += QStringLiteral("\nТип: ") + toQString(entry.typeText);
+            }
+            if (!entry.guid.empty()) {
+                entryTip += QStringLiteral("\nGUID: ") + toQString(entry.guid);
+            }
+            if (!entry.synonym.empty()) {
+                entryTip += QStringLiteral("\nСиноним: ") + toQString(entry.synonym);
+            }
+            if (!entry.comment.empty()) {
+                entryTip += QStringLiteral("\nКомментарий: ") + toQString(entry.comment);
+            }
+            entryItem->setToolTip(0, entryTip);
+
             for (int childIndex = 0; childIndex < static_cast<int>(entry.children.size());
                  ++childIndex) {
                 const v8::metadata::cf::Entry& child = entry.children[childIndex];
                 auto* childItem = new QTreeWidgetItem(entryItem);
-                childItem->setText(0, cfEntryLabel(child));
+                childItem->setText(0, toQString(child.displayName()));
                 childItem->setIcon(0, MetadataIcons::icon(QStringLiteral("column")));
                 childItem->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Attribute));
                 childItem->setData(0, CategoryIndexRole, categoryIndex);
@@ -653,14 +842,114 @@ void MainWindow::loadCfSections(QTreeWidgetItem* item) {
                 childItem->setData(0, SectionIndexRole, sectionIndex);
                 childItem->setData(0, EntryIndexRole, entryIndex);
                 childItem->setData(0, ChildEntryIndexRole, childIndex);
+                QString childTip = QStringLiteral("%1: %2").arg(toQString(child.typeTitle),
+                                                                toQString(child.displayName()));
+                if (!child.typeText.empty()) {
+                    childTip += QStringLiteral("\nТип: ") + toQString(child.typeText);
+                }
+                if (!child.guid.empty()) {
+                    childTip += QStringLiteral("\nGUID: ") + toQString(child.guid);
+                }
+                childItem->setToolTip(0, childTip);
             }
         }
+        sectionItem->setExpanded(true);
     }
 
     if (item->childCount() == 0) {
         auto* empty = new QTreeWidgetItem(item);
-        empty->setText(0, QStringLiteral("Состав не описан в конфигурации"));
+        empty->setText(0, QStringLiteral("(состав не найден)"));
+        empty->setFlags(empty->flags() & ~Qt::ItemIsSelectable);
+        empty->setForeground(0, palette().mid());
+    } else {
+        item->setExpanded(true);
     }
+
+    // Раскрытие могло случиться при активном фильтре: применяем его к составу.
+    if (treeFilter_ != nullptr && !treeFilter_->text().trimmed().isEmpty()) {
+        applyTreeFilter(treeFilter_->text());
+    }
+}
+
+void MainWindow::applyTreeFilter(const QString& text) {
+    if (tree_ == nullptr) {
+        return;
+    }
+    const QString needle = text.trimmed();
+    for (int index = 0; index < tree_->topLevelItemCount(); ++index) {
+        filterTreeItem(tree_->topLevelItem(index), needle);
+    }
+}
+
+bool MainWindow::filterTreeItem(QTreeWidgetItem* item, const QString& needle) {
+    const int kind = item->data(0, NodeKindRole).toInt();
+
+    if (needle.isEmpty()) {
+        item->setHidden(false);
+        for (int index = 0; index < item->childCount(); ++index) {
+            filterTreeItem(item->child(index), needle);
+        }
+        return true;
+    }
+
+    bool selfMatch = false;
+    if (kind == static_cast<int>(TreeNodeKind::Root) ||
+        kind == static_cast<int>(TreeNodeKind::Group) ||
+        kind == static_cast<int>(TreeNodeKind::Category) ||
+        kind == static_cast<int>(TreeNodeKind::Object) ||
+        kind == static_cast<int>(TreeNodeKind::Section) ||
+        kind == static_cast<int>(TreeNodeKind::Attribute)) {
+        selfMatch = item->text(0).contains(needle, Qt::CaseInsensitive) ||
+                    item->data(0, ItemGuidRole).toString().contains(needle, Qt::CaseInsensitive);
+    }
+
+    bool childMatch = false;
+    for (int index = 0; index < item->childCount(); ++index) {
+        if (filterTreeItem(item->child(index), needle)) {
+            childMatch = true;
+        }
+    }
+
+    const bool visible = selfMatch || childMatch;
+    item->setHidden(!visible);
+
+    // Раскрываем только то, у чего уже есть дети: у нераскрытых объектов
+    // состав ещё не прочитан, и фильтр по нему всё равно ничего не найдёт.
+    if (visible && (childMatch || kind == static_cast<int>(TreeNodeKind::Category) ||
+                    kind == static_cast<int>(TreeNodeKind::Group))) {
+        item->setExpanded(true);
+    }
+    return visible;
+}
+
+void MainWindow::updateTreeHint() {
+    if (treeHint_ == nullptr) {
+        return;
+    }
+
+    if (cfReader_ == nullptr) {
+        treeHint_->setText(QStringLiteral("Демонстрационная конфигурация M0\nОбъектов: %1")
+                               .arg(static_cast<qulonglong>(configuration_.objects.size())));
+        return;
+    }
+
+    const v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    int categoryCount = 0;
+    for (const v8::metadata::cf::Category& category : configuration.categories) {
+        if (!category.isEmpty()) {
+            ++categoryCount;
+        }
+    }
+
+    QString text = QStringLiteral("%1\nОбъектов: %2 · категорий: %3")
+                       .arg(toQString(configuration.displayName()))
+                       .arg(static_cast<qulonglong>(configuration.objectCount()))
+                       .arg(categoryCount);
+    if (!configuration.warnings.empty()) {
+        text += QStringLiteral("\nПредупреждений: %1")
+                    .arg(static_cast<qulonglong>(configuration.warnings.size()));
+    }
+    treeHint_->setText(text);
 }
 
 void MainWindow::loadDemoModule() {
@@ -799,9 +1088,42 @@ void MainWindow::showCfProperties(QTreeWidgetItem* item) {
 
     const int kind = item == nullptr ? static_cast<int>(TreeNodeKind::Root)
                                      : item->data(0, NodeKindRole).toInt();
-    const QVariant categoryData = item == nullptr ? QVariant() : item->data(0, CategoryIndexRole);
-    if (kind == static_cast<int>(TreeNodeKind::Root) || !categoryData.isValid()) {
+    if (kind == static_cast<int>(TreeNodeKind::Root)) {
         addConfigurationRows();
+        return;
+    }
+
+    if (kind == static_cast<int>(TreeNodeKind::Group)) {
+        int collections = 0;
+        qulonglong objects = 0;
+        for (const v8::metadata::cf::Category& category : configuration.categories) {
+            if (!CfCatalog::isCommon(toQString(category.guid))) {
+                continue;
+            }
+            ++collections;
+            objects += static_cast<qulonglong>(category.objects.size());
+        }
+        addRow(QStringLiteral("Группа"), QStringLiteral("Общие"));
+        addRow(QStringLiteral("Коллекций"), QString::number(collections));
+        addRow(QStringLiteral("Объектов"), QString::number(objects));
+        return;
+    }
+
+    const QVariant categoryData = item->data(0, CategoryIndexRole);
+    if (!categoryData.isValid()) {
+        // Заглушка пустой стандартной ветки: объектов в файле нет, но 1С
+        // показывает коллекцию всё равно.
+        const CfCatalog::CategoryInfo* info =
+            CfCatalog::category(item->data(0, ItemGuidRole).toString());
+        if (info == nullptr) {
+            addConfigurationRows();
+            return;
+        }
+        addRow(QStringLiteral("Коллекция"), info->title);
+        addRow(QStringLiteral("Вид объектов"), info->typeTitle);
+        addRow(QStringLiteral("Объектов"), QStringLiteral("0"));
+        addRow(QStringLiteral("GUID коллекции"), info->guid);
+        addRow(QStringLiteral("В конфигурации"), QStringLiteral("коллекция пуста или отсутствует"));
         return;
     }
 
