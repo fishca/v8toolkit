@@ -108,6 +108,7 @@ void printUsage() {
     printLine(u"  v8tool 1cd info <файл.1CD>            сведения о базе");
     printLine(u"  v8tool 1cd tables <файл.1CD>          список таблиц");
     printLine(u"  v8tool 1cd fields <файл.1CD> <таблица> описание полей таблицы");
+    printLine(u"  v8tool 1cd desc <файл.1CD> [таблица]   дескриптор таблицы и номера её объектов");
     printLine(u"  v8tool 1cd index <файл.1CD> <таблица>   индексы: ключи, дерево, проверка");
     printLine(u"                                                (--check, --entries, --raw, --tree, "
               u"--index N, --limit N)");
@@ -130,10 +131,13 @@ void printUsage() {
     printLine(u"  v8tool 1cd delrow <файл.1CD> <таблица> <запись>");
     printLine(u"                                                пометить строку удалённой");
     printLine(u"  v8tool 1cd repack <файл.1CD> --out <новый.1CD>  пересобрать файл базы");
-    printLine(u"  v8tool 1cd addcatalog <файл.1CD> <имя>   добавить справочник в конфигурацию");
+    printLine(u"  v8tool 1cd addcatalog <файл.1CD> <имя>   добавить справочник (--stage — только неприменённая)");
     printLine(u"                                                (--uuid, --dry-run, --no-backup)");
     printLine(u"                                                таблицы создаст платформа при "
               u"применении конфигурации");
+    printLine(u"  v8tool 1cd initconfig <файл.1CD>        создать первую конфигурацию пустой базы");
+    printLine(u"                                                (--name, --uuid, --dry-run, "
+              u"--no-backup)");
     printLine(u"");
     printLine(u"  v8tool cf info <файл.cf|.cfe|.epf|.erf>     сведения о контейнере");
     printLine(u"  v8tool cf list <файл> [--limit N]           элементы контейнера");
@@ -578,6 +582,38 @@ int runOneCdFields(const std::filesystem::path& path, const std::string& tableNa
                   padRight(u16Number(field.length), 7) + padRight(u16Number(field.precision), 9) +
                   padRight(u16Number(field.offset), 9) + padRight(u16Number(field.size), 7) +
                   padRight(field.nullable ? u"да" : u"нет", 6) + (field.guid ? u"да" : u"нет"));
+    }
+    return 0;
+}
+
+/// Prints the stored descriptor of one table or of every table: the writer
+/// derives new tables from existing descriptors, and the `Files` node is the
+/// only place where the physical objects of a table are listed.
+int runOneCdDesc(const std::filesystem::path& path, const std::string& tableNameUtf8) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(path, &error);
+    if (database == nullptr) {
+        printError(error);
+        return 1;
+    }
+    const std::u16string wanted = v8::base::fromUtf8(tableNameUtf8);
+    std::size_t shown = 0;
+    for (const auto& table : database->tables()) {
+        if (!wanted.empty() && !v8::base::equalsIgnoreCase(table->name(), wanted)) {
+            continue;
+        }
+        ++shown;
+        printLine(u"=== " + table->name() + u" (записи " +
+                  u16Number(static_cast<std::uint64_t>(table->files().data)) + u", blob " +
+                  u16Number(static_cast<std::uint64_t>(table->files().blob)) + u", индексы " +
+                  u16Number(static_cast<std::uint64_t>(table->files().index)) + u", длина " +
+                  u16Number(static_cast<std::uint64_t>(table->descriptor().size())) + u")");
+        printLine(table->descriptor());
+    }
+    if (shown == 0) {
+        printError(u"Таблица не найдена: " + wanted);
+        return 1;
     }
     return 0;
 }
@@ -2308,8 +2344,36 @@ int runOneCdRepack(const std::filesystem::path& source,
     return 0;
 }
 
-int runOneCdAddCatalog(const std::filesystem::path& path, const std::string& nameUtf8,
+int runOneCdInitConfig(const std::filesystem::path& path, const std::string& nameUtf8,
                        const std::string& uuidUtf8, const v8::storage::WriteOptions& options) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::ConfigurationDraft draft;
+    draft.name = v8::base::fromUtf8(nameUtf8);
+    draft.uuid = v8::base::fromUtf8(uuidUtf8);
+    v8::metadata::ConfigurationWriteResult result;
+    if (!v8::metadata::createInitialConfiguration(*editor, draft, &result, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    printLine(u"Создана конфигурация «" + result.name + u"»: файл " + result.uuid + u", язык " +
+              result.languageUuid + u".");
+    if (result.cachesReset != 0) {
+        printLine(u"Кэши метаданных PARAMS сброшены (" + u16Number(result.cachesReset) +
+                  u"): платформа пересоберёт их при следующем изменении структуры базы.");
+    }
+    return finishEditorWrite(*editor, options, u"Записано в " + path.u16string());
+}
+
+int runOneCdAddCatalog(const std::filesystem::path& path, const std::string& nameUtf8,
+                       const std::string& uuidUtf8, bool stage,
+                       const v8::storage::WriteOptions& options) {
     std::u16string error;
     const std::unique_ptr<v8::storage::DatabaseEditor> editor =
         v8::storage::DatabaseEditor::open(path, options, &error);
@@ -2321,10 +2385,30 @@ int runOneCdAddCatalog(const std::filesystem::path& path, const std::string& nam
     draft.name = v8::base::fromUtf8(nameUtf8);
     draft.uuid = v8::base::fromUtf8(uuidUtf8);
     v8::metadata::CatalogWriteResult result;
+    if (!stage) {
+        if (!v8::metadata::applyEmptyCatalog(*editor, draft, &result, &error)) {
+            printError(error);
+            editor->discard();
+            return 1;
+        }
+        if (result.configurationCreated) {
+            printLine(u"Создана первая конфигурация базы: «Конфигурация», язык «Русский».");
+        }
+        printLine(u"Справочник «" + draft.name + u"»: файл " + result.uuid + u", таблица " +
+                  result.tableName + u" (" + u16Number(result.tableNumber) + u" в DBNames).");
+        if (result.cachesReset != 0) {
+            printLine(u"Кэши метаданных PARAMS сброшены (" + u16Number(result.cachesReset) +
+                      u"): платформа пересоберёт их при следующем изменении структуры базы.");
+        }
+        return finishEditorWrite(*editor, options, u"Записано в " + path.u16string());
+    }
     if (!v8::metadata::addEmptyCatalog(*editor, draft, &result, &error)) {
         printError(error);
         editor->discard();
         return 1;
+    }
+    if (result.configurationCreated) {
+        printLine(u"Создана первая конфигурация базы: «Конфигурация», язык «Русский».");
     }
     printLine(u"Справочник «" + draft.name + u"»: файл " + result.uuid +
               u" записан в неприменённую конфигурацию (CONFIGSAVE).");
@@ -2337,7 +2421,8 @@ int runOneCd(const std::vector<std::string>& args,
              const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 3) {
         printError(u"Укажите подкоманду: info, tables, fields, index, record, dump, "
-                   u"config, blobs, verify, set, putblob, addrow, delrow, repack или addcatalog");
+                   u"config, blobs, desc, verify, set, putblob, addrow, delrow, repack, addcatalog "
+                   u"или initconfig");
         return 2;
     }
     const std::string& subcommand = args[2];
@@ -2374,6 +2459,13 @@ int runOneCd(const std::vector<std::string>& args,
             return 2;
         }
         return runOneCdFields(paths[3], args[4]);
+    }
+    if (subcommand == "desc") {
+        if (args.size() < 4) {
+            printError(u"Не указан файл базы.");
+            return 2;
+        }
+        return runOneCdDesc(paths[3], args.size() >= 5 ? args[4] : std::string());
     }
     if (subcommand == "index") {
         if (args.size() < 5) {
@@ -2659,12 +2751,13 @@ int runOneCd(const std::vector<std::string>& args,
     }
     if (subcommand == "addcatalog") {
         if (args.size() < 5) {
-            printError(u"Использование: v8tool 1cd addcatalog <база> <имя> [--uuid <uuid>] "
-                       u"[--dry-run] [--no-backup]");
+            printError(u"Использование: v8tool 1cd addcatalog <база> <имя> [--stage] "
+                       u"[--uuid <uuid>] [--dry-run] [--no-backup]");
             return 2;
         }
         v8::storage::WriteOptions options;
         std::string uuid;
+        bool stage = false;
         for (std::size_t i = 5; i < args.size(); ++i) {
             const std::string& arg = args[i];
             if (arg == "--dry-run") {
@@ -2673,6 +2766,10 @@ int runOneCd(const std::vector<std::string>& args,
             }
             if (arg == "--no-backup") {
                 options.backup = false;
+                continue;
+            }
+            if (arg == "--stage") {
+                stage = true;
                 continue;
             }
             if (arg == "--uuid" && i + 1 < args.size()) {
@@ -2686,11 +2783,51 @@ int runOneCd(const std::vector<std::string>& args,
             printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
             return 2;
         }
-        return runOneCdAddCatalog(paths[3], args[4], uuid, options);
+        return runOneCdAddCatalog(paths[3], args[4], uuid, stage, options);
+    }
+    if (subcommand == "initconfig") {
+        if (args.size() < 4) {
+            printError(u"Использование: v8tool 1cd initconfig <база> [--name <имя>] "
+                       u"[--uuid <uuid>] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        std::string name;
+        std::string uuid;
+        for (std::size_t i = 4; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--dry-run") {
+                options.dryRun = true;
+                continue;
+            }
+            if (arg == "--no-backup") {
+                options.backup = false;
+                continue;
+            }
+            if (arg == "--name" && i + 1 < args.size()) {
+                name = args[++i];
+                continue;
+            }
+            if (arg.rfind("--name=", 0) == 0) {
+                name = arg.substr(7);
+                continue;
+            }
+            if (arg == "--uuid" && i + 1 < args.size()) {
+                uuid = args[++i];
+                continue;
+            }
+            if (arg.rfind("--uuid=", 0) == 0) {
+                uuid = arg.substr(7);
+                continue;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+            return 2;
+        }
+        return runOneCdInitConfig(paths[3], name, uuid, options);
     }
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
                u". Доступны: info, tables, fields, index, record, dump, config, blobs, verify, "
-               u"set, putblob, addrow, delrow, repack, addcatalog.");
+               u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, initconfig.");
     return 2;
 }
 

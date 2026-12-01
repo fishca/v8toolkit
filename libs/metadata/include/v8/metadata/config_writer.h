@@ -1,10 +1,18 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
+#include <string_view>
 
 #include "v8/storage/database_writer.h"
 
 namespace v8::metadata {
+
+/// Checks a catalog name against the naming rules both writers enforce: letters,
+/// digits and `_`, the first character is not a digit, at most 80 characters.
+/// Leading and trailing spaces are ignored, as the writers trim the name.  On
+/// failure `error` gets the same message the writers report.
+bool isValidCatalogName(std::u16string_view name, std::u16string* error = nullptr);
 
 /// Metadata-only description of a new catalog.
 struct CatalogDraft {
@@ -18,10 +26,60 @@ struct CatalogDraft {
 struct CatalogWriteResult {
     /// UUID the object was written with (also the name of its `CONFIG` file).
     std::u16string uuid;
+    /// Physical table created for the catalog, e.g. `_Reference83`; empty for
+    /// the staged path, which leaves the table to the platform.
+    std::u16string tableName;
+    /// Number of the physical table in `DBNames`; zero for the staged path.
+    std::uint32_t tableNumber = 0;
+    /// Rows of derived metadata caches (`PARAMS`) dropped by the apply, so the
+    /// platform rebuilds them in full on its next structure change.
+    std::size_t cachesReset = 0;
+    /// True when the call had to create the first configuration of an empty
+    /// infobase (ADR-0033); the write then touched `CONFIG` as well.
+    bool configurationCreated = false;
 };
 
+/// Metadata-only description of the first configuration of an empty infobase.
+struct ConfigurationDraft {
+    /// Name of the configuration; empty means `Конфигурация`.
+    std::u16string name;
+    /// UUID of the root object (also the name of its `CONFIG` file); a fresh
+    /// one is generated when empty.
+    std::u16string uuid;
+    /// Default language: its name and code; empty means `Русский` and `ru`.
+    std::u16string languageName;
+    std::u16string languageCode;
+    /// UUID of the language object; a fresh one is generated when empty.
+    std::u16string languageUuid;
+};
+
+struct ConfigurationWriteResult {
+    /// Name the configuration was written with (`Конфигурация` by default).
+    std::u16string name;
+    /// UUID of the root object — the name of the configuration file.
+    std::u16string uuid;
+    /// UUID of the default language object.
+    std::u16string languageUuid;
+    /// Rows of derived metadata caches (`PARAMS`) dropped by the write.
+    std::size_t cachesReset = 0;
+};
+
+/// Creates the first configuration of a file infobase, so that a base created
+/// without a configuration can be edited without the platform (ADR-0033):
+/// writes `root`, `version`, `versions`, the configuration object and the
+/// default language into the applied `CONFIG`.
+///
+/// The texts come from a platform 8.3.27 template of an empty configuration
+/// with one language; identifiers of the new objects are generated.  A staged
+/// configuration (`CONFIGSAVE`) must be empty: its presence means the
+/// configuration is being edited and the write would discard that work.
+bool createInitialConfiguration(v8::storage::DatabaseEditor& editor,
+                                const ConfigurationDraft& draft, ConfigurationWriteResult* result,
+                                std::u16string* error);
+
 /// Writes a new catalog (no attributes, no tabular sections, no commands, no
-/// forms) into the configuration of a file infobase.
+/// forms) into the configuration of a file infobase, leaving the database
+/// structure to the platform.
 ///
 /// The object is added to the staged configuration (`CONFIGSAVE`) together
 /// with a refreshed `versions` file and object list, exactly as Designer
@@ -30,7 +88,26 @@ struct CatalogWriteResult {
 /// and creates the database tables when the configuration is applied
 /// (`1cv8 DESIGNER /UpdateDBCfg`), ADR-0030.  Repeated calls accumulate in the
 /// staged copy until it is applied.
+///
+/// An empty infobase gets its first configuration from
+/// `createInitialConfiguration` first: the staged copy is then built from it
+/// (ADR-0033).
 bool addEmptyCatalog(v8::storage::DatabaseEditor& editor, const CatalogDraft& draft,
                      CatalogWriteResult* result, std::u16string* error);
+
+/// Adds a catalog to the database completely, without the platform (ADR-0031):
+/// the metadata go to the applied `CONFIG`, the physical table `_ReferenceNN`
+/// is created in the file, and the `DBSCHEMA` (with its `SCHEMASTORAGE` copy)
+/// and `DBNames` texts are extended.
+///
+/// A staged configuration (`CONFIGSAVE`) must be applied or dropped first: the
+/// applied `CONFIG` is the source of the change, and the function refuses to
+/// discard somebody else's pending configuration.
+///
+/// An empty infobase gets its first configuration from
+/// `createInitialConfiguration` first, so one call turns a base created without
+/// a configuration into one with a working catalog (ADR-0033).
+bool applyEmptyCatalog(v8::storage::DatabaseEditor& editor, const CatalogDraft& draft,
+                       CatalogWriteResult* result, std::u16string* error);
 
 } // namespace v8::metadata

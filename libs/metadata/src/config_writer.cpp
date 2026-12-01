@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "configuration_template.h"
 #include "v8/base/guid.h"
 #include "v8/base/string_utils.h"
 #include "v8/metadata/cf_text.h"
@@ -34,10 +35,27 @@ constexpr std::u16string_view kConfigTable = u"CONFIG";
 /// configuration is saved without being applied to the database.  The platform
 /// applies it at the next `Обновить конфигурацию базы данных` (ADR-0030).
 constexpr std::u16string_view kStagedTable = u"CONFIGSAVE";
+constexpr std::u16string_view kSchemaTable = u"DBSCHEMA";
+constexpr std::u16string_view kSchemaStorageTable = u"SCHEMASTORAGE";
+constexpr std::u16string_view kParamsTable = u"PARAMS";
 constexpr std::u16string_view kRootFile = u"root";
+constexpr std::u16string_view kVersionFile = u"version";
 constexpr std::u16string_view kVersionsFile = u"versions";
+/// Name, language and code the platform gives a configuration it creates for an
+/// empty infobase; used when the draft leaves them empty (ADR-0033).
+constexpr std::u16string_view kDefaultConfigurationName = u"Конфигурация";
+constexpr std::u16string_view kDefaultLanguageName = u"Русский";
+constexpr std::u16string_view kDefaultLanguageCode = u"ru";
 /// Metadata class identifier of `Справочник` inside the configuration text.
 constexpr std::u16string_view kCatalogClassId = u"cf4abea6-37b2-11d4-940f-008048da11f9";
+/// Default `Код` and `Наименование` lengths of a catalog without attributes.
+constexpr std::uint32_t kCatalogCodeLength = 9;
+constexpr std::uint32_t kCatalogDescriptionLength = 25;
+/// Width of a string field inside an index key: `3 * length + 2`, see
+/// 1cd-format.md §9.4.
+constexpr std::uint32_t stringKeyWidth(std::uint32_t length) {
+    return 3 * length + 2;
+}
 
 void setError(std::u16string* error, std::u16string text) {
     if (error != nullptr) {
@@ -193,6 +211,12 @@ bool isValidObjectName(std::u16string_view name) {
     return true;
 }
 
+/// Message the writers and `isValidCatalogName` report for a rejected name.
+std::u16string invalidNameMessage(std::u16string_view name) {
+    return u"Недопустимое имя справочника: «" + std::u16string(name) +
+           u"» (разрешены буквы, цифры и _, первым символом не цифра)";
+}
+
 /// Name of a catalog from its metadata text, if the text describes a catalog.
 std::optional<std::u16string> catalogName(std::u16string_view text) {
     if (text.find(u"{57,") == std::u16string_view::npos) {
@@ -248,8 +272,7 @@ bool isBareGuidName(std::u16string_view name) {
 /// Inserts the UUID of the new object into the catalog list of the
 /// configuration text and bumps its item count.
 std::optional<std::u16string> addToCatalogList(std::u16string_view configText,
-                                               const std::u16string& uuid,
-                                               std::u16string* error) {
+                                               const std::u16string& uuid, std::u16string* error) {
     const std::u16string marker = u"{" + std::u16string(kCatalogClassId) + u",";
     const std::size_t start = configText.find(marker);
     if (start == std::u16string_view::npos) {
@@ -308,7 +331,8 @@ std::optional<std::u16string> addToCatalogList(std::u16string_view configText,
     entries.push_back(uuid);
     std::sort(entries.begin(), entries.end());
 
-    std::u16string list = u"{" + std::u16string(kCatalogClassId) + u"," + numberText(entries.size()) + u",";
+    std::u16string list =
+        u"{" + std::u16string(kCatalogClassId) + u"," + numberText(entries.size()) + u",";
     for (std::size_t k = 0; k < entries.size(); ++k) {
         if (k != 0) {
             list += u",";
@@ -321,40 +345,44 @@ std::optional<std::u16string> addToCatalogList(std::u16string_view configText,
     return result;
 }
 
-/// Adds a `versions` entry (file name -> version UUID) keeping the list sorted
-/// by name and the header count in sync.
-std::optional<std::u16string> addVersionEntry(std::u16string_view versionsText,
-                                              const std::u16string& name,
-                                              const std::u16string& version,
-                                              std::u16string* error) {
-    std::u16string_view text = versionsText;
+/// Файл `versions` конфигурации: версии файлов конфигурации и версия самой
+/// конфигурации.  Платформа пишет его так (1cd-format.md §10.4):
+///
+///   {1,<элементов>,"",<версия>,"<файл>",…,<версия конфигурации>}
+///
+/// Число в заголовке на единицу больше числа пар «файл → версия»: последний
+/// элемент — версия конфигурации, у него нет имени файла.
+struct VersionsFile {
+    /// Версия формата файла (`1`).
+    std::u16string format;
+    /// Пары «имя файла → версия», отсортированные по имени.
+    std::vector<std::pair<std::u16string, std::u16string>> files;
+    /// Версия конфигурации (последний элемент файла).
+    std::u16string configurationVersion;
+};
+
+/// Разбирает файл `versions`.  Терпит и файлы без последней версии
+/// конфигурации — так писали прежние версии v8toolkit, — и тогда версия
+/// появится при первой же записи.
+bool readVersions(std::u16string_view text, VersionsFile& file, std::u16string* error) {
     std::size_t i = 0;
-    auto skipSpace = [&]() {
+    auto skip = [&]() {
         while (i < text.size() && (text[i] == u' ' || text[i] == u'\r' || text[i] == u'\n')) {
             ++i;
         }
     };
-    auto token = [&]() -> std::optional<std::u16string> {
-        skipSpace();
-        if (i >= text.size()) {
-            return std::nullopt;
-        }
-        if (text[i] == u'"') {
-            std::u16string out;
+    auto accept = [&](char16_t expected) {
+        skip();
+        if (i < text.size() && text[i] == expected) {
             ++i;
-            while (i < text.size()) {
-                if (text[i] == u'"') {
-                    if (i + 1 < text.size() && text[i + 1] == u'"') {
-                        out.push_back(u'"');
-                        i += 2;
-                        continue;
-                    }
-                    ++i;
-                    return out;
-                }
-                out.push_back(text[i]);
-                ++i;
-            }
+            return true;
+        }
+        return false;
+    };
+    /// Число или версия: до `,` или `}`.
+    auto plain = [&]() -> std::optional<std::u16string> {
+        skip();
+        if (i >= text.size() || text[i] == u'"' || text[i] == u',' || text[i] == u'}') {
             return std::nullopt;
         }
         const std::size_t start = i;
@@ -363,82 +391,141 @@ std::optional<std::u16string> addVersionEntry(std::u16string_view versionsText,
         }
         return std::u16string(text.substr(start, i - start));
     };
-    auto expect = [&](char16_t expected) {
-        skipSpace();
-        if (i < text.size() && text[i] == expected) {
-            ++i;
-            return true;
+    /// Имя файла в кавычках (внутри `""` — кавычка, как в текстах 1С).
+    auto quoted = [&]() -> std::optional<std::u16string> {
+        skip();
+        if (i >= text.size() || text[i] != u'"') {
+            return std::nullopt;
         }
-        return false;
+        ++i;
+        std::u16string out;
+        while (i < text.size()) {
+            if (text[i] == u'"') {
+                if (i + 1 < text.size() && text[i + 1] == u'"') {
+                    out.push_back(u'"');
+                    i += 2;
+                    continue;
+                }
+                ++i;
+                return out;
+            }
+            out.push_back(text[i]);
+            ++i;
+        }
+        return std::nullopt;
     };
 
-    if (!expect(u'{')) {
+    if (!accept(u'{')) {
         setError(error, u"Файл versions не начинается со списка");
-        return std::nullopt;
+        return false;
     }
-    const std::optional<std::u16string> format = token();
-    if (!format.has_value() || !expect(u',')) {
+    const std::optional<std::u16string> format = plain();
+    if (!format.has_value() || !accept(u',')) {
         setError(error, u"Не удалось прочитать заголовок файла versions");
-        return std::nullopt;
+        return false;
     }
-    const std::optional<std::u16string> countText = token();
-    if (!countText.has_value() || !expect(u',')) {
+    const std::optional<std::u16string> countText = plain();
+    if (!countText.has_value() || !accept(u',')) {
         setError(error, u"Не удалось прочитать число записей versions");
-        return std::nullopt;
+        return false;
     }
     std::uint64_t count = 0;
     for (const char16_t ch : *countText) {
         if (ch < u'0' || ch > u'9') {
             setError(error, u"Число записей versions не является числом");
-            return std::nullopt;
+            return false;
         }
         count = count * 10 + static_cast<std::uint64_t>(ch - u'0');
     }
+    // За головой идёт пустая строка, затем пары «версия, имя файла».
+    const std::optional<std::u16string> empty = quoted();
+    if (!empty.has_value() || !empty->empty() || !accept(u',')) {
+        setError(error, u"Не удалось прочитать файл versions");
+        return false;
+    }
 
-    std::vector<std::pair<std::u16string, std::u16string>> entries;
+    file.format = *format;
+    file.files.clear();
+    file.configurationVersion.clear();
     while (true) {
-        skipSpace();
+        skip();
         if (i >= text.size()) {
             setError(error, u"Файл versions не закрыт");
-            return std::nullopt;
+            return false;
         }
         if (text[i] == u'}') {
             ++i;
             break;
         }
-        const std::optional<std::u16string> fileName = token();
-        if (!fileName.has_value() || !expect(u',')) {
-            setError(error, u"Не удалось прочитать имя файла в versions");
-            return std::nullopt;
-        }
-        const std::optional<std::u16string> fileVersion = token();
-        if (!fileVersion.has_value()) {
+        const std::optional<std::u16string> version = plain();
+        if (!version.has_value()) {
             setError(error, u"Не удалось прочитать версию файла в versions");
-            return std::nullopt;
+            return false;
         }
-        entries.emplace_back(*fileName, *fileVersion);
-        skipSpace();
-        if (i < text.size() && text[i] == u',') {
+        skip();
+        if (i < text.size() && text[i] == u'}') {
+            file.configurationVersion = *version;
             ++i;
+            break;
         }
+        if (!accept(u',')) {
+            setError(error, u"Не удалось прочитать файл versions");
+            return false;
+        }
+        const std::optional<std::u16string> name = quoted();
+        if (!name.has_value()) {
+            setError(error, u"Не удалось прочитать имя файла в versions");
+            return false;
+        }
+        file.files.emplace_back(*name, *version);
+        accept(u',');
     }
-    if (entries.size() != count) {
+    if (file.files.size() + (file.configurationVersion.empty() ? 0u : 1u) != count) {
         setError(error, u"Число записей versions не совпадает с заголовком");
+        return false;
+    }
+    return true;
+}
+
+/// Собирает файл `versions` в том же виде, в каком его пишет платформа.
+std::u16string writeVersions(const VersionsFile& file) {
+    const std::size_t items =
+        file.files.size() + (file.configurationVersion.empty() ? std::size_t{0} : std::size_t{1});
+    std::u16string text = u"{" + file.format + u"," + numberText(items) + u",\"\",";
+    for (const auto& entry : file.files) {
+        text += entry.second + u",\"" + entry.first + u"\",";
+    }
+    if (!file.configurationVersion.empty()) {
+        text += file.configurationVersion;
+    } else if (!text.empty() && text.back() == u',') {
+        text.pop_back();
+    }
+    text += u"}";
+    return text;
+}
+
+/// Добавляет запись в `versions`: пара «имя файла → версия», порядок по имени,
+/// счётчик в заголовке и версия конфигурации — новые, как при сохранении
+/// конфигурации платформой.
+std::optional<std::u16string> addVersionEntry(std::u16string_view versionsText,
+                                              const std::u16string& name,
+                                              const std::u16string& version,
+                                              std::u16string* error) {
+    VersionsFile file;
+    if (!readVersions(versionsText, file, error)) {
         return std::nullopt;
     }
-    entries.emplace_back(name, version);
-    std::stable_sort(entries.begin(), entries.end(),
-                     [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
-
-    std::u16string result = u"{" + *format + u"," + numberText(entries.size()) + u",";
-    for (std::size_t k = 0; k < entries.size(); ++k) {
-        if (k != 0) {
-            result += u",";
+    for (auto& entry : file.files) {
+        if (entry.first == name) {
+            setError(error, u"В файле versions уже есть запись «" + name + u"»");
+            return std::nullopt;
         }
-        result += u"\"" + entries[k].first + u"\"," + entries[k].second;
     }
-    result += u"}";
-    return result;
+    file.files.emplace_back(name, version);
+    std::sort(file.files.begin(), file.files.end(),
+              [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
+    file.configurationVersion = v8::base::Guid::generate().toString();
+    return writeVersions(file);
 }
 
 std::u16string buildCatalogText(const std::u16string& name, const std::u16string& uuid,
@@ -495,12 +582,45 @@ std::u16string buildCatalogText(const std::u16string& name, const std::u16string
     return text;
 }
 
-/// Appends one row of a staged configuration (`CONFIGSAVE`) and stores its
+/// Версия платформы, на которой снят шаблон конфигурации: попадает в файл
+/// `version` и в свойства объекта конфигурации.  Платформа обновляет их сама
+/// при первом сохранении конфигурации (ADR-0033).
+constexpr std::uint32_t kTemplatePlatformVersion = 80327;
+
+/// Текст файла `version`: версия формата конфигурации и версия платформы.
+std::u16string buildVersionFileText() {
+    const std::u16string crlf = u"\r\n";
+    std::u16string text;
+    text += u"{" + crlf;
+    text += u"{216,0," + crlf;
+    text += u"{" + numberText(kTemplatePlatformVersion) + u",0}" + crlf;
+    text += u"}" + crlf;
+    text += u"}";
+    return text;
+}
+
+/// Текст файла языка: идентификатор, имя и код (`ru`), как у файла, который
+/// платформа пишет для языка по умолчанию.
+std::u16string buildLanguageText(const std::u16string& name, const std::u16string& code,
+                                 const std::u16string& uuid) {
+    const std::u16string crlf = u"\r\n";
+    const std::u16string zero = u"00000000-0000-0000-0000-000000000000";
+    std::u16string text;
+    text += u"{1," + crlf;
+    text += u"{0," + crlf;
+    text += u"{3," + crlf;
+    text += u"{1,0," + uuid + u"},\"" + name + u"\"," + crlf;
+    text +=
+        u"{1,\"" + code + u"\",\"" + name + u"\"},\"\",0,0," + zero + u",0},\"" + code + u"\"},0}";
+    return text;
+}
+
+/// Appends one row of a file table (`CONFIG`, `CONFIGSAVE`) and stores its
 /// already compressed payload.
-bool appendStagedFile(DatabaseEditor& editor, std::u16string_view tableName,
-                      const std::u16string& name, const std::u16string& attributes,
-                      const std::u16string& dataSize, const std::u16string& partNo,
-                      std::span<const std::uint8_t> stored, std::u16string* error) {
+bool appendFileRow(DatabaseEditor& editor, std::u16string_view tableName,
+                   const std::u16string& name, const std::u16string& attributes,
+                   const std::u16string& dataSize, const std::u16string& partNo,
+                   std::span<const std::uint8_t> stored, std::u16string* error) {
     const std::u16string now = currentTimestamp();
     v8::storage::FieldValues values;
     values.emplace_back(u"FILENAME", name);
@@ -516,6 +636,20 @@ bool appendStagedFile(DatabaseEditor& editor, std::u16string_view tableName,
     return editor.setBlob(tableName, record, u"BINARYDATA", stored, error);
 }
 
+/// Replaces the payload of an existing file row and keeps `DATASIZE` and
+/// `MODIFIED` in sync with it.
+bool replaceFileRow(DatabaseEditor& editor, std::u16string_view tableName, const FileRow& row,
+                    std::span<const std::uint8_t> stored, std::uint64_t payloadSize,
+                    std::u16string* error) {
+    if (!editor.setBlob(tableName, row.record, u"BINARYDATA", stored, error)) {
+        return false;
+    }
+    if (!editor.setField(tableName, row.record, u"DATASIZE", numberText(payloadSize), error)) {
+        return false;
+    }
+    return editor.setField(tableName, row.record, u"MODIFIED", currentTimestamp(), error);
+}
+
 /// UUID of the root object of the configuration, from the `root` file.
 std::optional<std::u16string> rootObjectUuid(std::u16string_view rootText) {
     if (rootText.size() < 4 || rootText[0] != u'{' || rootText[1] != u'2') {
@@ -526,8 +660,8 @@ std::optional<std::u16string> rootObjectUuid(std::u16string_view rootText) {
         return std::nullopt;
     }
     std::size_t i = start + 1;
-    while (i < rootText.size() && (rootText[i] == u' ' || rootText[i] == u'\r' ||
-                                   rootText[i] == u'\n')) {
+    while (i < rootText.size() &&
+           (rootText[i] == u' ' || rootText[i] == u'\r' || rootText[i] == u'\n')) {
         ++i;
     }
     const std::size_t uuidStart = i;
@@ -540,56 +674,28 @@ std::optional<std::u16string> rootObjectUuid(std::u16string_view rootText) {
     return std::u16string(rootText.substr(uuidStart, i - uuidStart));
 }
 
-} // namespace
+/// What has to change in the configuration when a catalog is added: the new
+/// object text plus the refreshed object list and `versions` file.
+struct PreparedCatalog {
+    std::u16string name;
+    std::u16string uuid;
+    std::u16string catalogText;
+    std::u16string configText;
+    std::u16string versionsText;
+};
 
-bool addEmptyCatalog(DatabaseEditor& editor, const CatalogDraft& draft,
-                     CatalogWriteResult* result, std::u16string* error) {
+/// Validates the draft against the rows of the current configuration and
+/// builds every text the change needs.
+bool prepareCatalog(const std::vector<FileRow>& rows, std::u16string_view configUuid,
+                    const CatalogDraft& draft, PreparedCatalog& prepared, std::u16string* error) {
     const std::u16string name = v8::base::trim(draft.name);
-    if (!isValidObjectName(name)) {
-        setError(error, u"Недопустимое имя справочника: «" + name +
-                            u"» (разрешены буквы, цифры и _, первым символом не цифра)");
+    if (!isValidCatalogName(name, error)) {
         return false;
     }
-    const Table* table = editor.findTable(kConfigTable);
-    if (table == nullptr) {
-        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
-        return false;
-    }
-
-    std::vector<FileRow> appliedRows;
-    if (!readFileRows(*table, appliedRows, error)) {
-        return false;
-    }
-    const Table* stagedTable = editor.findTable(kStagedTable);
-    if (stagedTable == nullptr) {
-        setError(error, u"В базе нет таблицы CONFIGSAVE — это не информационная база 1C");
-        return false;
-    }
-    std::vector<FileRow> stagedRows;
-    if (!readFileRows(*stagedTable, stagedRows, error)) {
-        return false;
-    }
-    // While a staged configuration exists it is the current one: it already
-    // holds the changes of earlier calls and of Designer.
-    const std::vector<FileRow>& rows = stagedRows.empty() ? appliedRows : stagedRows;
-    const FileRow* rootRow = findFile(rows, kRootFile);
-    if (rootRow == nullptr) {
-        setError(error, u"В конфигурации нет файла root");
-        return false;
-    }
-    const std::optional<std::u16string> rootText = decodePayload(rootRow->stored, error);
-    if (!rootText.has_value()) {
-        return false;
-    }
-    const std::optional<std::u16string> configUuid = rootObjectUuid(*rootText);
-    if (!configUuid.has_value()) {
-        setError(error, u"Файл root не содержит идентификатор конфигурации");
-        return false;
-    }
-    const FileRow* configRow = findFile(rows, *configUuid);
+    const FileRow* configRow = findFile(rows, configUuid);
     const FileRow* versionsRow = findFile(rows, kVersionsFile);
     if (configRow == nullptr || versionsRow == nullptr) {
-        setError(error, u"В конфигурации нет файла " + *configUuid +
+        setError(error, u"В конфигурации нет файла " + std::u16string(configUuid) +
                             u" или файла versions");
         return false;
     }
@@ -604,7 +710,7 @@ bool addEmptyCatalog(DatabaseEditor& editor, const CatalogDraft& draft,
 
     // A catalog name must be free within the catalogs of this configuration.
     for (const FileRow& row : rows) {
-        if (!isBareGuidName(row.name) || row.name == *configUuid) {
+        if (!isBareGuidName(row.name) || row.name == configUuid) {
             continue;
         }
         const std::optional<std::u16string> text = decodePayload(row.stored, nullptr);
@@ -634,9 +740,10 @@ bool addEmptyCatalog(DatabaseEditor& editor, const CatalogDraft& draft,
     for (std::u16string& id : ids) {
         id = v8::base::Guid::generate().toString();
     }
-    const std::u16string catalogText = buildCatalogText(name, uuid, ids);
-    const std::optional<std::u16string> updatedConfig =
-        addToCatalogList(*configText, uuid, error);
+    prepared.name = name;
+    prepared.uuid = uuid;
+    prepared.catalogText = buildCatalogText(name, uuid, ids);
+    const std::optional<std::u16string> updatedConfig = addToCatalogList(*configText, uuid, error);
     if (!updatedConfig.has_value()) {
         return false;
     }
@@ -645,10 +752,626 @@ bool addEmptyCatalog(DatabaseEditor& editor, const CatalogDraft& draft,
     if (!updatedVersions.has_value()) {
         return false;
     }
+    prepared.configText = *updatedConfig;
+    prepared.versionsText = *updatedVersions;
+    return true;
+}
 
-    const std::vector<std::uint8_t> configPayload = encodePayload(*updatedConfig);
-    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
-    const std::vector<std::uint8_t> catalogPayload = encodePayload(catalogText);
+/// Bounds of the two-level list `{outer,{inner,item,item}}` used by `DBSCHEMA`
+/// and `DBNames`: the counter spans and the `}` that closes the inner list.
+struct ListBounds {
+    std::size_t outerStart = 0;
+    std::size_t outerEnd = 0;
+    std::size_t innerStart = 0;
+    std::size_t innerEnd = 0;
+    std::size_t innerClose = 0;
+};
+
+void skipSpace(std::u16string_view text, std::size_t& i) {
+    while (i < text.size() &&
+           (text[i] == u' ' || text[i] == u'\r' || text[i] == u'\n' || text[i] == u'\t')) {
+        ++i;
+    }
+}
+
+std::optional<std::uint64_t> readNumber(std::u16string_view text, std::size_t& i) {
+    if (i >= text.size() || text[i] < u'0' || text[i] > u'9') {
+        return std::nullopt;
+    }
+    std::uint64_t value = 0;
+    while (i < text.size() && text[i] >= u'0' && text[i] <= u'9') {
+        value = value * 10 + static_cast<std::uint64_t>(text[i] - u'0');
+        ++i;
+    }
+    return value;
+}
+
+bool findTwoLevelList(std::u16string_view text, ListBounds& bounds, std::u16string* error) {
+    std::size_t i = 0;
+    skipSpace(text, i);
+    if (i >= text.size() || text[i] != u'{') {
+        setError(error, u"Текст схемы не начинается со списка");
+        return false;
+    }
+    ++i;
+    skipSpace(text, i);
+    bounds.outerStart = i;
+    if (!readNumber(text, i).has_value()) {
+        setError(error, u"Не удалось прочитать счётчик текста схемы");
+        return false;
+    }
+    bounds.outerEnd = i;
+    skipSpace(text, i);
+    if (i >= text.size() || text[i] != u',') {
+        setError(error, u"Не удалось прочитать счётчик текста схемы");
+        return false;
+    }
+    ++i;
+    skipSpace(text, i);
+    if (i >= text.size() || text[i] != u'{') {
+        setError(error, u"В тексте схемы нет списка элементов");
+        return false;
+    }
+    const std::size_t innerOpen = i;
+    ++i;
+    skipSpace(text, i);
+    bounds.innerStart = i;
+    if (!readNumber(text, i).has_value()) {
+        setError(error, u"Не удалось прочитать число элементов схемы");
+        return false;
+    }
+    bounds.innerEnd = i;
+
+    std::size_t depth = 0;
+    bool quoted = false;
+    for (std::size_t k = innerOpen; k < text.size(); ++k) {
+        const char16_t ch = text[k];
+        if (quoted) {
+            if (ch == u'"') {
+                if (k + 1 < text.size() && text[k + 1] == u'"') {
+                    ++k;
+                    continue;
+                }
+                quoted = false;
+            }
+            continue;
+        }
+        if (ch == u'"') {
+            quoted = true;
+            continue;
+        }
+        if (ch == u'{') {
+            ++depth;
+            continue;
+        }
+        if (ch == u'}') {
+            --depth;
+            if (depth == 0) {
+                bounds.innerClose = k;
+                return true;
+            }
+        }
+    }
+    setError(error, u"Список элементов схемы не закрыт");
+    return false;
+}
+
+/// Appends one item to the inner list of a two-level 1C text and replaces both
+/// counters.  The formatting of the platform is preserved: items are separated
+/// by a comma and a CRLF.
+std::u16string appendListItem(std::u16string_view text, const ListBounds& bounds,
+                              std::uint64_t newOuter, std::uint64_t newInner,
+                              std::u16string_view item) {
+    const std::uint64_t innerCount = [&]() {
+        std::size_t i = bounds.innerStart;
+        return readNumber(text, i).value_or(0);
+    }();
+    // The platform keeps a CRLF between the last item and the closing brace:
+    // the new item goes right after the last one, before that line break.
+    std::size_t last = bounds.innerClose;
+    while (last > bounds.innerEnd &&
+           (text[last - 1] == u'\r' || text[last - 1] == u'\n' || text[last - 1] == u' ')) {
+        --last;
+    }
+    std::u16string result(text.substr(0, bounds.outerStart));
+    result += numberText(newOuter);
+    result += text.substr(bounds.outerEnd, bounds.innerStart - bounds.outerEnd);
+    result += numberText(newInner);
+    result += text.substr(bounds.innerEnd, last - bounds.innerEnd);
+    if (innerCount != 0) {
+        result += u",";
+    }
+    result += u"\r\n";
+    result += item;
+    result += text.substr(last);
+    return result;
+}
+
+std::uint64_t counterAt(std::u16string_view text, std::size_t start) {
+    std::size_t i = start;
+    return readNumber(text, i).value_or(0);
+}
+
+/// Name of the physical table the platform gives the catalog.
+std::u16string catalogTableName(std::uint32_t number) {
+    return u"_Reference" + numberText(number);
+}
+
+/// Name the platform uses for the same table inside `DBSCHEMA`: without the
+/// leading underscore, the table kind is `Reference`.
+std::u16string schemaTableName(std::uint32_t number) {
+    return u"Reference" + numberText(number);
+}
+
+/// Descriptor of a catalog table with the standard `Код`/`Наименование`
+/// fields, as the platform writes it (`{"Files",0,0,0}` is patched later).
+/// Unlike the configuration texts, table descriptors use plain LF line ends.
+std::u16string buildTableDescriptor(std::uint32_t number) {
+    const std::u16string table = catalogTableName(number);
+    const std::u16string crlf = u"\n";
+    std::u16string text;
+    text += u"{\"" + table + u"\",0," + crlf;
+    text += u"{\"Fields\"," + crlf;
+    text += u"{\"_IDRREF\",\"B\",0,16,0,\"CS\"}," + crlf;
+    text += u"{\"_VERSION\",\"RV\",0,0,0,\"CS\"}," + crlf;
+    text += u"{\"_MARKED\",\"L\",0,0,0,\"CS\"}," + crlf;
+    text += u"{\"_PREDEFINEDID\",\"B\",0,16,0,\"CS\"}," + crlf;
+    text += u"{\"_CODE\",\"NVC\",0," + numberText(kCatalogCodeLength) + u",0,\"CI\"}," + crlf;
+    text += u"{\"_DESCRIPTION\",\"NVC\",0," + numberText(kCatalogDescriptionLength) +
+            u",0,\"CI\"}" + crlf;
+    text += u"}," + crlf;
+    text += u"{\"Indexes\"," + crlf;
+    text += u"{\"_IDRREFIDX\",1," + crlf;
+    text += u"{\"_IDRREF\",16}" + crlf;
+    text += u"}," + crlf;
+    text += u"{\"_REFERENCE" + numberText(number) + u"_1\",0," + crlf;
+    text += u"{\"_PREDEFINEDID\",16}" + crlf;
+    text += u"}," + crlf;
+    text += u"{\"_REFERENCE" + numberText(number) + u"_2\",1," + crlf;
+    text += u"{\"_CODE\"," + numberText(kCatalogCodeLength) + u"}," + crlf;
+    text += u"{\"_IDRREF\",16}" + crlf;
+    text += u"}," + crlf;
+    text += u"{\"_REFERENCE" + numberText(number) + u"_3\",1," + crlf;
+    text += u"{\"_DESCRIPTION\"," + numberText(kCatalogDescriptionLength) + u"}," + crlf;
+    text += u"{\"_IDRREF\",16}" + crlf;
+    text += u"}" + crlf;
+    text += u"}," + crlf;
+    text += u"{\"Recordlock\",\"0\"}," + crlf;
+    text += u"{\"Files\",0,0,0}" + crlf;
+    text += u"}";
+    return text;
+}
+
+/// Key layout of the four indexes of a catalog table.
+std::vector<v8::storage::NewTableIndex> catalogIndexes() {
+    return {
+        {16, true},
+        {16, false},
+        {stringKeyWidth(kCatalogCodeLength) + 16, true},
+        {stringKeyWidth(kCatalogDescriptionLength) + 16, true},
+    };
+}
+
+/// One `DBSCHEMA` item for a catalog table.
+std::u16string buildSchemaEntry(std::uint32_t number) {
+    const std::u16string table = schemaTableName(number);
+    const std::u16string crlf = u"\r\n";
+    std::u16string text;
+    text += u"{\"" + table + u"\",\"N\"," + numberText(number) + u",\"\"," + crlf;
+    text += u"{6," + crlf;
+    text += u"{\"ID\",0," + crlf;
+    text += u"{1," + crlf;
+    text += u"{\"R\",0,0,\"" + table + u"\",2}" + crlf;
+    text += u"},\"\",0}," + crlf;
+    text += u"{\"Version\",0," + crlf;
+    text += u"{1," + crlf;
+    text += u"{\"V\",0,0,\"\",0}" + crlf;
+    text += u"},\"\",0}," + crlf;
+    text += u"{\"Marked\",0," + crlf;
+    text += u"{1," + crlf;
+    text += u"{\"L\",0,0,\"\",0}" + crlf;
+    text += u"},\"\",0}," + crlf;
+    text += u"{\"PredefinedID\",0," + crlf;
+    text += u"{1," + crlf;
+    text += u"{\"B\",16,0,\"\",0}" + crlf;
+    text += u"},\"\",0}," + crlf;
+    text += u"{\"Code\",0," + crlf;
+    text += u"{1," + crlf;
+    // "S" with the high bit set: a variable-length string, 9 characters.
+    text += u"{\"S\"," + numberText(0x80000000ull + kCatalogCodeLength) + u",0,\"\",0}" + crlf;
+    text += u"},\"\",0}," + crlf;
+    text += u"{\"Description\",0," + crlf;
+    text += u"{1," + crlf;
+    text +=
+        u"{\"S\"," + numberText(0x80000000ull + kCatalogDescriptionLength) + u",0,\"\",0}" + crlf;
+    text += u"},\"\",0}" + crlf;
+    text += u"}," + crlf;
+    text += u"{0}," + crlf;
+    text += u"{3," + crlf;
+    text += u"{\"ByPredefinedIDNotUniq\",0," + crlf;
+    text += u"{1,\"PredefinedID\"},0,0,0," + crlf;
+    text += u"{0},0,0}," + crlf;
+    text += u"{\"Code\",1," + crlf;
+    text += u"{2,\"Code\",\"ID\"},0,0,0," + crlf;
+    text += u"{0},0,0}," + crlf;
+    text += u"{\"Descr\",1," + crlf;
+    text += u"{2,\"Description\",\"ID\"},0,0,0," + crlf;
+    text += u"{0},0,0}" + crlf;
+    text += u"},1,\"R\"," + crlf;
+    text += u"{0}," + crlf;
+    text += u"{0},\"\",0,0}";
+    return text;
+}
+
+/// One `DBNames` item: the metadata object, its table kind and table number.
+std::u16string buildDbNamesEntry(const std::u16string& objectUuid, std::uint32_t number) {
+    return u"{" + objectUuid + u",\"Reference\"," + numberText(number) + u"}";
+}
+
+/// Reads the blob of the live row that holds 1C text; `inflated` selects
+/// between a plain payload (`DBSCHEMA`) and a raw-deflate one (`PARAMS`).
+bool readTextRow(const Table& table, std::u16string_view fieldName, bool inflated,
+                 std::u16string& text, std::uint32_t& record, std::u16string* error) {
+    const std::optional<std::size_t> index = fieldIndex(table, fieldName);
+    if (!index.has_value()) {
+        setError(error, u"В таблице " + table.name() + u" нет поля " + std::u16string(fieldName));
+        return false;
+    }
+    for (std::uint32_t row = 0; row < table.recordCount(); ++row) {
+        v8::storage::Record values;
+        if (!table.readRecord(row, values, error)) {
+            return false;
+        }
+        if (values.deleted) {
+            continue;
+        }
+        const Value& value = values.values[*index];
+        if (value.kind != ValueKind::Image || value.blob.empty()) {
+            continue;
+        }
+        std::vector<std::uint8_t> stored;
+        if (!table.readBlob(value.blob, stored, error)) {
+            return false;
+        }
+        std::vector<std::uint8_t> payload;
+        if (inflated) {
+            const std::optional<std::vector<std::uint8_t>> unpacked =
+                v8::storage::inflateRaw(stored, v8::storage::kDefaultInflateLimit, error);
+            if (!unpacked.has_value()) {
+                continue;
+            }
+            payload = *unpacked;
+        } else {
+            payload = std::move(stored);
+        }
+        std::optional<std::u16string> decoded = cf::decodeText(payload);
+        if (!decoded.has_value()) {
+            continue;
+        }
+        text = std::move(*decoded);
+        record = row;
+        return true;
+    }
+    setError(error, u"В таблице " + table.name() + u" нет строки с текстом в поле " +
+                        std::u16string(fieldName));
+    return false;
+}
+
+/// Finds the `DBNames` row of `PARAMS` (the only text there that lists the
+/// system tables) and returns its text and physical row.
+bool readDbNames(DatabaseEditor& editor, std::u16string& text, std::uint32_t& record,
+                 std::u16string* error) {
+    const Table* params = editor.findTable(kParamsTable);
+    if (params == nullptr) {
+        setError(error, u"В базе нет таблицы PARAMS");
+        return false;
+    }
+    const std::optional<std::size_t> index = fieldIndex(*params, u"BINARYDATA");
+    if (!index.has_value()) {
+        setError(error, u"В таблице PARAMS нет поля BINARYDATA");
+        return false;
+    }
+    for (std::uint32_t row = 0; row < params->recordCount(); ++row) {
+        v8::storage::Record values;
+        if (!params->readRecord(row, values, error)) {
+            return false;
+        }
+        if (values.deleted) {
+            continue;
+        }
+        const Value& value = values.values[*index];
+        if (value.kind != ValueKind::Image || value.blob.empty()) {
+            continue;
+        }
+        std::vector<std::uint8_t> stored;
+        if (!params->readBlob(value.blob, stored, error)) {
+            return false;
+        }
+        const std::optional<std::vector<std::uint8_t>> unpacked =
+            v8::storage::inflateRaw(stored, v8::storage::kDefaultInflateLimit, nullptr);
+        if (!unpacked.has_value()) {
+            continue;
+        }
+        std::optional<std::u16string> decoded = cf::decodeText(*unpacked);
+        if (!decoded.has_value() || decoded->find(u"\"STTSettings\"") == std::u16string::npos) {
+            continue;
+        }
+        text = std::move(*decoded);
+        record = row;
+        return true;
+    }
+    setError(error, u"В таблице PARAMS не найдена строка DBNames");
+    return false;
+}
+
+/// Inserts the new table into `DBSCHEMA` and copies the result into the
+/// `CURRENTSCHEMA` cache of `SCHEMASTORAGE`: the platform keeps both files
+/// byte-identical.
+bool addTableToSchema(DatabaseEditor& editor, std::uint32_t number, std::u16string* error) {
+    const Table* schema = editor.findTable(kSchemaTable);
+    if (schema == nullptr) {
+        setError(error, u"В базе нет таблицы DBSCHEMA");
+        return false;
+    }
+    std::u16string schemaText;
+    std::uint32_t schemaRecord = 0;
+    if (!readTextRow(*schema, u"SERIALIZEDDATA", false, schemaText, schemaRecord, error)) {
+        return false;
+    }
+    ListBounds bounds;
+    if (!findTwoLevelList(schemaText, bounds, error)) {
+        return false;
+    }
+    const std::uint64_t count = counterAt(schemaText, bounds.innerStart);
+    const std::u16string updated =
+        appendListItem(schemaText, bounds, counterAt(schemaText, bounds.outerStart), count + 1,
+                       buildSchemaEntry(number));
+    const std::vector<std::uint8_t> bytes = encodePayload(updated);
+    if (!editor.setBlob(kSchemaTable, schemaRecord, u"SERIALIZEDDATA", bytes, error)) {
+        return false;
+    }
+
+    const Table* storage = editor.findTable(kSchemaStorageTable);
+    if (storage == nullptr) {
+        setError(error, u"В базе нет таблицы SCHEMASTORAGE");
+        return false;
+    }
+    std::u16string cached;
+    std::uint32_t cacheRecord = 0;
+    if (!readTextRow(*storage, u"CURRENTSCHEMA", false, cached, cacheRecord, error)) {
+        return false;
+    }
+    return editor.setBlob(kSchemaStorageTable, cacheRecord, u"CURRENTSCHEMA", bytes, error);
+}
+
+/// Appends the catalog to `DBNames`: the inner counter grows by one, the outer
+/// one by two (the platform reserves a number per restructure, measured on
+/// 8.3.27) and the new table takes the next free number.
+bool addTableToDbNames(DatabaseEditor& editor, const std::u16string& dbNamesText,
+                       std::uint32_t dbNamesRecord, const std::u16string& objectUuid,
+                       std::uint32_t number, std::u16string* error) {
+    ListBounds bounds;
+    if (!findTwoLevelList(dbNamesText, bounds, error)) {
+        return false;
+    }
+    const std::uint64_t inner = counterAt(dbNamesText, bounds.innerStart);
+    const std::uint64_t outer = counterAt(dbNamesText, bounds.outerStart);
+    const std::u16string updated = appendListItem(dbNamesText, bounds, outer + 2, inner + 1,
+                                                  buildDbNamesEntry(objectUuid, number));
+    const std::vector<std::uint8_t> bytes = encodePayload(updated);
+    const std::vector<std::uint8_t> stored = v8::storage::deflateStored(bytes);
+    return editor.setBlob(kParamsTable, dbNamesRecord, u"BINARYDATA", stored, error);
+}
+
+/// Derived metadata caches of `PARAMS`.  The platform rebuilds them from the
+/// configuration and `DBNames` whenever the database structure changes, and
+/// only then: a cache that still describes the old structure makes the next
+/// `UpdateDBCfg` crash (measured on 8.3.27, ADR-0031).  They are dropped
+/// instead of being reproduced, so the platform rebuilds them in full on its
+/// next structure change; until then the database reads fine (configuration
+/// dump, table scans, `DumpIB`).
+bool isDerivedCacheText(std::u16string_view text) {
+    // Class registry and object registry: the roots of the two metadata class
+    // trees.  Dropping the class registry alone already makes the platform
+    // rebuild every cache below, but a cache-free state is more honest than a
+    // half-stale one.
+    if (text.find(u"cf4abeab-37b2-11d4-940f-008048da11f9") != std::u16string_view::npos ||
+        text.find(u"cf4abea6-37b2-11d4-940f-008048da11f9") != std::u16string_view::npos) {
+        return true;
+    }
+    // Object type patterns.
+    if (text.find(u"{\"Pattern\",") != std::u16string_view::npos) {
+        return true;
+    }
+    // Per-table field map.
+    if (text.find(u"fc01b5df-97fe-449b-83d4-218a090e681e") != std::u16string_view::npos) {
+        return true;
+    }
+    // Type model of the database schema.
+    if (text.find(u"{#base64:") != std::u16string_view::npos) {
+        return true;
+    }
+    // Metadata object -> table map: the object list of the database.
+    if (text.starts_with(u"{0,") && (text.find(u"\"Catalog.") != std::u16string_view::npos ||
+                                     text.find(u"\"Constant.") != std::u16string_view::npos ||
+                                     text.find(u"\"Document.") != std::u16string_view::npos ||
+                                     text.find(u"\"Enum.") != std::u16string_view::npos ||
+                                     text.find(u"\"ExchangePlan.") != std::u16string_view::npos)) {
+        return true;
+    }
+    // Table -> object map: three lists, the first two always empty.  Older
+    // caches of the same name list more empty sections, so the number of
+    // braces has to match exactly.
+    if (text.starts_with(u"{0,\r\n{0},\r\n{0},") &&
+        std::count(text.begin(), text.end(), u'{') == 4) {
+        return true;
+    }
+    return false;
+}
+
+/// Drops the derived caches of `PARAMS` whose structure the platform rebuilt
+/// for its own database but this write did not (see isDerivedCacheText).
+bool resetDerivedCaches(DatabaseEditor& editor, std::size_t* removed, std::u16string* error) {
+    const Table* params = editor.findTable(kParamsTable);
+    if (params == nullptr) {
+        return true;
+    }
+    const std::optional<std::size_t> index = fieldIndex(*params, u"BINARYDATA");
+    if (!index.has_value()) {
+        return true;
+    }
+    std::vector<std::uint32_t> doomed;
+    for (std::uint32_t row = 0; row < params->recordCount(); ++row) {
+        v8::storage::Record values;
+        if (!params->readRecord(row, values, error)) {
+            return false;
+        }
+        if (values.deleted) {
+            continue;
+        }
+        const Value& value = values.values[*index];
+        if (value.kind != ValueKind::Image || value.blob.empty()) {
+            continue;
+        }
+        std::vector<std::uint8_t> stored;
+        if (!params->readBlob(value.blob, stored, error)) {
+            return false;
+        }
+        std::vector<std::uint8_t> payload;
+        const std::optional<std::vector<std::uint8_t>> unpacked =
+            v8::storage::inflateRaw(stored, v8::storage::kDefaultInflateLimit, nullptr);
+        if (!unpacked.has_value()) {
+            payload = std::move(stored);
+        } else {
+            payload = std::move(*unpacked);
+        }
+        const std::optional<std::u16string> text = cf::decodeText(payload);
+        if (text.has_value() && isDerivedCacheText(*text)) {
+            doomed.push_back(row);
+        }
+    }
+    for (const std::uint32_t row : doomed) {
+        if (!editor.deleteRecord(kParamsTable, row, error)) {
+            return false;
+        }
+    }
+    if (removed != nullptr) {
+        *removed = doomed.size();
+    }
+    return true;
+}
+
+/// Создаёт первую конфигурацию, если её в базе ещё нет: пустую базу без
+/// конфигурации некуда писать, а привлекать для её создания платформу теперь
+/// не нужно (ADR-0033).  `created` сообщает, пришлось ли что-то записывать.
+bool ensureConfiguration(DatabaseEditor& editor, bool* created, std::size_t* cachesReset,
+                         std::u16string* error) {
+    if (created != nullptr) {
+        *created = false;
+    }
+    const Table* table = editor.findTable(kConfigTable);
+    if (table == nullptr) {
+        return true; // об отсутствии CONFIG сообщает вызывающая сторона
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    if (findFile(rows, kRootFile) != nullptr) {
+        return true;
+    }
+    ConfigurationWriteResult written;
+    if (!createInitialConfiguration(editor, ConfigurationDraft{}, &written, error)) {
+        return false;
+    }
+    if (created != nullptr) {
+        *created = true;
+    }
+    if (cachesReset != nullptr) {
+        *cachesReset += written.cachesReset;
+    }
+    return true;
+}
+} // namespace
+
+bool isValidCatalogName(std::u16string_view name, std::u16string* error) {
+    const std::u16string trimmed = v8::base::trim(name);
+    if (isValidObjectName(trimmed)) {
+        if (error != nullptr) {
+            error->clear();
+        }
+        return true;
+    }
+    setError(error, invalidNameMessage(trimmed));
+    return false;
+}
+
+bool addEmptyCatalog(DatabaseEditor& editor, const CatalogDraft& draft, CatalogWriteResult* result,
+                     std::u16string* error) {
+    const Table* table = editor.findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+
+    std::vector<FileRow> appliedRows;
+    if (!readFileRows(*table, appliedRows, error)) {
+        return false;
+    }
+    const Table* stagedTable = editor.findTable(kStagedTable);
+    if (stagedTable == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIGSAVE — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> stagedRows;
+    if (!readFileRows(*stagedTable, stagedRows, error)) {
+        return false;
+    }
+    // Без применённой конфигурации писать некуда: пустая база получает первую
+    // конфигурацию здесь же, без платформы (ADR-0033).
+    bool configurationCreated = false;
+    std::size_t bootstrappedCaches = 0;
+    if (stagedRows.empty()) {
+        if (!ensureConfiguration(editor, &configurationCreated, &bootstrappedCaches, error)) {
+            return false;
+        }
+        // Создание конфигурации пересобирает представление базы: строки
+        // применённой конфигурации перечитываются по свежему указателю.
+        const Table* updated = editor.findTable(kConfigTable);
+        if (updated == nullptr) {
+            setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+            return false;
+        }
+        if (!readFileRows(*updated, appliedRows, error)) {
+            return false;
+        }
+    }
+    // While a staged configuration exists it is the current one: it already
+    // holds the changes of earlier calls and of Designer.
+    const std::vector<FileRow>& rows = stagedRows.empty() ? appliedRows : stagedRows;
+    const FileRow* rootRow = findFile(rows, kRootFile);
+    if (rootRow == nullptr) {
+        setError(error, u"В конфигурации нет файла root");
+        return false;
+    }
+    const std::optional<std::u16string> rootText = decodePayload(rootRow->stored, error);
+    if (!rootText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> configUuid = rootObjectUuid(*rootText);
+    if (!configUuid.has_value()) {
+        setError(error, u"Файл root не содержит идентификатор конфигурации");
+        return false;
+    }
+
+    PreparedCatalog prepared;
+    if (!prepareCatalog(rows, *configUuid, draft, prepared, error)) {
+        return false;
+    }
+
+    const std::vector<std::uint8_t> configPayload = encodePayload(prepared.configText);
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(prepared.versionsText);
+    const std::vector<std::uint8_t> catalogPayload = encodePayload(prepared.catalogText);
 
     // The platform keeps the applied configuration in CONFIG and the staged
     // one in CONFIGSAVE: Designer writes the latter when the configuration is
@@ -676,18 +1399,277 @@ bool addEmptyCatalog(DatabaseEditor& editor, const CatalogDraft& draft,
             stored = versionsPacked;
             dataSize = numberText(versionsPayload.size());
         }
-        if (!appendStagedFile(editor, kStagedTable, row.name, row.attributes, dataSize,
-                              row.partNo, stored, error)) {
+        if (!appendFileRow(editor, kStagedTable, row.name, row.attributes, dataSize, row.partNo,
+                           stored, error)) {
             return false;
         }
     }
-    if (!appendStagedFile(editor, kStagedTable, uuid, u"0",
-                          numberText(catalogPayload.size()), u"0", catalogPacked, error)) {
+    if (!appendFileRow(editor, kStagedTable, prepared.uuid, u"0", numberText(catalogPayload.size()),
+                       u"0", catalogPacked, error)) {
         return false;
     }
 
     if (result != nullptr) {
+        result->uuid = prepared.uuid;
+        result->cachesReset = bootstrappedCaches;
+        result->configurationCreated = configurationCreated;
+    }
+    return true;
+}
+
+bool applyEmptyCatalog(DatabaseEditor& editor, const CatalogDraft& draft,
+                       CatalogWriteResult* result, std::u16string* error) {
+    const Table* table = editor.findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> appliedRows;
+    if (!readFileRows(*table, appliedRows, error)) {
+        return false;
+    }
+    if (const Table* staged = editor.findTable(kStagedTable)) {
+        std::vector<FileRow> stagedRows;
+        if (!readFileRows(*staged, stagedRows, error)) {
+            return false;
+        }
+        if (!stagedRows.empty()) {
+            setError(error,
+                     u"В базе есть неприменённая конфигурация (CONFIGSAVE): примените её "
+                     u"платформой (1cv8 DESIGNER /UpdateDBCfg) или уберите, затем повторите");
+            return false;
+        }
+    }
+
+    // Пустая база не содержит применённой конфигурации: первую конфигурацию
+    // пишем сами, без платформы (ADR-0033).
+    bool configurationCreated = false;
+    std::size_t bootstrappedCaches = 0;
+    if (!ensureConfiguration(editor, &configurationCreated, &bootstrappedCaches, error)) {
+        return false;
+    }
+    // Создание конфигурации пересобирает представление базы: строки
+    // применённой конфигурации перечитываются по свежему указателю.
+    const Table* appliedTable = editor.findTable(kConfigTable);
+    if (appliedTable == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    if (!readFileRows(*appliedTable, appliedRows, error)) {
+        return false;
+    }
+
+    const FileRow* rootRow = findFile(appliedRows, kRootFile);
+    if (rootRow == nullptr) {
+        setError(error, u"В базе нет применённой конфигурации (в CONFIG нет файла root): "
+                        u"создайте конфигурацию платформой и повторите");
+        return false;
+    }
+    const std::optional<std::u16string> rootText = decodePayload(rootRow->stored, error);
+    if (!rootText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> configUuid = rootObjectUuid(*rootText);
+    if (!configUuid.has_value()) {
+        setError(error, u"Файл root не содержит идентификатор конфигурации");
+        return false;
+    }
+
+    PreparedCatalog prepared;
+    if (!prepareCatalog(appliedRows, *configUuid, draft, prepared, error)) {
+        return false;
+    }
+
+    // The platform allocates the next table number from the `DBNames` counter
+    // and advances it by two: one number per new table plus one reserved.
+    std::u16string dbNamesText;
+    std::uint32_t dbNamesRecord = 0;
+    if (!readDbNames(editor, dbNamesText, dbNamesRecord, error)) {
+        return false;
+    }
+    ListBounds dbNamesBounds;
+    if (!findTwoLevelList(dbNamesText, dbNamesBounds, error)) {
+        return false;
+    }
+    const std::uint64_t tableNumber = counterAt(dbNamesText, dbNamesBounds.outerStart) + 1;
+    const std::u16string tableName = catalogTableName(static_cast<std::uint32_t>(tableNumber));
+    if (editor.findTable(tableName) != nullptr) {
+        setError(error, u"Таблица " + tableName + u" уже есть в базе");
+        return false;
+    }
+
+    v8::storage::NewTableSpec spec;
+    spec.descriptor = buildTableDescriptor(static_cast<std::uint32_t>(tableNumber));
+    spec.indexes = catalogIndexes();
+    v8::storage::TableLocations locations;
+    if (!editor.createTable(spec, &locations, error)) {
+        return false;
+    }
+
+    if (!addTableToSchema(editor, static_cast<std::uint32_t>(tableNumber), error)) {
+        return false;
+    }
+    if (!addTableToDbNames(editor, dbNamesText, dbNamesRecord, prepared.uuid,
+                           static_cast<std::uint32_t>(tableNumber), error)) {
+        return false;
+    }
+    std::size_t removedCaches = bootstrappedCaches;
+    if (!resetDerivedCaches(editor, &removedCaches, error)) {
+        return false;
+    }
+
+    const std::vector<std::uint8_t> configPayload = encodePayload(prepared.configText);
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(prepared.versionsText);
+    const std::vector<std::uint8_t> catalogPayload = encodePayload(prepared.catalogText);
+    const std::vector<std::uint8_t> configPacked = v8::storage::deflateStored(configPayload);
+    const std::vector<std::uint8_t> versionsPacked = v8::storage::deflateStored(versionsPayload);
+    const std::vector<std::uint8_t> catalogPacked = v8::storage::deflateStored(catalogPayload);
+    for (const FileRow& row : appliedRows) {
+        if (row.name == *configUuid) {
+            if (!replaceFileRow(editor, kConfigTable, row, configPacked, configPayload.size(),
+                                error)) {
+                return false;
+            }
+        } else if (row.name == kVersionsFile) {
+            if (!replaceFileRow(editor, kConfigTable, row, versionsPacked, versionsPayload.size(),
+                                error)) {
+                return false;
+            }
+        }
+    }
+    if (!appendFileRow(editor, kConfigTable, prepared.uuid, u"0", numberText(catalogPayload.size()),
+                       u"0", catalogPacked, error)) {
+        return false;
+    }
+
+    if (result != nullptr) {
+        result->uuid = prepared.uuid;
+        result->tableName = tableName;
+        result->tableNumber = static_cast<std::uint32_t>(tableNumber);
+        result->cachesReset = removedCaches;
+        result->configurationCreated = configurationCreated;
+    }
+    return true;
+}
+
+bool createInitialConfiguration(DatabaseEditor& editor, const ConfigurationDraft& draft,
+                                ConfigurationWriteResult* result, std::u16string* error) {
+    const Table* configTable = editor.findTable(kConfigTable);
+    if (configTable == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> appliedRows;
+    if (!readFileRows(*configTable, appliedRows, error)) {
+        return false;
+    }
+    if (findFile(appliedRows, kRootFile) != nullptr) {
+        setError(error, u"Конфигурация уже создана: в файловой базе есть применённая конфигурация");
+        return false;
+    }
+    if (const Table* stagedTable = editor.findTable(kStagedTable)) {
+        std::vector<FileRow> stagedRows;
+        if (!readFileRows(*stagedTable, stagedRows, error)) {
+            return false;
+        }
+        if (!stagedRows.empty()) {
+            setError(error,
+                     u"В базе есть неприменённая конфигурация (CONFIGSAVE): примените её "
+                     u"платформой (1cv8 DESIGNER /UpdateDBCfg) или уберите, затем повторите");
+            return false;
+        }
+    }
+
+    const std::u16string name =
+        draft.name.empty() ? std::u16string(kDefaultConfigurationName) : v8::base::trim(draft.name);
+    if (!isValidObjectName(name)) {
+        setError(error, u"Недопустимое имя конфигурации: «" + name +
+                            u"» (разрешены буквы, цифры и _, первым символом не цифра)");
+        return false;
+    }
+    const std::u16string languageName = draft.languageName.empty()
+                                            ? std::u16string(kDefaultLanguageName)
+                                            : v8::base::trim(draft.languageName);
+    if (languageName.empty() || languageName.size() > 80 ||
+        languageName.find(u'"') != std::u16string::npos) {
+        setError(error, u"Недопустимое имя языка: «" + languageName + u"»");
+        return false;
+    }
+    const std::u16string languageCode = draft.languageCode.empty()
+                                            ? std::u16string(kDefaultLanguageCode)
+                                            : v8::base::trim(draft.languageCode);
+    if (languageCode.empty() || languageCode.size() > 8 ||
+        languageCode.find(u'"') != std::u16string::npos) {
+        setError(error, u"Недопустимый код языка: «" + languageCode + u"»");
+        return false;
+    }
+
+    std::u16string uuid = draft.uuid;
+    if (uuid.empty()) {
+        uuid = v8::base::Guid::generate().toString();
+    } else if (!v8::base::Guid::parse(uuid).has_value()) {
+        setError(error, u"Идентификатор «" + uuid + u"» не является UUID");
+        return false;
+    }
+    std::u16string languageUuid = draft.languageUuid;
+    if (languageUuid.empty()) {
+        languageUuid = v8::base::Guid::generate().toString();
+    } else if (!v8::base::Guid::parse(languageUuid).has_value()) {
+        setError(error, u"Идентификатор языка «" + languageUuid + u"» не является UUID");
+        return false;
+    }
+    if (uuid == languageUuid) {
+        setError(error, u"Идентификатор конфигурации и идентификатор языка совпадают");
+        return false;
+    }
+
+    // Версия конфигурации (последний элемент `versions`) меняется при каждом
+    // сохранении конфигурации — и здесь она новая.
+    VersionsFile versions;
+    versions.format = u"1";
+    versions.files = {
+        {uuid, v8::base::Guid::generate().toString()},
+        {languageUuid, v8::base::Guid::generate().toString()},
+        {std::u16string(kRootFile), v8::base::Guid::generate().toString()},
+        {std::u16string(kVersionFile), v8::base::Guid::generate().toString()},
+        {std::u16string(kVersionsFile), v8::base::Guid::generate().toString()},
+    };
+    std::sort(versions.files.begin(), versions.files.end(),
+              [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
+    versions.configurationVersion = v8::base::Guid::generate().toString();
+
+    const std::u16string rootText = u"{2," + uuid + u",}";
+    const std::u16string versionText = buildVersionFileText();
+    const std::u16string versionsText = writeVersions(versions);
+    const std::u16string configurationText = detail::configurationObjectText(
+        name, uuid, v8::base::Guid::generate().toString(), languageUuid);
+    const std::u16string languageText = buildLanguageText(languageName, languageCode, languageUuid);
+
+    std::size_t removedCaches = 0;
+    if (!resetDerivedCaches(editor, &removedCaches, error)) {
+        return false;
+    }
+
+    // Один и тот же файл пишется как запись CONFIG: payload сжат stored-блоком
+    // DEFLATE, `DATASIZE` — размер payload, `ATTRIBUTES` и `PARTNO` — нули, как
+    // у остальных записей конфигурации.
+    const auto writeFile = [&](std::u16string_view fileName, std::u16string_view text) {
+        const std::vector<std::uint8_t> payload = encodePayload(text);
+        const std::vector<std::uint8_t> packed = v8::storage::deflateStored(payload);
+        return appendFileRow(editor, kConfigTable, std::u16string(fileName), u"0",
+                             numberText(payload.size()), u"0", packed, error);
+    };
+    if (!writeFile(uuid, configurationText) || !writeFile(languageUuid, languageText) ||
+        !writeFile(kRootFile, rootText) || !writeFile(kVersionFile, versionText) ||
+        !writeFile(kVersionsFile, versionsText)) {
+        return false;
+    }
+
+    if (result != nullptr) {
+        result->name = name;
         result->uuid = uuid;
+        result->languageUuid = languageUuid;
+        result->cachesReset = removedCaches;
     }
     return true;
 }

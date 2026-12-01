@@ -5,6 +5,7 @@ add_library(v8_metadata STATIC
     src/cf_text.cpp
     src/config_writer.cpp
     src/configuration.cpp
+    src/configuration_template.cpp
     src/object_view.cpp)
 
 add_library(v8::metadata ALIAS v8_metadata)

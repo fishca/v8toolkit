@@ -254,3 +254,481 @@ V8_TEST(metadata_add_catalog_rejects_bad_name) {
     CHECK(!v8::metadata::addEmptyCatalog(*editor, draft, nullptr, &error));
     CHECK(error.find(u"Недопустимое имя") != std::u16string::npos);
 }
+
+namespace {
+
+std::uint32_t fieldOffset(const v8::storage::Table& table, std::u16string_view name) {
+    for (std::size_t i = 0; i < table.fields().size(); ++i) {
+        if (v8::base::equalsIgnoreCase(table.fields()[i].name, name)) {
+            return static_cast<std::uint32_t>(i);
+        }
+    }
+    return 0xFFFFFFFFu;
+}
+
+bool readBlobPayload(const v8::storage::Table& table, std::uint32_t record,
+                     std::u16string_view field, std::vector<std::uint8_t>& out,
+                     std::u16string* error) {
+    const std::uint32_t index = fieldOffset(table, field);
+    if (index == 0xFFFFFFFFu) {
+        return false;
+    }
+    v8::storage::Record row;
+    if (!table.readRecord(record, row, error)) {
+        return false;
+    }
+    if (row.deleted || row.values[index].kind != v8::storage::ValueKind::Image) {
+        return false;
+    }
+    return table.readBlob(row.values[index].blob, out, error);
+}
+
+std::u16string textOfPayload(const std::vector<std::uint8_t>& payload) {
+    std::string text(payload.begin(), payload.end());
+    if (text.rfind("\xEF\xBB\xBF", 0) == 0) {
+        text.erase(0, 3);
+    }
+    return v8::base::fromUtf8(text);
+}
+
+} // namespace
+
+V8_TEST(metadata_apply_catalog_creates_table_and_texts) {
+    TempFile file("apply");
+    CHECK(file.write(v8test::buildInfileDatabase()));
+
+    std::u16string error;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+            return;
+        }
+        v8::metadata::CatalogDraft draft;
+        draft.name = u"Справочник1";
+        draft.uuid = kCatalogUuid;
+        v8::metadata::CatalogWriteResult result;
+        if (!v8::metadata::applyEmptyCatalog(*editor, draft, &result, &error)) {
+            CHECK(false);
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+            return;
+        }
+        CHECK_EQ(result.uuid, kCatalogUuid);
+        CHECK_EQ(result.tableName, u"_Reference5");
+        CHECK_EQ(result.tableNumber, 5u);
+        CHECK_EQ(result.cachesReset, 1u);
+        CHECK(editor->save(&error));
+    }
+
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database == nullptr) {
+        return;
+    }
+    const v8::storage::Table* table = database->findTable(u"_Reference5");
+    CHECK(table != nullptr);
+    if (table != nullptr) {
+        CHECK_EQ(table->fields().size(), 6u);
+        CHECK_EQ(table->recordCount(), 0u);
+        CHECK_EQ(table->indexes().size(), 4u);
+    } else {
+        return;
+    }
+    const v8::storage::Table* config = database->findTable(u"CONFIG");
+    const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+    const v8::storage::Table* params = database->findTable(u"PARAMS");
+    const v8::storage::Table* schema = database->findTable(u"DBSCHEMA");
+    const v8::storage::Table* storage = database->findTable(u"SCHEMASTORAGE");
+    CHECK(config != nullptr && staged != nullptr && params != nullptr && schema != nullptr &&
+          storage != nullptr);
+    if (config == nullptr || staged == nullptr || params == nullptr || schema == nullptr ||
+        storage == nullptr) {
+        return;
+    }
+
+    std::vector<FileRecord> configRows;
+    std::vector<FileRecord> stagedRows;
+    std::vector<FileRecord> paramsRows;
+    CHECK(readFiles(*config, configRows, &error));
+    CHECK(readFiles(*staged, stagedRows, &error));
+    CHECK(readFiles(*params, paramsRows, &error));
+    CHECK_EQ(configRows.size(), 4u);
+    CHECK_EQ(stagedRows.size(), 0u);
+    // The one derived cache row is dropped; DBNames stays.
+    CHECK_EQ(paramsRows.size(), 1u);
+
+    bool catalogFound = false;
+    for (const FileRecord& row : configRows) {
+        if (row.name == kCatalogUuid) {
+            catalogFound = true;
+        }
+    }
+    CHECK(catalogFound);
+
+    std::vector<std::uint8_t> payload;
+    CHECK_EQ(paramsRows.size(), 1u);
+    if (!paramsRows.empty()) {
+        CHECK_EQ(paramsRows[0].name, u"DBNames");
+        payload = paramsRows[0].payload;
+    }
+    const std::u16string dbNames = textOfPayload(payload);
+    CHECK(dbNames.find(u"{6,\r\n{4,") != std::u16string::npos);
+    CHECK(dbNames.find(u"\"Reference\",5") != std::u16string::npos);
+    CHECK(dbNames.find(kCatalogUuid) != std::u16string::npos);
+
+    std::vector<std::uint8_t> schemaPayload;
+    CHECK(readBlobPayload(*schema, 0, u"SERIALIZEDDATA", schemaPayload, &error));
+    const std::u16string schemaText = textOfPayload(schemaPayload);
+    CHECK(schemaText.find(u"{0,\r\n{3,") != std::u16string::npos);
+    CHECK(schemaText.find(u"\"Reference5\"") != std::u16string::npos);
+
+    std::vector<std::uint8_t> cachedPayload;
+    CHECK(readBlobPayload(*storage, 0, u"CURRENTSCHEMA", cachedPayload, &error));
+    CHECK(cachedPayload == schemaPayload);
+
+    std::vector<std::u16string> problems;
+    CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+    for (const std::u16string& problem : problems) {
+        std::cerr << "  " << v8::base::toUtf8(problem) << '\n';
+    }
+    CHECK(problems.empty());
+}
+
+V8_TEST(metadata_apply_catalog_refuses_staged_configuration) {
+    TempFile file("apply-staged");
+    CHECK(file.write(v8test::buildInfileDatabase()));
+
+    std::u16string error;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft draft;
+        draft.name = u"Справочник1";
+        draft.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, draft, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft draft;
+        draft.name = u"Справочник2";
+        CHECK(!v8::metadata::applyEmptyCatalog(*editor, draft, nullptr, &error));
+        CHECK(error.find(u"CONFIGSAVE") != std::u16string::npos);
+        editor->discard();
+    }
+}
+
+V8_TEST(metadata_create_initial_configuration_writes_configuration) {
+    TempFile file("initial-config");
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+
+    const std::u16string configUuid = u"11111111-2222-3333-4444-555555555555";
+    const std::u16string languageUuid = u"66666666-7777-8888-9999-aaaaaaaaaaaa";
+    std::u16string error;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+            return;
+        }
+        v8::metadata::ConfigurationDraft draft;
+        draft.uuid = configUuid;
+        draft.languageUuid = languageUuid;
+        v8::metadata::ConfigurationWriteResult result;
+        if (!v8::metadata::createInitialConfiguration(*editor, draft, &result, &error)) {
+            CHECK(false);
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+            return;
+        }
+        CHECK_EQ(result.name, u"Конфигурация");
+        CHECK_EQ(result.uuid, configUuid);
+        CHECK_EQ(result.languageUuid, languageUuid);
+        CHECK_EQ(result.cachesReset, 0u);
+        CHECK(editor->save(&error));
+    }
+
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database == nullptr) {
+        return;
+    }
+    const v8::storage::Table* config = database->findTable(u"CONFIG");
+    CHECK(config != nullptr);
+    if (config == nullptr) {
+        return;
+    }
+    std::vector<FileRecord> rows;
+    CHECK(readFiles(*config, rows, &error));
+    // root, version, versions, the configuration object and the language.
+    CHECK_EQ(rows.size(), 5u);
+
+    std::string rootText;
+    std::string configurationText;
+    std::string versionsText;
+    std::size_t languageReferences = 0;
+    bool languageFound = false;
+    bool versionFound = false;
+    for (const FileRecord& row : rows) {
+        const std::string text = textOf(row);
+        if (row.name == u"root") {
+            rootText = text;
+        } else if (row.name == u"version") {
+            versionFound = text == "{\r\n{216,0,\r\n{80327,0}\r\n}\r\n}";
+        } else if (row.name == u"versions") {
+            versionsText = text;
+        } else if (row.name == configUuid) {
+            configurationText = text;
+        } else if (row.name == languageUuid) {
+            languageFound = text.find("\"Русский\"") != std::string::npos &&
+                            text.find("\"ru\"") != std::string::npos;
+        }
+    }
+    CHECK(rootText == "{" + v8::base::toUtf8(configUuid) + ",}" ||
+          rootText == "{2," + v8::base::toUtf8(configUuid) + ",}");
+    CHECK(versionFound);
+    CHECK(languageFound);
+    CHECK(!configurationText.empty());
+    CHECK(configurationText.find("{2,\r\n{" + v8::base::toUtf8(configUuid) + "},7,") !=
+          std::string::npos);
+    CHECK(configurationText.find("\"Конфигурация\"") != std::string::npos);
+    CHECK(configurationText.find("{cf4abea6-37b2-11d4-940f-008048da11f9,0}") != std::string::npos);
+    for (std::size_t pos = configurationText.find(v8::base::toUtf8(languageUuid));
+         pos != std::string::npos;
+         pos = configurationText.find(v8::base::toUtf8(languageUuid), pos + 1)) {
+        ++languageReferences;
+    }
+    CHECK_EQ(languageReferences, 2u);
+    // `versions` пары «версия, имя файла» и последняя версия конфигурации.
+    CHECK(versionsText.rfind("{1,6,\"\",", 0) == 0);
+    for (const char* name : {"\"root\"", "\"version\"", "\"versions\""}) {
+        CHECK(versionsText.find(name) != std::string::npos);
+    }
+    CHECK(versionsText.find("\"" + v8::base::toUtf8(configUuid) + "\"") != std::string::npos);
+    CHECK(versionsText.find("\"" + v8::base::toUtf8(languageUuid) + "\"") != std::string::npos);
+    CHECK(!versionsText.empty() && versionsText.back() == '}');
+
+    std::vector<std::u16string> problems;
+    CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+    for (const std::u16string& problem : problems) {
+        std::cerr << "  " << v8::base::toUtf8(problem) << '\n';
+    }
+    CHECK(problems.empty());
+}
+
+V8_TEST(metadata_create_initial_configuration_refuses_existing_configuration) {
+    TempFile file("initial-twice");
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+
+    std::u16string error;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(!v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(error.find(u"уже создана") != std::u16string::npos);
+        editor->discard();
+    }
+    // A staged configuration also blocks the write: it belongs to somebody who
+    // is editing the configuration right now.  A base with a staged copy but no
+    // applied one is built by dropping the applied rows of a bootstrapped base.
+    TempFile staged("initial-staged");
+    CHECK(staged.write(v8test::buildUninitializedDatabase()));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(staged.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft draft;
+        draft.name = u"Справочник1";
+        CHECK(v8::metadata::addEmptyCatalog(*editor, draft, nullptr, &error));
+        const v8::storage::Table* config = editor->findTable(u"CONFIG");
+        CHECK(config != nullptr);
+        if (config == nullptr) {
+            editor->discard();
+            return;
+        }
+        std::vector<std::uint32_t> doomed;
+        for (std::uint32_t record = 0; record < config->recordCount(); ++record) {
+            v8::storage::Record row;
+            CHECK(config->readRecord(record, row, &error));
+            if (!row.deleted) {
+                doomed.push_back(record);
+            }
+        }
+        for (const std::uint32_t record : doomed) {
+            CHECK(editor->deleteRecord(u"CONFIG", record, &error));
+        }
+        CHECK(editor->save(&error));
+        editor->discard();
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> reopened =
+            v8::storage::DatabaseEditor::open(staged.path(), optionsNoBackup(), &error);
+        CHECK(reopened != nullptr);
+        if (reopened == nullptr) {
+            return;
+        }
+        CHECK(!v8::metadata::createInitialConfiguration(*reopened, {}, nullptr, &error));
+        CHECK(error.find(u"CONFIGSAVE") != std::u16string::npos);
+        reopened->discard();
+    }
+}
+
+V8_TEST(metadata_apply_catalog_initializes_uninitialized_database) {
+    TempFile file("apply-initial");
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+
+    std::u16string error;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+            return;
+        }
+        v8::metadata::CatalogDraft draft;
+        draft.name = u"Справочник1";
+        draft.uuid = kCatalogUuid;
+        v8::metadata::CatalogWriteResult result;
+        if (!v8::metadata::applyEmptyCatalog(*editor, draft, &result, &error)) {
+            CHECK(false);
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+            return;
+        }
+        CHECK(result.configurationCreated);
+        CHECK_EQ(result.uuid, kCatalogUuid);
+        CHECK_EQ(result.tableName, u"_Reference5");
+        CHECK_EQ(result.tableNumber, 5u);
+        CHECK(editor->save(&error));
+    }
+
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database == nullptr) {
+        return;
+    }
+    const v8::storage::Table* table = database->findTable(u"_Reference5");
+    CHECK(table != nullptr);
+    if (table != nullptr) {
+        CHECK_EQ(table->fields().size(), 6u);
+        CHECK_EQ(table->recordCount(), 0u);
+    }
+    const v8::storage::Table* config = database->findTable(u"CONFIG");
+    const v8::storage::Table* params = database->findTable(u"PARAMS");
+    CHECK(config != nullptr && params != nullptr);
+    if (config == nullptr || params == nullptr) {
+        return;
+    }
+    std::vector<FileRecord> configRows;
+    std::vector<FileRecord> paramsRows;
+    CHECK(readFiles(*config, configRows, &error));
+    CHECK(readFiles(*params, paramsRows, &error));
+    // Five files of the new configuration plus the catalog.
+    CHECK_EQ(configRows.size(), 6u);
+    bool catalogFound = false;
+    for (const FileRecord& row : configRows) {
+        if (row.name == kCatalogUuid) {
+            catalogFound = true;
+        }
+    }
+    CHECK(catalogFound);
+    CHECK_EQ(paramsRows.size(), 1u);
+    if (!paramsRows.empty()) {
+        const std::u16string dbNames = textOfPayload(paramsRows[0].payload);
+        CHECK(dbNames.find(u"{6,\r\n{4,") != std::u16string::npos);
+        CHECK(dbNames.find(u"\"Reference\",5") != std::u16string::npos);
+    }
+
+    std::vector<std::u16string> problems;
+    CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+    for (const std::u16string& problem : problems) {
+        std::cerr << "  " << v8::base::toUtf8(problem) << '\n';
+    }
+    CHECK(problems.empty());
+}
+
+V8_TEST(metadata_stage_catalog_initializes_uninitialized_database) {
+    TempFile file("stage-initial");
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+
+    std::u16string error;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft draft;
+        draft.name = u"Справочник1";
+        draft.uuid = kCatalogUuid;
+        v8::metadata::CatalogWriteResult result;
+        if (!v8::metadata::addEmptyCatalog(*editor, draft, &result, &error)) {
+            CHECK(false);
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+            return;
+        }
+        CHECK(result.configurationCreated);
+        CHECK_EQ(result.uuid, kCatalogUuid);
+        CHECK(editor->save(&error));
+    }
+
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database == nullptr) {
+        return;
+    }
+    const v8::storage::Table* config = database->findTable(u"CONFIG");
+    const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+    CHECK(config != nullptr && staged != nullptr);
+    if (config == nullptr || staged == nullptr) {
+        return;
+    }
+    std::vector<FileRecord> configRows;
+    std::vector<FileRecord> stagedRows;
+    CHECK(readFiles(*config, configRows, &error));
+    CHECK(readFiles(*staged, stagedRows, &error));
+    // The applied copy holds the new configuration only; the staged one is that
+    // configuration plus the catalog, waiting for `UpdateDBCfg`.
+    CHECK_EQ(configRows.size(), 5u);
+    CHECK_EQ(stagedRows.size(), 6u);
+    bool catalogFound = false;
+    for (const FileRecord& row : stagedRows) {
+        if (row.name == kCatalogUuid) {
+            catalogFound = true;
+        }
+    }
+    CHECK(catalogFound);
+    CHECK(database->findTable(u"_Reference5") == nullptr);
+
+    std::vector<std::u16string> problems;
+    CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+    for (const std::u16string& problem : problems) {
+        std::cerr << "  " << v8::base::toUtf8(problem) << '\n';
+    }
+    CHECK(problems.empty());
+}
