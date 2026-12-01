@@ -19,7 +19,7 @@ namespace {
 enum class Alphabet : std::uint8_t { Default, Cyrillic, CyrillicExtended };
 
 /// One collation element of a character: an alphabet plus up to three weight
-/// bytes (`\u2044` is the only measured code longer than two bytes).
+/// bytes (`\u2044` is the only measured single code longer than two bytes).
 struct Element {
     Alphabet alphabet = Alphabet::Default;
     std::uint8_t bytes[3]{};
@@ -50,26 +50,48 @@ struct MultiWeight {
     std::uint8_t length;
 };
 
-/// A character that expands into several primary elements (`…` is three dots,
-/// `№` is "No", `™` is "TM").
-struct Expansion {
+/// One primary element of an expanding character.
+struct ElementSpec {
+    std::uint8_t bytes[3];
+    std::uint8_t length;
+};
+
+constexpr ElementSpec spec(std::uint8_t a) {
+    return ElementSpec{{a, 0, 0}, 1};
+}
+constexpr ElementSpec spec(std::uint8_t a, std::uint8_t b) {
+    return ElementSpec{{a, b, 0}, 2};
+}
+constexpr ElementSpec spec(std::uint8_t a, std::uint8_t b, std::uint8_t c) {
+    return ElementSpec{{a, b, c}, 3};
+}
+
+/// A character that expands into several primary elements and may carry an
+/// accent: `…` is three dots, `№` is "No", `Æ` is "A"+"E" with a mark, `¼` is
+/// "1" + fraction slash + "4".
+struct SpecialCode {
     char16_t character;
+    Alphabet alphabet;
     std::uint8_t count;
-    std::uint8_t weights[3];
+    ElementSpec elements[3];
+    std::uint8_t accentIndex;
+    std::uint8_t accent[2];
+    std::uint8_t accentLength;
 };
 
 /// An accented letter: the primary weight of the base letter plus a secondary
-/// mark.  `ё` shares the primary weight of `е` and differs only in the mark.
+/// mark.  `ё` shares the primary weight of `е`, `é` — of `e`.
 struct Accented {
     char16_t character;
+    Alphabet alphabet;
     std::uint8_t weight;
     std::uint8_t accent[2];
     std::uint8_t accentLength;
 };
 
-/// Default alphabet: symbols and typography.  Digits and Latin letters are
-/// computed from their position (see encodeCharacter); every other code below
-/// was measured on real databases, one row per character.
+/// Default alphabet: symbols, currency and typography.  Digits and Latin
+/// letters are computed from their position (see encodeCharacter); every other
+/// code below was measured on real databases, one row per character.
 constexpr MultiWeight kDefaultWeights[] = {
     {u'\u0020', {0x04}, 1},
     {u'\u0021', {0x08, 0x79}, 2},
@@ -104,33 +126,237 @@ constexpr MultiWeight kDefaultWeights[] = {
     {u'\u007C', {0x0d, 0x79}, 2},
     {u'\u007D', {0x0a, 0xb9}, 2},
     {u'\u007E', {0x0d, 0x7d}, 2},
+    {u'\u00A0', {0x04}, 1},
+    {u'\u00A1', {0x08, 0x7b}, 2},
+    {u'\u00A2', {0x0f, 0x0c}, 2},
+    {u'\u00A3', {0x0f, 0x10}, 2},
+    {u'\u00A4', {0x0f, 0x0a}, 2},
+    {u'\u00A5', {0x0f, 0x12}, 2},
+    {u'\u00A6', {0x0d, 0x7b}, 2},
+    {u'\u00A7', {0x0d, 0x1a}, 2},
+    {u'\u00A8', {0x0d, 0x14}, 2},
+    {u'\u00A9', {0x0d, 0x1e}, 2},
+    {u'\u00AA', {0x27}, 1},
     {u'\u00AB', {0x0a, 0xab}, 2},
-    {u'\u00BB', {0x0a, 0xad}, 2},
-    {u'\u201E', {0x0a, 0xa1}, 2},
-    {u'\u201C', {0x0a, 0x9d}, 2},
-    {u'\u201D', {0x0a, 0x9f}, 2},
-    {u'\u2018', {0x0a, 0x8f}, 2},
-    {u'\u2019', {0x0a, 0x91}, 2},
-    {u'\u2014', {0x06, 0x1b}, 2},
-    {u'\u2013', {0x06, 0x19}, 2},
-    {u'\u2022', {0x0b, 0x81}, 2},
-    {u'\u00B7', {0x0a, 0x4e}, 2},
+    {u'\u00AC', {0x0d, 0x77}, 2},
+    {u'\u00AE', {0x0d, 0x20}, 2},
+    {u'\u00AF', {0x0d, 0x11}, 2},
     {u'\u00B0', {0x0d, 0x5a}, 2},
     {u'\u00B1', {0x0d, 0x6b}, 2},
+    {u'\u00B2', {0x16}, 1},
+    {u'\u00B3', {0x18}, 1},
+    {u'\u00B4', {0x0d, 0x0c}, 2},
+    {u'\u00B6', {0x0d, 0x1c}, 2},
+    {u'\u00B7', {0x0a, 0x4e}, 2},
+    {u'\u00B8', {0x0d, 0x17}, 2},
+    {u'\u00B9', {0x14}, 1},
+    {u'\u00BA', {0x43}, 1},
+    {u'\u00BB', {0x0a, 0xad}, 2},
+    {u'\u00BF', {0x08, 0x82}, 2},
     {u'\u00D7', {0x0d, 0x6f}, 2},
+    {u'\u00DE', {0x5a, 0x62}, 2},
     {u'\u00F7', {0x0d, 0x6d}, 2},
-    {u'\u20AC', {0x0f, 0x3c}, 2},
-    {u'\u00A7', {0x0d, 0x1a}, 2},
-    {u'\u00A9', {0x0d, 0x1e}, 2},
-    {u'\u00AE', {0x0d, 0x20}, 2},
+    {u'\u00FE', {0x5a, 0x62}, 2},
+    {u'\u0131', {0x38, 0x40}, 2},
+    {u'\u0138', {0x48, 0x48}, 2},
+    {u'\u014A', {0x42, 0x56}, 2},
+    {u'\u014B', {0x42, 0x56}, 2},
+    {u'\u0166', {0x4e, 0x42}, 2},
+    {u'\u0167', {0x4e, 0x42}, 2},
+    {u'\u2013', {0x06, 0x19}, 2},
+    {u'\u2014', {0x06, 0x1b}, 2},
+    {u'\u2018', {0x0a, 0x8f}, 2},
+    {u'\u2019', {0x0a, 0x91}, 2},
+    {u'\u201C', {0x0a, 0x9d}, 2},
+    {u'\u201D', {0x0a, 0x9f}, 2},
+    {u'\u201E', {0x0a, 0xa1}, 2},
+    {u'\u2022', {0x0b, 0x81}, 2},
     {u'\u2044', {0x0d, 0x22, 0x04}, 3},
-    {u'\u00A6', {0x0d, 0x7b}, 2},
-    {u'\u00A4', {0x0f, 0x0a}, 2},
-    {u'\u00A0', {0x04}, 1},
+    {u'\u20AC', {0x0f, 0x3c}, 2},
+};
+
+/// Latin letters with diacritics: base letter plus a measured accent.
+constexpr Accented kLatinAccented[] = {
+    {u'\u00C0', Alphabet::Default, 0x27, {0x8f}, 1},
+    {u'\u00C1', Alphabet::Default, 0x27, {0x8d}, 1},
+    {u'\u00C2', Alphabet::Default, 0x27, {0x93}, 1},
+    {u'\u00C3', Alphabet::Default, 0x27, {0xa1}, 1},
+    {u'\u00C4', Alphabet::Default, 0x27, {0x9d}, 1},
+    {u'\u00C5', Alphabet::Default, 0x27, {0x99}, 1},
+    {u'\u00C7', Alphabet::Default, 0x2b, {0xa7}, 1},
+    {u'\u00C8', Alphabet::Default, 0x2f, {0x8f}, 1},
+    {u'\u00C9', Alphabet::Default, 0x2f, {0x8d}, 1},
+    {u'\u00CA', Alphabet::Default, 0x2f, {0x93}, 1},
+    {u'\u00CB', Alphabet::Default, 0x2f, {0x9d}, 1},
+    {u'\u00CC', Alphabet::Default, 0x37, {0x8f}, 1},
+    {u'\u00CD', Alphabet::Default, 0x37, {0x8d}, 1},
+    {u'\u00CE', Alphabet::Default, 0x37, {0x93}, 1},
+    {u'\u00CF', Alphabet::Default, 0x37, {0x9d}, 1},
+    {u'\u00D0', Alphabet::Default, 0x2d, {0xe0, 0x9d}, 2},
+    {u'\u00D1', Alphabet::Default, 0x41, {0xa1}, 1},
+    {u'\u00D2', Alphabet::Default, 0x43, {0x8f}, 1},
+    {u'\u00D3', Alphabet::Default, 0x43, {0x8d}, 1},
+    {u'\u00D4', Alphabet::Default, 0x43, {0x93}, 1},
+    {u'\u00D5', Alphabet::Default, 0x43, {0xa1}, 1},
+    {u'\u00D6', Alphabet::Default, 0x43, {0x9d}, 1},
+    {u'\u00D8', Alphabet::Default, 0x43, {0xa5}, 1},
+    {u'\u00D9', Alphabet::Default, 0x4f, {0x8f}, 1},
+    {u'\u00DA', Alphabet::Default, 0x4f, {0x8d}, 1},
+    {u'\u00DB', Alphabet::Default, 0x4f, {0x93}, 1},
+    {u'\u00DC', Alphabet::Default, 0x4f, {0x9d}, 1},
+    {u'\u00DD', Alphabet::Default, 0x57, {0x8d}, 1},
+    {u'\u00E0', Alphabet::Default, 0x27, {0x8f}, 1},
+    {u'\u00E1', Alphabet::Default, 0x27, {0x8d}, 1},
+    {u'\u00E2', Alphabet::Default, 0x27, {0x93}, 1},
+    {u'\u00E3', Alphabet::Default, 0x27, {0xa1}, 1},
+    {u'\u00E4', Alphabet::Default, 0x27, {0x9d}, 1},
+    {u'\u00E5', Alphabet::Default, 0x27, {0x99}, 1},
+    {u'\u00E7', Alphabet::Default, 0x2b, {0xa7}, 1},
+    {u'\u00E8', Alphabet::Default, 0x2f, {0x8f}, 1},
+    {u'\u00E9', Alphabet::Default, 0x2f, {0x8d}, 1},
+    {u'\u00EA', Alphabet::Default, 0x2f, {0x93}, 1},
+    {u'\u00EB', Alphabet::Default, 0x2f, {0x9d}, 1},
+    {u'\u00EC', Alphabet::Default, 0x37, {0x8f}, 1},
+    {u'\u00ED', Alphabet::Default, 0x37, {0x8d}, 1},
+    {u'\u00EE', Alphabet::Default, 0x37, {0x93}, 1},
+    {u'\u00EF', Alphabet::Default, 0x37, {0x9d}, 1},
+    {u'\u00F0', Alphabet::Default, 0x2d, {0xe0, 0x9d}, 2},
+    {u'\u00F1', Alphabet::Default, 0x41, {0xa1}, 1},
+    {u'\u00F2', Alphabet::Default, 0x43, {0x8f}, 1},
+    {u'\u00F3', Alphabet::Default, 0x43, {0x8d}, 1},
+    {u'\u00F4', Alphabet::Default, 0x43, {0x93}, 1},
+    {u'\u00F5', Alphabet::Default, 0x43, {0xa1}, 1},
+    {u'\u00F6', Alphabet::Default, 0x43, {0x9d}, 1},
+    {u'\u00F8', Alphabet::Default, 0x43, {0xa5}, 1},
+    {u'\u00F9', Alphabet::Default, 0x4f, {0x8f}, 1},
+    {u'\u00FA', Alphabet::Default, 0x4f, {0x8d}, 1},
+    {u'\u00FB', Alphabet::Default, 0x4f, {0x93}, 1},
+    {u'\u00FC', Alphabet::Default, 0x4f, {0x9d}, 1},
+    {u'\u00FD', Alphabet::Default, 0x57, {0x8d}, 1},
+    {u'\u00FF', Alphabet::Default, 0x57, {0x9d}, 1},
+    {u'\u0100', Alphabet::Default, 0x27, {0xab}, 1},
+    {u'\u0101', Alphabet::Default, 0x27, {0xab}, 1},
+    {u'\u0102', Alphabet::Default, 0x27, {0x91}, 1},
+    {u'\u0103', Alphabet::Default, 0x27, {0x91}, 1},
+    {u'\u0104', Alphabet::Default, 0x27, {0xa9}, 1},
+    {u'\u0105', Alphabet::Default, 0x27, {0xa9}, 1},
+    {u'\u0106', Alphabet::Default, 0x2b, {0x8d}, 1},
+    {u'\u0107', Alphabet::Default, 0x2b, {0x8d}, 1},
+    {u'\u0108', Alphabet::Default, 0x2b, {0x93}, 1},
+    {u'\u0109', Alphabet::Default, 0x2b, {0x93}, 1},
+    {u'\u010A', Alphabet::Default, 0x2b, {0xa3}, 1},
+    {u'\u010B', Alphabet::Default, 0x2b, {0xa3}, 1},
+    {u'\u010C', Alphabet::Default, 0x2b, {0x97}, 1},
+    {u'\u010D', Alphabet::Default, 0x2b, {0x97}, 1},
+    {u'\u010E', Alphabet::Default, 0x2d, {0x97}, 1},
+    {u'\u010F', Alphabet::Default, 0x2d, {0x97}, 1},
+    {u'\u0110', Alphabet::Default, 0x2d, {0xd0, 0x3d}, 2},
+    {u'\u0111', Alphabet::Default, 0x2d, {0xd0, 0x3d}, 2},
+    {u'\u0112', Alphabet::Default, 0x2f, {0xab}, 1},
+    {u'\u0113', Alphabet::Default, 0x2f, {0xab}, 1},
+    {u'\u0114', Alphabet::Default, 0x2f, {0x91}, 1},
+    {u'\u0115', Alphabet::Default, 0x2f, {0x91}, 1},
+    {u'\u0116', Alphabet::Default, 0x2f, {0xa3}, 1},
+    {u'\u0117', Alphabet::Default, 0x2f, {0xa3}, 1},
+    {u'\u0118', Alphabet::Default, 0x2f, {0xa9}, 1},
+    {u'\u0119', Alphabet::Default, 0x2f, {0xa9}, 1},
+    {u'\u011A', Alphabet::Default, 0x2f, {0x97}, 1},
+    {u'\u011B', Alphabet::Default, 0x2f, {0x97}, 1},
+    {u'\u011C', Alphabet::Default, 0x33, {0x93}, 1},
+    {u'\u011D', Alphabet::Default, 0x33, {0x93}, 1},
+    {u'\u011E', Alphabet::Default, 0x33, {0x91}, 1},
+    {u'\u011F', Alphabet::Default, 0x33, {0x91}, 1},
+    {u'\u0120', Alphabet::Default, 0x33, {0xa3}, 1},
+    {u'\u0121', Alphabet::Default, 0x33, {0xa3}, 1},
+    {u'\u0122', Alphabet::Default, 0x33, {0xa7}, 1},
+    {u'\u0123', Alphabet::Default, 0x33, {0xa7}, 1},
+    {u'\u0124', Alphabet::Default, 0x35, {0x93}, 1},
+    {u'\u0125', Alphabet::Default, 0x35, {0x93}, 1},
+    {u'\u0126', Alphabet::Default, 0x35, {0xd0, 0x3d}, 2},
+    {u'\u0127', Alphabet::Default, 0x35, {0xd0, 0x3d}, 2},
+    {u'\u0128', Alphabet::Default, 0x37, {0xa1}, 1},
+    {u'\u0129', Alphabet::Default, 0x37, {0xa1}, 1},
+    {u'\u012A', Alphabet::Default, 0x37, {0xab}, 1},
+    {u'\u012B', Alphabet::Default, 0x37, {0xab}, 1},
+    {u'\u012C', Alphabet::Default, 0x37, {0x91}, 1},
+    {u'\u012D', Alphabet::Default, 0x37, {0x91}, 1},
+    {u'\u012E', Alphabet::Default, 0x37, {0xa9}, 1},
+    {u'\u012F', Alphabet::Default, 0x37, {0xa9}, 1},
+    {u'\u0130', Alphabet::Default, 0x37, {0xa3}, 1},
+    {u'\u0134', Alphabet::Default, 0x39, {0x93}, 1},
+    {u'\u0135', Alphabet::Default, 0x39, {0x93}, 1},
+    {u'\u0136', Alphabet::Default, 0x3b, {0xa7}, 1},
+    {u'\u0137', Alphabet::Default, 0x3b, {0xa7}, 1},
+    {u'\u0139', Alphabet::Default, 0x3d, {0x8d}, 1},
+    {u'\u013A', Alphabet::Default, 0x3d, {0x8d}, 1},
+    {u'\u013B', Alphabet::Default, 0x3d, {0xa7}, 1},
+    {u'\u013C', Alphabet::Default, 0x3d, {0xa7}, 1},
+    {u'\u013D', Alphabet::Default, 0x3d, {0x97}, 1},
+    {u'\u013E', Alphabet::Default, 0x3d, {0x97}, 1},
+    {u'\u013F', Alphabet::Default, 0x3d, {0xe0, 0x9d}, 2},
+    {u'\u0140', Alphabet::Default, 0x3d, {0xe0, 0x9d}, 2},
+    {u'\u0141', Alphabet::Default, 0x3d, {0xd0, 0x3d}, 2},
+    {u'\u0142', Alphabet::Default, 0x3d, {0xd0, 0x3d}, 2},
+    {u'\u0143', Alphabet::Default, 0x41, {0x8d}, 1},
+    {u'\u0144', Alphabet::Default, 0x41, {0x8d}, 1},
+    {u'\u0145', Alphabet::Default, 0x41, {0xa7}, 1},
+    {u'\u0146', Alphabet::Default, 0x41, {0xa7}, 1},
+    {u'\u0147', Alphabet::Default, 0x41, {0x97}, 1},
+    {u'\u0148', Alphabet::Default, 0x41, {0x97}, 1},
+    {u'\u014C', Alphabet::Default, 0x43, {0xab}, 1},
+    {u'\u014D', Alphabet::Default, 0x43, {0xab}, 1},
+    {u'\u014E', Alphabet::Default, 0x43, {0x91}, 1},
+    {u'\u014F', Alphabet::Default, 0x43, {0x91}, 1},
+    {u'\u0150', Alphabet::Default, 0x43, {0x9f}, 1},
+    {u'\u0151', Alphabet::Default, 0x43, {0x9f}, 1},
+    {u'\u0154', Alphabet::Default, 0x49, {0x8d}, 1},
+    {u'\u0155', Alphabet::Default, 0x49, {0x8d}, 1},
+    {u'\u0156', Alphabet::Default, 0x49, {0xa7}, 1},
+    {u'\u0157', Alphabet::Default, 0x49, {0xa7}, 1},
+    {u'\u0158', Alphabet::Default, 0x49, {0x97}, 1},
+    {u'\u0159', Alphabet::Default, 0x49, {0x97}, 1},
+    {u'\u015A', Alphabet::Default, 0x4b, {0x8d}, 1},
+    {u'\u015B', Alphabet::Default, 0x4b, {0x8d}, 1},
+    {u'\u015C', Alphabet::Default, 0x4b, {0x93}, 1},
+    {u'\u015D', Alphabet::Default, 0x4b, {0x93}, 1},
+    {u'\u015E', Alphabet::Default, 0x4b, {0xa7}, 1},
+    {u'\u015F', Alphabet::Default, 0x4b, {0xa7}, 1},
+    {u'\u0160', Alphabet::Default, 0x4b, {0x97}, 1},
+    {u'\u0161', Alphabet::Default, 0x4b, {0x97}, 1},
+    {u'\u0162', Alphabet::Default, 0x4d, {0xa7}, 1},
+    {u'\u0163', Alphabet::Default, 0x4d, {0xa7}, 1},
+    {u'\u0164', Alphabet::Default, 0x4d, {0x97}, 1},
+    {u'\u0165', Alphabet::Default, 0x4d, {0x97}, 1},
+    {u'\u0168', Alphabet::Default, 0x4f, {0xa1}, 1},
+    {u'\u0169', Alphabet::Default, 0x4f, {0xa1}, 1},
+    {u'\u016A', Alphabet::Default, 0x4f, {0xab}, 1},
+    {u'\u016B', Alphabet::Default, 0x4f, {0xab}, 1},
+    {u'\u016C', Alphabet::Default, 0x4f, {0x91}, 1},
+    {u'\u016D', Alphabet::Default, 0x4f, {0x91}, 1},
+    {u'\u016E', Alphabet::Default, 0x4f, {0x99}, 1},
+    {u'\u016F', Alphabet::Default, 0x4f, {0x99}, 1},
+    {u'\u0170', Alphabet::Default, 0x4f, {0x9f}, 1},
+    {u'\u0171', Alphabet::Default, 0x4f, {0x9f}, 1},
+    {u'\u0172', Alphabet::Default, 0x4f, {0xa9}, 1},
+    {u'\u0173', Alphabet::Default, 0x4f, {0xa9}, 1},
+    {u'\u0174', Alphabet::Default, 0x53, {0x93}, 1},
+    {u'\u0175', Alphabet::Default, 0x53, {0x93}, 1},
+    {u'\u0176', Alphabet::Default, 0x57, {0x93}, 1},
+    {u'\u0177', Alphabet::Default, 0x57, {0x93}, 1},
+    {u'\u0178', Alphabet::Default, 0x57, {0x9d}, 1},
+    {u'\u0179', Alphabet::Default, 0x59, {0x8d}, 1},
+    {u'\u017A', Alphabet::Default, 0x59, {0x8d}, 1},
+    {u'\u017B', Alphabet::Default, 0x59, {0xa3}, 1},
+    {u'\u017C', Alphabet::Default, 0x59, {0xa3}, 1},
+    {u'\u017D', Alphabet::Default, 0x59, {0x97}, 1},
+    {u'\u017E', Alphabet::Default, 0x59, {0x97}, 1},
+    {u'\u017F', Alphabet::Default, 0x4b, {0xe0, 0xad}, 2},
 };
 
 /// Cyrillic letters of the basic alphabet, one byte each.
 constexpr SingleWeight kCyrillicWeights[] = {
+    {u'\u0404', 0x38},
+    {u'\u0406', 0x60},
     {u'\u0410', 0x0a},
     {u'\u0411', 0x16},
     {u'\u0412', 0x18},
@@ -177,26 +403,24 @@ constexpr SingleWeight kCyrillicWeights[] = {
     {u'\u0444', 0xde},
     {u'\u0445', 0xe0},
     {u'\u0446', 0xf8},
-    {u'\u0406', 0x60},
-    {u'\u0456', 0x60},
-    {u'\u0404', 0x38},
     {u'\u0454', 0x38},
-    {u'\u04D8', 0x10},
-    {u'\u04D9', 0x10},
+    {u'\u0456', 0x60},
     {u'\u0492', 0x1c},
     {u'\u0493', 0x1c},
     {u'\u049A', 0x6e},
     {u'\u049B', 0x6e},
     {u'\u04A2', 0x98},
     {u'\u04A3', 0x98},
-    {u'\u04E8', 0xa8},
-    {u'\u04E9', 0xa8},
-    {u'\u04B0', 0xd8},
-    {u'\u04B1', 0xd8},
     {u'\u04AE', 0xd6},
     {u'\u04AF', 0xd6},
+    {u'\u04B0', 0xd8},
+    {u'\u04B1', 0xd8},
     {u'\u04BA', 0xe8},
     {u'\u04BB', 0xe8},
+    {u'\u04D8', 0x10},
+    {u'\u04D9', 0x10},
+    {u'\u04E8', 0xa8},
+    {u'\u04E9', 0xa8},
 };
 
 /// Cyrillic letters of the extended alphabet (ч ш щ ъ ы ь э ю я).
@@ -221,23 +445,34 @@ constexpr SingleWeight kExtendedWeights[] = {
     {u'\u044F', 0x45},
 };
 
-/// Characters that expand into several primary elements.
-constexpr Expansion kExpansions[] = {
-    {u'\u2116', 2, {0x41, 0x43}},
-    {u'\u2026', 3, {0x09, 0x09, 0x09}},
-    {u'\u2122', 2, {0x4d, 0x3f}},
+/// Cyrillic accented letters (ё ї ў ґ): base letter plus a measured accent.
+constexpr Accented kCyrillicAccented[] = {
+    {u'\u0401', Alphabet::Cyrillic, 0x34, {0x9d}, 1},
+    {u'\u0407', Alphabet::Cyrillic, 0x60, {0x9d}, 1},
+    {u'\u040E', Alphabet::Cyrillic, 0xce, {0x91}, 1},
+    {u'\u0451', Alphabet::Cyrillic, 0x34, {0x9d}, 1},
+    {u'\u0457', Alphabet::Cyrillic, 0x60, {0x9d}, 1},
+    {u'\u045E', Alphabet::Cyrillic, 0xce, {0x91}, 1},
+    {u'\u0490', Alphabet::Cyrillic, 0x1a, {0xe0, 0xad}, 2},
+    {u'\u0491', Alphabet::Cyrillic, 0x1a, {0xe0, 0xad}, 2},
 };
 
-/// Accented letters whose secondary mark was measured.
-constexpr Accented kAccented[] = {
-    {u'\u0401', 0x34, {0x9d}, 1},
-    {u'\u0451', 0x34, {0x9d}, 1},
-    {u'\u0407', 0x60, {0x9d}, 1},
-    {u'\u0457', 0x60, {0x9d}, 1},
-    {u'\u0490', 0x1a, {0xe0, 0xad}, 2},
-    {u'\u0491', 0x1a, {0xe0, 0xad}, 2},
-    {u'\u040E', 0xce, {0x91}, 1},
-    {u'\u045E', 0xce, {0x91}, 1},
+/// Characters that expand into several primary elements.
+constexpr SpecialCode kSpecial[] = {
+    {u'\u00BC', Alphabet::Default, 3, {spec(0x14), spec(0x0d, 0x22, 0x04), spec(0x1a)}, 0xFF, {0, 0}, 0},
+    {u'\u00BD', Alphabet::Default, 3, {spec(0x14), spec(0x0d, 0x22, 0x04), spec(0x16)}, 0xFF, {0, 0}, 0},
+    {u'\u00BE', Alphabet::Default, 3, {spec(0x18), spec(0x0d, 0x22, 0x04), spec(0x1a)}, 0xFF, {0, 0}, 0},
+    {u'\u00C6', Alphabet::Default, 2, {spec(0x27), spec(0x2f)}, 0, {0xe0, 0x9d}, 2},
+    {u'\u00DF', Alphabet::Default, 2, {spec(0x4b), spec(0x4b)}, 0, {0xe0, 0x9d}, 2},
+    {u'\u00E6', Alphabet::Default, 2, {spec(0x27), spec(0x2f)}, 0, {0xe0, 0x9d}, 2},
+    {u'\u0132', Alphabet::Default, 2, {spec(0x37), spec(0x39)}, 0xFF, {0, 0}, 0},
+    {u'\u0133', Alphabet::Default, 2, {spec(0x37), spec(0x39)}, 0xFF, {0, 0}, 0},
+    {u'\u0149', Alphabet::Default, 2, {spec(0x5a, 0x88), spec(0x41)}, 0xFF, {0, 0}, 0},
+    {u'\u0152', Alphabet::Default, 2, {spec(0x43), spec(0x2f)}, 0, {0xe0, 0x9d}, 2},
+    {u'\u0153', Alphabet::Default, 2, {spec(0x43), spec(0x2f)}, 0, {0xe0, 0x9d}, 2},
+    {u'\u2026', Alphabet::Default, 3, {spec(0x09), spec(0x09), spec(0x09)}, 0xFF, {0, 0}, 0},
+    {u'\u2116', Alphabet::Default, 2, {spec(0x41), spec(0x43)}, 0xFF, {0, 0}, 0},
+    {u'\u2122', Alphabet::Default, 2, {spec(0x4d), spec(0x3f)}, 0xFF, {0, 0}, 0},
 };
 
 /// Case folding for comparison: letters compare without regard to case.
@@ -305,11 +540,22 @@ bool encodeCharacter(char16_t ch, CharacterCode& code) {
         // A soft hyphen never takes part in comparison: it yields no element.
         return true;
     }
-    for (const Expansion& entry : kExpansions) {
-        if (entry.character == ch) {
+    for (const SpecialCode& entry : kSpecial) {
+        if (entry.character == ch || entry.character == folded) {
             code.count = entry.count;
             for (std::uint8_t i = 0; i < entry.count; ++i) {
-                code.elements[i] = Element{Alphabet::Default, {entry.weights[i], 0, 0}, 1};
+                code.elements[i] = Element{entry.alphabet, {0, 0, 0}, 0};
+                code.elements[i].length = entry.elements[i].length;
+                for (std::uint8_t b = 0; b < entry.elements[i].length; ++b) {
+                    code.elements[i].bytes[b] = entry.elements[i].bytes[b];
+                }
+            }
+            if (entry.accentLength != 0) {
+                code.accentIndex = entry.accentIndex;
+                code.accentLength = entry.accentLength;
+                for (std::uint8_t i = 0; i < entry.accentLength; ++i) {
+                    code.accent[i] = entry.accent[i];
+                }
             }
             return true;
         }
@@ -325,9 +571,21 @@ bool encodeCharacter(char16_t ch, CharacterCode& code) {
             return true;
         }
     }
-    for (const Accented& entry : kAccented) {
-        if (entry.character == folded || entry.character == ch) {
-            code.elements[0] = Element{Alphabet::Cyrillic, {entry.weight, 0, 0}, 1};
+    for (const Accented& entry : kLatinAccented) {
+        if (entry.character == ch || entry.character == folded) {
+            code.elements[0] = Element{entry.alphabet, {entry.weight, 0, 0}, 1};
+            code.count = 1;
+            code.accentIndex = 0;
+            code.accentLength = entry.accentLength;
+            for (std::uint8_t i = 0; i < entry.accentLength; ++i) {
+                code.accent[i] = entry.accent[i];
+            }
+            return true;
+        }
+    }
+    for (const Accented& entry : kCyrillicAccented) {
+        if (entry.character == ch || entry.character == folded) {
+            code.elements[0] = Element{entry.alphabet, {entry.weight, 0, 0}, 1};
             code.count = 1;
             code.accentIndex = 0;
             code.accentLength = entry.accentLength;
