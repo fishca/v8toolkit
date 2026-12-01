@@ -6,11 +6,13 @@
 #include <QFile>
 #include <QIcon>
 #include <QImageWriter>
+#include <QLibraryInfo>
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QStringList>
 #include <QTimer>
+#include <QTranslator>
 
 #include "formdesign/form_designer.h"
 #include "formdesign/form_inspector.h"
@@ -23,6 +25,14 @@
 int main(int argc, char** argv) {
     QApplication application(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("v8designer"));
+    // Стандартные кнопки и подписи Qt («Отмена», «Да», «Нет», «Открыть»)
+    // должны быть русскими, как и весь интерфейс: без перевода Qt оставляет
+    // английские строки в диалогах ввода имени, открытия файла и вопросов.
+    QTranslator qtBaseTranslator;
+    if (qtBaseTranslator.load(QStringLiteral("qtbase_ru"),
+                              QLibraryInfo::path(QLibraryInfo::TranslationsPath))) {
+        application.installTranslator(&qtBaseTranslator);
+    }
     // Единственный источник версии — CMake project(VERSION): CLI и
     // конфигуратор печатают одно и то же число.
     QCoreApplication::setApplicationVersion(
@@ -91,6 +101,10 @@ int main(int argc, char** argv) {
             i += 2;
             continue;
         }
+        if (argument == QStringLiteral("--add-catalog")) {
+            ++i;
+            continue;
+        }
         if (argument == QStringLiteral("--smoke-test")) {
             continue;
         }
@@ -102,6 +116,15 @@ int main(int argc, char** argv) {
 
     if (!startupFile.isEmpty()) {
         window.openFile(startupFile);
+    }
+
+    // `--add-catalog <имя>` writes a catalog through the same code path as the
+    // context menu item, but without dialogs: smoke runs check the real write
+    // and the tree refresh, not a separate branch of code (ADR-0032).
+    const int addCatalogIndex = arguments.indexOf(QStringLiteral("--add-catalog"));
+    bool catalogFailed = false;
+    if (addCatalogIndex >= 0 && addCatalogIndex + 1 < arguments.size()) {
+        catalogFailed = !window.createCatalog(arguments.at(addCatalogIndex + 1));
     }
 
     // Пустая форма для smoke-прогонов и снимков конструктора.
@@ -167,9 +190,9 @@ int main(int argc, char** argv) {
                 application.exit(1);
                 return;
             }
-            inspector->elementPropertyChanged(
-                fieldId, static_cast<int>(FormInspector::Property::Title),
-                QStringLiteral("Новое имя"));
+            inspector->elementPropertyChanged(fieldId,
+                                              static_cast<int>(FormInspector::Property::Title),
+                                              QStringLiteral("Новое имя"));
             if (designer->document().items[0].children[0].title != u"Новое имя") {
                 application.exit(1);
                 return;
@@ -289,7 +312,9 @@ int main(int argc, char** argv) {
             QCoreApplication::quit();
         });
     } else if (arguments.contains(QStringLiteral("--smoke-test"))) {
-        QTimer::singleShot(150, &application, &QCoreApplication::quit);
+        QTimer::singleShot(150, &application, [&application, catalogFailed] {
+            application.exit(catalogFailed ? 1 : 0);
+        });
     }
 
     return application.exec();

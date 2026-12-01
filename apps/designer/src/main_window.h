@@ -8,6 +8,7 @@
 #include <QMainWindow>
 #include <QString>
 
+#include "catalog_create.h"
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/configuration.h"
 
@@ -57,6 +58,13 @@ public:
     /// Открывает пустую форму в конструкторе.  Используется меню и
     /// `--new-form` для smoke-прогонов.
     void newForm();
+
+    /// Создаёт справочник в открытой файловой базе и перестраивает дерево
+    /// (ADR-0032).  Диалоги задаёт `interactive`: пункт контекстного меню
+    /// ведёт себя разговорчиво, `--add-catalog` — молча, чтобы smoke-прогон
+    /// проверял тот же путь записи, но не ждал нажатия кнопки.
+    bool createCatalog(const QString& name, bool interactive = false,
+                       CatalogCreate::Report* report = nullptr);
 
     /// Выделяет элемент конструктора по имени; используется снимками и
     /// smoke-прогонами, чтобы показать инспектор конкретного поля.
@@ -150,6 +158,15 @@ private:
     /// modules and a metadata object opens its own modules, exactly as the 1C
     /// configurator does.
     void showTreeContextMenu(const QPoint& position);
+    /// Пункт «Добавить справочник…» контекстного меню ветки «Справочники»:
+    /// имя, подтверждение, запись.  Составная часть `createCatalog`.
+    void addCatalogFromTree();
+    /// Ветка коллекции — «Справочники» по каталогу 1С, а не по подписи: у
+    /// пустой конфигурации ветка есть, а коллекции в файле нет.
+    bool isCatalogBranch(const QTreeWidgetItem* item) const;
+    /// Есть ли уже справочник с таким именем: проверка имени для диалога, до
+    /// закрытия базы.
+    bool catalogNameTaken(const QString& name) const;
     /// Opens a root module in its own read-only tab; does nothing when the
     /// configuration has no such module.
     void openRootModule(int moduleIndex);

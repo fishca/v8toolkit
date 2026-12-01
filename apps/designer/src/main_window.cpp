@@ -14,9 +14,11 @@
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetricsF>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHash>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
@@ -30,11 +32,12 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStatusBar>
+#include <QStringList>
 #include <QStyledItemDelegate>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
-#include <QTabBar>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
@@ -42,6 +45,7 @@
 #include <QVBoxLayout>
 
 #include "bsl_highlighter.h"
+#include "catalog_create.h"
 #include "cf_catalog.h"
 #include "form_view.h"
 #include "formdesign/form_designer.h"
@@ -110,8 +114,8 @@ QString hexPreview(const std::vector<std::uint8_t>& bytes, std::size_t limit) {
     QString text;
     text.reserve(static_cast<int>(count * 4));
     for (std::size_t offset = 0; offset < count; offset += 16) {
-        text += QStringLiteral("%1  ").arg(static_cast<qulonglong>(offset), 8, 16,
-                                         QLatin1Char('0'));
+        text +=
+            QStringLiteral("%1  ").arg(static_cast<qulonglong>(offset), 8, 16, QLatin1Char('0'));
         const std::size_t end = std::min(offset + 16, count);
         for (std::size_t index = offset; index < end; ++index) {
             text += QStringLiteral("%1 ").arg(bytes[index], 2, 16, QLatin1Char('0'));
@@ -305,8 +309,7 @@ void MainWindow::buildMenu() {
 
     openFormAction_ = fileMenu->addAction(QStringLiteral("Открыть форму…"));
     openFormAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+O")));
-    connect(openFormAction_, &QAction::triggered, this,
-            [this] { openFormDesignDialog(); });
+    connect(openFormAction_, &QAction::triggered, this, [this] { openFormDesignDialog(); });
 
     saveFormAction_ = fileMenu->addAction(QStringLiteral("Сохранить форму"));
     saveFormAction_->setShortcut(QKeySequence::Save);
@@ -400,8 +403,7 @@ void MainWindow::buildMenu() {
     }
 
     viewMenu->addSeparator();
-    QAction* galleryAction =
-        viewMenu->addAction(QStringLiteral("Галерея элементов управления"));
+    QAction* galleryAction = viewMenu->addAction(QStringLiteral("Галерея элементов управления"));
     galleryAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+G")));
     connect(galleryAction, &QAction::triggered, this, [this] { openControlGallery(); });
 
@@ -419,13 +421,12 @@ void MainWindow::buildMenu() {
     connect(aboutAction, &QAction::triggered, this, [this] {
         QMessageBox::about(
             this, QStringLiteral("О программе"),
-            QStringLiteral(
-                "<b>v8toolkit</b> — открытое ядро платформы в духе 1С.<br>"
-                "Версия %1<br><br>"
-                "M0: дерево метаданных, формы и макеты из базы, редактор модуля,<br>"
-                "интерпретатор подмножества BSL, галерея контролов формы,<br>"
-                "светлая и тёмная темы.<br>"
-                "Язык: C++20, Qt 6. Лицензия: MIT.")
+            QStringLiteral("<b>v8toolkit</b> — открытое ядро платформы в духе 1С.<br>"
+                           "Версия %1<br><br>"
+                           "M0: дерево метаданных, формы и макеты из базы, редактор модуля,<br>"
+                           "интерпретатор подмножества BSL, галерея контролов формы,<br>"
+                           "светлая и тёмная темы.<br>"
+                           "Язык: C++20, Qt 6. Лицензия: MIT.")
                 .arg(QCoreApplication::applicationVersion()));
     });
 }
@@ -1818,6 +1819,16 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         return;
     }
 
+    if (kind == static_cast<int>(TreeNodeKind::Category) && isCatalogBranch(item)) {
+        // 1С создаёт объекты тем же пунктом меню ветки коллекции; пока из
+        // всех коллекций запись есть только у справочников (ADR-0032).
+        QMenu menu(this);
+        QAction* action = menu.addAction(QStringLiteral("Добавить справочник…"));
+        connect(action, &QAction::triggered, this, [this] { addCatalogFromTree(); });
+        menu.exec(tree_->viewport()->mapToGlobal(anchor));
+        return;
+    }
+
     if (kind != static_cast<int>(TreeNodeKind::Object)) {
         return;
     }
@@ -1842,19 +1853,17 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
     v8::metadata::cf::Object& object = category.objects[objectIndex];
 
     const std::vector<v8::metadata::cf::ObjectModule> modules = cfReader_->objectModules(object);
-    const bool opensBody =
-        object.typeTitle == u"Общая форма" || object.typeTitle == u"Общий макет";
+    const bool opensBody = object.typeTitle == u"Общая форма" || object.typeTitle == u"Общий макет";
     if (modules.empty() && !opensBody) {
         return;
     }
 
     QMenu menu(this);
     if (opensBody) {
-        QAction* action = menu.addAction(object.typeTitle == u"Общая форма"
-                                             ? QStringLiteral("Открыть форму")
-                                             : QStringLiteral("Открыть макет"));
-        connect(action, &QAction::triggered, this,
-                [this, &object] { openObjectPayload(object); });
+        QAction* action =
+            menu.addAction(object.typeTitle == u"Общая форма" ? QStringLiteral("Открыть форму")
+                                                              : QStringLiteral("Открыть макет"));
+        connect(action, &QAction::triggered, this, [this, &object] { openObjectPayload(object); });
         if (!modules.empty()) {
             menu.addSeparator();
         }
@@ -1873,6 +1882,169 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         });
     }
     menu.exec(tree_->viewport()->mapToGlobal(anchor));
+}
+
+bool MainWindow::isCatalogBranch(const QTreeWidgetItem* item) const {
+    if (item == nullptr) {
+        return false;
+    }
+    const CfCatalog::CategoryInfo* info =
+        CfCatalog::category(item->data(0, ItemGuidRole).toString());
+    return info != nullptr && info->typeTitle == QStringLiteral("Справочник");
+}
+
+bool MainWindow::catalogNameTaken(const QString& name) const {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    const QString wanted = name.trimmed();
+    for (const v8::metadata::cf::Category& category : cfReader_->configuration().categories) {
+        if (category.typeTitle != u"Справочник") {
+            continue;
+        }
+        for (const v8::metadata::cf::Object& object : category.objects) {
+            if (toQString(object.name).compare(wanted, Qt::CaseInsensitive) == 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void MainWindow::addCatalogFromTree() {
+    if (cfReader_ == nullptr) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("Добавить справочник"),
+            QStringLiteral("Запись пока поддерживается только для файловой базы 1CD.\n\n"
+                           "Открыто: %1\nКонтейнеры конфигурации (.cf, .cfe, .epf), как и "
+                           "демонстрационная конфигурация, остаются только для чтения (ADR-0032).")
+                .arg(cfPath_.isEmpty() ? QStringLiteral("демонстрационная конфигурация")
+                                       : QFileInfo(cfPath_).fileName()));
+        return;
+    }
+
+    // Свободное имя по образцу 1С: «Справочник1», «Справочник2», …
+    QString name = QStringLiteral("Справочник1");
+    for (int number = 2; catalogNameTaken(name); ++number) {
+        name = QStringLiteral("Справочник%1").arg(number);
+    }
+    while (true) {
+        bool accepted = false;
+        const QString typed = QInputDialog::getText(this, QStringLiteral("Новый справочник"),
+                                                    QStringLiteral("Имя справочника:"),
+                                                    QLineEdit::Normal, name, &accepted);
+        if (!accepted) {
+            return;
+        }
+        std::u16string nameError;
+        if (!v8::metadata::isValidCatalogName(typed.toStdU16String(), &nameError)) {
+            QMessageBox::warning(this, QStringLiteral("Недопустимое имя"), toQString(nameError));
+            continue;
+        }
+        if (catalogNameTaken(typed)) {
+            QMessageBox::warning(
+                this, QStringLiteral("Имя занято"),
+                QStringLiteral("Справочник «%1» уже есть в конфигурации.").arg(typed.trimmed()));
+            continue;
+        }
+        name = typed.trimmed();
+        break;
+    }
+
+    const QString question =
+        QStringLiteral("В базе %1 появится объект метаданных, его таблица (_ReferenceNN), "
+                       "изменения в DBSCHEMA и DBNames.\n\n"
+                       "Перед заменой файла рядом сохранится копия .bak-<дата>.\n"
+                       "База должна быть закрыта в 1С:Предприятии.\n\nПродолжить?")
+            .arg(QFileInfo(toQString(database.u16string())).fileName());
+    if (QMessageBox::question(this, QStringLiteral("Добавить справочник «%1»?").arg(name),
+                              question) != QMessageBox::Yes) {
+        return;
+    }
+
+    CatalogCreate::Report report;
+    createCatalog(name, true, &report);
+}
+
+bool MainWindow::createCatalog(const QString& name, bool interactive,
+                               CatalogCreate::Report* report) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+
+    CatalogCreate::Request request;
+    request.path = std::filesystem::path(cfPath_.toStdU16String());
+    request.name = name.toStdU16String();
+
+    // Файл базы освобождается до записи: Reader держит его открытым на чтение,
+    // а правка заменяет целевой файл целиком (ADR-0024).
+    QGuiApplication::setOverrideCursor(Qt::WaitCursor);
+    cfReader_.reset();
+    closeModuleTabs();
+    rootModules_.clear();
+    rootModulesLoaded_ = false;
+    std::u16string error;
+    CatalogCreate::Report written;
+    const bool created = CatalogCreate::create(request, &written, &error);
+    QGuiApplication::restoreOverrideCursor();
+
+    // Дерево строится заново из файла — и после записи, и после ошибки:
+    // прежний Reader уже закрыт, а на экране должен остаться открытый объект.
+    openPath(cfPath_, interactive ? FailureReport::Dialog : FailureReport::Output);
+
+    if (!created) {
+        const QString message = toQString(error);
+        // В консоли smoke-прогона ошибка видна только так: панель «Сообщения»
+        // никто не читает.
+        qWarning("v8designer: справочник «%s» не создан: %s", qUtf8Printable(name),
+                 qUtf8Printable(message));
+        appendOutput(message);
+        tabs_->setCurrentWidget(outputTab_);
+        statusBar()->showMessage(
+            QStringLiteral("Справочник «%1» не добавлен: %2").arg(name, message));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Справочник не добавлен"), message);
+        }
+        return false;
+    }
+
+    QStringList lines;
+    lines << QStringLiteral("Справочник «%1» создан: файл %2, таблица %3 (номер %4 в DBNames).")
+                 .arg(name, toQString(written.uuid), toQString(written.tableName))
+                 .arg(static_cast<qulonglong>(written.tableNumber));
+    if (written.configurationCreated) {
+        lines << QStringLiteral("База была пустой: создана первая конфигурация — «Конфигурация» "
+                                "с языком «Русский»; справочник записан уже в неё.");
+    }
+    if (written.cachesReset != 0) {
+        lines << QStringLiteral("Кэши метаданных PARAMS сброшены (%1): платформа соберёт их "
+                                "заново при следующем изменении структуры базы.")
+                     .arg(static_cast<qulonglong>(written.cachesReset));
+    }
+    if (!written.backupPath.empty()) {
+        lines << QStringLiteral("Резервная копия: %1")
+                     .arg(QFileInfo(toQString(written.backupPath.u16string())).fileName());
+    }
+    for (const QString& line : lines) {
+        appendOutput(line);
+    }
+    // Новый объект сразу показывается в дереве — так же, как 1С оставляет
+    // выделенным только что созданный объект.
+    selectTreeNode(name);
+    statusBar()->showMessage(lines.front());
+    if (report != nullptr) {
+        *report = written;
+    }
+    if (interactive) {
+        QMessageBox::information(this, QStringLiteral("Справочник создан"),
+                                 lines.join(QLatin1Char('\n')));
+    }
+    return true;
 }
 
 void MainWindow::openRootModule(int moduleIndex) {
@@ -2027,8 +2199,8 @@ void MainWindow::selectCfObjectNode(const v8::metadata::cf::Object& object) {
     v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
     int categoryIndex = -1;
     int objectIndex = -1;
-    for (int c = 0;
-         c < static_cast<int>(configuration.categories.size()) && categoryIndex < 0; ++c) {
+    for (int c = 0; c < static_cast<int>(configuration.categories.size()) && categoryIndex < 0;
+         ++c) {
         v8::metadata::cf::Category& category = configuration.categories[c];
         for (int o = 0; o < static_cast<int>(category.objects.size()); ++o) {
             if (&category.objects[o] == &object) {
@@ -2122,8 +2294,7 @@ bool MainWindow::openContentByName(const QString& objectQuery, const QString& en
     }
     // Общая форма и общий макет — сами себе тело: состава у них нет.
     if ((kind == v8::metadata::cf::SectionKind::Forms && object->typeTitle == u"Общая форма") ||
-        (kind == v8::metadata::cf::SectionKind::Templates &&
-         object->typeTitle == u"Общий макет")) {
+        (kind == v8::metadata::cf::SectionKind::Templates && object->typeTitle == u"Общий макет")) {
         selectCfObjectNode(*object);
         openObjectPayload(*object);
         return true;
@@ -2139,8 +2310,7 @@ bool MainWindow::openContentByName(const QString& objectQuery, const QString& en
         if (v8::base::equalsIgnoreCase(candidate.name, entryName) ||
             v8::base::equalsIgnoreCase(candidate.synonym, entryName) ||
             v8::base::equalsIgnoreCase(candidate.displayName(), entryName) ||
-            (!candidate.guid.empty() &&
-             v8::base::equalsIgnoreCase(candidate.guid, entryName))) {
+            (!candidate.guid.empty() && v8::base::equalsIgnoreCase(candidate.guid, entryName))) {
             entry = &candidate;
             break;
         }
@@ -2204,8 +2374,7 @@ void MainWindow::openControlGallery() {
             [this] { applyAppearance(true, false); });
     connect(gallery, &v8::formui::ControlGallery::appearanceChanged, this,
             [this] { applyAppearance(true, false); });
-    addContentTab(QStringLiteral("formui-gallery"),
-                  QStringLiteral("Элементы управления"), gallery);
+    addContentTab(QStringLiteral("formui-gallery"), QStringLiteral("Элементы управления"), gallery);
 }
 
 void MainWindow::newForm() {
@@ -2232,9 +2401,8 @@ void MainWindow::addDesignerTab(FormDesigner* designer) {
     }
     const int index = tabs_->addTab(designer, designer->displayTitle());
     designerTabs_.insert(designer, designer);
-    tabs_->setTabToolTip(index, designer->filePath().isEmpty()
-                                  ? QStringLiteral("Новая форма")
-                                  : designer->filePath());
+    tabs_->setTabToolTip(index, designer->filePath().isEmpty() ? QStringLiteral("Новая форма")
+                                                               : designer->filePath());
 
     auto* close = new QToolButton(tabs_);
     close->setObjectName(QStringLiteral("designerTabClose"));
@@ -2254,9 +2422,8 @@ void MainWindow::addDesignerTab(FormDesigner* designer) {
         updateDesignerActions();
         updatePageChrome();
     });
-    connect(designer, &FormDesigner::statusMessage, this, [this](const QString& text) {
-        statusBar()->showMessage(text, 6000);
-    });
+    connect(designer, &FormDesigner::statusMessage, this,
+            [this](const QString& text) { statusBar()->showMessage(text, 6000); });
     connect(designer, &FormDesigner::canUndoChanged, this,
             [this](bool) { updateDesignerActions(); });
     connect(designer, &FormDesigner::canRedoChanged, this,
@@ -2279,9 +2446,8 @@ void MainWindow::updateDesignerTabTitle(FormDesigner* designer) {
         return;
     }
     tabs_->setTabText(index, designer->displayTitle());
-    tabs_->setTabToolTip(index, designer->filePath().isEmpty()
-                                    ? QStringLiteral("Новая форма")
-                                    : designer->filePath());
+    tabs_->setTabToolTip(index, designer->filePath().isEmpty() ? QStringLiteral("Новая форма")
+                                                               : designer->filePath());
 }
 
 void MainWindow::closeDesigner(FormDesigner* designer) {
@@ -2313,14 +2479,13 @@ bool MainWindow::maybeCloseDesigner(FormDesigner* designer) {
     if (designer == nullptr || !designer->isDirty()) {
         return true;
     }
-    QMessageBox box(QMessageBox::Question, QStringLiteral("Несохранённая форма"),
-                    QStringLiteral("Форма «%1» изменена. Сохранить изменения?")
-                        .arg(designer->displayTitle()),
-                    QMessageBox::NoButton, this);
-    QAbstractButton* save = box.addButton(QStringLiteral("Сохранить"),
-                                          QMessageBox::AcceptRole);
-    QAbstractButton* discard = box.addButton(QStringLiteral("Не сохранять"),
-                                             QMessageBox::DestructiveRole);
+    QMessageBox box(
+        QMessageBox::Question, QStringLiteral("Несохранённая форма"),
+        QStringLiteral("Форма «%1» изменена. Сохранить изменения?").arg(designer->displayTitle()),
+        QMessageBox::NoButton, this);
+    QAbstractButton* save = box.addButton(QStringLiteral("Сохранить"), QMessageBox::AcceptRole);
+    QAbstractButton* discard =
+        box.addButton(QStringLiteral("Не сохранять"), QMessageBox::DestructiveRole);
     QAbstractButton* cancel = box.addButton(QMessageBox::Cancel);
     box.setDefaultButton(qobject_cast<QPushButton*>(save));
     box.exec();
@@ -2378,8 +2543,8 @@ void MainWindow::saveCurrentFormAs() {
     const QString oldPath = designer->filePath();
     QString path = oldPath.isEmpty() ? QStringLiteral("form.v8form") : oldPath;
     path = QFileDialog::getSaveFileName(
-        this, QStringLiteral("Сохранить форму как"),
-        path, QStringLiteral("Форма v8toolkit (*.v8form);;JSON (*.json);;Все файлы (*)"));
+        this, QStringLiteral("Сохранить форму как"), path,
+        QStringLiteral("Форма v8toolkit (*.v8form);;JSON (*.json);;Все файлы (*)"));
     if (path.isEmpty()) {
         return;
     }
@@ -2549,13 +2714,12 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
                                   "обычная (не управляемая) форма или двоичные данные — "
                                   "такие формы проект пока не показывает.\n");
         }
-        showContentMessage(
-            elementName, title + QStringLiteral(" — ошибка"),
-            QStringLiteral("Не удалось разобрать управляемую форму.\n\nЭлемент: %1\n"
-                           "Размер данных: %2 байт.\n%3\n%4")
-                .arg(elementName)
-                .arg(static_cast<qulonglong>(payload.size()))
-                .arg(hint, toQString(error)));
+        showContentMessage(elementName, title + QStringLiteral(" — ошибка"),
+                           QStringLiteral("Не удалось разобрать управляемую форму.\n\nЭлемент: %1\n"
+                                          "Размер данных: %2 байт.\n%3\n%4")
+                               .arg(elementName)
+                               .arg(static_cast<qulonglong>(payload.size()))
+                               .arg(hint, toQString(error)));
         return;
     }
 
@@ -2567,9 +2731,9 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
 void MainWindow::openTemplateTab(const QString& title, const QString& elementName,
                                  const std::vector<std::uint8_t>& payload) {
     if (payload.empty()) {
-        showContentMessage(elementName, title + QStringLiteral(" — пусто"),
-                           QStringLiteral("Элемент %1 пуст: данных макета в файле нет.")
-                               .arg(elementName));
+        showContentMessage(
+            elementName, title + QStringLiteral(" — пусто"),
+            QStringLiteral("Элемент %1 пуст: данных макета в файле нет.").arg(elementName));
         return;
     }
 
