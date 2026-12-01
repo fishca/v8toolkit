@@ -1,14 +1,17 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "v8/storage/index.h"
+#include "container_builder.h"
 
 namespace v8test {
 
@@ -407,4 +410,135 @@ inline std::vector<std::uint8_t> buildIndexedDatabase(std::uint32_t pageSize = 4
     return pages.bytes();
 }
 
+// ---------------------------------------------------------------------------
+// Minimal file infobase for configuration editing:
+//   CONFIG     — three files: `root`, the configuration object and `versions`
+//   CONFIGSAVE — empty (one service record), the staged configuration
+// Records are 125 bytes: a one-byte deleted flag, then FILENAME NVC(40),
+// CREATION DT, MODIFIED DT, ATTRIBUTES N(5), DATASIZE N(20), BINARYDATA I and
+// PARTNO N(10).
+
+inline constexpr std::size_t kConfigRecordLength = 125;
+
+inline void putFileRecord(std::span<std::uint8_t> record, std::string_view name,
+                          std::uint32_t chunk, std::uint32_t length, std::uint32_t dataSize) {
+    // The record starts with the deleted flag; fields follow at offset 1.
+    // FILENAME NVC(40): a two-byte length, then space-padded UTF-16 text.
+    Pages::putU16At(record, 1, static_cast<std::uint16_t>(name.size()));
+    for (std::size_t i = 0; i < 40; ++i) {
+        const auto ch = i < name.size() ? static_cast<char16_t>(
+                                              static_cast<unsigned char>(name[i]))
+                                        : u' ';
+        Pages::putU16At(record, 3 + i * 2, static_cast<std::uint16_t>(ch));
+    }
+    std::vector<std::uint8_t> buffer(record.begin(), record.end());
+    putPackedNumber(buffer, 97, 5, 0);           // ATTRIBUTES
+    putPackedNumber(buffer, 100, 20, dataSize);  // DATASIZE
+    Pages::putU32(buffer, 111, chunk);           // BINARYDATA
+    Pages::putU32(buffer, 115, length);
+    putPackedNumber(buffer, 119, 10, 0);         // PARTNO
+    std::copy(buffer.begin(), buffer.end(), record.begin());
+}
+
+inline std::vector<std::uint8_t> buildConfigDatabase(std::uint32_t pageSize = 4096) {
+    Pages pages(pageSize);
+    pages.alloc(); // 0: file header
+    pages.alloc(); // 1: free-page object
+    pages.alloc(); // 2: root object
+
+    const std::string configUuid = "d8fe5572-554a-4485-88ea-09c0d601e7d9";
+    const std::string rootText = "{2," + configUuid + ",}";
+    const std::string configText = "{2,\r\n{" + configUuid +
+                                   "},\r\n{cf4abea6-37b2-11d4-940f-008048da11f9,0}\r\n}";
+    const std::string versionsText =
+        "{1,4,\"\",00000000-0000-0000-0000-000000000001,\"root\","
+        "00000000-0000-0000-0000-000000000002,\"" +
+        configUuid + "\",00000000-0000-0000-0000-000000000003,\"versions\","
+                     "00000000-0000-0000-0000-000000000004}";
+
+    std::vector<std::uint8_t> blobStream(256, std::uint8_t{0}); // chunk 0: end marker
+    auto addBlob = [&blobStream](std::string_view text) {
+        const std::vector<std::uint8_t> payload = v8test::storedDeflate(
+            std::span<const std::uint8_t>(
+                reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
+        const std::uint32_t first = static_cast<std::uint32_t>(blobStream.size() / 256);
+        std::size_t offset = 0;
+        std::uint32_t chunk = first;
+        while (true) {
+            const std::size_t used = std::min<std::size_t>(250, payload.size() - offset);
+            const bool last = offset + used >= payload.size();
+            std::array<std::uint8_t, 256> block{};
+            Pages::putU32At(block, 0, last ? 0 : chunk + 1);
+            Pages::putU16At(block, 4, static_cast<std::uint16_t>(used));
+            std::memcpy(block.data() + 6, payload.data() + offset, used);
+            blobStream.insert(blobStream.end(), block.begin(), block.end());
+            if (last) {
+                break;
+            }
+            offset += used;
+            ++chunk;
+        }
+        return std::pair<std::uint32_t, std::uint32_t>(
+            first, static_cast<std::uint32_t>(payload.size()));
+    };
+
+    std::vector<std::uint8_t> configData;
+    auto addFile = [&](std::string_view name, std::string_view text) {
+        const auto [chunk, length] = addBlob(text);
+        std::vector<std::uint8_t> record(kConfigRecordLength, std::uint8_t{0});
+        putFileRecord(record, name, chunk, length, static_cast<std::uint32_t>(text.size()));
+        configData.insert(configData.end(), record.begin(), record.end());
+    };
+    addFile("root", rootText);
+    addFile(configUuid, configText);
+    addFile("versions", versionsText);
+
+    const std::uint32_t configDataPage = writeObject838(pages, configData, false);
+    const std::uint32_t configBlobPage = writeObject838(pages, blobStream, false);
+
+    std::vector<std::uint8_t> stagedData(kConfigRecordLength, std::uint8_t{0});
+    stagedData[0] = 1; // service record: the head of the free-record chain
+    const std::uint32_t stagedDataPage = writeObject838(pages, stagedData, false);
+    const std::vector<std::uint8_t> emptyBlob(256, std::uint8_t{0});
+    const std::uint32_t stagedBlobPage = writeObject838(pages, emptyBlob, false);
+
+    const std::string fileFields =
+        "{\"Fields\",\r\n"
+        "{\"FILENAME\",\"NVC\",0,40,0,\"CI\"},\r\n"
+        "{\"CREATION\",\"DT\",0,0,0,\"CS\"},\r\n"
+        "{\"MODIFIED\",\"DT\",0,0,0,\"CS\"},\r\n"
+        "{\"ATTRIBUTES\",\"N\",0,5,0,\"CS\"},\r\n"
+        "{\"DATASIZE\",\"N\",0,20,0,\"CS\"},\r\n"
+        "{\"BINARYDATA\",\"I\",0,0,0,\"CS\"},\r\n"
+        "{\"PARTNO\",\"N\",0,10,0,\"CS\"}\r\n},\r\n";
+    const std::string configDescriptor =
+        "{\"CONFIG\",0,\r\n" + fileFields + "{\"Indexes\"},\r\n{\"Recordlock\",\"0\"},\r\n"
+        "{\"Files\"," + std::to_string(configDataPage) + "," + std::to_string(configBlobPage) +
+        ",0}\r\n}";
+    const std::string stagedDescriptor =
+        "{\"CONFIGSAVE\",0,\r\n" + fileFields +
+        "{\"Indexes\"},\r\n{\"Recordlock\",\"0\"},\r\n"
+        "{\"Files\"," + std::to_string(stagedDataPage) + "," + std::to_string(stagedBlobPage) +
+        ",0}\r\n}";
+
+    writeObject838At(pages, 2, makeRootStream({configDescriptor, stagedDescriptor}), false);
+
+    auto& freeObject = pages.pages[1];
+    freeObject.assign(pageSize, std::uint8_t{0});
+    freeObject[0] = 0x1C;
+    freeObject[1] = 0xFF;
+
+    auto& header = pages.pages[0];
+    std::memcpy(header.data(), "1CDBMSV8", 8);
+    header[8] = 8;
+    header[9] = 3;
+    header[10] = 8;
+    header[11] = 0;
+    Pages::putU32(header, 12, static_cast<std::uint32_t>(pages.pages.size()));
+    Pages::putU32(header, 16, 1);
+    Pages::putU32(header, 20, pageSize);
+    return pages.bytes();
+}
+
 } // namespace v8test
+
