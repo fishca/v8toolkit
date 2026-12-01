@@ -96,6 +96,8 @@ bool appendTestRows(v8::storage::DatabaseEditor& editor, int count, std::u16stri
     for (int i = 0; i < count; ++i) {
         const v8::storage::FieldValues values{{u"NAME", u"r" + digits(i)}, {u"QTY", u"1"}};
         if (!editor.appendRecord(u"TEST", values, nullptr, &error)) {
+            std::cerr << "appendTestRows: row " << i << " of " << count
+                      << " failed: " << v8::base::toUtf8(error) << '\n';
             return false;
         }
     }
