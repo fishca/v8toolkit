@@ -21,13 +21,21 @@ namespace v8::storage {
 class ObjectReader {
 public:
     /// `block` is the database page number of the object header page.
-    static std::shared_ptr<ObjectReader> open(std::shared_ptr<PageFile> file,
+    static std::shared_ptr<ObjectReader> open(std::shared_ptr<PageSource> file,
                                               DatabaseFormat format,
                                               std::uint32_t block,
                                               std::u16string* error = nullptr);
 
     std::uint64_t length() const {
         return length_;
+    }
+    std::uint32_t pageSize() const {
+        return page_size_;
+    }
+    /// Data pages of the object in stream order; the write layer needs them to
+    /// patch an object in place without rewriting it.
+    const std::vector<std::uint32_t>& dataPages() const {
+        return data_pages_;
     }
 
     bool readAt(std::uint64_t offset, std::span<std::uint8_t> out,
@@ -42,10 +50,10 @@ public:
                   std::vector<std::uint8_t>& out, std::u16string* error = nullptr) const;
 
 private:
-    ObjectReader(std::shared_ptr<PageFile> file, std::uint32_t pageSize,
+    ObjectReader(std::shared_ptr<PageSource> file, std::uint32_t pageSize,
                  std::vector<std::uint32_t> pages, std::uint64_t length);
 
-    std::shared_ptr<PageFile> file_;
+    std::shared_ptr<PageSource> file_;
     std::uint32_t page_size_ = 0;
     std::vector<std::uint32_t> data_pages_;
     std::uint64_t length_ = 0;

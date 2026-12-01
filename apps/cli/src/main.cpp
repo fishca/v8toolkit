@@ -5,6 +5,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -26,6 +27,8 @@
 #include "v8/storage/bytes.h"
 #include "v8/storage/container.h"
 #include "v8/storage/database.h"
+#include "v8/storage/database_writer.h"
+#include "v8/storage/index.h"
 #include "v8/storage/inflate.h"
 
 namespace {
@@ -102,10 +105,24 @@ void printUsage() {
     printLine(u"  v8tool 1cd info <файл.1CD>            сведения о базе");
     printLine(u"  v8tool 1cd tables <файл.1CD>          список таблиц");
     printLine(u"  v8tool 1cd fields <файл.1CD> <таблица> описание полей таблицы");
+    printLine(u"  v8tool 1cd index <файл.1CD> <таблица>   индексы: ключи, дерево, проверка");
+    printLine(u"                                                (--check, --entries, --raw, --tree, "
+              u"--index N, --limit N)");
+    printLine(u"  v8tool 1cd record <файл.1CD> <таблица> <запись>  сырые байты записи");
     printLine(u"  v8tool 1cd dump <файл.1CD> <таблица>  строки (--limit, --offset, --json, --all, "
               u"--blobs)");
     printLine(u"  v8tool 1cd config <файл.1CD>          конфигурация (--extract <каталог>, "
               u"--limit, --all)");
+    printLine(u"  v8tool 1cd verify <файл.1CD>          проверка структуры базы (--indexes)");
+    printLine(u"  v8tool 1cd set <файл.1CD> <таблица> <запись> <поле> <значение>");
+    printLine(u"                                                правка поля (--dry-run, --no-backup)");
+    printLine(u"  v8tool 1cd putblob <файл.1CD> <таблица> <запись> <поле> <файл>");
+    printLine(u"                                                заменить BLOB-значение");
+    printLine(u"  v8tool 1cd addrow <файл.1CD> <таблица> --value \"поле=значение\"");
+    printLine(u"                                                добавить строку");
+    printLine(u"  v8tool 1cd delrow <файл.1CD> <таблица> <запись>");
+    printLine(u"                                                пометить строку удалённой");
+    printLine(u"  v8tool 1cd repack <файл.1CD> --out <новый.1CD>  пересобрать файл базы");
     printLine(u"");
     printLine(u"  v8tool cf info <файл.cf|.cfe|.epf|.erf>     сведения о контейнере");
     printLine(u"  v8tool cf list <файл> [--limit N]           элементы контейнера");
@@ -1686,6 +1703,478 @@ int runOneCdConfig(const std::filesystem::path& path, const std::filesystem::pat
     return failed == 0 ? 0 : 1;
 }
 
+bool parseWriteFlags(const std::vector<std::string>& args, std::size_t start,
+                     v8::storage::WriteOptions& options, std::u16string& error) {
+    for (std::size_t i = start; i < args.size(); ++i) {
+        const std::string& arg = args[i];
+        if (arg == "--dry-run") {
+            options.dryRun = true;
+        } else if (arg == "--no-backup") {
+            options.backup = false;
+        } else {
+            error = u"Неизвестный параметр: " + v8::base::fromUtf8(arg);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool readBinaryFile(const std::filesystem::path& path, std::vector<std::uint8_t>& out,
+                    std::u16string& error) {
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        error = u"Не удалось открыть файл: " + path.u16string();
+        return false;
+    }
+    const std::string bytes((std::istreambuf_iterator<char>(stream)),
+                            std::istreambuf_iterator<char>());
+    out.assign(bytes.begin(), bytes.end());
+    return true;
+}
+
+int finishEditorWrite(v8::storage::DatabaseEditor& editor,
+                      const v8::storage::WriteOptions& options, std::u16string_view message) {
+    std::u16string error;
+    if (!editor.save(&error)) {
+        printError(error);
+        return 1;
+    }
+    if (options.dryRun) {
+        printLine(u"Изменение проверено, файл не изменён (--dry-run).");
+        return 0;
+    }
+    printLine(message);
+    return 0;
+}
+
+struct IndexOptions {
+    std::uint32_t indexNumber = 0;
+    bool single = false;
+    bool entries = false;
+    bool raw = false;
+    bool tree = false;
+    bool check = false;
+    std::uint64_t limit = 0;
+};
+
+int runOneCdIndex(const std::filesystem::path& path, const std::string& tableNameUtf8,
+                  const IndexOptions& options) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(path, &error);
+    if (database == nullptr) {
+        printError(error);
+        return 1;
+    }
+    const v8::storage::Table* table =
+        database->findTable(v8::base::fromUtf8(tableNameUtf8));
+    if (table == nullptr) {
+        printError(u"Таблица не найдена: " + v8::base::fromUtf8(tableNameUtf8));
+        return 1;
+    }
+    if (table->indexes().empty()) {
+        printLine(u"Таблица: " + table->name() + u", индексов в дескрипторе нет");
+        return 0;
+    }
+    if (table->files().index == 0) {
+        printError(u"Таблица " + table->name() +
+                   u": индексы объявлены, но файла индексов в дескрипторе нет");
+        return 1;
+    }
+    if (options.single && options.indexNumber >= table->indexes().size()) {
+        printError(u"Индекс с номером " + u16Number(options.indexNumber) +
+                   u" не объявлен, всего индексов " +
+                   u16Number(static_cast<std::uint32_t>(table->indexes().size())));
+        return 1;
+    }
+
+    std::vector<std::vector<v8::storage::IndexEntry>> entries;
+    std::vector<v8::storage::IndexStats> stats;
+    if (!v8::storage::readTableIndexes(*database, *table, entries, &stats, &error)) {
+        printError(error);
+        return 1;
+    }
+
+    std::uint64_t live = 0;
+    for (std::uint32_t record = 0; record < table->recordCount(); ++record) {
+        v8::storage::Record row;
+        if (!table->readRecord(record, row, &error)) {
+            printError(error);
+            return 1;
+        }
+        if (!row.deleted) {
+            ++live;
+        }
+    }
+
+    printLine(u"Таблица: " + table->name() + u", записей " +
+              u16Number(table->recordCount()) + u", живых " +
+              u16Number(static_cast<std::uint32_t>(live)) + u", индексов " +
+              u16Number(static_cast<std::uint32_t>(table->indexes().size())));
+    printLine(padRight(u"#", 4) + padRight(u"Имя", 24) + padRight(u"Уник.", 7) +
+              padRight(u"Ключ", 7) + padRight(u"Записей", 9) + padRight(u"Листов", 8) +
+              padRight(u"Ветвей", 8) + padRight(u"Глубина", 9) + u"Поля");
+    for (std::size_t i = 0; i < table->indexes().size(); ++i) {
+        const v8::storage::IndexInfo& info = table->indexes()[i];
+        std::u16string fields;
+        for (const std::u16string& field : info.fields) {
+            if (!fields.empty()) {
+                fields += u", ";
+            }
+            fields += field;
+        }
+        printLine(padRight(u16Number(static_cast<std::uint32_t>(i)), 4) + padRight(info.name, 24) +
+                  padRight(info.unique ? u"да" : u"нет", 7) + padRight(u16Number(stats[i].keyLength), 7) +
+                  padRight(u16Number(stats[i].entries), 9) + padRight(u16Number(stats[i].leafPages), 8) +
+                  padRight(u16Number(stats[i].branchPages), 8) + padRight(u16Number(stats[i].depth), 9) +
+                  fields);
+        printLine(u"    описание @" + u16Number(static_cast<std::uint32_t>(stats[i].descriptorOffset)) +
+                  u", корень @" + u16Number(static_cast<std::uint32_t>(stats[i].rootOffset)) +
+                  u", флаги " + u16Number(static_cast<std::uint32_t>(stats[i].rootFlags)) +
+                  u", свободная @" + u16Number(stats[i].firstFreePage) + u", заголовок " +
+                  v8::storage::toHexLower(stats[i].rootHeader));
+        if (stats[i].entries != live) {
+            printError(u"Индекс " + info.name + u": ключей " + u16Number(stats[i].entries) +
+                       u", а живых записей " + u16Number(static_cast<std::uint32_t>(live)));
+        }
+    }
+
+    if (options.check) {
+        std::size_t failures = 0;
+        std::uint64_t checked = 0;
+        for (std::size_t i = 0; i < table->indexes().size(); ++i) {
+            if (options.single && options.indexNumber != i) {
+                continue;
+            }
+            const v8::storage::IndexInfo& info = table->indexes()[i];
+            const std::uint32_t keyLength = stats[i].keyLength;
+            std::vector<std::uint8_t> previous;
+            for (const v8::storage::IndexEntry& entry : entries[i]) {
+                std::vector<std::uint8_t> rawRecord;
+                if (!table->readRecordRaw(entry.record, rawRecord, &error)) {
+                    printError(error);
+                    return 1;
+                }
+                std::vector<std::uint8_t> computed;
+                if (!v8::storage::computeIndexKey(*table, info.fields, rawRecord, keyLength,
+                                                  computed, &error)) {
+                    printError(error);
+                    return 1;
+                }
+                ++checked;
+                if (computed != entry.key) {
+                    ++failures;
+                    if (failures <= 10) {
+                        printError(u"Индекс " + info.name + u", запись " +
+                                   u16Number(entry.record) + u": ключ не совпадает");
+                        printLine(u"  в файле: " + v8::storage::indexKeyToHex(entry));
+                        printLine(u"  расчёт:  " +
+                                  v8::storage::toHexLower(computed));
+                    }
+                }
+                if (!previous.empty() && entry.key < previous) {
+                    ++failures;
+                    if (failures <= 10) {
+                        printError(u"Индекс " + info.name + u": ключи идут не по порядку");
+                    }
+                }
+                previous = entry.key;
+            }
+        }
+        printLine(u"Проверено ключей: " + u16Number(static_cast<std::uint32_t>(checked)) +
+                  u", расхождений: " + u16Number(static_cast<std::uint32_t>(failures)));
+        return failures == 0 ? 0 : 1;
+    }
+
+    if (options.tree) {
+        for (std::size_t i = 0; i < table->indexes().size(); ++i) {
+            if (options.single && options.indexNumber != i) {
+                continue;
+            }
+            printLine(u"Ветви индекса " + u16Number(static_cast<std::uint32_t>(i)) + u" (" +
+                      table->indexes()[i].name + u"):");
+            for (const v8::storage::IndexBranchEntry& branch : stats[i].branches) {
+                std::u16string key = v8::storage::toHexLower(branch.key);
+                if (key.size() > 60) {
+                    key = key.substr(0, 60) + u"…";
+                }
+                printLine(u"  @" + u16Number(static_cast<std::uint32_t>(branch.childOffset)) +
+                          u" запись " + u16Number(branch.record) + u" ключ " + key);
+            }
+        }
+    }
+
+    if (!options.entries) {
+        return 0;
+    }
+
+    if (options.raw) {
+        printLine(u"# индекс\tзапись\tключ\tполя_hex");
+    }
+    for (std::size_t i = 0; i < table->indexes().size(); ++i) {
+        if (options.single && options.indexNumber != i) {
+            continue;
+        }
+        const v8::storage::IndexInfo& info = table->indexes()[i];
+        if (options.raw) {
+            std::u16string metaFields;
+            for (std::size_t f = 0; f < info.fields.size(); ++f) {
+                if (f != 0) {
+                    metaFields += u",";
+                }
+                metaFields += info.fields[f];
+            }
+            printLine(u"#meta\t" + u16Number(static_cast<std::uint32_t>(i)) + u"\t" + info.name +
+                      u"\t" + (info.unique ? u"1" : u"0") + u"\t" +
+                      u16Number(stats[i].keyLength) + u"\t" +
+                      u16Number(stats[i].entries) + u"\t" + metaFields);
+        }
+        if (!options.raw) {
+            printLine(u"");
+            printLine(u"Записи индекса " + u16Number(static_cast<std::uint32_t>(i)) + u" (" +
+                      info.name + u"):");
+            if (info.fields.size() == 1) {
+                printLine(padRight(u"#", 8) + padRight(u"Запись", 8) + padRight(u"Ключ (hex)", 40) +
+                          info.fields[0]);
+            } else {
+                printLine(padRight(u"#", 8) + padRight(u"Запись", 8) + u"Ключ (hex)");
+            }
+        }
+        std::uint64_t shown = 0;
+        for (const v8::storage::IndexEntry& entry : entries[i]) {
+            if (options.limit != 0 && shown >= options.limit) {
+                break;
+            }
+            if (options.raw) {
+                std::u16string fields;
+                std::vector<std::uint8_t> rawRecord;
+                if (!table->readRecordRaw(entry.record, rawRecord, &error)) {
+                    printError(error);
+                    return 1;
+                }
+                for (const std::u16string& name : info.fields) {
+                    const v8::storage::Field* field = table->findField(name);
+                    if (!fields.empty()) {
+                        fields += u",";
+                    }
+                    if (field == nullptr ||
+                        static_cast<std::size_t>(field->offset) + field->size > rawRecord.size()) {
+                        fields += u"?";
+                        continue;
+                    }
+                    fields += v8::storage::toHexLower(std::span<const std::uint8_t>(
+                        rawRecord.data() + field->offset, field->size));
+                }
+                printLine(u16Number(static_cast<std::uint32_t>(i)) + u"\t" +
+                          u16Number(entry.record) + u"\t" +
+                          v8::storage::indexKeyToHex(entry) + u"\t" + fields);
+                ++shown;
+                continue;
+            }
+            std::u16string line = padRight(u16Number(static_cast<std::uint32_t>(shown + 1)), 8) +
+                                  padRight(u16Number(entry.record), 8);
+            std::u16string key = v8::storage::indexKeyToHex(entry);
+            if (!info.fields.empty()) {
+                if (key.size() > 36) {
+                    key = key.substr(0, 36) + u"…";
+                }
+                line += padRight(key, 40);
+                v8::storage::Record row;
+                if (!table->readRecord(entry.record, row, &error)) {
+                    printError(error);
+                    return 1;
+                }
+                for (std::size_t f = 0; f < info.fields.size(); ++f) {
+                    const v8::storage::Field* field = table->findField(info.fields[f]);
+                    if (field == nullptr) {
+                        continue;
+                    }
+                    if (f != 0) {
+                        line += u" | ";
+                    }
+                    const std::size_t index = static_cast<std::size_t>(field - table->fields().data());
+                    if (index < row.values.size()) {
+                        line += row.values[index].presentation();
+                    }
+                }
+            } else {
+                line += key;
+            }
+            printLine(line);
+            ++shown;
+        }
+    }
+    return 0;
+}
+
+int runOneCdVerify(const std::filesystem::path& path, bool checkIndexes) {
+    std::vector<std::u16string> problems;
+    std::u16string error;
+    if (!v8::storage::verifyDatabase(path, checkIndexes, problems, &error)) {
+        printError(error);
+        return 1;
+    }
+    if (problems.empty()) {
+        printLine(u"Проверка пройдена, замечаний нет.");
+        return 0;
+    }
+    for (const std::u16string& problem : problems) {
+        printLine(u" - " + problem);
+    }
+    printLine(u"Замечаний: " + u16Number(static_cast<std::uint32_t>(problems.size())));
+    return 1;
+}
+
+int runOneCdSet(const std::filesystem::path& path, const std::string& tableName,
+                const std::string& recordText, const std::string& fieldName,
+                const std::string& value, const v8::storage::WriteOptions& options) {
+    std::uint64_t record = 0;
+    if (!parseCount(recordText, record) || record > 0xFFFFFFFFull) {
+        printError(u"Неверный номер записи: " + v8::base::fromUtf8(recordText));
+        return 2;
+    }
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    if (!editor->setField(v8::base::fromUtf8(tableName), static_cast<std::uint32_t>(record),
+                          v8::base::fromUtf8(fieldName), v8::base::fromUtf8(value), &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    return finishEditorWrite(*editor, options,
+                             u"Таблица " + v8::base::fromUtf8(tableName) + u", запись " +
+                                 u16Number(static_cast<std::uint32_t>(record)) + u", поле " +
+                                 v8::base::fromUtf8(fieldName) + u": значение записано.");
+}
+
+int runOneCdPutBlob(const std::filesystem::path& path, const std::string& tableName,
+                    const std::string& recordText, const std::string& fieldName,
+                    const std::filesystem::path& file, const v8::storage::WriteOptions& options) {
+    std::uint64_t record = 0;
+    if (!parseCount(recordText, record) || record > 0xFFFFFFFFull) {
+        printError(u"Неверный номер записи: " + v8::base::fromUtf8(recordText));
+        return 2;
+    }
+    std::vector<std::uint8_t> bytes;
+    std::u16string error;
+    if (!readBinaryFile(file, bytes, error)) {
+        printError(error);
+        return 1;
+    }
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    if (!editor->setBlob(v8::base::fromUtf8(tableName), static_cast<std::uint32_t>(record),
+                         v8::base::fromUtf8(fieldName), bytes, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    return finishEditorWrite(
+        *editor, options,
+        u"Таблица " + v8::base::fromUtf8(tableName) + u", запись " +
+            u16Number(static_cast<std::uint32_t>(record)) + u", поле " +
+            v8::base::fromUtf8(fieldName) + u": записано байт " +
+            u16Number(static_cast<std::uint32_t>(bytes.size())) + u".");
+}
+
+int runOneCdAddRow(const std::filesystem::path& path, const std::string& tableName,
+                   const v8::storage::FieldValues& values,
+                   const v8::storage::WriteOptions& options) {
+    if (values.empty()) {
+        printError(u"Укажите хотя бы одно значение: --value \"поле=значение\".");
+        return 2;
+    }
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    std::uint32_t newRecord = 0;
+    if (!editor->appendRecord(v8::base::fromUtf8(tableName), values, &newRecord, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    return finishEditorWrite(*editor, options,
+                             u"Таблица " + v8::base::fromUtf8(tableName) + u": добавлена запись " +
+                                 u16Number(newRecord) + u".");
+}
+
+int runOneCdRecord(const std::filesystem::path& path, const std::string& tableNameUtf8,
+                   std::uint32_t record) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(path, &error);
+    if (database == nullptr) {
+        printError(error);
+        return 1;
+    }
+    const v8::storage::Table* table =
+        database->findTable(v8::base::fromUtf8(tableNameUtf8));
+    if (table == nullptr) {
+        printError(u"Таблица не найдена: " + v8::base::fromUtf8(tableNameUtf8));
+        return 1;
+    }
+    std::vector<std::uint8_t> raw;
+    if (!table->readRecordRaw(record, raw, &error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Таблица: " + table->name() + u", запись " +
+              u16Number(record) + u", длина " + u16Number(table->recordLength()));
+    printLine(u"  байты: " + v8::storage::toHexLower(raw));
+    for (const v8::storage::Field& field : table->fields()) {
+        if (static_cast<std::size_t>(field.offset) + field.size > raw.size()) {
+            continue;
+        }
+        printLine(u"  " + padRight(field.name, 20) + padRight(v8::storage::fieldTypeCode(field.type), 5) +
+                  u"@" + padRight(u16Number(field.offset), 6) + u" " +
+                  v8::storage::toHexLower(std::span<const std::uint8_t>(
+                      raw.data() + field.offset, field.size)));
+    }
+    return 0;
+}
+int runOneCdDeleteRow(const std::filesystem::path& path, const std::string& tableName,
+                      std::uint32_t record, const v8::storage::WriteOptions& options) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    if (!editor->deleteRecord(v8::base::fromUtf8(tableName), record, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    return finishEditorWrite(*editor, options,
+                             u"Таблица " + v8::base::fromUtf8(tableName) + u": запись " +
+                                 u16Number(record) + u" удалена.");
+}
+
+int runOneCdRepack(const std::filesystem::path& source,
+                   const std::filesystem::path& target) {
+    std::u16string error;
+    if (!v8::storage::repackDatabase(source, target, false, &error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Файл пересобран: " + target.u16string());
+    return 0;
+}
+
 int runOneCd(const std::vector<std::string>& args,
              const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 3) {
@@ -1727,6 +2216,78 @@ int runOneCd(const std::vector<std::string>& args,
         }
         return runOneCdFields(paths[3], args[4]);
     }
+    if (subcommand == "index") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd index <база> <таблица> "
+                       u"[--index N] [--entries] [--raw] [--limit N]");
+            return 2;
+        }
+        IndexOptions options;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--entries") {
+                options.entries = true;
+                continue;
+            }
+            if (arg == "--tree") {
+                options.tree = true;
+                continue;
+            }
+            if (arg == "--check") {
+                options.check = true;
+                continue;
+            }
+            if (arg == "--raw") {
+                options.entries = true;
+                options.raw = true;
+                continue;
+            }
+            if (arg == "--index") {
+                std::uint64_t number = 0;
+                if (i + 1 >= args.size() ||
+                    !parseCount(args[i + 1], number) || number > 0xFFFFFFFFu) {
+                    printError(u"Неверное значение параметра --index");
+                    return 2;
+                }
+                options.indexNumber = static_cast<std::uint32_t>(number);
+                options.single = true;
+                ++i;
+                continue;
+            }
+            if (arg.rfind("--index=", 0) == 0) {
+                std::uint64_t number = 0;
+                if (!parseCount(arg.substr(8), number) || number > 0xFFFFFFFFu) {
+                    printError(u"Неверное значение параметра --index");
+                    return 2;
+                }
+                options.indexNumber = static_cast<std::uint32_t>(number);
+                options.single = true;
+                continue;
+            }
+            if (arg == "--limit") {
+                std::uint64_t count = 0;
+                if (i + 1 >= args.size() || !parseCount(args[i + 1], count)) {
+                    printError(u"Неверное значение параметра --limit");
+                    return 2;
+                }
+                options.limit = count;
+                ++i;
+                continue;
+            }
+            if (arg.rfind("--limit=", 0) == 0) {
+                std::uint64_t count = 0;
+                if (!parseCount(arg.substr(8), count)) {
+                    printError(u"Неверное значение параметра --limit");
+                    return 2;
+                }
+                options.limit = count;
+                continue;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+            return 2;
+        }
+        return runOneCdIndex(paths[3], args[4], options);
+    }
     if (subcommand == "config") {
         if (args.size() < 4) {
             printError(u"Не указан файл базы.");
@@ -1760,7 +2321,156 @@ int runOneCd(const std::vector<std::string>& args,
         }
         return runOneCdConfig(paths[3], outDir, limit, showDeleted);
     }
-    printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand));
+    if (subcommand == "verify") {
+        if (args.size() < 4) {
+            printError(u"Не указан файл базы.");
+            return 2;
+        }
+        bool checkIndexes = false;
+        for (std::size_t i = 4; i < args.size(); ++i) {
+            if (args[i] == "--indexes") {
+                checkIndexes = true;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        return runOneCdVerify(paths[3], checkIndexes);
+    }
+    if (subcommand == "set") {
+        if (args.size() < 8) {
+            printError(u"Использование: v8tool 1cd set <база> <таблица> <запись> <поле> <значение>");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        std::u16string error;
+        if (!parseWriteFlags(args, 8, options, error)) {
+            printError(error);
+            return 2;
+        }
+        return runOneCdSet(paths[3], args[4], args[5], args[6], args[7], options);
+    }
+    if (subcommand == "putblob") {
+        if (args.size() < 8) {
+            printError(
+                u"Использование: v8tool 1cd putblob <база> <таблица> <запись> <поле> <файл>");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        std::u16string error;
+        if (!parseWriteFlags(args, 8, options, error)) {
+            printError(error);
+            return 2;
+        }
+        return runOneCdPutBlob(paths[3], args[4], args[5], args[6], paths[7], options);
+    }
+    if (subcommand == "addrow") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd addrow <база> <таблица> --value \"поле=значение\"");
+            return 2;
+        }
+        v8::storage::FieldValues values;
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--dry-run") {
+                options.dryRun = true;
+                continue;
+            }
+            if (arg == "--no-backup") {
+                options.backup = false;
+                continue;
+            }
+            std::string pair;
+            if (arg == "--value" && i + 1 < args.size()) {
+                pair = args[++i];
+            } else if (arg.rfind("--value=", 0) == 0) {
+                pair = arg.substr(8);
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+                return 2;
+            }
+            const std::size_t separator = pair.find('=');
+            if (separator == std::string::npos) {
+                printError(u"Ожидалось поле=значение: " + v8::base::fromUtf8(pair));
+                return 2;
+            }
+            values.emplace_back(v8::base::fromUtf8(pair.substr(0, separator)),
+                                v8::base::fromUtf8(pair.substr(separator + 1)));
+        }
+        return runOneCdAddRow(paths[3], args[4], values, options);
+    }
+    if (subcommand == "record") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd record <база> <таблица> <запись>");
+            return 2;
+        }
+        std::uint64_t record = 0;
+        if (!parseCount(args[5], record) || record > 0xFFFFFFFFu) {
+            printError(u"Неверный номер записи: " + v8::base::fromUtf8(args[5]));
+            return 2;
+        }
+        return runOneCdRecord(paths[3], args[4], static_cast<std::uint32_t>(record));
+    }
+    if (subcommand == "delrow") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd delrow <база> <таблица> <запись>");
+            return 2;
+        }
+        std::uint64_t record = 0;
+        if (!parseCount(args[5], record) || record > 0xFFFFFFFFu) {
+            printError(u"Неверный номер записи: " + v8::base::fromUtf8(args[5]));
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--dry-run") {
+                options.dryRun = true;
+            } else if (arg == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+                return 2;
+            }
+        }
+        return runOneCdDeleteRow(paths[3], args[4], static_cast<std::uint32_t>(record), options);
+    }
+    if (subcommand == "repack") {
+        if (args.size() < 4) {
+            printError(u"Не указан файл базы.");
+            return 2;
+        }
+        std::filesystem::path target;
+        for (std::size_t i = 4; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--out" && i + 1 < args.size()) {
+                target = paths[++i];
+            } else if (arg.rfind("--out=", 0) == 0) {
+                target = pathFromU16(v8::base::fromUtf8(arg.substr(6)));
+            } else if (arg == "--force") {
+                // Перезапись и так выполняется только по явному --out.
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+                return 2;
+            }
+        }
+        if (target.empty()) {
+            printError(u"Укажите файл результата: --out <файл.1CD>");
+            return 2;
+        }
+        std::error_code sameFileError;
+        const bool sameFile =
+            std::filesystem::equivalent(target, paths[3], sameFileError) && !sameFileError;
+        if (sameFile) {
+            printError(u"Исходный файл и результат совпадают: укажите другой --out");
+            return 2;
+        }
+        return runOneCdRepack(paths[3], target);
+    }
+    printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
+               u". Доступны: info, tables, fields, dump, config, verify, set, putblob, addrow, "
+               u"repack.");
     return 2;
 }
 

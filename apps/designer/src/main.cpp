@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDebug>
+#include <QFile>
 #include <QIcon>
 #include <QImageWriter>
 #include <QPixmap>
@@ -11,6 +12,8 @@
 #include <QStringList>
 #include <QTimer>
 
+#include "formdesign/form_designer.h"
+#include "formdesign/form_inspector.h"
 #include "formui/form_theme.h"
 #include "formui/gallery.h"
 #include "main_window.h"
@@ -78,7 +81,8 @@ int main(int argc, char** argv) {
         const QString& argument = arguments.at(i);
         if (argument == QStringLiteral("--screenshot") || argument == QStringLiteral("--select") ||
             argument == QStringLiteral("--theme") || argument == QStringLiteral("--appearance") ||
-            argument == QStringLiteral("--gallery-screenshot")) {
+            argument == QStringLiteral("--gallery-screenshot") ||
+            argument == QStringLiteral("--designer-select")) {
             ++i;
             continue;
         }
@@ -98,6 +102,102 @@ int main(int argc, char** argv) {
 
     if (!startupFile.isEmpty()) {
         window.openFile(startupFile);
+    }
+
+    // Пустая форма для smoke-прогонов и снимков конструктора.
+    if (arguments.contains(QStringLiteral("--new-form"))) {
+        window.newForm();
+    }
+
+    const int designerSelectIndex = arguments.indexOf(QStringLiteral("--designer-select"));
+    if (designerSelectIndex >= 0 && designerSelectIndex + 1 < arguments.size()) {
+        window.selectDesignerElement(arguments.at(designerSelectIndex + 1));
+    }
+
+    // Программный сценарий конструктора: добавление, undo/redo, сохранение и
+    // повторное открытие.  Нужен, чтобы smoke проверял связку UI и модели, а
+    // не только запуск окна.
+    if (arguments.contains(QStringLiteral("--designer-smoke"))) {
+        QTimer::singleShot(250, &application, [&application, &window] {
+            auto* designer = window.findChild<FormDesigner*>();
+            if (designer == nullptr) {
+                application.exit(1);
+                return;
+            }
+            designer->addElement(static_cast<int>(v8::form::ItemType::Group),
+                                 static_cast<int>(v8::form::FieldKind::Input),
+                                 static_cast<int>(v8::formdesign::ButtonKind::Normal));
+            designer->addElement(static_cast<int>(v8::form::ItemType::Field),
+                                 static_cast<int>(v8::form::FieldKind::Input),
+                                 static_cast<int>(v8::formdesign::ButtonKind::Normal));
+            designer->undo();
+            designer->redo();
+            designer->duplicateSelected();
+            designer->deleteSelected();
+            if (designer->document().items.size() != 1 ||
+                designer->document().items[0].children.size() != 1) {
+                application.exit(1);
+                return;
+            }
+
+            if (!designer->selectElementByName(QStringLiteral("Группа"))) {
+                application.exit(1);
+                return;
+            }
+            designer->addElement(static_cast<int>(v8::form::ItemType::Table),
+                                 static_cast<int>(v8::form::FieldKind::Input),
+                                 static_cast<int>(v8::formdesign::ButtonKind::Normal));
+            if (designer->document().items[0].children.size() != 2 ||
+                designer->document().items[0].children[1].children.size() != 2) {
+                application.exit(1);
+                return;
+            }
+            designer->undo();
+            designer->redo();
+            designer->undo();
+
+            if (!designer->selectElementByName(QStringLiteral("Поле"))) {
+                application.exit(1);
+                return;
+            }
+            const v8::formdesign::Element& field = designer->document().items[0].children[0];
+            const QString fieldId = QString::fromStdString(field.id.toAsciiString());
+            auto* inspector = designer->findChild<FormInspector*>();
+            if (inspector == nullptr) {
+                application.exit(1);
+                return;
+            }
+            inspector->elementPropertyChanged(
+                fieldId, static_cast<int>(FormInspector::Property::Title),
+                QStringLiteral("Новое имя"));
+            if (designer->document().items[0].children[0].title != u"Новое имя") {
+                application.exit(1);
+                return;
+            }
+            designer->undo();
+            if (designer->document().items[0].children[0].title != u"Поле") {
+                application.exit(1);
+                return;
+            }
+            designer->redo();
+
+            const QString path = QStringLiteral("build-ui/designer-smoke.v8form");
+            QString error;
+            if (!designer->saveAs(path, &error)) {
+                application.exit(1);
+                return;
+            }
+            if (!designer->load(path, &error)) {
+                application.exit(1);
+                return;
+            }
+            QFile::remove(path);
+            if (designer->isDirty()) {
+                application.exit(1);
+                return;
+            }
+            application.exit(0);
+        });
     }
 
     // `--select <текст>` highlights a metadata object and shows its palette, so

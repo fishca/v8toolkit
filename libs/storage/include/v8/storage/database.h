@@ -137,6 +137,23 @@ struct Record {
     std::vector<Value> values;
 };
 
+/// Page numbers of the three files a table may have: rows, blob chunks and
+/// indexes.  Zero means the file is absent, which is normal for empty tables.
+struct TableFiles {
+    std::uint32_t data = 0;
+    std::uint32_t blob = 0;
+    std::uint32_t index = 0;
+};
+
+/// One index declared in the table descriptor.  `fields` lists the key fields
+/// in declaration order; the Key itself is produced by the platform and is not
+/// needed to read rows.
+struct IndexInfo {
+    std::u16string name;
+    bool unique = false;
+    std::vector<std::u16string> fields;
+};
+
 class Table {
 public:
     Table();
@@ -163,9 +180,42 @@ public:
         return system_;
     }
 
+    /// Page numbers of the table's files (rows, blobs, indexes).
+    const TableFiles& files() const {
+        return files_;
+    }
+
+    /// Indexes declared in the table descriptor.
+    const std::vector<IndexInfo>& indexes() const {
+        return indexes_;
+    }
+
+    /// Case-insensitive field lookup; nullptr when the field does not exist.
+    const Field* findField(std::u16string_view name) const;
+
+    /// True when the field belongs to at least one index: such a field cannot
+    /// be changed in place without rewriting the index (ADR-0024, M1).
+    bool isFieldIndexed(std::u16string_view name) const;
+
+    /// Encodes a command-line value into the field slot of a record.
+    /// `record` must be recordLength() bytes long; the NULL flag is written too.
+    bool encodeFieldText(const Field& field, std::u16string_view text,
+                         std::span<std::uint8_t> record, std::u16string* error) const;
+
+    /// Builds a whole record from `field=value` pairs.  Unspecified nullable
+    /// fields become NULL, other unspecified fields stay zeroed (empty value).
+    bool encodeRecordText(
+        const std::vector<std::pair<std::u16string, std::u16string>>& values,
+        std::vector<std::uint8_t>& out, std::u16string* error) const;
+
     /// Reads one physical record.  Returns false only on I/O or format errors;
     /// a deleted record is returned with `deleted == true`.
     bool readRecord(std::uint32_t index, Record& record, std::u16string* error = nullptr) const;
+
+    /// Reads the raw bytes of one physical record (the leading deleted flag
+    /// included).  The index layer needs the exact bytes, not decoded values.
+    bool readRecordRaw(std::uint32_t index, std::vector<std::uint8_t>& raw,
+                       std::u16string* error = nullptr) const;
 
     /// Reads a blob value (memo, text or image).  `ref.length` limits the
     /// number of bytes returned.
@@ -182,6 +232,8 @@ private:
 
     std::u16string name_;
     std::vector<Field> fields_;
+    std::vector<IndexInfo> indexes_;
+    TableFiles files_;
     bool system_ = false;
     std::uint32_t record_length_ = 0;
     std::uint32_t record_count_ = 0;

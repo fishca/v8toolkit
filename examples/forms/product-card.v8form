@@ -1,0 +1,157 @@
+{
+    "format": "v8toolkit.form",
+    "version": 1,
+    "title": "Карточка товара",
+    "attributes": [
+        { "name": "Наименование", "synonym": "Наименование", "type": "Строка(100)" },
+        { "name": "Артикул", "synonym": "Артикул", "type": "Строка(20)" },
+        { "name": "Цена", "synonym": "Цена", "type": "Число(15,2)" },
+        { "name": "Остаток", "synonym": "Остаток", "type": "Число(15,3)" },
+        { "name": "Активен", "synonym": "Активен", "type": "Булево" }
+    ],
+    "items": [
+        {
+            "id": "65e839ea-a22e-4341-99e0-9e274141a02a",
+            "type": "group",
+            "name": "Основные",
+            "title": "Основные",
+            "visible": true,
+            "showTitle": true,
+            "titleLocation": "auto",
+            "layout": "vertical",
+            "representation": "weak",
+            "collapsible": false,
+            "children": [
+                {
+                    "id": "c972ce6f-68a1-46c6-b81b-f4cb67017641",
+                    "type": "field",
+                    "fieldKind": "input",
+                    "name": "Наименование",
+                    "title": "Наименование",
+                    "dataPath": "Наименование",
+                    "visible": true,
+                    "showTitle": true,
+                    "titleLocation": "auto"
+                },
+                {
+                    "id": "d8538036-ef37-49bb-b353-021d45ebee6c",
+                    "type": "field",
+                    "fieldKind": "input",
+                    "name": "Артикул",
+                    "title": "Артикул",
+                    "dataPath": "Артикул",
+                    "visible": true,
+                    "showTitle": true,
+                    "titleLocation": "auto"
+                },
+                {
+                    "id": "ef96d13d-7f1b-4ceb-9581-8d21c2784dc4",
+                    "type": "field",
+                    "fieldKind": "checkBox",
+                    "name": "Активен",
+                    "title": "Активен",
+                    "dataPath": "Активен",
+                    "visible": true,
+                    "showTitle": true,
+                    "titleLocation": "auto"
+                },
+                {
+                    "id": "0e7f0e0f-7474-442c-b316-75576731b6ac",
+                    "type": "group",
+                    "name": "ЦенаОстаток",
+                    "title": "Цена и остаток",
+                    "visible": true,
+                    "showTitle": true,
+                    "titleLocation": "auto",
+                    "layout": "horizontal",
+                    "representation": "none",
+                    "collapsible": false,
+                    "children": [
+                        {
+                            "id": "d3474a98-1bc4-4e92-ba8b-9ff0c6f5e6be",
+                            "type": "field",
+                            "fieldKind": "input",
+                            "name": "Цена",
+                            "title": "Цена",
+                            "dataPath": "Цена",
+                            "visible": true,
+                            "showTitle": true,
+                            "titleLocation": "left"
+                        },
+                        {
+                            "id": "021734f9-7886-40ef-8672-e1480af03660",
+                            "type": "field",
+                            "fieldKind": "input",
+                            "name": "Остаток",
+                            "title": "Остаток",
+                            "dataPath": "Остаток",
+                            "visible": true,
+                            "showTitle": true,
+                            "titleLocation": "left"
+                        }
+                    ]
+                }
+            ]
+        },
+        {
+            "id": "1619df34-5eff-4f35-9fc3-1aa185e30bd3",
+            "type": "decoration",
+            "name": "Разделитель",
+            "title": "",
+            "visible": true,
+            "showTitle": true,
+            "titleLocation": "auto"
+        },
+        {
+            "id": "357ae0a1-b202-4325-9cb8-0c5abe3a6b22",
+            "type": "table",
+            "name": "Цены",
+            "title": "Цены",
+            "visible": true,
+            "showTitle": true,
+            "titleLocation": "auto",
+            "children": [
+                {
+                    "id": "87ce2106-9f20-444d-840b-a9c04c5a30ed",
+                    "type": "column",
+                    "fieldKind": "input",
+                    "name": "КолонкаДата",
+                    "title": "Дата",
+                    "visible": true,
+                    "showTitle": true,
+                    "titleLocation": "auto"
+                },
+                {
+                    "id": "e715617d-5620-4616-af0c-451a2f7214a3",
+                    "type": "column",
+                    "fieldKind": "input",
+                    "name": "КолонкаСклад",
+                    "title": "Склад",
+                    "visible": true,
+                    "showTitle": true,
+                    "titleLocation": "auto"
+                },
+                {
+                    "id": "99990876-72ae-4e50-9ebc-15f9d9afcfc6",
+                    "type": "column",
+                    "fieldKind": "input",
+                    "name": "КолонкаКоличество",
+                    "title": "Количество",
+                    "visible": true,
+                    "showTitle": true,
+                    "titleLocation": "auto"
+                }
+            ]
+        },
+        {
+            "id": "34125f90-9dc2-462c-a5a8-dcb1c10633f1",
+            "type": "button",
+            "name": "Записать",
+            "title": "Записать",
+            "visible": true,
+            "showTitle": true,
+            "titleLocation": "auto",
+            "buttonKind": "primary"
+        }
+    ]
+}

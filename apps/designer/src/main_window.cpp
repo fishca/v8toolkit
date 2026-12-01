@@ -6,6 +6,7 @@
 
 #include <QAction>
 #include <QActionGroup>
+#include <QCloseEvent>
 #include <QCoreApplication>
 #include <QFile>
 #include <QFileDialog>
@@ -33,6 +34,8 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QTabBar>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QTreeWidgetItemIterator>
@@ -41,6 +44,7 @@
 #include "bsl_highlighter.h"
 #include "cf_catalog.h"
 #include "form_view.h"
+#include "formdesign/form_designer.h"
 #include "formui/form_theme.h"
 #include "formui/gallery.h"
 #include "metadata_icons.h"
@@ -257,6 +261,13 @@ QString fillCheckingText(int value) {
     }
 }
 
+QString ensureFormSuffix(QString path) {
+    if (!path.endsWith(QStringLiteral(".v8form"), Qt::CaseInsensitive)) {
+        path += QStringLiteral(".v8form");
+    }
+    return path;
+}
+
 } // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
@@ -272,6 +283,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     loadDemoModule();
     showProperties(-1);
     updateCommandHint();
+    updateDesignerActions();
+    updatePageChrome();
 
     statusBar()->setObjectName(QStringLiteral("mainStatus"));
     themeStatus_ = new QLabel(statusBar());
@@ -285,6 +298,28 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 void MainWindow::buildMenu() {
     menuBar()->setObjectName(QStringLiteral("mainMenuBar"));
     QMenu* fileMenu = menuBar()->addMenu(QStringLiteral("&Файл"));
+
+    newFormAction_ = fileMenu->addAction(QStringLiteral("Новая форма"));
+    newFormAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+N")));
+    connect(newFormAction_, &QAction::triggered, this, [this] { newForm(); });
+
+    openFormAction_ = fileMenu->addAction(QStringLiteral("Открыть форму…"));
+    openFormAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+O")));
+    connect(openFormAction_, &QAction::triggered, this,
+            [this] { openFormDesignDialog(); });
+
+    saveFormAction_ = fileMenu->addAction(QStringLiteral("Сохранить форму"));
+    saveFormAction_->setShortcut(QKeySequence::Save);
+    connect(saveFormAction_, &QAction::triggered, this, [this] { saveCurrentForm(); });
+
+    saveFormAsAction_ = fileMenu->addAction(QStringLiteral("Сохранить форму как…"));
+    connect(saveFormAsAction_, &QAction::triggered, this, [this] { saveCurrentFormAs(); });
+
+    closeFormAction_ = fileMenu->addAction(QStringLiteral("Закрыть форму"));
+    closeFormAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+W")));
+    connect(closeFormAction_, &QAction::triggered, this, [this] { closeCurrentForm(); });
+
+    fileMenu->addSeparator();
     QAction* openAction = fileMenu->addAction(QStringLiteral("Открыть файл базы 1CD…"));
     openAction->setShortcut(QKeySequence::Open);
     connect(openAction, &QAction::triggered, this, [this] { openDatabase(); });
@@ -297,6 +332,35 @@ void MainWindow::buildMenu() {
     connect(exitAction, &QAction::triggered, this, &QWidget::close);
 
     QMenu* editMenu = menuBar()->addMenu(QStringLiteral("&Правка"));
+    undoFormAction_ = editMenu->addAction(QStringLiteral("Отменить"));
+    undoFormAction_->setShortcut(QKeySequence::Undo);
+    connect(undoFormAction_, &QAction::triggered, this, [this] {
+        if (auto* designer = currentDesigner()) {
+            designer->undo();
+        }
+    });
+    redoFormAction_ = editMenu->addAction(QStringLiteral("Повторить"));
+    redoFormAction_->setShortcut(QKeySequence::Redo);
+    connect(redoFormAction_, &QAction::triggered, this, [this] {
+        if (auto* designer = currentDesigner()) {
+            designer->redo();
+        }
+    });
+    deleteFormAction_ = editMenu->addAction(QStringLiteral("Удалить элемент"));
+    connect(deleteFormAction_, &QAction::triggered, this, [this] {
+        if (auto* designer = currentDesigner()) {
+            designer->deleteSelected();
+        }
+    });
+    duplicateFormAction_ = editMenu->addAction(QStringLiteral("Дублировать элемент"));
+    duplicateFormAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+D")));
+    connect(duplicateFormAction_, &QAction::triggered, this, [this] {
+        if (auto* designer = currentDesigner()) {
+            designer->duplicateSelected();
+        }
+    });
+    editMenu->addSeparator();
+
     QAction* findAction = editMenu->addAction(QStringLiteral("Поиск в дереве метаданных"));
     findAction->setShortcut(QKeySequence::Find);
     connect(findAction, &QAction::triggered, this, [this] {
@@ -383,12 +447,12 @@ void MainWindow::buildCentralWidget() {
 
     auto* titleBlock = new QVBoxLayout();
     titleBlock->setSpacing(2);
-    auto* pageTitle = new QLabel(QStringLiteral("Конфигуратор"), header);
-    pageTitle->setObjectName(QStringLiteral("pageTitle"));
-    pageTitle->setFont(v8::shell::font(28, true));
-    pageSubtitle_ = new QLabel(QStringLiteral("Демонстрационная конфигурация · M0"), header);
+    pageTitle_ = new QLabel(QStringLiteral("Конфигуратор"), header);
+    pageTitle_->setObjectName(QStringLiteral("pageTitle"));
+    pageTitle_->setFont(v8::shell::font(28, true));
+    pageSubtitle_ = new QLabel(databaseSubtitle_, header);
     pageSubtitle_->setObjectName(QStringLiteral("pageSubtitle"));
-    titleBlock->addWidget(pageTitle);
+    titleBlock->addWidget(pageTitle_);
     titleBlock->addWidget(pageSubtitle_);
     headerLayout->addLayout(titleBlock);
     headerLayout->addStretch(1);
@@ -400,41 +464,113 @@ void MainWindow::buildCentralWidget() {
     headerLayout->addWidget(themeButton_);
     rootLayout->addWidget(header);
 
-    // Командная панель: основное действие, вторичное и переход в галерею.
-    auto* commandBar = new QWidget(root);
-    commandBar->setObjectName(QStringLiteral("commandBar"));
-    auto* commandLayout = new QHBoxLayout(commandBar);
-    commandLayout->setContentsMargins(24, 0, 24, 10);
-    commandLayout->setSpacing(8);
+    // Командная панель переключается между обычными действиями и действиями
+    // конструктора форм: две страницы QStackedWidget, чтобы не плодить вторую
+    // панель над вкладкой.
+    commandStack_ = new QStackedWidget(root);
+    commandStack_->setObjectName(QStringLiteral("commandBar"));
 
-    auto* runButton = new QPushButton(QStringLiteral("Выполнить (F5)"), commandBar);
+    normalCommands_ = new QWidget(commandStack_);
+    auto* normalLayout = new QHBoxLayout(normalCommands_);
+    normalLayout->setContentsMargins(24, 0, 24, 10);
+    normalLayout->setSpacing(8);
+
+    auto* runButton = new QPushButton(QStringLiteral("Выполнить (F5)"), normalCommands_);
     runButton->setObjectName(QStringLiteral("primaryButton"));
     runButton->setFont(v8::shell::font(14, true));
     runButton->setShortcut(QKeySequence(Qt::Key_F5));
     runButton->setCursor(Qt::PointingHandCursor);
     connect(runButton, &QPushButton::clicked, this, [this] { runModule(); });
 
-    auto* checkButton = new QPushButton(QStringLiteral("Проверить (F7)"), commandBar);
+    auto* checkButton = new QPushButton(QStringLiteral("Проверить (F7)"), normalCommands_);
     checkButton->setObjectName(QStringLiteral("secondaryButton"));
     checkButton->setShortcut(QKeySequence(Qt::Key_F7));
     checkButton->setCursor(Qt::PointingHandCursor);
     connect(checkButton, &QPushButton::clicked, this, [this] { checkModule(); });
 
-    auto* galleryButton = new QPushButton(QStringLiteral("Галерея"), commandBar);
+    auto* galleryButton = new QPushButton(QStringLiteral("Галерея"), normalCommands_);
     galleryButton->setObjectName(QStringLiteral("secondaryButton"));
     galleryButton->setCursor(Qt::PointingHandCursor);
     connect(galleryButton, &QPushButton::clicked, this, [this] { openControlGallery(); });
 
-    commandHint_ = new QLabel(QStringLiteral("BSL · модуль"), commandBar);
+    commandHint_ = new QLabel(QStringLiteral("BSL · модуль"), normalCommands_);
     commandHint_->setObjectName(QStringLiteral("commandHint"));
 
-    commandLayout->addWidget(runButton);
-    commandLayout->addWidget(checkButton);
-    commandLayout->addSpacing(8);
-    commandLayout->addWidget(galleryButton);
-    commandLayout->addStretch(1);
-    commandLayout->addWidget(commandHint_);
-    rootLayout->addWidget(commandBar);
+    normalLayout->addWidget(runButton);
+    normalLayout->addWidget(checkButton);
+    normalLayout->addSpacing(8);
+    normalLayout->addWidget(galleryButton);
+    normalLayout->addStretch(1);
+    normalLayout->addWidget(commandHint_);
+
+    designerCommands_ = new QWidget(commandStack_);
+    auto* designerLayout = new QHBoxLayout(designerCommands_);
+    designerLayout->setContentsMargins(24, 0, 24, 10);
+    designerLayout->setSpacing(8);
+
+    auto* saveButton = new QPushButton(QStringLiteral("Сохранить"), designerCommands_);
+    saveButton->setObjectName(QStringLiteral("primaryButton"));
+    saveButton->setFont(v8::shell::font(14, true));
+    saveButton->setCursor(Qt::PointingHandCursor);
+    connect(saveButton, &QPushButton::clicked, this, [this] { saveCurrentForm(); });
+    designerSaveButton_ = saveButton;
+
+    auto* undoButton = new QPushButton(QStringLiteral("Отменить"), designerCommands_);
+    undoButton->setObjectName(QStringLiteral("secondaryButton"));
+    undoButton->setCursor(Qt::PointingHandCursor);
+    connect(undoButton, &QPushButton::clicked, this, [this] {
+        if (auto* designer = currentDesigner()) {
+            designer->undo();
+        }
+    });
+    designerUndoButton_ = undoButton;
+
+    auto* redoButton = new QPushButton(QStringLiteral("Повторить"), designerCommands_);
+    redoButton->setObjectName(QStringLiteral("secondaryButton"));
+    redoButton->setCursor(Qt::PointingHandCursor);
+    connect(redoButton, &QPushButton::clicked, this, [this] {
+        if (auto* designer = currentDesigner()) {
+            designer->redo();
+        }
+    });
+    designerRedoButton_ = redoButton;
+
+    auto* deleteButton = new QPushButton(QStringLiteral("Удалить"), designerCommands_);
+    deleteButton->setObjectName(QStringLiteral("secondaryButton"));
+    deleteButton->setCursor(Qt::PointingHandCursor);
+    connect(deleteButton, &QPushButton::clicked, this, [this] {
+        if (auto* designer = currentDesigner()) {
+            designer->deleteSelected();
+        }
+    });
+    designerDeleteButton_ = deleteButton;
+
+    auto* duplicateButton = new QPushButton(QStringLiteral("Дублировать"), designerCommands_);
+    duplicateButton->setObjectName(QStringLiteral("secondaryButton"));
+    duplicateButton->setCursor(Qt::PointingHandCursor);
+    connect(duplicateButton, &QPushButton::clicked, this, [this] {
+        if (auto* designer = currentDesigner()) {
+            designer->duplicateSelected();
+        }
+    });
+    designerDuplicateButton_ = duplicateButton;
+
+    designerHint_ = new QLabel(QStringLiteral("Форма"), designerCommands_);
+    designerHint_->setObjectName(QStringLiteral("commandHint"));
+
+    designerLayout->addWidget(saveButton);
+    designerLayout->addWidget(undoButton);
+    designerLayout->addWidget(redoButton);
+    designerLayout->addSpacing(8);
+    designerLayout->addWidget(deleteButton);
+    designerLayout->addWidget(duplicateButton);
+    designerLayout->addStretch(1);
+    designerLayout->addWidget(designerHint_);
+
+    commandStack_->addWidget(normalCommands_);
+    commandStack_->addWidget(designerCommands_);
+    commandStack_->setCurrentWidget(normalCommands_);
+    rootLayout->addWidget(commandStack_);
 
     auto* content = new QWidget(root);
     auto* contentLayout = new QVBoxLayout(content);
@@ -443,7 +579,8 @@ void MainWindow::buildCentralWidget() {
 
     auto* splitter = new QSplitter(Qt::Horizontal, content);
 
-    auto* left = new QWidget(splitter);
+    navPanel_ = new QWidget(splitter);
+    auto* left = navPanel_;
     left->setObjectName(QStringLiteral("navPanel"));
     auto* leftLayout = new QVBoxLayout(left);
     leftLayout->setContentsMargins(12, 12, 12, 10);
@@ -547,6 +684,8 @@ void MainWindow::buildCentralWidget() {
             lastModuleTab_ = current;
         }
         updateCommandHint();
+        updatePageChrome();
+        updateDesignerActions();
     });
 
     splitter->addWidget(left);
@@ -708,6 +847,9 @@ void MainWindow::openDatabaseFolder() {
 }
 
 bool MainWindow::openFile(const QString& path) {
+    if (path.endsWith(QStringLiteral(".v8form"), Qt::CaseInsensitive)) {
+        return openFormDesignFile(path, FailureReport::Output);
+    }
     // Запуск из командной строки: об ошибке сообщаем в панели «Сообщения», а не
     // модальным окном, иначе конфигуратор нельзя запустить из скрипта.
     return openPath(path, FailureReport::Output);
@@ -798,8 +940,9 @@ bool MainWindow::openPath(const QString& path, FailureReport report) {
     }
 
     setWindowTitle(QStringLiteral("v8toolkit — Конфигуратор — %1").arg(QFileInfo(path).fileName()));
+    databaseSubtitle_ = QStringLiteral("Файловая база · ") + QFileInfo(path).fileName();
     if (pageSubtitle_ != nullptr) {
-        pageSubtitle_->setText(QStringLiteral("Файловая база · ") + QFileInfo(path).fileName());
+        pageSubtitle_->setText(databaseSubtitle_);
     }
     tabs_->setCurrentWidget(properties_);
     statusBar()->showMessage(
@@ -2065,6 +2208,306 @@ void MainWindow::openControlGallery() {
                   QStringLiteral("Элементы управления"), gallery);
 }
 
+void MainWindow::newForm() {
+    auto* designer = new FormDesigner(tabs_);
+    addDesignerTab(designer);
+    statusBar()->showMessage(QStringLiteral("Новая форма"));
+}
+
+FormDesigner* MainWindow::currentDesigner() const {
+    if (tabs_ == nullptr) {
+        return nullptr;
+    }
+    return designerTabs_.value(tabs_->currentWidget(), nullptr);
+}
+
+bool MainWindow::selectDesignerElement(const QString& name) {
+    FormDesigner* designer = currentDesigner();
+    return designer != nullptr && designer->selectElementByName(name);
+}
+
+void MainWindow::addDesignerTab(FormDesigner* designer) {
+    if (designer == nullptr) {
+        return;
+    }
+    const int index = tabs_->addTab(designer, designer->displayTitle());
+    designerTabs_.insert(designer, designer);
+    tabs_->setTabToolTip(index, designer->filePath().isEmpty()
+                                  ? QStringLiteral("Новая форма")
+                                  : designer->filePath());
+
+    auto* close = new QToolButton(tabs_);
+    close->setObjectName(QStringLiteral("designerTabClose"));
+    close->setText(QStringLiteral("×"));
+    close->setAutoRaise(true);
+    close->setCursor(Qt::PointingHandCursor);
+    close->setToolTip(QStringLiteral("Закрыть форму"));
+    connect(close, &QToolButton::clicked, this, [this, designer] { closeDesigner(designer); });
+    tabs_->tabBar()->setTabButton(index, QTabBar::RightSide, close);
+
+    connect(designer, &FormDesigner::titleChanged, this, [this, designer] {
+        updateDesignerTabTitle(designer);
+        updatePageChrome();
+    });
+    connect(designer, &FormDesigner::dirtyChanged, this, [this, designer](bool) {
+        updateDesignerTabTitle(designer);
+        updateDesignerActions();
+        updatePageChrome();
+    });
+    connect(designer, &FormDesigner::statusMessage, this, [this](const QString& text) {
+        statusBar()->showMessage(text, 6000);
+    });
+    connect(designer, &FormDesigner::canUndoChanged, this,
+            [this](bool) { updateDesignerActions(); });
+    connect(designer, &FormDesigner::canRedoChanged, this,
+            [this](bool) { updateDesignerActions(); });
+    connect(designer, &FormDesigner::selectionChanged, this,
+            [this](bool) { updateDesignerActions(); });
+
+    tabs_->setCurrentWidget(designer);
+    updateDesignerActions();
+    updatePageChrome();
+    updateCommandHint();
+}
+
+void MainWindow::updateDesignerTabTitle(FormDesigner* designer) {
+    if (designer == nullptr) {
+        return;
+    }
+    const int index = tabs_->indexOf(designer);
+    if (index < 0) {
+        return;
+    }
+    tabs_->setTabText(index, designer->displayTitle());
+    tabs_->setTabToolTip(index, designer->filePath().isEmpty()
+                                    ? QStringLiteral("Новая форма")
+                                    : designer->filePath());
+}
+
+void MainWindow::closeDesigner(FormDesigner* designer) {
+    if (designer == nullptr || !maybeCloseDesigner(designer)) {
+        return;
+    }
+    const QString path = designer->filePath();
+    const int index = tabs_->indexOf(designer);
+    if (index >= 0) {
+        tabs_->removeTab(index);
+    }
+    designerTabs_.remove(designer);
+    if (!path.isEmpty()) {
+        designerPaths_.remove(QFileInfo(path).absoluteFilePath());
+    }
+    designer->deleteLater();
+    updateDesignerActions();
+    updatePageChrome();
+    updateCommandHint();
+}
+
+void MainWindow::closeCurrentForm() {
+    if (auto* designer = currentDesigner()) {
+        closeDesigner(designer);
+    }
+}
+
+bool MainWindow::maybeCloseDesigner(FormDesigner* designer) {
+    if (designer == nullptr || !designer->isDirty()) {
+        return true;
+    }
+    QMessageBox box(QMessageBox::Question, QStringLiteral("Несохранённая форма"),
+                    QStringLiteral("Форма «%1» изменена. Сохранить изменения?")
+                        .arg(designer->displayTitle()),
+                    QMessageBox::NoButton, this);
+    QAbstractButton* save = box.addButton(QStringLiteral("Сохранить"),
+                                          QMessageBox::AcceptRole);
+    QAbstractButton* discard = box.addButton(QStringLiteral("Не сохранять"),
+                                             QMessageBox::DestructiveRole);
+    QAbstractButton* cancel = box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(qobject_cast<QPushButton*>(save));
+    box.exec();
+    if (box.clickedButton() == cancel || box.clickedButton() == nullptr) {
+        return false;
+    }
+    if (box.clickedButton() == discard) {
+        return true;
+    }
+
+    QString error;
+    if (designer->filePath().isEmpty()) {
+        QString path = QFileDialog::getSaveFileName(
+            this, QStringLiteral("Сохранить форму"), QStringLiteral("form.v8form"),
+            QStringLiteral("Форма v8toolkit (*.v8form);;JSON (*.json);;Все файлы (*)"));
+        if (path.isEmpty()) {
+            return false;
+        }
+        path = ensureFormSuffix(path);
+        if (!designer->saveAs(path, &error)) {
+            QMessageBox::warning(this, QStringLiteral("Не удалось сохранить форму"), error);
+            return false;
+        }
+        designerPaths_.insert(QFileInfo(path).absoluteFilePath(), designer);
+        updateDesignerTabTitle(designer);
+    } else if (!designer->save(&error)) {
+        QMessageBox::warning(this, QStringLiteral("Не удалось сохранить форму"), error);
+        return false;
+    }
+    return true;
+}
+
+void MainWindow::saveCurrentForm() {
+    FormDesigner* designer = currentDesigner();
+    if (designer == nullptr) {
+        return;
+    }
+    if (designer->filePath().isEmpty()) {
+        saveCurrentFormAs();
+        return;
+    }
+    QString error;
+    if (!designer->save(&error)) {
+        QMessageBox::warning(this, QStringLiteral("Не удалось сохранить форму"), error);
+        return;
+    }
+    updateDesignerTabTitle(designer);
+}
+
+void MainWindow::saveCurrentFormAs() {
+    FormDesigner* designer = currentDesigner();
+    if (designer == nullptr) {
+        return;
+    }
+    const QString oldPath = designer->filePath();
+    QString path = oldPath.isEmpty() ? QStringLiteral("form.v8form") : oldPath;
+    path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Сохранить форму как"),
+        path, QStringLiteral("Форма v8toolkit (*.v8form);;JSON (*.json);;Все файлы (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    path = ensureFormSuffix(path);
+    QString error;
+    if (!designer->saveAs(path, &error)) {
+        QMessageBox::warning(this, QStringLiteral("Не удалось сохранить форму"), error);
+        return;
+    }
+    if (!oldPath.isEmpty() && oldPath != path) {
+        designerPaths_.remove(QFileInfo(oldPath).absoluteFilePath());
+    }
+    designerPaths_.insert(QFileInfo(path).absoluteFilePath(), designer);
+    updateDesignerTabTitle(designer);
+    updatePageChrome();
+    statusBar()->showMessage(QStringLiteral("Форма сохранена: ") + path, 6000);
+}
+
+void MainWindow::openFormDesignDialog() {
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Открыть форму v8toolkit"), QString(),
+        QStringLiteral("Форма v8toolkit (*.v8form);;JSON (*.json);;Все файлы (*)"));
+    if (!path.isEmpty()) {
+        openFormDesignFile(path, FailureReport::Dialog);
+    }
+}
+
+bool MainWindow::openFormDesignFile(const QString& path, FailureReport report) {
+    const QString absolute = QFileInfo(path).absoluteFilePath();
+    if (auto* existing = designerPaths_.value(absolute)) {
+        tabs_->setCurrentWidget(existing);
+        return true;
+    }
+
+    auto* designer = new FormDesigner(tabs_);
+    QString error;
+    if (!designer->load(path, &error)) {
+        if (report == FailureReport::Dialog) {
+            QMessageBox::warning(this, QStringLiteral("Не удалось открыть форму"), error);
+        } else {
+            output_->clear();
+            appendOutput(error);
+            tabs_->setCurrentWidget(outputTab_);
+        }
+        statusBar()->showMessage(QStringLiteral("Не удалось открыть форму: %1").arg(error));
+        delete designer;
+        return false;
+    }
+    designerPaths_.insert(absolute, designer);
+    addDesignerTab(designer);
+    return true;
+}
+
+void MainWindow::updatePageChrome() {
+    if (pageTitle_ == nullptr || pageSubtitle_ == nullptr || commandStack_ == nullptr) {
+        return;
+    }
+    if (FormDesigner* designer = currentDesigner()) {
+        pageTitle_->setText(QStringLiteral("Конструктор форм"));
+        pageSubtitle_->setText(designer->filePath().isEmpty()
+                                   ? QStringLiteral("Новая форма")
+                                   : QFileInfo(designer->filePath()).fileName());
+        navPanel_->setVisible(false);
+        commandStack_->setCurrentWidget(designerCommands_);
+        if (designerHint_ != nullptr) {
+            designerHint_->setText(designer->isDirty() ? QStringLiteral("Форма · не сохранена")
+                                                       : QStringLiteral("Форма · сохранена"));
+        }
+    } else {
+        pageTitle_->setText(QStringLiteral("Конфигуратор"));
+        pageSubtitle_->setText(databaseSubtitle_);
+        navPanel_->setVisible(true);
+        commandStack_->setCurrentWidget(normalCommands_);
+    }
+}
+
+void MainWindow::updateDesignerActions() {
+    FormDesigner* designer = currentDesigner();
+    const bool active = designer != nullptr;
+    const bool hasSelection = active && designer->hasSelection();
+    if (saveFormAction_ != nullptr) {
+        saveFormAction_->setEnabled(active);
+    }
+    if (saveFormAsAction_ != nullptr) {
+        saveFormAsAction_->setEnabled(active);
+    }
+    if (closeFormAction_ != nullptr) {
+        closeFormAction_->setEnabled(active);
+    }
+    if (undoFormAction_ != nullptr) {
+        undoFormAction_->setEnabled(active && designer->canUndo());
+    }
+    if (redoFormAction_ != nullptr) {
+        redoFormAction_->setEnabled(active && designer->canRedo());
+    }
+    if (deleteFormAction_ != nullptr) {
+        deleteFormAction_->setEnabled(hasSelection);
+    }
+    if (duplicateFormAction_ != nullptr) {
+        duplicateFormAction_->setEnabled(hasSelection);
+    }
+    if (designerSaveButton_ != nullptr) {
+        designerSaveButton_->setEnabled(active);
+    }
+    if (designerUndoButton_ != nullptr) {
+        designerUndoButton_->setEnabled(active && designer->canUndo());
+    }
+    if (designerRedoButton_ != nullptr) {
+        designerRedoButton_->setEnabled(active && designer->canRedo());
+    }
+    if (designerDeleteButton_ != nullptr) {
+        designerDeleteButton_->setEnabled(hasSelection);
+    }
+    if (designerDuplicateButton_ != nullptr) {
+        designerDuplicateButton_->setEnabled(hasSelection);
+    }
+}
+
+void MainWindow::closeEvent(QCloseEvent* event) {
+    for (FormDesigner* designer : designerTabs_) {
+        if (!maybeCloseDesigner(designer)) {
+            event->ignore();
+            return;
+        }
+    }
+    QMainWindow::closeEvent(event);
+}
+
 QWidget* MainWindow::addContentTab(const QString& key, const QString& title, QWidget* content) {
     if (QWidget* existing = contentTabs_.value(key)) {
         tabs_->setCurrentWidget(existing);
@@ -2266,6 +2709,9 @@ void MainWindow::applyAppearance(bool rebuildViews, bool includeGallery) {
                 view->refreshAppearance();
             }
         }
+        for (FormDesigner* designer : designerTabs_) {
+            designer->refreshAppearance();
+        }
         if (includeGallery) {
             if (auto* gallery = findChild<v8::formui::ControlGallery*>()) {
                 gallery->refreshAppearance();
@@ -2318,6 +2764,8 @@ void MainWindow::updateCommandHint() {
     QString hint = QStringLiteral("M0 · демо-конфигурация");
     if (current == moduleTab_ || moduleTabEditors_.contains(current)) {
         hint = QStringLiteral("BSL · модуль");
+    } else if (dynamic_cast<FormDesigner*>(current) != nullptr) {
+        hint = QStringLiteral("Форма · конструктор");
     } else if (dynamic_cast<FormView*>(current) != nullptr) {
         hint = QStringLiteral("Управляемая форма · только чтение");
     } else if (dynamic_cast<v8::formui::ControlGallery*>(current) != nullptr) {

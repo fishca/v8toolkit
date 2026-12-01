@@ -1,0 +1,416 @@
+#include "page_store.h"
+
+#include <array>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <string_view>
+#include <system_error>
+#include <vector>
+
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+namespace v8::storage {
+namespace {
+
+std::u16string ascii(std::string_view text) {
+    return std::u16string(text.begin(), text.end());
+}
+
+std::u16string describeIo(const std::filesystem::path& path, const char* what) {
+    return ascii(what) + path.u16string();
+}
+
+std::u16string describeOffset(std::uint64_t offset) {
+    return u"смещение " + ascii(std::to_string(offset));
+}
+
+/// Timestamp for the backup name, local time: YYYYmmdd-HHMMSS.
+std::string timestampText() {
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t moment = std::chrono::system_clock::to_time_t(now);
+    std::tm parts{};
+#if defined(_WIN32)
+    localtime_s(&parts, &moment);
+#else
+    localtime_r(&moment, &parts);
+#endif
+    std::array<char, 32> buffer{};
+    std::snprintf(buffer.data(), buffer.size(), "%04d%02d%02d-%02d%02d%02d",
+                  parts.tm_year + 1900, parts.tm_mon + 1, parts.tm_mday, parts.tm_hour,
+                  parts.tm_min, parts.tm_sec);
+    return std::string(buffer.data());
+}
+
+bool syncToDisk(const std::filesystem::path& path, std::u16string* error) {
+#if defined(_WIN32)
+    HANDLE handle = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        if (error != nullptr) {
+            *error = describeIo(path, "Не удалось открыть файл для сброса на диск: ");
+        }
+        return false;
+    }
+    const BOOL ok = FlushFileBuffers(handle);
+    CloseHandle(handle);
+    if (ok == FALSE) {
+        if (error != nullptr) {
+            *error = describeIo(path, "Не удалось сбросить файл на диск: ");
+        }
+        return false;
+    }
+    return true;
+#else
+    const int descriptor = ::open(path.c_str(), O_RDONLY);
+    if (descriptor < 0) {
+        if (error != nullptr) {
+            *error = describeIo(path, "Не удалось открыть файл для сброса на диск: ");
+        }
+        return false;
+    }
+    const int result = ::fsync(descriptor);
+    ::close(descriptor);
+    if (result != 0) {
+        if (error != nullptr) {
+            *error = describeIo(path, "Не удалось сбросить файл на диск: ");
+        }
+        return false;
+    }
+    return true;
+#endif
+}
+
+bool replaceFile(const std::filesystem::path& from, const std::filesystem::path& to,
+                 std::u16string* error) {
+#if defined(_WIN32)
+    if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING) == FALSE) {
+        if (error != nullptr) {
+            *error = u"Не удалось заменить файл базы: " + to.u16string();
+        }
+        return false;
+    }
+    return true;
+#else
+    if (::rename(from.c_str(), to.c_str()) != 0) {
+        if (error != nullptr) {
+            *error = u"Не удалось заменить файл базы: " + to.u16string();
+        }
+        return false;
+    }
+    return true;
+#endif
+}
+
+bool openReadWrite(std::fstream& stream, const std::filesystem::path& path) {
+    stream.open(path, std::ios::in | std::ios::out | std::ios::binary);
+    return static_cast<bool>(stream);
+}
+
+} // namespace
+
+PageStore::PageStore(std::filesystem::path target, std::filesystem::path working)
+    : target_(std::move(target)), working_(std::move(working)) {}
+
+PageStore::~PageStore() {
+    if (stream_.is_open()) {
+        stream_.close();
+    }
+    if (!committed_) {
+        std::error_code ignored;
+        std::filesystem::remove(working_, ignored);
+    }
+}
+
+std::shared_ptr<PageStore> PageStore::open(const std::filesystem::path& target,
+                                           const std::filesystem::path& working,
+                                           std::u16string* error) {
+    std::error_code code;
+    if (!std::filesystem::exists(target, code)) {
+        if (error != nullptr) {
+            *error = u"Файл базы не найден: " + target.u16string();
+        }
+        return nullptr;
+    }
+    std::filesystem::remove(working, code);
+    std::filesystem::copy_file(target, working, std::filesystem::copy_options::overwrite_existing,
+                               code);
+    if (code) {
+        if (error != nullptr) {
+            *error = u"Не удалось создать рабочую копию базы (файл занят другой программой?): " +
+                     working.u16string();
+        }
+        return nullptr;
+    }
+    auto store = std::shared_ptr<PageStore>(new PageStore(target, working));
+    if (!openReadWrite(store->stream_, working)) {
+        if (error != nullptr) {
+            *error = u"Не удалось открыть рабочую копию базы: " + working.u16string();
+        }
+        return nullptr;
+    }
+    return store;
+}
+
+std::shared_ptr<PageStore> PageStore::createBlank(const std::filesystem::path& target,
+                                                  const std::filesystem::path& working,
+                                                  std::uint32_t pageSize,
+                                                  std::uint32_t pageCount,
+                                                  std::u16string* error) {
+    if (pageSize == 0) {
+        if (error != nullptr) {
+            *error = u"Размер страницы ещё не известен";
+        }
+        return nullptr;
+    }
+    std::error_code code;
+    std::filesystem::remove(working, code);
+    {
+        std::ofstream stream(working, std::ios::binary | std::ios::trunc);
+        if (!stream) {
+            if (error != nullptr) {
+                *error = u"Не удалось создать файл: " + working.u16string();
+            }
+            return nullptr;
+        }
+        const std::vector<char> zeros(
+            static_cast<std::size_t>(pageSize) * pageCount, '\0');
+        stream.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
+        if (!stream) {
+            if (error != nullptr) {
+                *error = u"Не удалось создать файл: " + working.u16string();
+            }
+            return nullptr;
+        }
+    }
+    auto store = std::shared_ptr<PageStore>(new PageStore(target, working));
+    store->page_size_ = pageSize;
+    store->page_count_ = pageCount;
+    if (!openReadWrite(store->stream_, working)) {
+        if (error != nullptr) {
+            *error = u"Не удалось открыть файл: " + working.u16string();
+        }
+        return nullptr;
+    }
+    return store;
+}
+
+void PageStore::discard() {
+    if (stream_.is_open()) {
+        stream_.close();
+    }
+    if (!committed_) {
+        std::error_code ignored;
+        std::filesystem::remove(working_, ignored);
+    }
+}
+
+bool PageStore::refreshPageCount(std::u16string* error) {
+    if (page_size_ == 0) {
+        if (error != nullptr) {
+            *error = u"Размер страницы ещё не известен";
+        }
+        return false;
+    }
+    std::error_code code;
+    const std::uint64_t size = std::filesystem::file_size(working_, code);
+    if (code || size % page_size_ != 0) {
+        if (error != nullptr) {
+            *error = u"Размер файла базы не кратен размеру страницы: " + working_.u16string();
+        }
+        return false;
+    }
+    page_count_ = static_cast<std::uint32_t>(size / page_size_);
+    return true;
+}
+
+bool PageStore::readAt(std::uint64_t offset, std::span<std::uint8_t> buffer,
+                       std::u16string* error) {
+    const std::uint64_t size = byteSize();
+    if (offset > size || buffer.size() > size - offset) {
+        if (error != nullptr) {
+            *error = u"Чтение за пределами файла базы: " + describeOffset(offset);
+        }
+        return false;
+    }
+    stream_.clear();
+    stream_.seekg(static_cast<std::streamoff>(offset), std::ios::beg);
+    if (!stream_) {
+        if (error != nullptr) {
+            *error = describeIo(working_, "Не удалось прочитать файл базы: ");
+        }
+        return false;
+    }
+    stream_.read(reinterpret_cast<char*>(buffer.data()),
+                 static_cast<std::streamsize>(buffer.size()));
+    if (stream_.gcount() != static_cast<std::streamsize>(buffer.size())) {
+        if (error != nullptr) {
+            *error = describeIo(working_, "Не удалось прочитать файл базы: ");
+        }
+        return false;
+    }
+    return true;
+}
+
+bool PageStore::writeAt(std::uint64_t offset, std::span<const std::uint8_t> buffer,
+                        std::u16string* error) {
+    const std::uint64_t size = byteSize();
+    if (offset > size || buffer.size() > size - offset) {
+        if (error != nullptr) {
+            *error = u"Запись за пределами файла базы: " + describeOffset(offset);
+        }
+        return false;
+    }
+    stream_.clear();
+    stream_.seekp(static_cast<std::streamoff>(offset), std::ios::beg);
+    if (!stream_) {
+        if (error != nullptr) {
+            *error = describeIo(working_, "Не удалось записать файл базы: ");
+        }
+        return false;
+    }
+    stream_.write(reinterpret_cast<const char*>(buffer.data()),
+                  static_cast<std::streamsize>(buffer.size()));
+    if (!stream_) {
+        if (error != nullptr) {
+            *error = describeIo(working_, "Не удалось записать файл базы: ");
+        }
+        return false;
+    }
+    return true;
+}
+
+bool PageStore::readPage(std::uint32_t page, std::span<std::uint8_t> buffer,
+                         std::u16string* error) {
+    if (page_size_ == 0) {
+        if (error != nullptr) {
+            *error = u"Размер страницы ещё не известен";
+        }
+        return false;
+    }
+    if (buffer.size() != page_size_) {
+        if (error != nullptr) {
+            *error = u"Буфер не совпадает по размеру со страницей базы";
+        }
+        return false;
+    }
+    if (page >= page_count_) {
+        if (error != nullptr) {
+            *error = u"Страница " + ascii(std::to_string(page)) + u" за пределами файла базы";
+        }
+        return false;
+    }
+    return readAt(static_cast<std::uint64_t>(page) * page_size_, buffer, error);
+}
+
+bool PageStore::writePage(std::uint32_t page, std::span<const std::uint8_t> buffer,
+                          std::u16string* error) {
+    if (page_size_ == 0) {
+        if (error != nullptr) {
+            *error = u"Размер страницы ещё не известен";
+        }
+        return false;
+    }
+    if (buffer.size() != page_size_) {
+        if (error != nullptr) {
+            *error = u"Буфер не совпадает по размеру со страницей базы";
+        }
+        return false;
+    }
+    if (page >= page_count_) {
+        if (error != nullptr) {
+            *error = u"Страница " + ascii(std::to_string(page)) + u" за пределами файла базы";
+        }
+        return false;
+    }
+    return writeAt(static_cast<std::uint64_t>(page) * page_size_, buffer, error);
+}
+
+bool PageStore::appendPages(std::uint32_t count, std::uint32_t* first, std::u16string* error) {
+    if (count == 0) {
+        if (first != nullptr) {
+            *first = page_count_;
+        }
+        return true;
+    }
+    if (page_size_ == 0) {
+        if (error != nullptr) {
+            *error = u"Размер страницы ещё не известен";
+        }
+        return false;
+    }
+    const std::uint64_t offset = byteSize();
+    const auto bytes = static_cast<std::uint64_t>(count) * page_size_;
+    if (first != nullptr) {
+        *first = page_count_;
+    }
+    stream_.clear();
+    stream_.seekp(static_cast<std::streamoff>(offset), std::ios::beg);
+    if (!stream_) {
+        if (error != nullptr) {
+            *error = describeIo(working_, "Не удалось расширить файл базы: ");
+        }
+        return false;
+    }
+    const std::vector<char> zeros(static_cast<std::size_t>(bytes), '\0');
+    stream_.write(zeros.data(), static_cast<std::streamsize>(zeros.size()));
+    if (!stream_) {
+        if (error != nullptr) {
+            *error = describeIo(working_, "Не удалось расширить файл базы: ");
+        }
+        return false;
+    }
+    page_count_ += count;
+    return true;
+}
+
+bool PageStore::flush(std::u16string* error) {
+    stream_.flush();
+    if (!stream_) {
+        if (error != nullptr) {
+            *error = describeIo(working_, "Не удалось записать файл базы: ");
+        }
+        return false;
+    }
+    return syncToDisk(working_, error);
+}
+
+bool PageStore::commit(bool keepBackup, std::u16string* error) {
+    if (committed_) {
+        return true;
+    }
+    if (!flush(error)) {
+        return false;
+    }
+    if (keepBackup) {
+        std::error_code code;
+        if (std::filesystem::exists(target_, code)) {
+            const std::filesystem::path backup = target_.string() + ".bak-" + timestampText();
+            std::filesystem::copy_file(target_, backup,
+                                       std::filesystem::copy_options::overwrite_existing, code);
+            if (code) {
+                if (error != nullptr) {
+                    *error = u"Не удалось создать резервную копию базы: " + backup.u16string();
+                }
+                return false;
+            }
+        }
+    }
+    if (stream_.is_open()) {
+        stream_.close();
+    }
+    if (!replaceFile(working_, target_, error)) {
+        return false;
+    }
+    committed_ = true;
+    return true;
+}
+
+} // namespace v8::storage

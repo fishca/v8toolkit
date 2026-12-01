@@ -31,6 +31,7 @@ add_subdirectory(libs/storage)
 add_subdirectory(libs/bsl)
 add_subdirectory(libs/metadata)
 add_subdirectory(libs/form)
+add_subdirectory(libs/formdesign)
 add_subdirectory(libs/mxl)
 add_subdirectory(apps/cli)
 

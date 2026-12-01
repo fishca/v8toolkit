@@ -48,4 +48,38 @@ std::u16string toHexLower(std::span<const std::uint8_t> bytes) {
     return text;
 }
 
+std::optional<std::vector<std::uint8_t>> parseHexBytes(std::u16string_view text) {
+    std::size_t begin = 0;
+    if (text.size() >= 2 && text[0] == u'0' && (text[1] == u'x' || text[1] == u'X')) {
+        begin = 2;
+    }
+    const std::size_t digits = text.size() - begin;
+    if (digits == 0 || digits % 2 != 0) {
+        return std::nullopt;
+    }
+    auto valueOf = [](char16_t ch) -> int {
+        if (ch >= u'0' && ch <= u'9') {
+            return static_cast<int>(ch - u'0');
+        }
+        if (ch >= u'a' && ch <= u'f') {
+            return static_cast<int>(ch - u'a') + 10;
+        }
+        if (ch >= u'A' && ch <= u'F') {
+            return static_cast<int>(ch - u'A') + 10;
+        }
+        return -1;
+    };
+    std::vector<std::uint8_t> out;
+    out.reserve(digits / 2);
+    for (std::size_t i = begin; i < text.size(); i += 2) {
+        const int high = valueOf(text[i]);
+        const int low = valueOf(text[i + 1]);
+        if (high < 0 || low < 0) {
+            return std::nullopt;
+        }
+        out.push_back(static_cast<std::uint8_t>((high << 4) | low));
+    }
+    return out;
+}
+
 } // namespace v8::storage

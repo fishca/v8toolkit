@@ -31,11 +31,11 @@ void setErrorForBlock(std::u16string* error, const char* text, std::uint32_t blo
 
 } // namespace
 
-ObjectReader::ObjectReader(std::shared_ptr<PageFile> file, std::uint32_t pageSize,
+ObjectReader::ObjectReader(std::shared_ptr<PageSource> file, std::uint32_t pageSize,
                            std::vector<std::uint32_t> pages, std::uint64_t length)
     : file_(std::move(file)), page_size_(pageSize), data_pages_(std::move(pages)), length_(length) {}
 
-std::shared_ptr<ObjectReader> ObjectReader::open(std::shared_ptr<PageFile> file,
+std::shared_ptr<ObjectReader> ObjectReader::open(std::shared_ptr<PageSource> file,
                                                  DatabaseFormat format, std::uint32_t block,
                                                  std::u16string* error) {
     if (file == nullptr || file->pageSize() == 0) {

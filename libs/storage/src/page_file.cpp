@@ -16,6 +16,18 @@ std::u16string describeOffset(std::uint64_t offset) {
 
 } // namespace
 
+bool PageSource::readPage(std::uint32_t page, std::vector<std::uint8_t>& out,
+                          std::u16string* error) {
+    if (pageSize() == 0) {
+        if (error != nullptr) {
+            *error = u"Размер страницы ещё не известен";
+        }
+        return false;
+    }
+    out.resize(pageSize());
+    return readPage(page, std::span<std::uint8_t>(out), error);
+}
+
 PageFile::PageFile(std::filesystem::path path, std::uint64_t byte_size)
     : path_(std::move(path)), byte_size_(byte_size) {}
 

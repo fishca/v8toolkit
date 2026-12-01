@@ -12,6 +12,7 @@
 #include "v8/metadata/configuration.h"
 
 class QAction;
+class QCloseEvent;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -23,6 +24,7 @@ class QTableWidget;
 class QTreeWidget;
 class QTreeWidgetItem;
 
+class FormDesigner;
 class ObjectPalette;
 
 class MainWindow : public QMainWindow {
@@ -52,6 +54,17 @@ public:
     /// контролов формы; пункт меню «Вид» и `--gallery` ведут сюда же.
     void openControlGallery();
 
+    /// Открывает пустую форму в конструкторе.  Используется меню и
+    /// `--new-form` для smoke-прогонов.
+    void newForm();
+
+    /// Выделяет элемент конструктора по имени; используется снимками и
+    /// smoke-прогонами, чтобы показать инспектор конкретного поля.
+    bool selectDesignerElement(const QString& name);
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
+
 private:
     /// Куда сообщать об ошибке открытия: диалог — для выбора файла мышью,
     /// панель «Сообщения» — для аргумента командной строки, где модальное окно
@@ -73,6 +86,20 @@ private:
     void openDatabase();
     void openDatabaseFolder();
     bool openPath(const QString& path, FailureReport report);
+    /// Открывает `.v8form` в конструкторе; при ошибке сообщает выбранным
+    /// способом (диалог или панель «Сообщения»).
+    bool openFormDesignFile(const QString& path, FailureReport report);
+    void openFormDesignDialog();
+    void saveCurrentForm();
+    void saveCurrentFormAs();
+    void closeCurrentForm();
+    FormDesigner* currentDesigner() const;
+    void addDesignerTab(FormDesigner* designer);
+    void closeDesigner(FormDesigner* designer);
+    bool maybeCloseDesigner(FormDesigner* designer);
+    void updateDesignerActions();
+    void updatePageChrome();
+    void updateDesignerTabTitle(FormDesigner* designer);
     void populateTree();
     void populateCfTree();
     QTreeWidgetItem* addCfCategoryItem(QTreeWidgetItem* parent, int categoryIndex);
@@ -150,6 +177,27 @@ private:
     QLabel* treeHint_ = nullptr;
     QLabel* pageSubtitle_ = nullptr;
     QLabel* commandHint_ = nullptr;
+    QWidget* navPanel_ = nullptr;
+    QLabel* pageTitle_ = nullptr;
+    QString databaseSubtitle_ = QStringLiteral("Демонстрационная конфигурация · M0");
+    QStackedWidget* commandStack_ = nullptr;
+    QWidget* normalCommands_ = nullptr;
+    QWidget* designerCommands_ = nullptr;
+    QLabel* designerHint_ = nullptr;
+    QPushButton* designerSaveButton_ = nullptr;
+    QPushButton* designerUndoButton_ = nullptr;
+    QPushButton* designerRedoButton_ = nullptr;
+    QPushButton* designerDeleteButton_ = nullptr;
+    QPushButton* designerDuplicateButton_ = nullptr;
+    QAction* newFormAction_ = nullptr;
+    QAction* openFormAction_ = nullptr;
+    QAction* saveFormAction_ = nullptr;
+    QAction* saveFormAsAction_ = nullptr;
+    QAction* closeFormAction_ = nullptr;
+    QAction* undoFormAction_ = nullptr;
+    QAction* redoFormAction_ = nullptr;
+    QAction* deleteFormAction_ = nullptr;
+    QAction* duplicateFormAction_ = nullptr;
     QPushButton* themeButton_ = nullptr;
     QLabel* themeStatus_ = nullptr;
     QAction* darkAction_ = nullptr;
@@ -172,6 +220,10 @@ private:
     /// Content tabs of forms and templates, keyed by the element name
     /// (`<guid>.0`), so the same form never opens twice.
     QHash<QString, QWidget*> contentTabs_;
+    /// Вкладки конструктора форм.  Они не принадлежат базе и не закрываются
+    /// при открытии другого `.cf`/`.1CD`.
+    QHash<QWidget*, FormDesigner*> designerTabs_;
+    QHash<QString, FormDesigner*> designerPaths_;
     QHash<QWidget*, QPlainTextEdit*> moduleTabEditors_;
     /// Last selected module tab: keeps «Выполнить» on the module the user
     /// opened even after the result switched the view to «Сообщения».

@@ -28,6 +28,9 @@ ADR фиксирует **почему** решение принято, каки�
 | [0020](0020-form-controls-and-palettes.md) | Свои элементы управления формы и цветовые гаммы | accepted, дополнен [0021](0021-form-typography.md) и [0022](0022-fluent-shell-and-dark-theme.md) |
 | [0021](0021-form-typography.md) | Типографика контролов формы: шрифт, кегли и роли текста | accepted, дополнен [0022](0022-fluent-shell-and-dark-theme.md) |
 | [0022](0022-fluent-shell-and-dark-theme.md) | Fluent-оболочка конфигуратора, Fluent-облик форм и тёмная тема | accepted |
+| [0023](0023-form-designer.md) | Конструктор управляемых форм и формат `.v8form` | accepted, использует [0020](0020-form-controls-and-palettes.md) и [0022](0022-fluent-shell-and-dark-theme.md) |
+| [0024](0024-1cd-write.md) | Запись в файловую базу 1CD: локальная правка и пересборка | accepted, уточняет [0009](0009-1cd-reader.md) и [0008](0008-proprietary-formats-policy.md) |
+| [0025](0025-1cd-indexes.md) | Индексы 1CD: чтение, проверка и пересборка | accepted, выполняет M2 из [0024](0024-1cd-write.md) |
 
 ## Шаблон
 

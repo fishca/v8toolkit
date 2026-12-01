@@ -1,0 +1,696 @@
+#include "v8/storage/database_writer.h"
+
+#include <algorithm>
+#include <set>
+#include <array>
+#include <cstdlib>
+#include <cstring>
+#include <string_view>
+
+#include "index_builder.h"
+#include "index_key.h"
+#include "object_reader.h"
+#include "object_writer.h"
+#include "page_store.h"
+#include "v8/base/string_utils.h"
+#include "v8/storage/bytes.h"
+#include "v8/storage/index.h"
+
+namespace v8::storage {
+namespace {
+
+constexpr std::size_t kBlobChunkSize = 256;
+constexpr std::size_t kBlobChunkPayload = 250;
+
+std::u16string ascii(std::string_view text) {
+    return std::u16string(text.begin(), text.end());
+}
+
+void setError(std::u16string* error, std::u16string text) {
+    if (error != nullptr) {
+        *error = std::move(text);
+    }
+}
+
+std::u16string tablePrefix(std::u16string_view table) {
+    return u"Таблица " + std::u16string(table) + u": ";
+}
+
+std::u16string recordPrefix(std::u16string_view table, std::uint32_t record) {
+    return tablePrefix(table) + u"запись " + ascii(std::to_string(record)) + u": ";
+}
+
+bool readObjectRange(const std::shared_ptr<PageStore>& store, std::uint32_t block,
+                     std::uint64_t offset, std::span<std::uint8_t> out,
+                     std::u16string* error) {
+    auto reader = ObjectReader::open(store, DatabaseFormat::Version8_3_8, block, error);
+    if (!reader) {
+        return false;
+    }
+    return reader->readAt(offset, out, error);
+}
+
+bool isBlobField(FieldType type) {
+    return type == FieldType::Memo || type == FieldType::Text || type == FieldType::Image;
+}
+
+} // namespace
+
+struct DatabaseEditor::Impl {
+    std::filesystem::path path;
+    std::filesystem::path workingPath;
+    WriteOptions options;
+    std::shared_ptr<PageStore> store;
+    std::unique_ptr<ObjectWriter> writer;
+    std::unique_ptr<Database> view;
+    bool dirty = false;
+    /// Tables whose blob file must be compacted before the change is saved.
+    std::set<std::u16string> blobDirty;
+
+    bool reload(std::u16string* error) {
+        view = Database::open(workingPath, error);
+        return view != nullptr;
+    }
+};
+
+namespace {
+
+/// Loads every index of the table from the working copy, keeping the raw key
+/// bytes: entries of unchanged rows never have to be re-encoded.
+bool loadIndexes(DatabaseEditor::Impl& impl, const Table& table,
+                 std::vector<std::vector<IndexEntry>>& entries,
+                 std::vector<std::uint32_t>& lengths, std::u16string* error) {
+    entries.assign(table.indexes().size(), {});
+    lengths.assign(table.indexes().size(), 0);
+    for (std::size_t i = 0; i < table.indexes().size(); ++i) {
+        IndexStats stats;
+        if (!readIndexEntries(*impl.view, table, i, entries[i], &stats, error)) {
+            return false;
+        }
+        lengths[i] = stats.keyLength;
+    }
+    return true;
+}
+
+/// Sorts the entries, rejects duplicate keys in unique indexes and rewrites the
+/// whole index object with fresh trees.
+bool storeIndexes(DatabaseEditor::Impl& impl, const Table& table,
+                  std::vector<std::vector<IndexEntry>> entries,
+                  const std::vector<std::uint32_t>& lengths, std::u16string* error) {
+    if (table.indexes().empty()) {
+        return true;
+    }
+    if (table.files().index == 0) {
+        setError(error, tablePrefix(table.name()) + u"нет файла индексов");
+        return false;
+    }
+    std::vector<IndexBuildData> data(table.indexes().size());
+    for (std::size_t i = 0; i < table.indexes().size(); ++i) {
+        std::stable_sort(entries[i].begin(), entries[i].end(),
+                         [](const IndexEntry& a, const IndexEntry& b) {
+                             if (a.key != b.key) {
+                                 return a.key < b.key;
+                             }
+                             return a.record < b.record;
+                         });
+        if (table.indexes()[i].unique) {
+            for (std::size_t k = 1; k < entries[i].size(); ++k) {
+                if (entries[i][k - 1].key == entries[i][k].key) {
+                    setError(error, tablePrefix(table.name()) + u"индекс " +
+                                        table.indexes()[i].name +
+                                        u" уникальный, такое значение уже есть в таблице");
+                    return false;
+                }
+            }
+        }
+        data[i].keyLength = lengths[i];
+        data[i].unique = table.indexes()[i].unique;
+        data[i].entries = std::move(entries[i]);
+    }
+    std::vector<std::uint8_t> stream;
+    if (!buildIndexObjectStream(data, impl.view->info().pageSize, stream, error)) {
+        return false;
+    }
+    return impl.writer->writeAll(table.files().index, stream, error);
+}
+
+std::uint32_t readU32(std::span<const std::uint8_t> bytes, std::size_t offset) {
+    return ByteReader::u32At(bytes, offset);
+}
+
+std::uint16_t readU16(std::span<const std::uint8_t> bytes, std::size_t offset) {
+    return ByteReader::u16At(bytes, offset);
+}
+
+/// Rewrites the blob file of a table from the values referenced by its live
+/// rows.  Deleting or replacing a row leaves unreferenced blob chunks behind;
+/// this compaction removes them and renumbers the chunks consistently.
+bool compactTableBlobs(DatabaseEditor::Impl& impl, const Table& table, std::u16string* error) {
+    if (table.files().data == 0 || table.files().blob == 0) {
+        return true;
+    }
+    std::vector<std::uint8_t> data;
+    if (!impl.writer->readAll(table.files().data, data, error)) {
+        return false;
+    }
+    std::vector<std::uint8_t> blob;
+    if (!impl.writer->readAll(table.files().blob, blob, error)) {
+        return false;
+    }
+    const std::uint32_t recordLength = table.recordLength();
+    if (recordLength == 0 || data.size() % recordLength != 0) {
+        setError(error, tablePrefix(table.name()) +
+                            u"длина файла данных не кратна длине записи");
+        return false;
+    }
+    const std::size_t recordCount = data.size() / recordLength;
+    std::vector<std::uint8_t> fresh(kBlobChunkSize, std::uint8_t{0});
+    bool sawBlobField = false;
+
+    const auto readValue = [&](std::uint32_t chunk, std::uint32_t length,
+                               std::vector<std::uint8_t>& out) {
+        out.clear();
+        std::uint32_t current = chunk;
+        while (current != 0 && out.size() < length) {
+            const std::size_t offset = static_cast<std::size_t>(current) * kBlobChunkSize;
+            if (offset + kBlobChunkSize > blob.size()) {
+                return false;
+            }
+            const std::uint16_t used = readU16(blob, offset + 4);
+            if (used > kBlobChunkPayload) {
+                return false;
+            }
+            const std::size_t take = std::min<std::size_t>(used, length - out.size());
+            out.insert(out.end(), blob.begin() + static_cast<std::ptrdiff_t>(offset + 6),
+                       blob.begin() + static_cast<std::ptrdiff_t>(offset + 6 + take));
+            current = readU32(blob, offset);
+        }
+        return out.size() == length;
+    };
+
+    for (std::size_t rowIndex = 0; rowIndex < recordCount; ++rowIndex) {
+        std::span<std::uint8_t> row(data.data() + rowIndex * recordLength, recordLength);
+        const bool deleted = row[0] != 0;
+        for (const Field& field : table.fields()) {
+            if (field.type != FieldType::Memo && field.type != FieldType::Text &&
+                field.type != FieldType::Image) {
+                continue;
+            }
+            sawBlobField = true;
+            const std::size_t refOffset = field.offset + (field.nullable ? 1u : 0u);
+            if (refOffset + 8 > row.size()) {
+                continue;
+            }
+            if (deleted) {
+                // The record is unused; its references would dangle after the
+                // renumbering, so they are cleared.
+                if (refOffset >= 5) {
+                    std::fill(row.begin() + static_cast<std::ptrdiff_t>(refOffset),
+                              row.begin() + static_cast<std::ptrdiff_t>(refOffset + 8), 0);
+                    if (field.nullable) {
+                        row[field.offset] = 0;
+                    }
+                }
+                continue;
+            }
+            if (field.nullable && row[field.offset] == 0) {
+                continue;
+            }
+            const std::uint32_t chunk = readU32(row, refOffset);
+            const std::uint32_t length = readU32(row, refOffset + 4);
+            if (chunk == 0 || length == 0) {
+                ByteWriter::u32At(row, refOffset, 0);
+                ByteWriter::u32At(row, refOffset + 4, 0);
+                continue;
+            }
+            std::vector<std::uint8_t> value;
+            if (!readValue(chunk, length, value)) {
+                setError(error, tablePrefix(table.name()) + u"значение BLOB поля " + field.name +
+                                    u" записи " + ascii(std::to_string(rowIndex)) +
+                                    u" не читается");
+                return false;
+            }
+            const std::uint32_t newChunk =
+                static_cast<std::uint32_t>(fresh.size() / kBlobChunkSize);
+            std::size_t offset = 0;
+            std::uint32_t index = newChunk;
+            while (offset < value.size()) {
+                const std::size_t used = std::min(kBlobChunkPayload, value.size() - offset);
+                const bool last = offset + used >= value.size();
+                std::array<std::uint8_t, kBlobChunkSize> piece{};
+                ByteWriter::u32At(piece, 0, last ? 0 : index + 1);
+                ByteWriter::u16At(piece, 4, static_cast<std::uint16_t>(used));
+                std::memcpy(piece.data() + 6, value.data() + offset, used);
+                fresh.insert(fresh.end(), piece.begin(), piece.end());
+                offset += used;
+                ++index;
+            }
+            ByteWriter::u32At(row, refOffset, newChunk);
+            ByteWriter::u32At(row, refOffset + 4, static_cast<std::uint32_t>(value.size()));
+        }
+    }
+
+    if (!sawBlobField) {
+        return true;
+    }
+    if (!impl.writer->writeAll(table.files().data, data, error)) {
+        return false;
+    }
+    return impl.writer->writeAll(table.files().blob, fresh, error);
+}
+
+} // namespace
+
+DatabaseEditor::DatabaseEditor(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+
+DatabaseEditor::~DatabaseEditor() = default;
+
+std::unique_ptr<DatabaseEditor> DatabaseEditor::open(const std::filesystem::path& path,
+                                                     const WriteOptions& options,
+                                                     std::u16string* error) {
+    std::u16string readError;
+    const std::unique_ptr<Database> probe = Database::open(path, &readError);
+    if (!probe) {
+        setError(error, readError);
+        return nullptr;
+    }
+    const DatabaseInfo& info = probe->info();
+    if (info.format != DatabaseFormat::Version8_3_8) {
+        setError(error, u"Запись поддерживается только для баз 8.3.8, а файл версии " +
+                            info.versionText);
+        return nullptr;
+    }
+
+    auto impl = std::make_unique<Impl>();
+    impl->path = path;
+    impl->options = options;
+    impl->workingPath = options.workingPath.empty()
+                            ? std::filesystem::path(path.string() + ".v8tool-new")
+                            : options.workingPath;
+    impl->store = PageStore::open(path, impl->workingPath, error);
+    if (!impl->store) {
+        return nullptr;
+    }
+    impl->store->setPageSize(info.pageSize);
+    if (!impl->store->refreshPageCount(error)) {
+        return nullptr;
+    }
+    impl->writer = std::make_unique<ObjectWriter>(impl->store);
+    impl->view = Database::open(impl->workingPath, error);
+    if (!impl->view) {
+        return nullptr;
+    }
+    return std::unique_ptr<DatabaseEditor>(new DatabaseEditor(std::move(impl)));
+}
+
+const Database& DatabaseEditor::database() const {
+    return *impl_->view;
+}
+
+const Table* DatabaseEditor::findTable(std::u16string_view name) const {
+    return impl_->view ? impl_->view->findTable(name) : nullptr;
+}
+
+const std::filesystem::path& DatabaseEditor::path() const {
+    return impl_->path;
+}
+
+bool DatabaseEditor::setField(std::u16string_view tableName, std::uint32_t record,
+                              std::u16string_view fieldName, std::u16string_view text,
+                              std::u16string* error) {
+    const Table* table = findTable(tableName);
+    if (table == nullptr) {
+        setError(error, u"Таблица не найдена: " + std::u16string(tableName));
+        return false;
+    }
+    const Field* field = table->findField(fieldName);
+    if (field == nullptr) {
+        setError(error, tablePrefix(table->name()) + u"поле не найдено: " +
+                            std::u16string(fieldName));
+        return false;
+    }
+    if (isBlobField(field->type)) {
+        setError(error, tablePrefix(table->name()) + u"поле " + field->name +
+                            u" хранится в BLOB: используйте putblob");
+        return false;
+    }
+    const bool indexed = !table->indexes().empty() && table->isFieldIndexed(field->name);
+    std::vector<std::vector<IndexEntry>> indexEntries;
+    std::vector<std::uint32_t> indexLengths;
+    if (indexed && !loadIndexes(*impl_, *table, indexEntries, indexLengths, error)) {
+        return false;
+    }
+    if (record >= table->recordCount()) {
+        setError(error, recordPrefix(table->name(), record) +
+                            u"в таблице " + ascii(std::to_string(table->recordCount())) +
+                            u" записей");
+        return false;
+    }
+    if (table->files().data == 0) {
+        setError(error, tablePrefix(table->name()) + u"нет файла данных");
+        return false;
+    }
+
+    const std::uint32_t recordLength = table->recordLength();
+    std::vector<std::uint8_t> raw(recordLength);
+    if (!readObjectRange(impl_->store, table->files().data,
+                         static_cast<std::uint64_t>(record) * recordLength, raw, error)) {
+        return false;
+    }
+    if (raw[0] != 0) {
+        setError(error, recordPrefix(table->name(), record) + u"запись помечена как удалённая");
+        return false;
+    }
+    if (!table->encodeFieldText(*field, text, raw, error)) {
+        return false;
+    }
+    if (!impl_->writer->writeRange(table->files().data,
+                                   static_cast<std::uint64_t>(record) * recordLength, raw,
+                                   error)) {
+        return false;
+    }
+    if (indexed) {
+        for (std::size_t i = 0; i < table->indexes().size(); ++i) {
+            const IndexInfo& info = table->indexes()[i];
+            std::vector<IndexEntry>& list = indexEntries[i];
+            list.erase(std::remove_if(list.begin(), list.end(),
+                                      [record](const IndexEntry& entry) {
+                                          return entry.record == record;
+                                      }),
+                       list.end());
+            IndexEntry updated;
+            updated.record = record;
+            if (!computeIndexKey(*table, info.fields, raw, indexLengths[i], updated.key, error)) {
+                return false;
+            }
+            list.push_back(std::move(updated));
+        }
+        if (!storeIndexes(*impl_, *table, std::move(indexEntries), indexLengths, error)) {
+            return false;
+        }
+    }
+    impl_->dirty = true;
+    return impl_->reload(error);
+}
+
+bool DatabaseEditor::setBlob(std::u16string_view tableName, std::uint32_t record,
+                             std::u16string_view fieldName,
+                             std::span<const std::uint8_t> bytes, std::u16string* error) {
+    const Table* table = findTable(tableName);
+    if (table == nullptr) {
+        setError(error, u"Таблица не найдена: " + std::u16string(tableName));
+        return false;
+    }
+    const Field* field = table->findField(fieldName);
+    if (field == nullptr) {
+        setError(error, tablePrefix(table->name()) + u"поле не найдено: " +
+                            std::u16string(fieldName));
+        return false;
+    }
+    if (!isBlobField(field->type)) {
+        setError(error, tablePrefix(table->name()) + u"поле " + field->name +
+                            u" не является BLOB-полем");
+        return false;
+    }
+    if (record >= table->recordCount()) {
+        setError(error, recordPrefix(table->name(), record) +
+                            u"в таблице " + ascii(std::to_string(table->recordCount())) +
+                            u" записей");
+        return false;
+    }
+    if (table->files().data == 0) {
+        setError(error, tablePrefix(table->name()) + u"нет файла данных");
+        return false;
+    }
+    if (table->files().blob == 0) {
+        setError(error, tablePrefix(table->name()) + u"нет файла BLOB-значений");
+        return false;
+    }
+
+    std::vector<std::uint8_t> blobStream;
+    if (!impl_->writer->readAll(table->files().blob, blobStream, error)) {
+        return false;
+    }
+    if (blobStream.size() % kBlobChunkSize != 0) {
+        setError(error, tablePrefix(table->name()) + u"длина файла BLOB не кратна 256 байтам");
+        return false;
+    }
+
+    std::uint32_t existingChunks =
+        static_cast<std::uint32_t>(blobStream.size() / kBlobChunkSize);
+    // Chunk 0 is the end-of-chain marker, so data chunks start at 1; an empty
+    // blob file gets a reserved zero chunk first.
+    if (existingChunks == 0) {
+        blobStream.assign(kBlobChunkSize, std::uint8_t{0});
+        existingChunks = 1;
+    }
+    std::uint32_t firstChunk = 0;
+    if (!bytes.empty()) {
+        firstChunk = existingChunks;
+        std::size_t offset = 0;
+        std::uint32_t chunkIndex = existingChunks;
+        while (offset < bytes.size()) {
+            const std::size_t count = std::min(kBlobChunkPayload, bytes.size() - offset);
+            const bool last = offset + count >= bytes.size();
+            std::array<std::uint8_t, kBlobChunkSize> chunk{};
+            ByteWriter::u32At(chunk, 0, last ? 0 : chunkIndex + 1);
+            ByteWriter::u16At(chunk, 4, static_cast<std::uint16_t>(count));
+            std::memcpy(chunk.data() + 6, bytes.data() + offset, count);
+            blobStream.insert(blobStream.end(), chunk.begin(), chunk.end());
+            offset += count;
+            ++chunkIndex;
+        }
+        if (!impl_->writer->writeAll(table->files().blob, blobStream, error)) {
+            return false;
+        }
+    }
+
+    const std::uint32_t recordLength = table->recordLength();
+    const std::uint64_t recordOffset = static_cast<std::uint64_t>(record) * recordLength;
+    std::vector<std::uint8_t> raw(recordLength);
+    if (!readObjectRange(impl_->store, table->files().data, recordOffset, raw, error)) {
+        return false;
+    }
+    if (raw[0] != 0) {
+        setError(error, recordPrefix(table->name(), record) + u"запись помечена как удалённая");
+        return false;
+    }
+    const std::size_t payloadOffset =
+        field->offset + (field->nullable ? 1 : 0);
+    if (payloadOffset + 8 > raw.size()) {
+        setError(error, tablePrefix(table->name()) + u"поле " + field->name +
+                            u" не помещается в запись");
+        return false;
+    }
+    if (field->nullable) {
+        raw[field->offset] = bytes.empty() ? 0 : 1;
+    }
+    ByteWriter::u32At(raw, payloadOffset, bytes.empty() ? 0 : firstChunk);
+    ByteWriter::u32At(raw, payloadOffset + 4, static_cast<std::uint32_t>(bytes.size()));
+    if (!impl_->writer->writeRange(table->files().data, recordOffset, raw, error)) {
+        return false;
+    }
+    if (table->files().blob != 0) {
+        impl_->blobDirty.insert(table->name());
+    }
+    impl_->dirty = true;
+    return impl_->reload(error);
+}
+
+bool DatabaseEditor::appendRecord(std::u16string_view tableName, const FieldValues& values,
+                                  std::uint32_t* newRecord, std::u16string* error) {
+    const Table* table = findTable(tableName);
+    if (table == nullptr) {
+        setError(error, u"Таблица не найдена: " + std::u16string(tableName));
+        return false;
+    }
+    if (table->files().data == 0) {
+        setError(error, tablePrefix(table->name()) +
+                            u"нет файла данных: таблица пуста, создать её объект данных "
+                            u"на этом этапе нельзя");
+        return false;
+    }
+
+    std::vector<std::vector<IndexEntry>> indexEntries;
+    std::vector<std::uint32_t> indexLengths;
+    if (!table->indexes().empty() &&
+        !loadIndexes(*impl_, *table, indexEntries, indexLengths, error)) {
+        return false;
+    }
+
+    std::vector<std::uint8_t> record;
+    if (!table->encodeRecordText(values, record, error)) {
+        return false;
+    }
+    std::vector<std::uint8_t> dataStream;
+    if (!impl_->writer->readAll(table->files().data, dataStream, error)) {
+        return false;
+    }
+    if (record.empty() || dataStream.size() % record.size() != 0) {
+        setError(error, tablePrefix(table->name()) +
+                            u"длина файла данных не кратна длине записи");
+        return false;
+    }
+    std::uint32_t count = static_cast<std::uint32_t>(dataStream.size() / record.size());
+    if (count == 0) {
+        // Record 0 always exists and holds the head of the free-record chain;
+        // its first byte marks it as free.
+        std::vector<std::uint8_t> service(record.size(), std::uint8_t{0});
+        service[0] = 1;
+        dataStream.insert(dataStream.end(), service.begin(), service.end());
+        count = 1;
+    }
+    dataStream.insert(dataStream.end(), record.begin(), record.end());
+    if (!impl_->writer->writeAll(table->files().data, dataStream, error)) {
+        return false;
+    }
+
+    if (!table->indexes().empty()) {
+        for (std::size_t i = 0; i < table->indexes().size(); ++i) {
+            IndexEntry entry;
+            entry.record = count;
+            if (!computeIndexKey(*table, table->indexes()[i].fields, record, indexLengths[i],
+                                 entry.key, error)) {
+                return false;
+            }
+            indexEntries[i].push_back(std::move(entry));
+        }
+        if (!storeIndexes(*impl_, *table, std::move(indexEntries), indexLengths, error)) {
+            return false;
+        }
+    }
+
+    impl_->dirty = true;
+    if (!impl_->reload(error)) {
+        return false;
+    }
+    if (newRecord != nullptr) {
+        *newRecord = count;
+    }
+    return true;
+}
+
+bool DatabaseEditor::deleteRecord(std::u16string_view tableName, std::uint32_t record,
+                                  std::u16string* error) {
+    const Table* table = findTable(tableName);
+    if (table == nullptr) {
+        setError(error, u"Таблица не найдена: " + std::u16string(tableName));
+        return false;
+    }
+    if (table->files().data == 0) {
+        setError(error, tablePrefix(table->name()) + u"нет файла данных");
+        return false;
+    }
+    if (record == 0) {
+        setError(error, tablePrefix(table->name()) +
+                            u"запись 0 служебная: удалить её нельзя");
+        return false;
+    }
+    if (record >= table->recordCount()) {
+        setError(error, recordPrefix(table->name(), record) + u"в таблице " +
+                            ascii(std::to_string(table->recordCount())) + u" записей");
+        return false;
+    }
+    const std::uint32_t recordLength = table->recordLength();
+    std::vector<std::uint8_t> raw(recordLength);
+    if (!readObjectRange(impl_->store, table->files().data,
+                         static_cast<std::uint64_t>(record) * recordLength, raw, error)) {
+        return false;
+    }
+    if (raw[0] != 0) {
+        setError(error, recordPrefix(table->name(), record) +
+                            u"запись уже помечена как удалённая");
+        return false;
+    }
+
+    std::vector<std::vector<IndexEntry>> indexEntries;
+    std::vector<std::uint32_t> indexLengths;
+    if (!table->indexes().empty() &&
+        !loadIndexes(*impl_, *table, indexEntries, indexLengths, error)) {
+        return false;
+    }
+
+    if (recordLength < 5) {
+        setError(error, tablePrefix(table->name()) +
+                            u"запись короче пяти байт: цепочка свободных записей невозможна");
+        return false;
+    }
+    std::vector<std::uint8_t> service(recordLength);
+    if (!readObjectRange(impl_->store, table->files().data, 0, service, error)) {
+        return false;
+    }
+    const std::uint32_t nextFree = ByteReader::u32At(service, 1);
+    raw[0] = 1;
+    ByteWriter::u32At(raw, 1, nextFree);
+    ByteWriter::u32At(service, 1, record);
+    if (!impl_->writer->writeRange(table->files().data,
+                                   static_cast<std::uint64_t>(record) * recordLength, raw,
+                                   error)) {
+        return false;
+    }
+    if (!impl_->writer->writeRange(table->files().data, 0, service, error)) {
+        return false;
+    }
+    if (table->files().blob != 0) {
+        impl_->blobDirty.insert(table->name());
+    }
+
+    if (!table->indexes().empty()) {
+        for (std::size_t i = 0; i < table->indexes().size(); ++i) {
+            std::vector<IndexEntry>& list = indexEntries[i];
+            list.erase(std::remove_if(list.begin(), list.end(),
+                                      [record](const IndexEntry& entry) {
+                                          return entry.record == record;
+                                      }),
+                       list.end());
+        }
+        if (!storeIndexes(*impl_, *table, std::move(indexEntries), indexLengths, error)) {
+            return false;
+        }
+    }
+    impl_->dirty = true;
+    return impl_->reload(error);
+}
+
+
+bool DatabaseEditor::save(std::u16string* error) {
+    if (!impl_->dirty) {
+        impl_->store->discard();
+        return true;
+    }
+    if (impl_->options.dryRun) {
+        impl_->store->discard();
+        impl_->view.reset();
+        return true;
+    }
+    for (const std::u16string& tableName : impl_->blobDirty) {
+        const Table* table = impl_->view ? impl_->view->findTable(tableName) : nullptr;
+        if (table != nullptr && !compactTableBlobs(*impl_, *table, error)) {
+            return false;
+        }
+    }
+    impl_->blobDirty.clear();
+
+    // The working file must be closed before it replaces the target: Windows
+    // refuses to rename a file that is still open.
+    impl_->view.reset();
+    if (!impl_->store->commit(impl_->options.backup, error)) {
+        return false;
+    }
+    impl_->writer.reset();
+    impl_->store.reset();
+    impl_->view = Database::open(impl_->path, error);
+    return impl_->view != nullptr;
+}
+
+void DatabaseEditor::discard() {
+    impl_->view.reset();
+    if (impl_->store) {
+        impl_->store->discard();
+        impl_->store.reset();
+    }
+    impl_->writer.reset();
+    impl_->dirty = false;
+}
+
+} // namespace v8::storage

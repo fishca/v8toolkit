@@ -2,9 +2,16 @@ add_library(v8_storage STATIC
     src/bytes.cpp
     src/container.cpp
     src/database.cpp
+    src/database_writer.cpp
+    src/index_builder.cpp
+    src/index_key.cpp
+    src/index_reader.cpp
     src/inflate.cpp
     src/object_reader.cpp
+    src/object_writer.cpp
     src/page_file.cpp
+    src/page_store.cpp
+    src/repacker.cpp
     src/table.cpp
     src/text_format.cpp
     src/value.cpp)
