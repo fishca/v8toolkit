@@ -177,6 +177,8 @@ inline std::vector<std::uint8_t> makeRootStream(const std::vector<std::string>& 
 //   BLOBT (no indexes)          DATA I                  — one row, empty blob
 //   IDXT  (index on NAME)       NAME NVC(8), QTY N(5)   — one row
 // Record layouts: TEST/IDXT are 22 bytes, BLOBT is 9 bytes.
+// With `serviceRecord` TEST starts with the free-record head at record 0, as
+// in a database the platform created.
 // ---------------------------------------------------------------------------
 
 inline void putVariableString(std::vector<std::uint8_t>& record, std::size_t offset,
@@ -216,13 +218,21 @@ inline std::vector<std::uint8_t> makeTestRecord(std::string_view name, std::uint
     return record;
 }
 
-inline std::vector<std::uint8_t> buildSmallDatabase(std::uint32_t pageSize = 4096) {
+inline std::vector<std::uint8_t> buildSmallDatabase(std::uint32_t pageSize = 4096,
+                                                    bool serviceRecord = false) {
     Pages pages(pageSize);
     pages.alloc(); // 0: file header
     pages.alloc(); // 1: free-page object
     pages.alloc(); // 2: root object
 
     std::vector<std::uint8_t> testData;
+    if (serviceRecord) {
+        // Record 0 is the head of the free-record chain in a database created
+        // by the platform; its first byte marks it as free.
+        std::vector<std::uint8_t> service(22, std::uint8_t{0});
+        service[0] = 1;
+        testData.insert(testData.end(), service.begin(), service.end());
+    }
     for (const auto& record : {makeTestRecord("one", 5), makeTestRecord("two", 10)}) {
         testData.insert(testData.end(), record.begin(), record.end());
     }

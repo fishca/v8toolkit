@@ -66,8 +66,9 @@ std::string readAll(const std::filesystem::path& path) {
     return std::string((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
 }
 
-bool makeFixture(const TempFile& file, std::uint32_t pageSize = 4096) {
-    return file.write(v8test::buildSmallDatabase(pageSize));
+bool makeFixture(const TempFile& file, std::uint32_t pageSize = 4096,
+                 bool serviceRecord = false) {
+    return file.write(v8test::buildSmallDatabase(pageSize, serviceRecord));
 }
 
 bool makeIndexedFixture(const TempFile& file, std::uint32_t pageSize = 4096) {
@@ -490,6 +491,176 @@ V8_TEST(onecd_write_appends_and_deletes_indexed_row) {
         CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
         CHECK(problems.empty());
     }
+}
+
+V8_TEST(onecd_write_reuses_deleted_record) {
+    TempFile file("reuse");
+    CHECK(makeFixture(file, 4096, true));
+
+    std::u16string error;
+    {
+        auto editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        std::uint32_t newRecord = 0;
+        CHECK(editor->appendRecord(u"TEST", {{u"NAME", u"three"}, {u"QTY", u"7"}},
+                                   &newRecord, &error));
+        CHECK_EQ(newRecord, 3u);
+        CHECK(editor->save(&error));
+    }
+    std::uint32_t sizeAfterDelete = 0;
+    {
+        auto editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        CHECK(editor->deleteRecord(u"TEST", 3, &error));
+        CHECK(editor->save(&error));
+        sizeAfterDelete = fileSize(file.path());
+    }
+    {
+        auto editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        // The freed slot is occupied instead of appending record 4.
+        std::uint32_t newRecord = 0;
+        CHECK(editor->appendRecord(u"TEST", {{u"NAME", u"four"}, {u"QTY", u"8"}},
+                                   &newRecord, &error));
+        CHECK_EQ(newRecord, 3u);
+        CHECK(editor->save(&error));
+    }
+    // Occupying the slot rewrites two ranges in place: no page was appended.
+    CHECK_EQ(fileSize(file.path()), sizeAfterDelete);
+
+    const auto database = v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    const v8::storage::Table* table = database ? database->findTable(u"TEST") : nullptr;
+    CHECK(table != nullptr);
+    if (database == nullptr || table == nullptr) {
+        return;
+    }
+    CHECK_EQ(table->recordCount(), 4u);
+    v8::storage::Record record;
+    CHECK(table->readRecord(3, record, &error));
+    CHECK(!record.deleted);
+    CHECK(!record.values.empty());
+    if (!record.values.empty()) {
+        CHECK_EQ(record.values.at(0).text, std::u16string(u"four"));
+    }
+    std::vector<std::uint8_t> service;
+    CHECK(table->readRecordRaw(0, service, &error));
+    CHECK_EQ(v8::storage::ByteReader::u32At(service, 1), 0u);
+
+    std::vector<std::u16string> problems;
+    CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+    CHECK(problems.empty());
+}
+
+V8_TEST(onecd_write_reuses_free_records_as_lifo) {
+    TempFile file("reuse-lifo");
+    CHECK(makeFixture(file, 4096, true));
+
+    std::u16string error;
+    {
+        auto editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        std::uint32_t newRecord = 0;
+        CHECK(editor->appendRecord(u"TEST", {{u"NAME", u"three"}, {u"QTY", u"7"}},
+                                   &newRecord, &error));
+        CHECK_EQ(newRecord, 3u);
+        CHECK(editor->save(&error));
+    }
+    {
+        auto editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        // Chain after the two deletions: record 0 -> 2 -> 3 -> 0.
+        CHECK(editor->deleteRecord(u"TEST", 3, &error));
+        CHECK(editor->deleteRecord(u"TEST", 2, &error));
+        CHECK(editor->save(&error));
+    }
+    std::vector<std::uint8_t> service;
+    {
+        const auto database = v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* table = database ? database->findTable(u"TEST") : nullptr;
+        CHECK(table != nullptr);
+        if (table == nullptr) {
+            return;
+        }
+        CHECK(table->readRecordRaw(0, service, &error));
+        CHECK_EQ(v8::storage::ByteReader::u32At(service, 1), 2u);
+    }
+    {
+        auto editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        std::uint32_t first = 0;
+        std::uint32_t second = 0;
+        CHECK(editor->appendRecord(u"TEST", {{u"NAME", u"a"}, {u"QTY", u"1"}}, &first,
+                                   &error));
+        CHECK_EQ(first, 2u);
+        CHECK(editor->appendRecord(u"TEST", {{u"NAME", u"b"}, {u"QTY", u"2"}}, &second,
+                                   &error));
+        CHECK_EQ(second, 3u);
+        CHECK(editor->save(&error));
+    }
+    {
+        const auto database = v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* table = database ? database->findTable(u"TEST") : nullptr;
+        CHECK(table != nullptr);
+        if (database == nullptr || table == nullptr) {
+            return;
+        }
+        CHECK_EQ(table->recordCount(), 4u);
+        CHECK(table->readRecordRaw(0, service, &error));
+        CHECK_EQ(v8::storage::ByteReader::u32At(service, 1), 0u);
+        v8::storage::Record record;
+        CHECK(table->readRecord(2, record, &error));
+        CHECK(!record.deleted);
+        CHECK_EQ(record.values.at(0).text, std::u16string(u"a"));
+        CHECK(table->readRecord(3, record, &error));
+        CHECK(!record.deleted);
+        CHECK_EQ(record.values.at(0).text, std::u16string(u"b"));
+    }
+}
+
+V8_TEST(onecd_write_delete_requires_service_record) {
+    TempFile file("no-service");
+    CHECK(makeFixture(file));
+    const std::string before = readAll(file.path());
+
+    std::u16string error;
+    auto editor = v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+    CHECK(editor != nullptr);
+    if (editor == nullptr) {
+        return;
+    }
+    // Record 0 of this table is a live row, so the free-record chain has no
+    // head; deleting would corrupt the row and must be refused.
+    CHECK(!editor->deleteRecord(u"TEST", 1, &error));
+    CHECK(error.find(u"служебн") != std::u16string::npos);
+    editor->discard();
+    CHECK(readAll(file.path()) == before);
 }
 
 V8_TEST(onecd_write_dry_run_keeps_file) {

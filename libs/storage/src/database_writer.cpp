@@ -533,22 +533,64 @@ bool DatabaseEditor::appendRecord(std::u16string_view tableName, const FieldValu
     }
     std::uint32_t count = static_cast<std::uint32_t>(dataStream.size() / record.size());
     if (count == 0) {
-        // Record 0 always exists and holds the head of the free-record chain;
-        // its first byte marks it as free.
+        // A data file always starts with record 0, the head of the free-record
+        // chain; its first byte marks it as free.
         std::vector<std::uint8_t> service(record.size(), std::uint8_t{0});
         service[0] = 1;
         dataStream.insert(dataStream.end(), service.begin(), service.end());
         count = 1;
     }
-    dataStream.insert(dataStream.end(), record.begin(), record.end());
-    if (!impl_->writer->writeAll(table->files().data, dataStream, error)) {
-        return false;
+
+    // deleteRecord() pushes a freed row onto the chain: record 0 keeps the
+    // head, the head keeps the next one.  Occupying a freed slot instead of
+    // appending keeps the data file from growing when rows are deleted and
+    // added again, so the chain is followed here (open question 12 of the
+    // format notes).  It is trusted only when record 0 is the service record:
+    // in a database without one the bytes after the flag belong to row data.
+    std::uint32_t insertAt = count;
+    if (record.size() >= 5 && dataStream[0] != 0) {
+        const std::uint32_t head = ByteReader::u32At(dataStream, 1);
+        if (head != 0) {
+            if (head >= count) {
+                setError(error, tablePrefix(table->name()) +
+                                    u"цепочка свободных записей указывает на запись " +
+                                    ascii(std::to_string(head)) + u" за пределами данных");
+                return false;
+            }
+            const std::size_t offset = static_cast<std::size_t>(head) * record.size();
+            if (dataStream[offset] == 0) {
+                setError(error, recordPrefix(table->name(), head) +
+                                    u"цепочка свободных записей указывает на живую запись");
+                return false;
+            }
+            ByteWriter::u32At(dataStream, 1, ByteReader::u32At(dataStream, offset + 1));
+            std::copy(record.begin(), record.end(),
+                      dataStream.begin() + static_cast<std::ptrdiff_t>(offset));
+            insertAt = head;
+        }
+    }
+    if (insertAt == count) {
+        dataStream.insert(dataStream.end(), record.begin(), record.end());
+        if (!impl_->writer->writeAll(table->files().data, dataStream, error)) {
+            return false;
+        }
+    } else {
+        // Same size, so only the two ranges change: no page is appended.
+        if (!impl_->writer->writeRange(table->files().data,
+                                       static_cast<std::uint64_t>(insertAt) * record.size(),
+                                       record, error)) {
+            return false;
+        }
+        const std::span<const std::uint8_t> service(dataStream.data(), record.size());
+        if (!impl_->writer->writeRange(table->files().data, 0, service, error)) {
+            return false;
+        }
     }
 
     if (!table->indexes().empty()) {
         for (std::size_t i = 0; i < table->indexes().size(); ++i) {
             IndexEntry entry;
-            entry.record = count;
+            entry.record = insertAt;
             if (!computeIndexKey(*table, table->indexes()[i].fields, record, indexLengths[i],
                                  entry.key, error)) {
                 return false;
@@ -565,7 +607,7 @@ bool DatabaseEditor::appendRecord(std::u16string_view tableName, const FieldValu
         return false;
     }
     if (newRecord != nullptr) {
-        *newRecord = count;
+        *newRecord = insertAt;
     }
     return true;
 }
@@ -617,6 +659,12 @@ bool DatabaseEditor::deleteRecord(std::u16string_view tableName, std::uint32_t r
     }
     std::vector<std::uint8_t> service(recordLength);
     if (!readObjectRange(impl_->store, table->files().data, 0, service, error)) {
+        return false;
+    }
+    if (service[0] == 0) {
+        setError(error, tablePrefix(table->name()) +
+                            u"запись 0 не служебная: цепочки свободных записей нет, "
+                            u"удалить строку нельзя");
         return false;
     }
     const std::uint32_t nextFree = ByteReader::u32At(service, 1);

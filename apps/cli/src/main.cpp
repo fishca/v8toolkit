@@ -2514,8 +2514,8 @@ int runOneCd(const std::vector<std::string>& args,
         return runOneCdRepack(paths[3], target);
     }
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
-               u". Доступны: info, tables, fields, dump, config, verify, set, putblob, addrow, "
-               u"repack.");
+               u". Доступны: info, tables, fields, index, record, dump, config, verify, set, "
+               u"putblob, addrow, delrow, repack.");
     return 2;
 }
 
