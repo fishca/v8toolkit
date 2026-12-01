@@ -12,6 +12,7 @@
 #include "v8/storage/bytes.h"
 #include "v8/storage/database.h"
 #include "v8/storage/database_writer.h"
+#include "v8/storage/free_pages.h"
 #include "v8/storage/index.h"
 #include "v8/storage/page_file.h"
 
@@ -207,25 +208,11 @@ bool repackDatabase(const std::filesystem::path& source, const std::filesystem::
         return false;
     }
 
-    // The free-page list of 8.3.8 is not maintained by the writer; a non-empty
-    // one cannot be carried over because it names page numbers that change.
-    std::vector<std::uint8_t> freeHeader(pageSize);
-    if (!sourceFile->readPage(kFreeObjectPage, freeHeader, &localError)) {
-        setError(error, localError);
-        return false;
-    }
-    if (freeHeader[0] != kFreeSignature0 || freeHeader[1] != kFreeSignature1) {
-        setError(error, u"Страница 1 не является объектом свободных страниц");
-        return false;
-    }
-    for (std::size_t i = 8; i + 4 <= freeHeader.size(); i += 4) {
-        if (ByteReader::u32At(freeHeader, i) != 0) {
-            setError(error,
-                     u"Список свободных страниц не пуст: пересборка не поддерживается");
-            return false;
-        }
-    }
-    const std::uint32_t freeVersion = ByteReader::u32At(freeHeader, 4);
+    // The free-page list of 8.3.8 is not carried over: it names page numbers
+    // of the source file, and the new file is written without gaps.  Free
+    // pages hold no data, so dropping the list loses nothing (ADR-0024).
+    // A malformed list must not block the repair, so the object is not even
+    // read here; `verify` reports its state separately.
 
     // Root object: catalog plus one descriptor blob per table.
     auto rootReader =
@@ -416,8 +403,7 @@ bool repackDatabase(const std::filesystem::path& source, const std::filesystem::
     std::vector<std::uint8_t> freeObject(pageSize, std::uint8_t{0});
     freeObject[0] = kFreeSignature0;
     freeObject[1] = kFreeSignature1;
-    ByteWriter::u16At(freeObject, 2, 0);
-    ByteWriter::u32At(freeObject, 4, freeVersion);
+    // A freshly written file has no free pages: count and version stay zero.
     if (!store->writePage(kFreeObjectPage, freeObject, &localError)) {
         store->discard();
         setError(error, localError);
@@ -469,22 +455,37 @@ bool verifyDatabase(const std::filesystem::path& path, bool checkIndexes,
         problems.push_back(u"Размер файла не соответствует числу страниц в заголовке");
     }
 
+    std::set<std::uint32_t> freePages;
     if (info.format == DatabaseFormat::Version8_3_8) {
-        std::vector<std::uint8_t> freeHeader;
-        if (!file->readPage(kFreeObjectPage, freeHeader, &localError)) {
-            setError(error, localError);
-            return false;
-        }
-        if (freeHeader.size() < 8 || freeHeader[0] != kFreeSignature0 ||
-            freeHeader[1] != kFreeSignature1) {
-            problems.push_back(u"Страница 1 не является объектом свободных страниц");
+        FreePageList freeList;
+        if (!readFreePageList(file, freeList, &localError)) {
+            problems.push_back(u"Список свободных страниц не читается: " + localError);
         } else {
-            for (std::size_t i = 8; i + 4 <= freeHeader.size(); i += 4) {
-                if (ByteReader::u32At(freeHeader, i) != 0) {
-                    problems.push_back(
-                        u"Список свободных страниц не пуст: освободившиеся страницы не "
-                        u"учитываются");
-                    break;
+            freePages.insert(freeList.pages.begin(), freeList.pages.end());
+            // A free page must not belong to any object: the platform treats
+            // such a pair as corruption and may overwrite live data.
+            for (const auto& table : database->tables()) {
+                const TableFiles files = table->files();
+                for (const std::uint32_t block : {files.data, files.blob, files.index}) {
+                    if (block == 0) {
+                        continue;
+                    }
+                    if (freePages.count(block) != 0) {
+                        problems.push_back(u"Таблица " + table->name() + u": страница " +
+                                           ascii(std::to_string(block)) +
+                                           u" одновременно в списке свободных");
+                    }
+                    auto reader = ObjectReader::open(file, info.format, block, &localError);
+                    if (!reader) {
+                        continue; // reported by the table checks below
+                    }
+                    for (const std::uint32_t page : reader->dataPages()) {
+                        if (freePages.count(page) != 0) {
+                            problems.push_back(u"Таблица " + table->name() + u": страница " +
+                                               ascii(std::to_string(page)) +
+                                               u" одновременно в списке свободных");
+                        }
+                    }
                 }
             }
         }

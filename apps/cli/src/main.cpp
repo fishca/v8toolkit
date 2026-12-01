@@ -28,8 +28,10 @@
 #include "v8/storage/container.h"
 #include "v8/storage/database.h"
 #include "v8/storage/database_writer.h"
+#include "v8/storage/free_pages.h"
 #include "v8/storage/index.h"
 #include "v8/storage/inflate.h"
+#include "v8/storage/page_file.h"
 
 namespace {
 
@@ -400,6 +402,19 @@ int runOneCdInfo(const std::filesystem::path& path) {
               u" шт, " + humanSize(info.fileSize));
     printLine(u"Язык:      " + info.locale);
     printLine(u"Таблиц:    " + u16Number(info.tableCount));
+    if (info.format == v8::storage::DatabaseFormat::Version8_3_8) {
+        const std::shared_ptr<v8::storage::PageFile> pageFile =
+            v8::storage::PageFile::open(path, &error);
+        if (pageFile != nullptr) {
+            pageFile->setPageSize(info.pageSize);
+            v8::storage::FreePageList freePages;
+            if (v8::storage::readFreePageList(pageFile, freePages, &error)) {
+                printLine(u"Свободно:  " + u16Number(freePages.count) + u" страниц");
+            } else {
+                printError(u"Список свободных страниц: " + error);
+            }
+        }
+    }
     for (const std::u16string& warning : info.warnings) {
         printError(warning);
     }

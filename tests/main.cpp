@@ -6,7 +6,7 @@ int main() {
     int failedTests = 0;
     for (const v8::test::TestCase& testCase : v8::test::registry()) {
         const int before = v8::test::failureCount();
-        std::cout << "[ RUN  ] " << testCase.name << '\n';
+        std::cout << "[ RUN  ] " << testCase.name << '\n' << std::flush;
         testCase.function();
         if (v8::test::failureCount() == before) {
             std::cout << "[  OK  ] " << testCase.name << '\n';

@@ -123,6 +123,38 @@ inline std::uint32_t writeObject838(Pages& pages, std::span<const std::uint8_t> 
     return page;
 }
 
+/// Writes the 8.3.8 free-page object (page 1) naming `freePages` and allocates
+/// the allocation pages it needs.  The named pages must already exist in the
+/// file and must not be used by objects.
+inline void writeFreePageObject(Pages& pages, const std::vector<std::uint32_t>& freePages,
+                                std::uint32_t version = 1) {
+    const std::uint32_t pageSize = pages.pageSize;
+    const std::uint32_t perPage = pageSize / 4;
+    const std::uint32_t fatCount =
+        freePages.empty()
+            ? 0
+            : static_cast<std::uint32_t>((freePages.size() + perPage - 1) / perPage);
+    // Allocate first: alloc() may grow the vector and invalidate a reference.
+    std::vector<std::uint32_t> fatPages;
+    for (std::uint32_t i = 0; i < fatCount; ++i) {
+        fatPages.push_back(pages.alloc());
+    }
+    auto& header = pages.pages[1];
+    header.assign(pageSize, std::uint8_t{0});
+    header[0] = 0x1C;
+    header[1] = 0xFF;
+    Pages::putU32(header, 4, static_cast<std::uint32_t>(freePages.size()));
+    Pages::putU32(header, 8, version);
+    for (std::uint32_t i = 0; i < fatCount; ++i) {
+        Pages::putU32(header, 12 + i * 4, fatPages[i]);
+    }
+    for (std::size_t k = 0; k < freePages.size(); ++k) {
+        const std::uint32_t fatPage = fatPages[k / perPage];
+        Pages::putU32(pages.pages[fatPage], static_cast<std::size_t>(k % perPage) * 4,
+                      freePages[k]);
+    }
+}
+
 /// Writes a blob chain (256-byte chunks) into an object stream.
 inline void writeChunks(std::span<std::uint8_t> stream, std::uint32_t firstChunk,
                         std::span<const std::uint8_t> payload) {
@@ -219,7 +251,8 @@ inline std::vector<std::uint8_t> makeTestRecord(std::string_view name, std::uint
 }
 
 inline std::vector<std::uint8_t> buildSmallDatabase(std::uint32_t pageSize = 4096,
-                                                    bool serviceRecord = false) {
+                                                    bool serviceRecord = false,
+                                                    bool withFreePages = false) {
     Pages pages(pageSize);
     pages.alloc(); // 0: file header
     pages.alloc(); // 1: free-page object
@@ -269,6 +302,13 @@ inline std::vector<std::uint8_t> buildSmallDatabase(std::uint32_t pageSize = 409
     freeObject.assign(pageSize, std::uint8_t{0});
     freeObject[0] = 0x1C;
     freeObject[1] = 0xFF;
+
+    if (withFreePages) {
+        // Two pages past every object become free, as after a table rewrite.
+        const std::uint32_t first = pages.alloc();
+        const std::uint32_t second = pages.alloc();
+        writeFreePageObject(pages, {first, second}, 5);
+    }
 
     auto& header = pages.pages[0];
     std::memcpy(header.data(), "1CDBMSV8", 8);
