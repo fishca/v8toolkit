@@ -10,7 +10,10 @@
 #include "v8/base/string_utils.h"
 #include "v8/metadata/config_writer.h"
 #include "v8/storage/database.h"
+#include "v8/storage/container.h"
+#include "v8/storage/container_writer.h"
 #include "v8/storage/database_writer.h"
+#include "v8/storage/deflate.h"
 #include "v8/storage/inflate.h"
 
 namespace {
@@ -1010,6 +1013,77 @@ V8_TEST(metadata_update_catalog_rejects_bad_and_taken_names) {
     }
 }
 
+
+bool configFieldIndex(const v8::storage::Table& table, std::u16string_view name,
+                      std::size_t* index) {
+    for (std::size_t i = 0; i < table.fields().size(); ++i) {
+        if (v8::base::equalsIgnoreCase(table.fields()[i].name, name)) {
+            *index = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool setConfigPayload(const std::filesystem::path& path, std::u16string_view name,
+                      const std::vector<std::uint8_t>& container, std::u16string* error) {
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, optionsNoBackup(), error);
+    if (editor == nullptr) {
+        return false;
+    }
+    const v8::storage::Table* table = editor->findTable(u"CONFIG");
+    std::size_t nameIndex = 0;
+    if (table == nullptr || !configFieldIndex(*table, u"FILENAME", &nameIndex)) {
+        *error = u"нет CONFIG";
+        return false;
+    }
+    for (std::uint32_t record = 0; record < table->recordCount(); ++record) {
+        v8::storage::Record row;
+        if (!table->readRecord(record, row, error)) {
+            return false;
+        }
+        if (row.deleted || row.values[nameIndex].text != name) {
+            continue;
+        }
+        const std::vector<std::uint8_t> stored = v8::storage::deflateStored(container);
+        if (!editor->setBlob(u"CONFIG", record, u"BINARYDATA", stored, error)) {
+            editor->discard();
+            return false;
+        }
+        return editor->save(error);
+    }
+    *error = u"нет такого файла: " + std::u16string(name);
+    return false;
+}
+
+bool readConfigElement(const std::filesystem::path& path, std::u16string_view name,
+                       std::vector<std::uint8_t>* container, std::u16string* error) {
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(path, error);
+    if (database == nullptr) {
+        return false;
+    }
+    const v8::storage::Table* table = database->findTable(u"CONFIG");
+    if (table == nullptr) {
+        *error = u"нет CONFIG";
+        return false;
+    }
+    std::vector<FileRecord> rows;
+    if (!readFiles(*table, rows, error)) {
+        *error = u"не удалось прочитать строки CONFIG";
+        return false;
+    }
+    for (const FileRecord& file : rows) {
+        if (file.name == name) {
+            *container = file.payload;
+            return true;
+        }
+    }
+    *error = u"нет такого файла: " + std::u16string(name);
+    return false;
+}
+
 V8_TEST(metadata_update_catalog_edits_presentations_and_explanation) {
     TempFile file("update-presentations");
     std::u16string error;
@@ -1061,4 +1135,163 @@ V8_TEST(metadata_update_catalog_edits_presentations_and_explanation) {
     std::vector<std::u16string> problems;
     CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
     CHECK(problems.empty());
+}
+
+V8_TEST(storage_builds_container_readable_back) {
+    std::vector<v8::storage::ContainerWriteElement> elements;
+    elements.push_back({u"info", std::vector<std::uint8_t>{1, 2, 3}, false});
+    elements.push_back({u"text", std::vector<std::uint8_t>{'a', 'b', 'c', 'd', 'e'}, true});
+    std::u16string error;
+    const std::vector<std::uint8_t> bytes =
+        v8::storage::buildContainer(v8::storage::ContainerFormat::Format15, elements, &error);
+    CHECK(!bytes.empty());
+    CHECK(v8::storage::Container::looksLikeContainer(bytes));
+    const std::unique_ptr<v8::storage::Container> container =
+        v8::storage::Container::fromBytes(bytes, &error);
+    CHECK(container != nullptr);
+    if (container == nullptr) {
+        return;
+    }
+    const v8::storage::ContainerElement* info = container->find(u"info");
+    const v8::storage::ContainerElement* text = container->find(u"text");
+    CHECK(info != nullptr);
+    CHECK(text != nullptr);
+    if (info == nullptr || text == nullptr) {
+        return;
+    }
+    std::vector<std::uint8_t> payload;
+    CHECK(container->readPayload(*info, payload, nullptr, &error));
+    CHECK(payload == (std::vector<std::uint8_t>{1, 2, 3}));
+    CHECK(container->readPayload(*text, payload, nullptr, &error));
+    CHECK(payload == (std::vector<std::uint8_t>{'a', 'b', 'c', 'd', 'e'}));
+
+    // Пустые имена и повторы отвергаются: такой контейнер не соберётся молча.
+    std::vector<v8::storage::ContainerWriteElement> bad;
+    bad.push_back({u"", std::vector<std::uint8_t>{1}, false});
+    CHECK(v8::storage::buildContainer(v8::storage::ContainerFormat::Format15, bad, &error).empty());
+    CHECK(!error.empty());
+}
+
+V8_TEST(metadata_update_catalog_module_creates_and_edits) {
+    TempFile file("module-create");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+
+    // У только что созданного справочника модулей нет — 1С показывает их пустыми.
+    std::u16string text;
+    bool present = true;
+    CHECK(v8::metadata::readCatalogModule(file.path(), u"Справочник1",
+                                          v8::metadata::CatalogModuleKind::Object, &text, &present,
+                                          &error));
+    CHECK(!present);
+    CHECK(text.empty());
+
+    const std::u16string objectText = u"// Модуль объекта\nПроцедура ПередЗаписью(Отказ)\nКонецПроцедуры\n";
+    std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+    CHECK(editor != nullptr);
+    if (editor == nullptr) {
+        return;
+    }
+    v8::metadata::ModuleUpdateResult result;
+    CHECK(v8::metadata::updateCatalogModule(*editor, u"Справочник1",
+                                            v8::metadata::CatalogModuleKind::Object, objectText,
+                                            &result, &error));
+    CHECK(result.created);
+    CHECK_EQ(result.elementName, std::u16string(kCatalogUuid) + u".0");
+    CHECK(editor->save(&error));
+    editor.reset();
+
+    CHECK(v8::metadata::readCatalogModule(file.path(), u"Справочник1",
+                                          v8::metadata::CatalogModuleKind::Object, &text, &present,
+                                          &error));
+    CHECK(present);
+    CHECK_EQ(text, objectText);
+
+    // Повторная правка существующего модуля: created == false, текст новый.
+    std::unique_ptr<v8::storage::DatabaseEditor> second =
+        v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+    CHECK(second != nullptr);
+    if (second == nullptr) {
+        return;
+    }
+    const std::u16string managerText = u"// Модуль менеджера\nФункция Тест()\n\tВозврат 1;\nКонецФункции\n";
+    CHECK(v8::metadata::updateCatalogModule(*second, u"Справочник1",
+                                            v8::metadata::CatalogModuleKind::Manager, managerText,
+                                            &result, &error));
+    CHECK(result.created);
+    CHECK_EQ(result.elementName, std::u16string(kCatalogUuid) + u".3");
+    CHECK(second->save(&error));
+    second.reset();
+
+    CHECK(v8::metadata::readCatalogModule(file.path(), u"Справочник1",
+                                          v8::metadata::CatalogModuleKind::Manager, &text, &present,
+                                          &error));
+    CHECK(present);
+    CHECK_EQ(text, managerText);
+
+    std::vector<std::u16string> problems;
+    CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+    CHECK(problems.empty());
+}
+
+V8_TEST(metadata_module_keeps_info_bytes) {
+    TempFile file("module-info");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+
+    std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+    CHECK(editor != nullptr);
+    if (editor == nullptr) {
+        return;
+    }
+    v8::metadata::ModuleUpdateResult result;
+    CHECK(v8::metadata::updateCatalogModule(*editor, u"Справочник1",
+                                            v8::metadata::CatalogModuleKind::Object, u"// v1\n",
+                                            &result, &error));
+    CHECK(editor->save(&error));
+    editor.reset();
+
+    // info с непустыми флагами: проект их не понимает и обязан сохранить байт в байт.
+    std::vector<std::uint8_t> customInfo{0xEF, 0xBB, 0xBF};
+    const std::string infoText = v8::base::toUtf8(u"{3,1,1,\"\",7}");
+    customInfo.insert(customInfo.end(), infoText.begin(), infoText.end());
+    std::vector<v8::storage::ContainerWriteElement> elements;
+    elements.push_back({u"info", customInfo, false});
+    elements.push_back({u"text", std::vector<std::uint8_t>{0xEF, 0xBB, 0xBF, '/', '/', ' ', 'x'},
+                        false});
+    const std::vector<std::uint8_t> container =
+        v8::storage::buildContainer(v8::storage::ContainerFormat::Format15, elements, &error);
+    CHECK(!container.empty());
+    CHECK(setConfigPayload(file.path(), result.elementName, container, &error));
+
+    std::unique_ptr<v8::storage::DatabaseEditor> third =
+        v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+    CHECK(third != nullptr);
+    if (third == nullptr) {
+        return;
+    }
+    CHECK(v8::metadata::updateCatalogModule(*third, u"Справочник1",
+                                            v8::metadata::CatalogModuleKind::Object, u"// v2\n",
+                                            &result, &error));
+    CHECK(third->save(&error));
+    third.reset();
+
+    std::vector<std::uint8_t> stored;
+    CHECK(readConfigElement(file.path(), result.elementName, &stored, &error));
+    const std::unique_ptr<v8::storage::Container> parsed =
+        v8::storage::Container::fromBytes(stored, &error);
+    CHECK(parsed != nullptr);
+    if (parsed == nullptr) {
+        return;
+    }
+    const v8::storage::ContainerElement* info = parsed->find(u"info");
+    CHECK(info != nullptr);
+    if (info == nullptr) {
+        return;
+    }
+    std::vector<std::uint8_t> payload;
+    CHECK(parsed->readPayload(*info, payload, nullptr, &error));
+    CHECK(payload == customInfo);
 }

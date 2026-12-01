@@ -1,6 +1,7 @@
 add_library(v8_storage STATIC
     src/bytes.cpp
     src/container.cpp
+    src/container_writer.cpp
     src/database.cpp
     src/database_writer.cpp
     src/deflate.cpp
