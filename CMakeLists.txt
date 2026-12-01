@@ -27,6 +27,7 @@ else()
 endif()
 
 add_subdirectory(libs/base)
+add_subdirectory(libs/xml)
 add_subdirectory(libs/storage)
 add_subdirectory(libs/bsl)
 add_subdirectory(libs/metadata)
