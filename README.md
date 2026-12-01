@@ -252,6 +252,10 @@
   `v8tool xml check Configuration.mdo` на реальной выгрузке EDT печатает
   «Round-trip: байт в байт» (ADR-0036, ADR-0037).
 
+  Направление EDT **приостановлено** (2026-12-01): сделан только первый срез,
+  дальнейшее требует выгрузки проекта с объектами — 1C:EDT на машине
+  разработчика нет, на пустой конфигурации остальное не проверить.
+
 - **CLI `v8tool`:** `version`, `check`, `lex`, `run`; `inspect`;
   `xml check`; `1cd
   info/tables/fields/index/record/dump/config/verify/set/putblob/addrow/delrow/repack/addcatalog/initconfig`;
