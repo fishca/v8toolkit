@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <set>
 #include <array>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
@@ -85,6 +86,16 @@ struct DatabaseEditor::Impl {
 
     bool reload(std::u16string* error) {
         view = Database::open(workingPath, error);
+        if (view == nullptr) {
+            std::error_code code;
+            const std::uint64_t size = std::filesystem::file_size(workingPath, code);
+            std::fprintf(stderr,
+                         "DIAG reload failed: storePages=%u pageSize=%u fileSize=%llu error=%s\n",
+                         static_cast<unsigned>(store->pageCount()),
+                         static_cast<unsigned>(store->pageSize()),
+                         static_cast<unsigned long long>(code ? 0 : size),
+                         v8::base::toUtf8(error == nullptr ? std::u16string() : *error).c_str());
+        }
         return view != nullptr;
     }
 };

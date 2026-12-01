@@ -368,6 +368,8 @@ bool PageStore::appendPages(std::uint32_t count, std::uint32_t* first, std::u16s
         return false;
     }
     page_count_ += count;
+    std::fprintf(stderr, "DIAG appendPages count=%u page_count_=%u\n",
+                 static_cast<unsigned>(count), static_cast<unsigned>(page_count_));
     return true;
 }
 
