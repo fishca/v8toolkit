@@ -372,9 +372,9 @@ std::u16string layoutName(const fs::path& configurationPath) {
     return u"EDT (Configuration)";
 }
 
-const Object* Configuration::findObject(std::u16string_view name) const {
+const Object* Configuration::findObject(std::u16string_view objectName) const {
     for (const Object& object : objects) {
-        if (object.name == name) {
+        if (object.name == objectName) {
             return &object;
         }
     }
