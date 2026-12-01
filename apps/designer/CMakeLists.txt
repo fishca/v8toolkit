@@ -31,6 +31,8 @@ qt_add_executable(v8designer
     src/object_palette.h
     src/shell/fluent.cpp
     src/shell/fluent.h
+    src/shell/metadata_tree.cpp
+    src/shell/metadata_tree.h
     src/formui/form_style.h
     src/formui/form_theme.cpp
     src/formui/form_theme.h

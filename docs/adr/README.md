@@ -39,6 +39,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0031](0031-1cd-catalog-apply.md) | Создание справочника в 1CD целиком, без платформы | accepted, выполняет следующий шаг [0030](0030-1cd-catalog-create.md) |
 | [0032](0032-designer-catalog-create.md) | Создание справочника из Конфигуратора | accepted, использует [0031](0031-1cd-catalog-apply.md) |
 | [0033](0033-initial-configuration.md) | Первая конфигурация пустой базы без платформы | accepted, дополняет [0030](0030-1cd-catalog-create.md) и [0031](0031-1cd-catalog-apply.md) |
+| [0034](0034-metadata-tree-branch-markers.md) | Маркеры раскрытия в дереве метаданных | accepted, уточняет [0013](0013-metadata-tree-layout.md) и [0022](0022-fluent-shell-and-dark-theme.md) |
 
 ## Шаблон
 

@@ -55,6 +55,7 @@
 #include "mxl_view.h"
 #include "object_palette.h"
 #include "shell/fluent.h"
+#include "shell/metadata_tree.h"
 #include "v8/base/diagnostic.h"
 #include "v8/base/string_utils.h"
 #include "v8/bsl/interpreter.h"
@@ -595,7 +596,9 @@ void MainWindow::buildCentralWidget() {
     treeFilter_->setPlaceholderText(QStringLiteral("Поиск по объектам и реквизитам…"));
     treeFilter_->setClearButtonEnabled(true);
 
-    tree_ = new QTreeWidget(left);
+    // Метка раскрытия рисует сам виджет: таблица стилей гасит штатную стрелку
+    // Qt, и без неё ветка с объектами не отличается от пустой.
+    tree_ = new v8::shell::MetadataTree(left);
     tree_->setObjectName(QStringLiteral("metadataTree"));
     tree_->setHeaderHidden(true);
     tree_->setMinimumWidth(300);
