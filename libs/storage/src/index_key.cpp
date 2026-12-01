@@ -14,8 +14,17 @@
 namespace v8::storage {
 namespace {
 
-/// Alphabet of a character inside a string sort key.  Each alphabet has its own
-/// weight table and a class-switch byte sequence.
+// The string key is the ICU 4.6 sort key (UCA 6.0) for locale "ru", strength
+// secondary, normalization on, alternate non-ignorable, with trailing U+0020
+// dropped — see ADR-0027.  The tables below are a partial transfer of that
+// ICU data: one collation element per character, plus the accents of the
+// supported scripts.  The format produced here is byte-identical to
+// ucol_getSortKey for these characters; other code points are refused until
+// the generated ICU table replaces the hand-built one — see
+// docs/internal/icu-sort-key.md.
+//
+// `Alphabet` names the leading (high) byte of a primary weight; the switch
+// bytes emitted between alphabets are ICU's lead-byte compression markers.
 enum class Alphabet : std::uint8_t { Default, Cyrillic, CyrillicExtended };
 
 /// One collation element of a character: an alphabet plus up to three weight
