@@ -5,6 +5,8 @@
 #include <string>
 #include <string_view>
 
+#include <filesystem>
+
 #include "v8/storage/database_writer.h"
 
 namespace v8::metadata {
@@ -76,6 +78,13 @@ struct CatalogUpdate {
     std::optional<std::u16string> synonym;
     /// Comment; empty clears it.
     std::optional<std::u16string> comment;
+    /// Свойства со страницы «Основные» палитры (ADR-0039); пустая строка
+    /// очищает значение.
+    std::optional<std::u16string> objectPresentation;
+    std::optional<std::u16string> extendedObjectPresentation;
+    std::optional<std::u16string> listPresentation;
+    std::optional<std::u16string> extendedListPresentation;
+    std::optional<std::u16string> explanation;
 };
 
 struct CatalogUpdateResult {
@@ -86,9 +95,21 @@ struct CatalogUpdateResult {
     std::u16string name;
     std::u16string synonym;
     std::u16string comment;
+    std::u16string objectPresentation;
+    std::u16string extendedObjectPresentation;
+    std::u16string listPresentation;
+    std::u16string extendedListPresentation;
+    std::u16string explanation;
     /// Rows of derived metadata caches (`PARAMS`) dropped by the write.
     std::size_t cachesReset = 0;
 };
+
+/// Читает текущие свойства справочника из применённой конфигурации: имя,
+/// синоним, комментарий, представления и пояснение (ADR-0038, ADR-0039).
+/// Нужен интерфейсу, чтобы показать в диалоге то, что записано в базе; файл
+/// открывается только на чтение.
+bool readCatalogProperties(const std::filesystem::path& databasePath, std::u16string_view name,
+                           CatalogUpdateResult* result, std::u16string* error);
 
 /// Renames a catalog and changes its synonym and comment in the applied
 /// configuration of a file infobase (ADR-0038).

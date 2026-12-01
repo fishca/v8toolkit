@@ -1009,3 +1009,56 @@ V8_TEST(metadata_update_catalog_rejects_bad_and_taken_names) {
         editor->discard();
     }
 }
+
+V8_TEST(metadata_update_catalog_edits_presentations_and_explanation) {
+    TempFile file("update-presentations");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+
+    v8::metadata::CatalogUpdate update;
+    update.object = u"Справочник1";
+    update.objectPresentation = u"Товар";
+    update.extendedObjectPresentation = u"Товар (полное)";
+    update.listPresentation = u"Товары";
+    update.extendedListPresentation = u"Список товаров расширенно";
+    update.explanation = u"Пояснение";
+    v8::metadata::CatalogUpdateResult result;
+    if (!runUpdate(file.path(), update, &result, &error)) {
+        CHECK(false);
+        std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+    CHECK_EQ(result.objectPresentation, u"Товар");
+    CHECK_EQ(result.extendedObjectPresentation, u"Товар (полное)");
+    CHECK_EQ(result.listPresentation, u"Товары");
+    CHECK_EQ(result.extendedListPresentation, u"Список товаров расширенно");
+    CHECK_EQ(result.explanation, u"Пояснение");
+
+    // Чтение из базы показывает записанное — на этом строится диалог.
+    v8::metadata::CatalogUpdateResult current;
+    CHECK(v8::metadata::readCatalogProperties(file.path(), u"Справочник1", &current, &error));
+    CHECK_EQ(current.name, u"Справочник1");
+    CHECK_EQ(current.objectPresentation, u"Товар");
+    CHECK_EQ(current.listPresentation, u"Товары");
+    CHECK_EQ(current.explanation, u"Пояснение");
+
+    std::u16string objectText;
+    CHECK(readConfigText(file.path(), kCatalogUuid, &objectText, &error));
+    CHECK(objectText.find(u"{1,\"ru\",\"Товар\"}") != std::u16string::npos);
+    CHECK(objectText.find(u"{1,\"ru\",\"Список товаров расширенно\"}") != std::u16string::npos);
+
+    // Очистка: слот снова пишется как {0}, остальные значения не теряются.
+    v8::metadata::CatalogUpdate clear;
+    clear.object = u"Справочник1";
+    clear.explanation = std::u16string();
+    CHECK(runUpdate(file.path(), clear, &result, &error));
+    CHECK(result.explanation.empty());
+    CHECK_EQ(result.objectPresentation, u"Товар");
+    CHECK(v8::metadata::readCatalogProperties(file.path(), u"Справочник1", &current, &error));
+    CHECK(current.explanation.empty());
+    CHECK_EQ(current.listPresentation, u"Товары");
+
+    std::vector<std::u16string> problems;
+    CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+    CHECK(problems.empty());
+}

@@ -15,6 +15,7 @@
 #include "v8/base/guid.h"
 #include "v8/base/string_utils.h"
 #include "v8/metadata/cf_text.h"
+#include "v8/storage/database.h"
 #include "v8/storage/deflate.h"
 #include "v8/storage/inflate.h"
 
@@ -1397,6 +1398,103 @@ struct DescriptorSpans {
     std::u16string comment;
 };
 
+/// Пять свойств-представлений страницы «Основные» идут подряд после блока
+/// свойств объекта (ADR-0039): `{0}` — пусто, `{1,"ru","Текст"}` — задано.
+/// Служебный слот перед ними не трогается.
+struct PresentationSpans {
+    static constexpr std::size_t kCount = 5;
+    std::size_t start[kCount] = {};
+    std::size_t end[kCount] = {};
+    std::u16string value[kCount];
+};
+
+/// Значение `ru` из локализованного списка `{N,"ru","Текст",…}` в границах
+/// `[start, end)`; пустая строка, если список пуст.
+std::u16string localizedValue(std::u16string_view text, std::size_t start, std::size_t end) {
+    std::vector<std::u16string> quoted;
+    std::size_t i = start;
+    while (i < end) {
+        if (text[i] == u'"') {
+            std::u16string value;
+            std::size_t after = 0;
+            if (!readQuotedString(text, i, &after, &value)) {
+                break;
+            }
+            quoted.push_back(std::move(value));
+            i = after;
+            continue;
+        }
+        ++i;
+    }
+    for (std::size_t k = 0; k + 1 < quoted.size(); k += 2) {
+        if (v8::base::equalsIgnoreCase(quoted[k], u"ru")) {
+            return quoted[k + 1];
+        }
+    }
+    if (quoted.size() >= 2) {
+        return quoted[1];
+    }
+    return {};
+}
+
+/// Находит шесть слотов: служебный `{0}` и пять представлений.  Якорь —
+/// первый `},1,1,` с последующим списком, после которого подряд идут ровно
+/// шесть элементов.  Если структура не опознана, представления не правятся.
+bool locatePresentations(std::u16string_view text, PresentationSpans& spans,
+                         std::u16string* error) {
+    const std::u16string_view anchor = u"},1,1,";
+    std::size_t search = 0;
+    while (true) {
+        const std::size_t found = text.find(anchor, search);
+        if (found == std::u16string_view::npos) {
+            setError(error, u"В тексте объекта не найден блок свойств");
+            return false;
+        }
+        std::size_t pos = found + anchor.size();
+        skipSpace(text, pos);
+        if (pos >= text.size() || text[pos] != u'{') {
+            search = found + 1;
+            continue;
+        }
+
+        std::array<std::pair<std::size_t, std::size_t>, 6> slots;
+        bool ok = true;
+        for (std::size_t k = 0; k < slots.size() && ok; ++k) {
+            skipSpace(text, pos);
+            if (pos >= text.size() || text[pos] != u'{') {
+                ok = false;
+                break;
+            }
+            const std::size_t begin = pos;
+            std::size_t end = pos;
+            if (!skipElement(text, pos, &end, nullptr)) {
+                ok = false;
+                break;
+            }
+            slots[k] = {begin, end};
+            pos = end;
+            skipSpace(text, pos);
+            if (k + 1 < slots.size()) {
+                if (pos >= text.size() || text[pos] != u',') {
+                    ok = false;
+                    break;
+                }
+                ++pos;
+            }
+        }
+        if (!ok) {
+            search = found + 1;
+            continue;
+        }
+        for (std::size_t k = 0; k < PresentationSpans::kCount; ++k) {
+            spans.start[k] = slots[k + 1].first;
+            spans.end[k] = slots[k + 1].second;
+            spans.value[k] = localizedValue(text, slots[k + 1].first, slots[k + 1].second);
+        }
+        return true;
+    }
+}
+
 /// Ищет описатель `{1,0,<uuid>}` и читает три поля, которые правятся:
 /// «Имя», список синонимов и строку комментария.
 bool locateDescriptor(std::u16string_view text, std::u16string_view uuid, DescriptorSpans& spans,
@@ -1496,12 +1594,13 @@ std::u16string quoteString(std::u16string_view value) {
     return out;
 }
 
-/// Список синонимов для одного языка: платформа пишет `{1,"ru","Текст"}`.
-std::u16string synonymList(std::u16string_view synonym) {
-    if (synonym.empty()) {
+/// Локализованная строка для одного языка: платформа пишет `{1,"ru","Текст"}`,
+/// пустое значение — `{0}`.  Так же устроены синоним, представления и пояснение.
+std::u16string localizedList(std::u16string_view value) {
+    if (value.empty()) {
         return u"{0}";
     }
-    return u"{1,\"ru\"," + quoteString(synonym) + u"}";
+    return u"{1,\"ru\"," + quoteString(value) + u"}";
 }
 
 /// UUID справочников из корневого текста конфигурации: `{class,N,uuid,...}`.
@@ -1838,10 +1937,102 @@ bool applyEmptyCatalog(DatabaseEditor& editor, const CatalogDraft& draft,
     return true;
 }
 
+bool readCatalogProperties(const std::filesystem::path& databasePath, std::u16string_view name,
+                           CatalogUpdateResult* result, std::u16string* error) {
+    const std::u16string objectName = v8::base::trim(name);
+    if (objectName.empty()) {
+        setError(error, u"Не указано имя справочника");
+        return false;
+    }
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(databasePath, error);
+    if (database == nullptr) {
+        return false;
+    }
+    const Table* table = database->findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    const FileRow* rootRow = findFile(rows, kRootFile);
+    if (rootRow == nullptr) {
+        setError(error, u"В базе нет применённой конфигурации (в CONFIG нет файла root)");
+        return false;
+    }
+    const std::optional<std::u16string> rootText = decodePayload(rootRow->stored, error);
+    if (!rootText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> configUuid = rootObjectUuid(*rootText);
+    if (!configUuid.has_value()) {
+        setError(error, u"Файл root не содержит идентификатор конфигурации");
+        return false;
+    }
+    const FileRow* configRow = findFile(rows, *configUuid);
+    if (configRow == nullptr) {
+        setError(error, u"В конфигурации нет файла " + *configUuid);
+        return false;
+    }
+    const std::optional<std::u16string> configText = decodePayload(configRow->stored, error);
+    if (!configText.has_value()) {
+        return false;
+    }
+    std::vector<std::u16string> catalogUuids;
+    if (!readCatalogUuids(*configText, catalogUuids, error)) {
+        return false;
+    }
+
+    for (const std::u16string& uuid : catalogUuids) {
+        const FileRow* row = findFile(rows, uuid);
+        if (row == nullptr) {
+            continue;
+        }
+        const std::optional<std::u16string> text = decodePayload(row->stored, nullptr);
+        if (!text.has_value()) {
+            continue;
+        }
+        DescriptorSpans descriptor;
+        if (!locateDescriptor(*text, uuid, descriptor, nullptr)) {
+            continue;
+        }
+        if (!v8::base::equalsIgnoreCase(descriptor.name, objectName)) {
+            continue;
+        }
+        PresentationSpans presentations;
+        const bool havePresentations = locatePresentations(*text, presentations, nullptr);
+        if (result != nullptr) {
+            result->uuid = row->name;
+            result->oldName = descriptor.name;
+            result->name = descriptor.name;
+            result->synonym = descriptor.synonym;
+            result->comment = descriptor.comment;
+            if (havePresentations) {
+                result->objectPresentation = presentations.value[0];
+                result->extendedObjectPresentation = presentations.value[1];
+                result->listPresentation = presentations.value[2];
+                result->extendedListPresentation = presentations.value[3];
+                result->explanation = presentations.value[4];
+            }
+        }
+        return true;
+    }
+    setError(error, u"Справочник «" + objectName + u"» не найден в применённой конфигурации");
+    return false;
+}
+
 bool updateCatalog(DatabaseEditor& editor, const CatalogUpdate& update,
                    CatalogUpdateResult* result, std::u16string* error) {
-    if (!update.name.has_value() && !update.synonym.has_value() && !update.comment.has_value()) {
-        setError(error, u"Не указано, что менять: имя, синоним или комментарий");
+    const bool presentationsChanged =
+        update.objectPresentation.has_value() || update.extendedObjectPresentation.has_value() ||
+        update.listPresentation.has_value() || update.extendedListPresentation.has_value() ||
+        update.explanation.has_value();
+    if (!update.name.has_value() && !update.synonym.has_value() && !update.comment.has_value() &&
+        !presentationsChanged) {
+        setError(error, u"Не указано, что менять: имя, синоним, комментарий или свойства объекта");
         return false;
     }
     const std::u16string objectName = v8::base::trim(update.object);
@@ -1972,15 +2163,43 @@ bool updateCatalog(DatabaseEditor& editor, const CatalogUpdate& update,
         update.synonym.has_value() ? v8::base::trim(*update.synonym) : spans.synonym;
     const std::u16string newComment = update.comment.has_value() ? *update.comment : spans.comment;
 
+    // Представления и пояснение лежат в блоке свойств, после описателя;
+    // правятся тем же приёмом — заменой своего слота (ADR-0039).
+    PresentationSpans presentations;
+    const bool havePresentations = locatePresentations(objectText, presentations, nullptr);
+    if (presentationsChanged && !havePresentations) {
+        setError(error, u"Структура свойств объекта не опознана: представления и пояснение "
+                        u"этого объекта не поддерживаются");
+        return false;
+    }
+    const std::optional<std::u16string>* requestedPresentations[PresentationSpans::kCount] = {
+        &update.objectPresentation,       &update.extendedObjectPresentation,
+        &update.listPresentation,         &update.extendedListPresentation,
+        &update.explanation};
+    std::array<std::u16string, PresentationSpans::kCount> newPresentations;
+    for (std::size_t k = 0; k < newPresentations.size(); ++k) {
+        newPresentations[k] = requestedPresentations[k]->has_value() ? **requestedPresentations[k]
+                                                                    : presentations.value[k];
+    }
+
     std::u16string updated = objectText;
     // Справа налево: замены не сдвигают границы ещё не тронутых полей.
+    if (havePresentations) {
+        for (std::size_t k = PresentationSpans::kCount; k-- > 0;) {
+            if (!requestedPresentations[k]->has_value()) {
+                continue;
+            }
+            updated.replace(presentations.start[k], presentations.end[k] - presentations.start[k],
+                            localizedList(**requestedPresentations[k]));
+        }
+    }
     if (update.comment.has_value()) {
         updated.replace(spans.commentStart, spans.commentEnd - spans.commentStart,
                         quoteString(newComment));
     }
     if (update.synonym.has_value()) {
         updated.replace(spans.synonymStart, spans.synonymEnd - spans.synonymStart,
-                        synonymList(newSynonym));
+                        localizedList(newSynonym));
     }
     if (update.name.has_value()) {
         updated.replace(spans.nameStart, spans.nameEnd - spans.nameStart, quoteString(newName));
@@ -2018,6 +2237,11 @@ bool updateCatalog(DatabaseEditor& editor, const CatalogUpdate& update,
         result->name = newName;
         result->synonym = newSynonym;
         result->comment = newComment;
+        result->objectPresentation = newPresentations[0];
+        result->extendedObjectPresentation = newPresentations[1];
+        result->listPresentation = newPresentations[2];
+        result->extendedListPresentation = newPresentations[3];
+        result->explanation = newPresentations[4];
     }
     return true;
 }

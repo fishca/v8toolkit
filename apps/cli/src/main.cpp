@@ -2356,6 +2356,19 @@ int runOneCdUpdate(const std::filesystem::path& path, const std::string& objectU
                                        : u", комментарий «" + result.comment + u"»";
     }
     printLine(line + u".");
+    const std::pair<const char16_t*, const std::u16string*> presentationLines[] = {
+        {u"Представление объекта", &result.objectPresentation},
+        {u"Расширенное представление объекта", &result.extendedObjectPresentation},
+        {u"Представление списка", &result.listPresentation},
+        {u"Расширенное представление списка", &result.extendedListPresentation},
+        {u"Пояснение", &result.explanation},
+    };
+    for (const auto& [title, value] : presentationLines) {
+        if (value->empty()) {
+            continue;
+        }
+        printLine(std::u16string(title) + u": «" + *value + u"»");
+    }
     return finishEditorWrite(*editor, options, u"Записано в " + path.u16string());
 }
 
@@ -2874,6 +2887,8 @@ int runOneCd(const std::vector<std::string>& args,
         if (args.size() < 5) {
             printError(u"Использование: v8tool 1cd update <база> <справочник> "
                        u"[--name <новое>] [--synonym <текст>] [--comment <текст>] "
+                       u"[--object-presentation <текст>] [--list-presentation <текст>] "
+                       u"[--extended-object-presentation|--extended-list-presentation|--explanation] "
                        u"[--dry-run] [--no-backup]");
             return 2;
         }
@@ -2915,6 +2930,31 @@ int runOneCd(const std::vector<std::string>& args,
             }
             if (takeValue("--comment", value)) {
                 update.comment = v8::base::fromUtf8(value);
+                anyChange = true;
+                continue;
+            }
+            if (takeValue("--object-presentation", value)) {
+                update.objectPresentation = v8::base::fromUtf8(value);
+                anyChange = true;
+                continue;
+            }
+            if (takeValue("--extended-object-presentation", value)) {
+                update.extendedObjectPresentation = v8::base::fromUtf8(value);
+                anyChange = true;
+                continue;
+            }
+            if (takeValue("--list-presentation", value)) {
+                update.listPresentation = v8::base::fromUtf8(value);
+                anyChange = true;
+                continue;
+            }
+            if (takeValue("--extended-list-presentation", value)) {
+                update.extendedListPresentation = v8::base::fromUtf8(value);
+                anyChange = true;
+                continue;
+            }
+            if (takeValue("--explanation", value)) {
+                update.explanation = v8::base::fromUtf8(value);
                 anyChange = true;
                 continue;
             }
