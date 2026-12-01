@@ -10,6 +10,8 @@
 
 namespace v8::storage {
 
+class FreePageSpace;
+
 /// Version counters of an object header page; three 32-bit words for 8.3.8
 /// objects.  Used by the repacker to keep the original counters.
 struct ObjectVersions {
@@ -20,13 +22,18 @@ struct ObjectVersions {
 
 /// Writes 8.3.8 object streams into the pages of a working copy.
 ///
-/// The writer never reuses pages: a rewritten object gets a fresh set of data
-/// pages appended at the end of the file, and pages that are no longer
-/// referenced become garbage until `repack` (ADR-0024).  In-place writes of a
+/// Without a free-page space the writer appends data pages at the end of the
+/// file and leaves the pages of a rewritten object as garbage until `repack`
+/// (ADR-0024).  With one it takes page numbers from the database's free-page
+/// list and returns the pages of a rewritten object to it, so a rewrite of the
+/// same size keeps the file from growing (ADR-0029).  In-place writes of a
 /// constant length patch only the data pages that actually changed.
 class ObjectWriter {
 public:
     explicit ObjectWriter(std::shared_ptr<PageStore> store);
+    /// `freePages` must outlive the writer; the repacker writes a blank file
+    /// and keeps the append-only constructor.
+    ObjectWriter(std::shared_ptr<PageStore> store, FreePageSpace* freePages);
 
     /// Reads the whole object stream from the working copy.
     bool readAll(std::uint32_t block, std::vector<std::uint8_t>& out, std::u16string* error);
@@ -55,7 +62,14 @@ private:
     bool writeAllImpl(std::uint32_t block, std::span<const std::uint8_t> stream,
                       const ObjectVersions* versions, std::u16string* error);
 
+    /// Hands out `count` page numbers; the pages are filled by the caller.
+    bool allocatePages(std::uint32_t count, std::vector<std::uint32_t>& pages,
+                       std::u16string* error);
+    /// Returns every page the current version of the object occupies.
+    bool releaseObjectPages(std::uint32_t block, std::u16string* error);
+
     std::shared_ptr<PageStore> store_;
+    FreePageSpace* free_pages_ = nullptr;
 };
 
 } // namespace v8::storage

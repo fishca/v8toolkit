@@ -4,6 +4,7 @@
 #include <cstring>
 #include <string_view>
 
+#include "free_page_space.h"
 #include "object_reader.h"
 #include "v8/storage/bytes.h"
 
@@ -35,6 +36,41 @@ std::u16string describeBlock(std::uint32_t block) {
 } // namespace
 
 ObjectWriter::ObjectWriter(std::shared_ptr<PageStore> store) : store_(std::move(store)) {}
+
+ObjectWriter::ObjectWriter(std::shared_ptr<PageStore> store, FreePageSpace* freePages)
+    : store_(std::move(store)), free_pages_(freePages) {}
+
+bool ObjectWriter::allocatePages(std::uint32_t count, std::vector<std::uint32_t>& pages,
+                                 std::u16string* error) {
+    pages.clear();
+    if (count == 0) {
+        return true;
+    }
+    if (free_pages_ != nullptr) {
+        return free_pages_->allocate(count, pages, error);
+    }
+    std::uint32_t first = 0;
+    if (!store_->appendPages(count, &first, error)) {
+        return false;
+    }
+    pages.reserve(count);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        pages.push_back(first + i);
+    }
+    return true;
+}
+
+bool ObjectWriter::releaseObjectPages(std::uint32_t block, std::u16string* error) {
+    auto reader = ObjectReader::open(store_, DatabaseFormat::Version8_3_8, block, error);
+    if (!reader) {
+        return false;
+    }
+    std::vector<std::uint32_t> pages = reader->dataPages();
+    const std::vector<std::uint32_t>& allocation = reader->allocationPages();
+    pages.insert(pages.end(), allocation.begin(), allocation.end());
+    free_pages_->release(pages);
+    return true;
+}
 
 bool ObjectWriter::readAll(std::uint32_t block, std::vector<std::uint8_t>& out,
                            std::u16string* error) {
@@ -124,27 +160,23 @@ bool ObjectWriter::writeAllImpl(std::uint32_t block, std::span<const std::uint8_
         }
     }
 
+    // The pages of the old version are freed before the new ones are taken, so
+    // a rewrite of the same size gets them back and the file does not grow.
+    // Everything up to the new header page still names the old pages; the
+    // caller works on a private copy, so only the committed file has to be
+    // consistent.
+    if (free_pages_ != nullptr && !releaseObjectPages(block, error)) {
+        return false;
+    }
+
     std::vector<std::uint32_t> pageNumbers;
-    pageNumbers.reserve(static_cast<std::size_t>(dataPages));
-    if (dataPages > 0) {
-        std::uint32_t first = 0;
-        if (!store_->appendPages(static_cast<std::uint32_t>(dataPages), &first, error)) {
-            return false;
-        }
-        for (std::uint32_t i = 0; i < dataPages; ++i) {
-            pageNumbers.push_back(first + i);
-        }
+    if (!allocatePages(static_cast<std::uint32_t>(dataPages), pageNumbers, error)) {
+        return false;
     }
 
     std::vector<std::uint32_t> fatPageNumbers;
-    if (fatPages > 0) {
-        std::uint32_t first = 0;
-        if (!store_->appendPages(static_cast<std::uint32_t>(fatPages), &first, error)) {
-            return false;
-        }
-        for (std::uint32_t i = 0; i < fatPages; ++i) {
-            fatPageNumbers.push_back(first + i);
-        }
+    if (!allocatePages(static_cast<std::uint32_t>(fatPages), fatPageNumbers, error)) {
+        return false;
     }
 
     // Data pages: the last one carries the tail of the stream.

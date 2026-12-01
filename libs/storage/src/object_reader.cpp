@@ -32,8 +32,10 @@ void setErrorForBlock(std::u16string* error, const char* text, std::uint32_t blo
 } // namespace
 
 ObjectReader::ObjectReader(std::shared_ptr<PageSource> file, std::uint32_t pageSize,
-                           std::vector<std::uint32_t> pages, std::uint64_t length)
-    : file_(std::move(file)), page_size_(pageSize), data_pages_(std::move(pages)), length_(length) {}
+                           std::vector<std::uint32_t> pages,
+                           std::vector<std::uint32_t> allocationPages, std::uint64_t length)
+    : file_(std::move(file)), page_size_(pageSize), data_pages_(std::move(pages)),
+      allocation_pages_(std::move(allocationPages)), length_(length) {}
 
 std::shared_ptr<ObjectReader> ObjectReader::open(std::shared_ptr<PageSource> file,
                                                  DatabaseFormat format, std::uint32_t block,
@@ -71,6 +73,7 @@ std::shared_ptr<ObjectReader> ObjectReader::open(std::shared_ptr<PageSource> fil
                                      (static_cast<std::uint64_t>(ByteReader::u32At(header, 20)) << 32);
         const std::uint32_t capacity = pageSize / 4 - 6;
         std::vector<std::uint32_t> pages;
+        std::vector<std::uint32_t> allocationPages;
 
         if (fatLevel == 0) {
             const std::uint64_t needed =
@@ -101,6 +104,7 @@ std::shared_ptr<ObjectReader> ObjectReader::open(std::shared_ptr<PageSource> fil
                     setErrorForBlock(error, "Некорректная страница таблицы размещения", block);
                     return nullptr;
                 }
+                allocationPages.push_back(page);
                 if (!file->readPage(page, fatPage, error)) {
                     return nullptr;
                 }
@@ -123,8 +127,8 @@ std::shared_ptr<ObjectReader> ObjectReader::open(std::shared_ptr<PageSource> fil
             return nullptr;
         }
 
-        return std::shared_ptr<ObjectReader>(
-            new ObjectReader(std::move(file), pageSize, std::move(pages), length));
+        return std::shared_ptr<ObjectReader>(new ObjectReader(
+            std::move(file), pageSize, std::move(pages), std::move(allocationPages), length));
     }
 
     // Legacy layout: fixed 4 KiB pages, signature "1CDBOBV8".
@@ -171,7 +175,7 @@ std::shared_ptr<ObjectReader> ObjectReader::open(std::shared_ptr<PageSource> fil
     }
 
     return std::shared_ptr<ObjectReader>(
-        new ObjectReader(std::move(file), pageSize, std::move(pages), length));
+        new ObjectReader(std::move(file), pageSize, std::move(pages), {}, length));
 }
 
 bool ObjectReader::readAt(std::uint64_t offset, std::span<std::uint8_t> out,

@@ -7,6 +7,7 @@
 #include <cstring>
 #include <string_view>
 
+#include "free_page_space.h"
 #include "index_builder.h"
 #include "index_key.h"
 #include "object_reader.h"
@@ -62,6 +63,7 @@ struct DatabaseEditor::Impl {
     WriteOptions options;
     std::shared_ptr<PageStore> store;
     std::unique_ptr<ObjectWriter> writer;
+    std::unique_ptr<FreePageSpace> freePages;
     std::unique_ptr<Database> view;
     bool dirty = false;
     /// Tables whose blob file must be compacted before the change is saved.
@@ -296,7 +298,13 @@ std::unique_ptr<DatabaseEditor> DatabaseEditor::open(const std::filesystem::path
     if (!impl->store->refreshPageCount(error)) {
         return nullptr;
     }
-    impl->writer = std::make_unique<ObjectWriter>(impl->store);
+    // A file whose free-page bookkeeping we cannot read must not be rewritten:
+    // the pages we would hand out or drop may be referenced by someone else.
+    impl->freePages = FreePageSpace::load(impl->store, error);
+    if (!impl->freePages) {
+        return nullptr;
+    }
+    impl->writer = std::make_unique<ObjectWriter>(impl->store, impl->freePages.get());
     impl->view = Database::open(impl->workingPath, error);
     if (!impl->view) {
         return nullptr;
@@ -767,6 +775,15 @@ bool DatabaseEditor::save(std::u16string* error) {
     }
     impl_->blobDirty.clear();
 
+    // The free-page list is written last: until then it only lives in memory,
+    // so a failure anywhere above leaves the target file untouched.
+    if (impl_->freePages && !impl_->freePages->flush(error)) {
+        return false;
+    }
+    if (impl_->writer && !impl_->writer->syncHeaderPageCount(error)) {
+        return false;
+    }
+
     // The working file must be closed before it replaces the target: Windows
     // refuses to rename a file that is still open.
     impl_->view.reset();
@@ -774,13 +791,16 @@ bool DatabaseEditor::save(std::u16string* error) {
         return false;
     }
     impl_->writer.reset();
+    impl_->freePages.reset();
     impl_->store.reset();
+    impl_->dirty = false;
     impl_->view = Database::open(impl_->path, error);
     return impl_->view != nullptr;
 }
 
 void DatabaseEditor::discard() {
     impl_->view.reset();
+    impl_->freePages.reset();
     if (impl_->store) {
         impl_->store->discard();
         impl_->store.reset();

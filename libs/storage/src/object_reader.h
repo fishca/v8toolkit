@@ -37,6 +37,11 @@ public:
     const std::vector<std::uint32_t>& dataPages() const {
         return data_pages_;
     }
+    /// Second-level allocation pages of the object (8.3.8, `fatlevel 1`); those
+    /// pages belong to the object as well, so a rewrite must free them too.
+    const std::vector<std::uint32_t>& allocationPages() const {
+        return allocation_pages_;
+    }
 
     bool readAt(std::uint64_t offset, std::span<std::uint8_t> out,
                 std::u16string* error = nullptr) const;
@@ -51,11 +56,13 @@ public:
 
 private:
     ObjectReader(std::shared_ptr<PageSource> file, std::uint32_t pageSize,
-                 std::vector<std::uint32_t> pages, std::uint64_t length);
+                 std::vector<std::uint32_t> pages, std::vector<std::uint32_t> allocationPages,
+                 std::uint64_t length);
 
     std::shared_ptr<PageSource> file_;
     std::uint32_t page_size_ = 0;
     std::vector<std::uint32_t> data_pages_;
+    std::vector<std::uint32_t> allocation_pages_;
     std::uint64_t length_ = 0;
     /// One-page cache: sequential record reads touch the same page repeatedly.
     mutable std::vector<std::uint8_t> page_buffer_;

@@ -81,8 +81,9 @@ public:
                    std::u16string* error);
 
     /// Appends `count` zero-filled pages; `first` receives the number of the
-    /// first new page.  This is the only allocation strategy of the writer:
-    /// freed pages are never reused, see ADR-0024.
+    /// first new page.  This only extends the file: page numbers freed by a
+    /// rewrite are recorded in the free-page list (FreePageSpace) and handed
+    /// out again from there, see ADR-0029.
     bool appendPages(std::uint32_t count, std::uint32_t* first, std::u16string* error);
 
     /// Flushes the working copy to stable storage.
