@@ -35,7 +35,10 @@ ADR фиксирует **почему** решение принято, каки�
 | [0027](0027-icu-collation-reference.md) | Строковый ключ индекса — sort key ICU 4.6 | accepted, уточняет [0026](0026-index-string-characters.md); реализовано для латиницы и кириллицы |
 | [0028](0028-free-record-reuse.md) | Переиспользование свободных записей при вставке | accepted, уточняет [0024](0024-1cd-write.md) и [0025](0025-1cd-indexes.md) |
 | [0029](0029-1cd-free-pages.md) | Переиспользование свободных страниц при правке | accepted, уточняет [0024](0024-1cd-write.md), [0025](0025-1cd-indexes.md) и [0028](0028-free-record-reuse.md) |
-| [0030](0030-1cd-catalog-create.md) | Создание справочника в 1CD через неприменённую конфигурацию | accepted, опирается на [0024](0024-1cd-write.md) и [0029](0029-1cd-free-pages.md) |
+| [0030](0030-1cd-catalog-create.md) | Создание справочника в 1CD через неприменённую конфигурацию | accepted, дополнен [0031](0031-1cd-catalog-apply.md) |
+| [0031](0031-1cd-catalog-apply.md) | Создание справочника в 1CD целиком, без платформы | accepted, выполняет следующий шаг [0030](0030-1cd-catalog-create.md) |
+| [0032](0032-designer-catalog-create.md) | Создание справочника из Конфигуратора | accepted, использует [0031](0031-1cd-catalog-apply.md) |
+| [0033](0033-initial-configuration.md) | Первая конфигурация пустой базы без платформы | accepted, дополняет [0030](0030-1cd-catalog-create.md) и [0031](0031-1cd-catalog-apply.md) |
 
 ## Шаблон
 
