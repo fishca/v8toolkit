@@ -40,6 +40,8 @@ ADR фиксирует **почему** решение принято, каки�
 | [0032](0032-designer-catalog-create.md) | Создание справочника из Конфигуратора | accepted, использует [0031](0031-1cd-catalog-apply.md) |
 | [0033](0033-initial-configuration.md) | Первая конфигурация пустой базы без платформы | accepted, дополняет [0030](0030-1cd-catalog-create.md) и [0031](0031-1cd-catalog-apply.md) |
 | [0034](0034-metadata-tree-branch-markers.md) | Маркеры раскрытия в дереве метаданных | accepted, уточняет [0013](0013-metadata-tree-layout.md) и [0022](0022-fluent-shell-and-dark-theme.md) |
+| [0036](0036-lossless-xml-tree.md) | Собственное lossless-дерево XML | accepted, развивает [0004](0004-edt-xml-lossless.md) |
+| [0037](0037-edt-project-reader.md) | Чтение проекта 1C:EDT: первый срез | accepted, использует [0036](0036-lossless-xml-tree.md) |
 | [0035](0035-aqua-theme.md) | Гамма «Аква» по образцу Pantone Aqua Splash | accepted, дополняет [0020](0020-form-controls-and-palettes.md), [0021](0021-form-typography.md) и [0022](0022-fluent-shell-and-dark-theme.md) |
 
 ## Шаблон
