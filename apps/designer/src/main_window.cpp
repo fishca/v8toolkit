@@ -48,6 +48,7 @@
 #include "bsl_highlighter.h"
 #include "catalog_create.h"
 #include "catalog_edit.h"
+#include "catalog_attribute_dialog.h"
 #include "catalog_edit_dialog.h"
 #include "cf_catalog.h"
 #include "form_view.h"
@@ -1845,6 +1846,37 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         return;
     }
 
+    // Реквизит справочника: своя палитра, как «Свойства» у реквизита в 1С.
+    if (kind == static_cast<int>(TreeNodeKind::Attribute)) {
+        const QVariant categoryData = item->data(0, CategoryIndexRole);
+        const QVariant objectData = item->data(0, ObjectIndexRole);
+        const QVariant sectionData = item->data(0, SectionIndexRole);
+        const QVariant entryData = item->data(0, EntryIndexRole);
+        if (categoryData.isValid() && objectData.isValid() && sectionData.isValid() &&
+            entryData.isValid() && cfReader_ != nullptr) {
+            v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+            const int categoryIndex = categoryData.toInt();
+            if (categoryIndex >= 0 &&
+                categoryIndex < static_cast<int>(configuration.categories.size())) {
+                v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+                const int objectIndex = objectData.toInt();
+                if (objectIndex >= 0 && objectIndex < static_cast<int>(category.objects.size()) &&
+                    category.objects[objectIndex].typeTitle == u"Справочник") {
+                    QMenu attributeMenu(this);
+                    QAction* properties =
+                        attributeMenu.addAction(QStringLiteral("Свойства реквизита…"));
+                    connect(properties, &QAction::triggered, this,
+                            [this, categoryIndex, objectIndex, entryData] {
+                                editCatalogAttribute(categoryIndex, objectIndex,
+                                                     entryData.toInt(), true);
+                            });
+                    attributeMenu.exec(tree_->viewport()->mapToGlobal(anchor));
+                    return;
+                }
+            }
+        }
+    }
+
     // Объект метаданных: набор модулей зависит от вида объекта, поэтому меню
     // строится из того же описания, что и у конфигуратора 1С (ADR-0016).
     const QVariant categoryData = item->data(0, CategoryIndexRole);
@@ -1878,6 +1910,12 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         QAction* edit = menu.addAction(QStringLiteral("Свойства справочника…"));
         connect(edit, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             editCatalog(categoryIndex, objectIndex, true);
+        });
+        // Реквизит меняет таблицу справочника: правка уходит в неприменённую
+        // конфигурацию, применяет её платформа (ADR-0041).
+        QAction* addAttribute = menu.addAction(QStringLiteral("Добавить реквизит…"));
+        connect(addAttribute, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            addCatalogAttribute(categoryIndex, objectIndex, true);
         });
         if (opensBody || !modules.empty()) {
             menu.addSeparator();
@@ -3250,6 +3288,271 @@ bool MainWindow::saveCurrentModule() {
     editor->document()->setModified(false);
     moduleDirty_[tab] = false;
     updateDesignerActions();
+    return true;
+}
+
+namespace {
+
+/// «Строка(20)», «Число(10,2)», «Дата», «Булево» → параметры диалога.
+bool parseTypeText(const QString& text, v8::metadata::AttributeKind* kind, int* length, int* digits,
+                   int* fraction) {
+    const QString trimmed = text.trimmed();
+    if (trimmed.startsWith(QStringLiteral("Строка"))) {
+        *kind = v8::metadata::AttributeKind::String;
+        const int open = trimmed.indexOf(QLatin1Char('('));
+        const int close = trimmed.indexOf(QLatin1Char(')'));
+        if (open >= 0 && close > open) {
+            *length = trimmed.mid(open + 1, close - open - 1).toInt();
+        }
+        return true;
+    }
+    if (trimmed.startsWith(QStringLiteral("Число"))) {
+        *kind = v8::metadata::AttributeKind::Number;
+        const int open = trimmed.indexOf(QLatin1Char('('));
+        const int close = trimmed.indexOf(QLatin1Char(')'));
+        if (open >= 0 && close > open) {
+            const QStringList parts = trimmed.mid(open + 1, close - open - 1).split(QLatin1Char(','));
+            if (!parts.isEmpty()) {
+                *digits = parts[0].trimmed().toInt();
+            }
+            if (parts.size() > 1) {
+                *fraction = parts[1].trimmed().toInt();
+            }
+        }
+        return true;
+    }
+    if (trimmed == QStringLiteral("Дата")) {
+        *kind = v8::metadata::AttributeKind::Date;
+        return true;
+    }
+    if (trimmed == QStringLiteral("Булево")) {
+        *kind = v8::metadata::AttributeKind::Boolean;
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
+bool MainWindow::writeAttributeChange(bool add, const QString& catalog,
+                                      const v8::metadata::CatalogAttributeDraft& draft,
+                                      const v8::metadata::CatalogAttributeUpdate& update,
+                                      QString* message, QString* error) {
+    // Reader держит файл базы открытым: запись заменяет его целиком (ADR-0024).
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> database =
+        v8::storage::DatabaseEditor::open(
+            CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String())), options,
+            &failure);
+    if (database == nullptr) {
+        reloadConfigurationSilently();
+        *error = toQString(failure);
+        return false;
+    }
+    v8::metadata::AttributeResult result;
+    const bool written =
+        add ? v8::metadata::addCatalogAttribute(*database, draft, &result, &failure)
+            : v8::metadata::updateCatalogAttribute(*database, update, &result, &failure);
+    if (!written) {
+        database->discard();
+        reloadConfigurationSilently();
+        *error = toQString(failure);
+        return false;
+    }
+    if (!database->save(&failure)) {
+        reloadConfigurationSilently();
+        *error = toQString(failure);
+        return false;
+    }
+    // Дерево перечитывается: источник читает неприменённую конфигурацию,
+    // поэтому новый реквизит видно сразу (ADR-0030).
+    reloadConfigurationSilently();
+    *message = QStringLiteral(
+                   "Реквизит «%1» (%2) записан в неприменённую конфигурацию. "
+                   "Примените её в 1С: «Обновить конфигурацию базы данных» или DESIGNER /UpdateDBCfg.")
+                   .arg(toQString(result.name), toQString(result.typeText));
+    Q_UNUSED(catalog);
+    return true;
+}
+
+bool MainWindow::addCatalogAttribute(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Справочник") {
+        return false;
+    }
+    CatalogAttributeDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::CatalogAttributeDraft draft;
+    draft.catalog = object.name;
+    draft.name = dialog.name().toStdU16String();
+    draft.synonym = dialog.synonym().toStdU16String();
+    draft.comment = dialog.comment().toStdU16String();
+    draft.kind = dialog.kind();
+    draft.length = static_cast<std::uint32_t>(dialog.length());
+    draft.digits = static_cast<std::uint32_t>(dialog.digits());
+    draft.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    QString message;
+    QString error;
+    if (!writeAttributeChange(true, toQString(object.name), draft,
+                              v8::metadata::CatalogAttributeUpdate{}, &message, &error)) {
+        appendOutput(error);
+        statusBar()->showMessage(QStringLiteral("Реквизит не записан"));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит не записан"), error);
+        }
+        return false;
+    }
+    appendOutput(message);
+    statusBar()->showMessage(QStringLiteral("Реквизит записан в неприменённую конфигурацию"));
+    if (interactive) {
+        QMessageBox::information(this, QStringLiteral("Реквизит добавлен"), message);
+    }
+    return true;
+}
+
+bool MainWindow::editCatalogAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                      bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+    const v8::metadata::cf::Section* attributes =
+        object.section(v8::metadata::cf::SectionKind::Attributes);
+    if (attributes == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(attributes->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& entry = attributes->entries[entryIndex];
+
+    v8::metadata::AttributeKind kind = v8::metadata::AttributeKind::String;
+    int length = 20;
+    int digits = 10;
+    int fraction = 2;
+    if (!parseTypeText(toQString(entry.typeText), &kind, &length, &digits, &fraction)) {
+        QMessageBox::warning(this, QStringLiteral("Реквизит"),
+                             QStringLiteral("Тип реквизита «%1» не поддерживается правкой.")
+                                 .arg(toQString(entry.typeText)));
+        return false;
+    }
+
+    CatalogAttributeDialog dialog(this);
+    dialog.setExisting(toQString(entry.name), kind, length, digits, fraction,
+                       toQString(entry.synonym), toQString(entry.comment));
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+
+    v8::metadata::CatalogAttributeUpdate update;
+    update.catalog = object.name;
+    update.name = entry.name;
+    if (dialog.name().toStdU16String() != entry.name) {
+        update.newName = dialog.name().toStdU16String();
+    }
+    if (dialog.synonym().toStdU16String() != entry.synonym) {
+        update.synonym = dialog.synonym().toStdU16String();
+    }
+    if (dialog.comment().toStdU16String() != entry.comment) {
+        update.comment = dialog.comment().toStdU16String();
+    }
+    if (dialog.kind() != kind || dialog.length() != length || dialog.digits() != digits ||
+        dialog.fraction() != fraction) {
+        update.kind = dialog.kind();
+        update.length = static_cast<std::uint32_t>(dialog.length());
+        update.digits = static_cast<std::uint32_t>(dialog.digits());
+        update.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    }
+    QString message;
+    QString error;
+    if (!writeAttributeChange(false, toQString(object.name), v8::metadata::CatalogAttributeDraft{},
+                              update, &message, &error)) {
+        appendOutput(error);
+        statusBar()->showMessage(QStringLiteral("Реквизит не записан"));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит не записан"), error);
+        }
+        return false;
+    }
+    appendOutput(message);
+    statusBar()->showMessage(QStringLiteral("Реквизит записан в неприменённую конфигурацию"));
+    if (interactive) {
+        QMessageBox::information(this, QStringLiteral("Реквизит изменён"), message);
+    }
+    return true;
+}
+
+bool MainWindow::addAttributeByName(const QString& catalog, const QString& name,
+                                    const QString& typeText) {
+    v8::metadata::CatalogAttributeDraft draft;
+    draft.catalog = catalog.toStdU16String();
+    draft.name = name.toStdU16String();
+    draft.synonym = name.toStdU16String();
+    v8::metadata::AttributeKind kind = v8::metadata::AttributeKind::String;
+    int length = 20;
+    int digits = 10;
+    int fraction = 2;
+    // Smoke-путь принимает и «Строка(25)», и краткую запись `string:25`.
+    const QString brief = typeText.trimmed();
+    if (brief.startsWith(QStringLiteral("string")) || brief.startsWith(QStringLiteral("number")) ||
+        brief == QStringLiteral("date") || brief == QStringLiteral("bool") ||
+        brief == QStringLiteral("boolean")) {
+        const QString name = brief.section(QLatin1Char(':'), 0, 0);
+        const QString tail = brief.section(QLatin1Char(':'), 1, 1);
+        if (name == QStringLiteral("string")) {
+            kind = v8::metadata::AttributeKind::String;
+            if (!tail.isEmpty()) {
+                length = tail.toInt();
+            }
+        } else if (name == QStringLiteral("number")) {
+            kind = v8::metadata::AttributeKind::Number;
+            if (!tail.isEmpty()) {
+                digits = tail.section(QLatin1Char('.'), 0, 0).toInt();
+                fraction = tail.section(QLatin1Char('.'), 1, 1).toInt();
+            }
+        } else if (name == QStringLiteral("date")) {
+            kind = v8::metadata::AttributeKind::Date;
+        } else {
+            kind = v8::metadata::AttributeKind::Boolean;
+        }
+    } else if (!parseTypeText(typeText, &kind, &length, &digits, &fraction)) {
+        statusBar()->showMessage(QStringLiteral("Неизвестный тип: ") + typeText);
+        return false;
+    }
+    draft.kind = kind;
+    draft.length = static_cast<std::uint32_t>(length);
+    draft.digits = static_cast<std::uint32_t>(digits);
+    draft.fraction = static_cast<std::uint32_t>(fraction);
+    QString message;
+    QString error;
+    if (!writeAttributeChange(true, catalog, draft, v8::metadata::CatalogAttributeUpdate{}, &message,
+                              &error)) {
+        appendOutput(error);
+        statusBar()->showMessage(error);
+        return false;
+    }
+    appendOutput(message);
     return true;
 }
 

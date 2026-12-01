@@ -117,6 +117,10 @@ int main(int argc, char** argv) {
             i += 2;
             continue;
         }
+        if (argument == QStringLiteral("--add-attribute")) {
+            i += 3;
+            continue;
+        }
         if (argument == QStringLiteral("--smoke-test")) {
             continue;
         }
@@ -143,6 +147,15 @@ int main(int argc, char** argv) {
     // `--add-catalog <имя>` writes a catalog through the same code path as the
     // context menu item, but without dialogs: smoke runs check the real write
     // and the tree refresh, not a separate branch of code (ADR-0032).
+    const int addAttributeIndex = arguments.indexOf(QStringLiteral("--add-attribute"));
+    if (addAttributeIndex >= 0 && addAttributeIndex + 3 < arguments.size()) {
+        if (!window.addAttributeByName(arguments.at(addAttributeIndex + 1),
+                                       arguments.at(addAttributeIndex + 2),
+                                       arguments.at(addAttributeIndex + 3))) {
+            catalogFailed = true;
+        }
+    }
+
     const int openModuleIndex = arguments.indexOf(QStringLiteral("--open-module"));
     if (openModuleIndex >= 0 && openModuleIndex + 2 < arguments.size()) {
         if (!window.openModuleByName(arguments.at(openModuleIndex + 1),

@@ -1,0 +1,143 @@
+#include "catalog_attribute_dialog.h"
+
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QVBoxLayout>
+
+using v8::metadata::AttributeKind;
+
+CatalogAttributeDialog::CatalogAttributeDialog(QWidget* parent) : QDialog(parent) {
+    setWindowTitle(QStringLiteral("Реквизит справочника"));
+    auto* layout = new QVBoxLayout(this);
+    auto* form = new QFormLayout();
+
+    name_ = new QLineEdit(this);
+    name_->setPlaceholderText(QStringLiteral("Например, Артикул"));
+    form->addRow(QStringLiteral("Имя"), name_);
+
+    kind_ = new QComboBox(this);
+    kind_->addItem(QStringLiteral("Строка"), static_cast<int>(AttributeKind::String));
+    kind_->addItem(QStringLiteral("Число"), static_cast<int>(AttributeKind::Number));
+    kind_->addItem(QStringLiteral("Дата"), static_cast<int>(AttributeKind::Date));
+    kind_->addItem(QStringLiteral("Булево"), static_cast<int>(AttributeKind::Boolean));
+    form->addRow(QStringLiteral("Тип"), kind_);
+
+    length_ = new QSpinBox(this);
+    length_->setRange(1, 1024);
+    length_->setValue(20);
+    form->addRow(QStringLiteral("Длина строки"), length_);
+
+    digits_ = new QSpinBox(this);
+    digits_->setRange(1, 38);
+    digits_->setValue(10);
+    form->addRow(QStringLiteral("Всего цифр"), digits_);
+
+    fraction_ = new QSpinBox(this);
+    fraction_->setRange(0, 37);
+    fraction_->setValue(2);
+    form->addRow(QStringLiteral("Дробная часть"), fraction_);
+
+    synonym_ = new QLineEdit(this);
+    synonym_->setPlaceholderText(QStringLiteral("Как реквизит называется в интерфейсе"));
+    form->addRow(QStringLiteral("Синоним"), synonym_);
+
+    comment_ = new QPlainTextEdit(this);
+    comment_->setFixedHeight(56);
+    form->addRow(QStringLiteral("Комментарий"), comment_);
+
+    layout->addLayout(form);
+    auto* hint = new QLabel(
+        QStringLiteral("Реквизит меняет таблицу справочника, поэтому правка пишется в "
+                       "неприменённую конфигурацию. Применить её: DESIGNER /UpdateDBCfg "
+                       "или «Обновить конфигурацию базы данных» в 1С."),
+        this);
+    hint->setObjectName(QStringLiteral("contentHint"));
+    hint->setWordWrap(true);
+    hint->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(hint);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Записать"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("Отмена"));
+    connect(buttons, &QDialogButtonBox::accepted, this, [this] { accept(); });
+    connect(buttons, &QDialogButtonBox::rejected, this, [this] { reject(); });
+    layout->addWidget(buttons);
+
+    connect(kind_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int) { updateTypeFields(); });
+    updateTypeFields();
+    resize(460, 420);
+}
+
+void CatalogAttributeDialog::updateTypeFields() {
+    const auto kind = static_cast<AttributeKind>(kind_->currentData().toInt());
+    const bool isString = kind == AttributeKind::String;
+    const bool isNumber = kind == AttributeKind::Number;
+    length_->setEnabled(isString);
+    digits_->setEnabled(isNumber);
+    fraction_->setEnabled(isNumber);
+}
+
+void CatalogAttributeDialog::setExisting(const QString& name, AttributeKind kind, int length,
+                                         int digits, int fraction, const QString& synonym,
+                                         const QString& comment) {
+    setWindowTitle(QStringLiteral("Свойства реквизита"));
+    name_->setText(name);
+    kind_->setCurrentIndex(kind_->findData(static_cast<int>(kind)));
+    length_->setValue(length > 0 ? length : 20);
+    digits_->setValue(digits > 0 ? digits : 10);
+    fraction_->setValue(fraction);
+    synonym_->setText(synonym);
+    comment_->setPlainText(comment);
+    updateTypeFields();
+}
+
+QString CatalogAttributeDialog::name() const {
+    return name_->text().trimmed();
+}
+
+QString CatalogAttributeDialog::synonym() const {
+    return synonym_->text().trimmed();
+}
+
+QString CatalogAttributeDialog::comment() const {
+    return comment_->toPlainText();
+}
+
+AttributeKind CatalogAttributeDialog::kind() const {
+    return static_cast<AttributeKind>(kind_->currentData().toInt());
+}
+
+int CatalogAttributeDialog::length() const {
+    return length_->value();
+}
+
+int CatalogAttributeDialog::digits() const {
+    return digits_->value();
+}
+
+int CatalogAttributeDialog::fraction() const {
+    return fraction_->value();
+}
+
+void CatalogAttributeDialog::accept() {
+    const QString attributeName = name();
+    if (attributeName.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Имя реквизита"),
+                             QStringLiteral("Имя не может быть пустым."));
+        return;
+    }
+    if (kind() == AttributeKind::Number && fraction() >= digits()) {
+        QMessageBox::warning(this, QStringLiteral("Тип числа"),
+                             QStringLiteral("Дробная часть должна быть меньше общего числа цифр."));
+        return;
+    }
+    QDialog::accept();
+}

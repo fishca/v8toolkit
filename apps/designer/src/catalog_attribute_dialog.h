@@ -1,0 +1,42 @@
+#pragma once
+
+#include <QDialog>
+#include <QString>
+
+#include "v8/metadata/config_writer.h"
+
+class QComboBox;
+class QLineEdit;
+class QPlainTextEdit;
+class QSpinBox;
+
+/// Диалог реквизита справочника: имя, тип и его параметры, синоним и
+/// комментарий — то, что в 1С показывает палитра реквизита (ADR-0041).
+class CatalogAttributeDialog final : public QDialog {
+public:
+    explicit CatalogAttributeDialog(QWidget* parent = nullptr);
+
+    /// Заполняет поля для правки существующего реквизита.
+    void setExisting(const QString& name, v8::metadata::AttributeKind kind, int length,
+                     int digits, int fraction, const QString& synonym, const QString& comment);
+
+    QString name() const;
+    QString synonym() const;
+    QString comment() const;
+    v8::metadata::AttributeKind kind() const;
+    int length() const;
+    int digits() const;
+    int fraction() const;
+
+private:
+    void updateTypeFields();
+    void accept() override;
+
+    QLineEdit* name_ = nullptr;
+    QComboBox* kind_ = nullptr;
+    QSpinBox* length_ = nullptr;
+    QSpinBox* digits_ = nullptr;
+    QSpinBox* fraction_ = nullptr;
+    QLineEdit* synonym_ = nullptr;
+    QPlainTextEdit* comment_ = nullptr;
+};

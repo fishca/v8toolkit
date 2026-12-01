@@ -72,6 +72,23 @@ public:
     /// менеджера справочника, без вкладки и диалогов (ADR-0040).
     bool saveModuleFile(const QString& object, const QString& kindName, const QString& filePath);
 
+    /// Добавляет реквизит справочника: диалог, запись в неприменённую
+    /// конфигурацию и перечитывание дерева (ADR-0041).
+    bool addCatalogAttribute(int categoryIndex, int objectIndex, bool interactive);
+
+    /// Правит реквизит из дерева: имя, тип, синоним, комментарий.
+    bool editCatalogAttribute(int categoryIndex, int objectIndex, int entryIndex, bool interactive);
+
+    /// Smoke-путь: добавить реквизит по имени справочника и типу
+    /// (`string:20`, `number:10.2`, `date`, `bool`).
+    bool addAttributeByName(const QString& catalog, const QString& name, const QString& typeText);
+
+    /// Общий путь записи реквизита: база, писатель, перечитывание дерева.
+    bool writeAttributeChange(bool add, const QString& catalog,
+                              const v8::metadata::CatalogAttributeDraft& draft,
+                              const v8::metadata::CatalogAttributeUpdate& update, QString* message,
+                              QString* error);
+
     /// Открывает вкладку модуля справочника по имени объекта; путь для
     /// smoke-прогонов и снимков: вкладка та же, что открывает меню.
     bool openModuleByName(const QString& object, const QString& kindName);
