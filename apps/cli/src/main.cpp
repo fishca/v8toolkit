@@ -109,6 +109,8 @@ void printUsage() {
     printLine(u"                                                (--check, --entries, --raw, --tree, "
               u"--index N, --limit N)");
     printLine(u"  v8tool 1cd record <файл.1CD> <таблица> <запись>  сырые байты записи");
+    printLine(u"                                                (--write <hex> — диагностическая "
+              u"перезапись без индексов)");
     printLine(u"  v8tool 1cd dump <файл.1CD> <таблица>  строки (--limit, --offset, --json, --all, "
               u"--blobs)");
     printLine(u"  v8tool 1cd config <файл.1CD>          конфигурация (--extract <каталог>, "
@@ -2112,7 +2114,26 @@ int runOneCdAddRow(const std::filesystem::path& path, const std::string& tableNa
 }
 
 int runOneCdRecord(const std::filesystem::path& path, const std::string& tableNameUtf8,
-                   std::uint32_t record) {
+                   std::uint32_t record, const std::vector<std::uint8_t>* payload) {
+    if (payload != nullptr) {
+        v8::storage::WriteOptions options;
+        std::u16string error;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(path, options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (!editor->writeRecordRaw(v8::base::fromUtf8(tableNameUtf8), record, *payload,
+                                    &error)) {
+            printError(error);
+            editor->discard();
+            return 1;
+        }
+        return finishEditorWrite(*editor, options,
+                                 u"Запись " + u16Number(record) +
+                                     u" перезаписана; индексы не пересчитаны.");
+    }
     std::u16string error;
     const std::unique_ptr<v8::storage::Database> database =
         v8::storage::Database::open(path, &error);
@@ -2178,7 +2199,8 @@ int runOneCdRepack(const std::filesystem::path& source,
 int runOneCd(const std::vector<std::string>& args,
              const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 3) {
-        printError(u"Укажите подкоманду: info, tables, fields, dump или config");
+        printError(u"Укажите подкоманду: info, tables, fields, index, record, dump, "
+                   u"config, verify, set, putblob, addrow, delrow или repack");
         return 2;
     }
     const std::string& subcommand = args[2];
@@ -2402,7 +2424,8 @@ int runOneCd(const std::vector<std::string>& args,
     }
     if (subcommand == "record") {
         if (args.size() < 6) {
-            printError(u"Использование: v8tool 1cd record <база> <таблица> <запись>");
+            printError(u"Использование: v8tool 1cd record <база> <таблица> <запись> "
+                       u"[--write <hex>]");
             return 2;
         }
         std::uint64_t record = 0;
@@ -2410,7 +2433,29 @@ int runOneCd(const std::vector<std::string>& args,
             printError(u"Неверный номер записи: " + v8::base::fromUtf8(args[5]));
             return 2;
         }
-        return runOneCdRecord(paths[3], args[4], static_cast<std::uint32_t>(record));
+        std::vector<std::uint8_t> payload;
+        bool write = false;
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            std::string hex;
+            if (args[i] == "--write" && i + 1 < args.size()) {
+                hex = args[++i];
+            } else if (args[i].rfind("--write=", 0) == 0) {
+                hex = args[i].substr(8);
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+            std::optional<std::vector<std::uint8_t>> parsed =
+                v8::storage::parseHexBytes(v8::base::fromUtf8(hex));
+            if (!parsed) {
+                printError(u"Ожидались байты в hex: " + v8::base::fromUtf8(hex));
+                return 2;
+            }
+            payload = std::move(*parsed);
+            write = true;
+        }
+        return runOneCdRecord(paths[3], args[4], static_cast<std::uint32_t>(record),
+                              write ? &payload : nullptr);
     }
     if (subcommand == "delrow") {
         if (args.size() < 6) {

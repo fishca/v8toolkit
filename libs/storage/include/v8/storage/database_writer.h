@@ -64,6 +64,14 @@ public:
     /// table) and removes it from every index of the table.
     bool deleteRecord(std::u16string_view table, std::uint32_t record, std::u16string* error);
 
+    /// Diagnostic: replaces the bytes of a live row exactly as given and does
+    /// **not** touch the table's indexes.  Needed to stage states that the
+    /// platform itself repairs (`1C:Designer /IBCheckAndRepair -ReIndex`), for
+    /// example when deriving key encodings on a sacrificial copy.  The saved
+    /// file can be inconsistent until the indexes are rebuilt.
+    bool writeRecordRaw(std::u16string_view table, std::uint32_t record,
+                        std::span<const std::uint8_t> bytes, std::u16string* error);
+
     /// Flushes the working copy and atomically replaces the target (or throws
     /// the working copy away in dry-run mode).
     bool save(std::u16string* error);

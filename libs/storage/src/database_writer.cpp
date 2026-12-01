@@ -653,6 +653,53 @@ bool DatabaseEditor::deleteRecord(std::u16string_view tableName, std::uint32_t r
 }
 
 
+bool DatabaseEditor::writeRecordRaw(std::u16string_view tableName, std::uint32_t record,
+                                    std::span<const std::uint8_t> bytes,
+                                    std::u16string* error) {
+    const Table* table = findTable(tableName);
+    if (table == nullptr) {
+        setError(error, u"Таблица не найдена: " + std::u16string(tableName));
+        return false;
+    }
+    if (table->files().data == 0) {
+        setError(error, tablePrefix(table->name()) + u"нет файла данных");
+        return false;
+    }
+    if (record >= table->recordCount()) {
+        setError(error, recordPrefix(table->name(), record) + u"в таблице " +
+                            ascii(std::to_string(table->recordCount())) + u" записей");
+        return false;
+    }
+    const std::uint32_t recordLength = table->recordLength();
+    if (bytes.size() != recordLength) {
+        setError(error, recordPrefix(table->name(), record) + u"ожидалось " +
+                            ascii(std::to_string(recordLength)) + u" байт, передано " +
+                            ascii(std::to_string(bytes.size())));
+        return false;
+    }
+    if (bytes[0] != 0) {
+        setError(error, recordPrefix(table->name(), record) +
+                            u"признак удаления меняет только delrow");
+        return false;
+    }
+    std::vector<std::uint8_t> current(recordLength);
+    if (!readObjectRange(impl_->store, table->files().data,
+                         static_cast<std::uint64_t>(record) * recordLength, current, error)) {
+        return false;
+    }
+    if (current[0] != 0) {
+        setError(error, recordPrefix(table->name(), record) + u"запись помечена как удалённая");
+        return false;
+    }
+    if (!impl_->writer->writeRange(table->files().data,
+                                   static_cast<std::uint64_t>(record) * recordLength, bytes,
+                                   error)) {
+        return false;
+    }
+    impl_->dirty = true;
+    return impl_->reload(error);
+}
+
 bool DatabaseEditor::save(std::u16string* error) {
     if (!impl_->dirty) {
         impl_->store->discard();

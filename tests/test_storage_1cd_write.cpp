@@ -201,9 +201,10 @@ V8_TEST(onecd_index_string_sort_keys) {
     CHECK_EQ(key[key.size() - 3], static_cast<std::uint8_t>(0x45));
     CHECK_EQ(key[key.size() - 2], static_cast<std::uint8_t>(66 + 4 - 0x40));
 
-    // Characters without a verified weight are refused, never guessed.
-    CHECK(!v8::storage::encodeStringSortKey(u"ёж", key, &error));
-    CHECK(error.find(u"U+0451") != std::u16string::npos);
+    // Characters without a verified weight are refused, never guessed.  The
+    // verified set and its measured keys are in test_storage_index_keys.cpp.
+    CHECK(!v8::storage::encodeStringSortKey(u"\u4E2D", key, &error));
+    CHECK(error.find(u"U+4E2D") != std::u16string::npos);
 }
 
 V8_TEST(onecd_write_updates_indexed_field) {
@@ -241,6 +242,50 @@ V8_TEST(onecd_write_updates_indexed_field) {
     CHECK(v8::storage::computeIndexKey(*table, table->indexes()[0].fields, raw,
                                        stats.keyLength, computed, &error));
     CHECK(computed == entries[0].key);
+
+    std::vector<std::u16string> problems;
+    CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+    CHECK(problems.empty());
+}
+
+V8_TEST(onecd_index_key_capped_at_field_width) {
+    TempFile file("key-cap");
+    CHECK(makeIndexedFixture(file));
+
+    // IDXT has NAME NVC(8): the sort key budget is 3 * 8 + 2 = 26 bytes, while
+    // eight accented letters would need 27 (a measured 1C limit — the platform
+    // drops the closing byte of such a key).
+    std::u16string error;
+    auto editor =
+        v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+    CHECK(editor != nullptr);
+    if (editor == nullptr) {
+        return;
+    }
+    CHECK(editor->setField(u"IDXT", 1, u"NAME", u"ёёёёёёёё", &error));
+    CHECK(editor->save(&error));
+
+    const auto database = v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    const v8::storage::Table* table = database ? database->findTable(u"IDXT") : nullptr;
+    CHECK(table != nullptr);
+    if (table == nullptr) {
+        return;
+    }
+    const v8::storage::Field* field = table->findField(u"NAME");
+    CHECK(field != nullptr);
+    if (field == nullptr) {
+        return;
+    }
+    std::vector<std::uint8_t> raw;
+    CHECK(table->readRecordRaw(1, raw, &error));
+    std::vector<std::uint8_t> computed;
+    CHECK(v8::storage::computeIndexKey(*table, {u"NAME"}, raw, 3 * 8 + 2, computed, &error));
+    CHECK_EQ(computed.size(), static_cast<std::size_t>(3 * 8 + 2));
+    if (computed.size() == 26) {
+        CHECK_EQ(computed[0], static_cast<std::uint8_t>(0x5C));
+        CHECK_EQ(computed[25], static_cast<std::uint8_t>(0x9D));
+    }
 
     std::vector<std::u16string> problems;
     CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));

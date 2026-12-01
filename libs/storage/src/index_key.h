@@ -7,7 +7,7 @@
 
 namespace v8::storage {
 
-class Field;
+struct Field;
 class Table;
 
 /// Width in bytes of the sort-key part of a field, NULL flag excluded.

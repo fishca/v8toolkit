@@ -145,7 +145,7 @@ std::shared_ptr<PageStore> PageStore::open(const std::filesystem::path& target,
     if (code) {
         if (error != nullptr) {
             *error = u"Не удалось создать рабочую копию базы (файл занят другой программой?): " +
-                     working.u16string();
+                     working.u16string() + u" [" + ascii(code.message()) + u"]";
         }
         return nullptr;
     }
