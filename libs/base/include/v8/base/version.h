@@ -6,7 +6,7 @@
 namespace v8::base {
 
 #ifndef V8TOOLKIT_VERSION_STRING
-#define V8TOOLKIT_VERSION_STRING "0.5.1"
+#define V8TOOLKIT_VERSION_STRING "0.6.0"
 #endif
 
 inline constexpr std::string_view kProductName = "v8toolkit";
