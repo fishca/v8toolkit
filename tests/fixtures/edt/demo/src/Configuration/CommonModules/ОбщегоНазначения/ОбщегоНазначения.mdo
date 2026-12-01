@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:CommonModule xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="9e0f1a2b-3c4d-4e5f-6a7b-8c9d0e1f2a0e">
+  <name>ОбщегоНазначения</name>
+  <synonym>
+    <key>ru</key>
+    <value>Общего назначения</value>
+  </synonym>
+  <global>true</global>
+  <server>true</server>
+  <clientManagedApplication>true</clientManagedApplication>
+</mdclass:CommonModule>

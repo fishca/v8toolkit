@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:Catalog xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e06">
+  <name>Товары</name>
+  <synonym>
+    <key>ru</key>
+    <value>Товары</value>
+  </synonym>
+  <hierarchical>true</hierarchical>
+  <attributes uuid="2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f07">
+    <name>Артикул</name>
+    <type>
+      <types>String</types>
+      <stringQualifiers>
+        <length>20</length>
+      </stringQualifiers>
+    </type>
+  </attributes>
+  <attributes uuid="3e4f5a6b-7c8d-4e9f-0a1b-2c3d4e5f6a08">
+    <name>Цена</name>
+    <synonym>
+      <key>ru</key>
+      <value>Цена</value>
+    </synonym>
+    <type>
+      <types>Number</types>
+      <numberQualifiers>
+        <digits>15</digits>
+        <fractionDigits>2</fractionDigits>
+        <allowedSign>Nonnegative</allowedSign>
+      </numberQualifiers>
+    </type>
+  </attributes>
+  <attributes uuid="4f5a6b7c-8d9e-4f0a-1b2c-3d4e5f6a7b09">
+    <name>Услуга</name>
+    <type>
+      <types>Boolean</types>
+    </type>
+  </attributes>
+</mdclass:Catalog>

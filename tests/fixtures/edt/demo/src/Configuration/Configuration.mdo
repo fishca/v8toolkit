@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:Configuration xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" uuid="6f1d7f5a-5f3d-4a41-9f2f-1c0f5a3f9d01">
+  <name>Демонстрационная</name>
+  <synonym>
+    <key>ru</key>
+    <value>Демонстрационная конфигурация</value>
+  </synonym>
+  <version>1.2.3</version>
+  <containedObjects classId="9cd510cd-abfc-11d4-9434-004095e12fc7" objectId="1a9e0c37-0a1f-4d2a-bb52-6e6c1f0b8f22"/>
+  <defaultRunMode>ManagedApplication</defaultRunMode>
+  <defaultLanguage>Language.Русский</defaultLanguage>
+  <compatibilityMode>8.3.24</compatibilityMode>
+  <languages uuid="8c5b3f0e-4c8f-4b8c-9a2e-3b5f7d9a1c33">
+    <name>Русский</name>
+    <synonym>
+      <key>ru</key>
+      <value>Русский</value>
+    </synonym>
+    <languageCode>ru</languageCode>
+  </languages>
+</mdclass:Configuration>

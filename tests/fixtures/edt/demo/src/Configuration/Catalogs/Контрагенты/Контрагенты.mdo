@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:Catalog xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="0b7d0c1e-9a4e-4f6f-8d3f-2a1b0c9d8e01">
+  <name>Контрагенты</name>
+  <synonym>
+    <key>ru</key>
+    <value>Контрагенты</value>
+  </synonym>
+  <comment>Покупатели и поставщики</comment>
+  <codeLength>9</codeLength>
+  <attributes uuid="5d1f2a3b-4c5d-4e6f-8a9b-0c1d2e3f4a01">
+    <name>ИНН</name>
+    <synonym>
+      <key>ru</key>
+      <value>ИНН</value>
+    </synonym>
+    <type>
+      <types>String</types>
+      <stringQualifiers>
+        <length>12</length>
+      </stringQualifiers>
+    </type>
+  </attributes>
+  <attributes uuid="6e2a3b4c-5d6e-4f7a-9b0c-1d2e3f4a5b02">
+    <name>НаименованиеПолное</name>
+    <synonym>
+      <key>ru</key>
+      <value>Наименование полное</value>
+    </synonym>
+    <type>
+      <types>String</types>
+      <stringQualifiers>
+        <length>100</length>
+      </stringQualifiers>
+    </type>
+  </attributes>
+  <attributes uuid="7f3b4c5d-6e7f-4a8b-0c1d-2e3f4a5b6c03">
+    <name>ГоловнойКонтрагент</name>
+    <synonym>
+      <key>ru</key>
+      <value>Головной контрагент</value>
+    </synonym>
+    <type>
+      <types>Ref</types>
+      <typeSet>
+        <types>CatalogRef.Контрагенты</types>
+      </typeSet>
+    </type>
+  </attributes>
+  <forms uuid="8a4c5d6e-7f80-4b9c-1d2e-3f4a5b6c7d04">
+    <name>ФормаСписка</name>
+    <synonym>
+      <key>ru</key>
+      <value>Форма списка</value>
+    </synonym>
+    <formType>ListForm</formType>
+  </forms>
+  <forms uuid="9b5d6e7f-8091-4cad-2e3f-4a5b6c7d8e05">
+    <name>ФормаЭлемента</name>
+    <formType>ItemForm</formType>
+  </forms>
+</mdclass:Catalog>

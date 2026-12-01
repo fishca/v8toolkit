@@ -23,6 +23,7 @@
 #include "v8/form/form.h"
 #include "v8/metadata/cf_catalog.h"
 #include "v8/metadata/cf_configuration.h"
+#include "v8/metadata/edt_project.h"
 #include "v8/metadata/config_writer.h"
 #include "v8/mxl/mxl_reader.h"
 #include "v8/storage/bytes.h"
@@ -33,6 +34,7 @@
 #include "v8/storage/index.h"
 #include "v8/storage/inflate.h"
 #include "v8/storage/page_file.h"
+#include "v8/xml/document.h"
 
 namespace {
 
@@ -155,6 +157,11 @@ void printUsage() {
               u"реквизиты, команды");
     printLine(u"  v8tool cf mxl <файл.cf|.1CD> <объект>       макеты объекта или сводка MXL");
     printLine(u"                                                (--template <имя|GUID>)");
+    printLine(u"");
+    printLine(u"  v8tool inspect <проект>     проект 1C:EDT: конфигурация, объекты, состав");
+    printLine(u"                                                 (--all — реквизиты и формы каждого объекта)");
+    printLine(u"  v8tool xml check <файл.xml> проверить XML и байтовый round-trip");
+    printLine(u"");
     printLine(u"  v8tool help                 эта справка");
 }
 
@@ -2831,6 +2838,155 @@ int runOneCd(const std::vector<std::string>& args,
     return 2;
 }
 
+std::u16string countText(std::size_t count) {
+    const std::string text = std::to_string(count);
+    return std::u16string(text.begin(), text.end());
+}
+
+std::u16string fieldLine(std::u16string_view title, std::u16string_view value) {
+    std::u16string line(title);
+    constexpr std::size_t kWidth = 16;
+    while (line.size() < kWidth) {
+        line += u' ';
+    }
+    line += value;
+    return line;
+}
+
+void printField(std::u16string_view title, std::u16string_view value) {
+    printLine(fieldLine(title, value));
+}
+
+/// «v8tool inspect <проект>»: проект 1C:EDT из адаптера (ADR-0036).
+int runInspect(const std::filesystem::path& path, bool full) {
+    v8::base::DiagnosticSink diagnostics;
+    const auto project = v8::metadata::edt::openProject(path, &diagnostics);
+    if (!project.has_value()) {
+        printDiagnostics(diagnostics);
+        return 1;
+    }
+
+    const auto& configuration = project->configuration;
+    printField(u"Проект:", project->path.u16string());
+    printField(u"Раскладка:", v8::metadata::edt::layoutName(project->configurationPath));
+    printField(u"Имя:", configuration.name);
+    if (!configuration.synonym.empty() && configuration.synonym != configuration.name) {
+        printField(u"Синоним:", configuration.synonym);
+    }
+    if (!configuration.version.empty()) {
+        printField(u"Версия:", configuration.version);
+    }
+    if (!configuration.compatibilityMode.empty()) {
+        printField(u"Совместимость:", configuration.compatibilityMode);
+    }
+    if (!configuration.defaultRunMode.empty()) {
+        printField(u"Режим запуска:", configuration.defaultRunMode);
+    }
+    if (!configuration.defaultLanguage.empty()) {
+        printField(u"Язык:", configuration.defaultLanguage);
+    }
+    if (!configuration.uuid.empty()) {
+        printField(u"UUID:", configuration.uuid);
+    }
+
+    std::size_t attributeCount = 0;
+    std::size_t formCount = 0;
+    std::size_t moduleCount = 0;
+    for (const auto& object : configuration.objects) {
+        attributeCount += object.attributes.size();
+        formCount += object.forms.size();
+        moduleCount += object.hasModule ? 1 : 0;
+    }
+
+    std::size_t index = 0;
+    while (index < configuration.objects.size()) {
+        const std::u16string& collection = configuration.objects[index].collection;
+        std::size_t end = index;
+        while (end < configuration.objects.size() &&
+               configuration.objects[end].collection == collection) {
+            ++end;
+        }
+
+        const auto& first = configuration.objects[index];
+        const std::u16string title =
+            first.collectionTitle.empty() ? first.collection : first.collectionTitle;
+        printLine(u"");
+        printLine(title + u" (" + countText(end - index) + u")");
+
+        for (; index < end; ++index) {
+            const auto& object = configuration.objects[index];
+            std::u16string line = u"  " + object.name;
+            if (!object.synonym.empty() && object.synonym != object.name) {
+                line += u" — " + object.synonym;
+            }
+            line += u" (реквизитов " + countText(object.attributes.size()) + u", форм " +
+                    countText(object.forms.size());
+            if (object.hasModule) {
+                line += u", модуль";
+            }
+            line += u")";
+            printLine(line);
+
+            if (!full) {
+                continue;
+            }
+            for (const auto& attribute : object.attributes) {
+                std::u16string row = u"      " + attribute.name;
+                if (!attribute.typeName.empty()) {
+                    row += u" — " + attribute.typeName;
+                }
+                printLine(row);
+            }
+            for (const auto& form : object.forms) {
+                std::u16string row = u"      форма " + form.name;
+                if (!form.type.empty()) {
+                    row += u" (" + form.type + u")";
+                }
+                printLine(row);
+            }
+        }
+    }
+
+    printLine(u"");
+    printLine(u"Всего: объектов " + countText(configuration.objects.size()) + u", реквизитов " +
+              countText(attributeCount) + u", форм " + countText(formCount) + u", модулей " +
+              countText(moduleCount));
+    std::cout.flush();
+    printDiagnostics(diagnostics);
+    return 0;
+}
+
+/// «v8tool xml check <файл>»: разбор и байтовый round-trip.
+int runXmlCheck(const std::filesystem::path& path) {
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        printError(u"Не удалось открыть файл: " + path.u16string());
+        return 1;
+    }
+    const std::string bytes((std::istreambuf_iterator<char>(stream)),
+                            std::istreambuf_iterator<char>());
+
+    v8::base::DiagnosticSink diagnostics;
+    const auto document = v8::xml::XmlDocument::parseUtf8(bytes, &diagnostics);
+    printDiagnostics(diagnostics);
+    if (!document.has_value()) {
+        return 1;
+    }
+
+    printField(u"Файл:", path.u16string());
+    printField(u"Размер:", countText(bytes.size()) + u" Б");
+    printField(u"BOM:", document->hasByteOrderMark() ? u"есть" : u"нет");
+    const v8::xml::Node* root = document->documentElement();
+    printField(u"Корень:", root != nullptr ? root->name() : u"нет");
+
+    if (document->serializeUtf8() == bytes) {
+        printLine(u"Round-trip: байт в байт");
+        return 0;
+    }
+    printLine(u"Round-trip: РАСХОЖДЕНИЕ");
+    return 1;
+}
+
 int runCli(const std::vector<std::string>& args, const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 2) {
         printUsage();
@@ -2853,6 +3009,29 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
     }
     if (command == "cf") {
         return runCf(args, paths);
+    }
+    if (command == "inspect") {
+        if (args.size() < 3 || paths.size() < 3) {
+            printError(u"Использование: v8tool inspect <проект> [--all]");
+            return 2;
+        }
+        bool full = false;
+        for (std::size_t i = 3; i < args.size(); ++i) {
+            if (args[i] == "--all") {
+                full = true;
+                continue;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+        return runInspect(paths[2], full);
+    }
+    if (command == "xml") {
+        if (args.size() < 4 || paths.size() < 4 || args[2] != "check") {
+            printError(u"Использование: v8tool xml check <файл.xml>");
+            return 2;
+        }
+        return runXmlCheck(paths[3]);
     }
 
     if (command != "check" && command != "lex" && command != "run") {

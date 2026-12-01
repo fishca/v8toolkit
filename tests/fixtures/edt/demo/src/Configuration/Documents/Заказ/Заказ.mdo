@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mdclass:Document xmlns:mdclass="http://g5.1c.ru/v8/dt/metadata/mdclass" uuid="5a6b7c8d-9e0f-4a1b-2c3d-4e5f6a7b8c0a">
+  <name>Заказ</name>
+  <synonym>
+    <key>ru</key>
+    <value>Заказ покупателя</value>
+  </synonym>
+  <attributes uuid="6b7c8d9e-0f1a-4b2c-3d4e-5f6a7b8c9d0b">
+    <name>Дата</name>
+    <type>
+      <types>Date</types>
+      <dateQualifiers>
+        <dateFractions>Date</dateFractions>
+      </dateQualifiers>
+    </type>
+  </attributes>
+  <attributes uuid="7c8d9e0f-1a2b-4c3d-4e5f-6a7b8c9d0e0c">
+    <name>Сумма</name>
+    <type>
+      <types>Number</types>
+      <numberQualifiers>
+        <digits>15</digits>
+        <fractionDigits>2</fractionDigits>
+      </numberQualifiers>
+    </type>
+  </attributes>
+  <attributes uuid="8d9e0f1a-2b3c-4d4e-5f6a-7b8c9d0e1f0d">
+    <name>Контрагент</name>
+    <type>
+      <types>Ref</types>
+      <typeSet>
+        <types>CatalogRef.Контрагенты</types>
+      </typeSet>
+    </type>
+  </attributes>
+</mdclass:Document>
