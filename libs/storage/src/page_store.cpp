@@ -27,6 +27,38 @@ std::u16string describeIo(const std::filesystem::path& path, const char* what) {
     return ascii(what) + path.u16string();
 }
 
+#if defined(_WIN32)
+/// Причина отказа файловой операции словами: «занят другой программой» и «нет
+/// прав» — разные беды, и совет пользователю у них разный.  Молчаливый отказ
+/// Windows превращался в общее «не удалось заменить файл» и не подсказывал, что
+/// рядом открыт Конфигуратор 1С.
+std::u16string winErrorText(DWORD code) {
+    switch (code) {
+    case ERROR_SHARING_VIOLATION:
+    case ERROR_LOCK_VIOLATION:
+        return u"файл занят другой программой — закройте Конфигуратор 1С или другую "
+               u"программу, открывшую базу";
+    case ERROR_ACCESS_DENIED:
+        return u"нет прав на запись (файл только для чтения или запрещён политикой)";
+    case ERROR_DISK_FULL:
+    case ERROR_HANDLE_DISK_FULL:
+        return u"на диске нет места";
+    default:
+        return u"код ошибки Windows " + std::u16string(std::to_wstring(code).begin(),
+                                                      std::to_wstring(code).end());
+    }
+}
+
+std::u16string describeCopyFailure(const std::error_code& code) {
+    return winErrorText(static_cast<DWORD>(code.value())) + u" [" + ascii(code.message()) + u"]";
+}
+#else
+std::u16string describeCopyFailure(const std::error_code& code) {
+    return ascii(code.message());
+}
+#endif
+
+
 std::u16string describeOffset(std::uint64_t offset) {
     return u"смещение " + ascii(std::to_string(offset));
 }
@@ -88,12 +120,30 @@ bool syncToDisk(const std::filesystem::path& path, std::u16string* error) {
 #endif
 }
 
+std::u16string describeCopyFailure(const std::error_code& code);
+
 bool replaceFile(const std::filesystem::path& from, const std::filesystem::path& to,
                  std::u16string* error) {
 #if defined(_WIN32)
     if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING) == FALSE) {
+        DWORD code = ::GetLastError();
+        // ACCESS_DENIED Windows отдаёт и когда файл занят чужой программой:
+        // пробуем взять его эксклюзивно, чтобы совет был точным.
+        if (code == ERROR_ACCESS_DENIED) {
+            const HANDLE probe =
+                ::CreateFileW(to.c_str(), GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (probe == INVALID_HANDLE_VALUE) {
+                const DWORD probeCode = ::GetLastError();
+                if (probeCode == ERROR_SHARING_VIOLATION || probeCode == ERROR_LOCK_VIOLATION) {
+                    code = probeCode;
+                }
+            } else {
+                ::CloseHandle(probe);
+            }
+        }
         if (error != nullptr) {
-            *error = u"Не удалось заменить файл базы: " + to.u16string();
+            *error = u"Не удалось заменить файл базы " + to.u16string() + u": " + winErrorText(code);
         }
         return false;
     }
@@ -101,7 +151,8 @@ bool replaceFile(const std::filesystem::path& from, const std::filesystem::path&
 #else
     if (::rename(from.c_str(), to.c_str()) != 0) {
         if (error != nullptr) {
-            *error = u"Не удалось заменить файл базы: " + to.u16string();
+            *error = u"Не удалось заменить файл базы " + to.u16string() + u": " +
+                     v8::base::fromUtf8(std::strerror(errno));
         }
         return false;
     }
@@ -144,8 +195,8 @@ std::shared_ptr<PageStore> PageStore::open(const std::filesystem::path& target,
                                code);
     if (code) {
         if (error != nullptr) {
-            *error = u"Не удалось создать рабочую копию базы (файл занят другой программой?): " +
-                     working.u16string() + u" [" + ascii(code.message()) + u"]";
+            *error = u"Не удалось создать рабочую копию базы " + target.u16string() + u": " +
+                     describeCopyFailure(code);
         }
         return nullptr;
     }

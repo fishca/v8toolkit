@@ -2464,8 +2464,13 @@ int runOneCdSetModule(const std::filesystem::path& path, const std::string& obje
                           v8::base::fromUtf8(objectUtf8) + u"»: элемент " + result.elementName;
     line += result.created ? u", создан" : u", обновлён";
     line += u", символов: " + u16Number(static_cast<std::uint32_t>(result.text.size()));
-    printLine(line + u".");
-    return finishEditorWrite(*editor, options, u"Записано в " + path.u16string());
+    // Итог печатается только после записи: иначе при занятом файле строка
+    // «обновлён» врёт рядом с ошибкой.
+    const int code = finishEditorWrite(*editor, options, u"Записано в " + path.u16string());
+    if (code == 0 && !options.dryRun) {
+        printLine(line + u".");
+    }
+    return code;
 }
 
 int runOneCdDeleteRow(const std::filesystem::path& path, const std::string& tableName,
