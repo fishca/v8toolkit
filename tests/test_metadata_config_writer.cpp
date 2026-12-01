@@ -732,3 +732,280 @@ V8_TEST(metadata_stage_catalog_initializes_uninitialized_database) {
     }
     CHECK(problems.empty());
 }
+
+namespace {
+
+const std::u16string kSecondCatalogUuid = u"8a1f5c2e-3d4b-4c9a-8e7f-1b2c3d4e5f60";
+
+/// База с одним применённым справочником — исходное состояние для правок.
+bool prepareCatalogBase(const TempFile& file, std::u16string* error) {
+    if (!file.write(v8test::buildInfileDatabase())) {
+        return false;
+    }
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), error);
+    if (editor == nullptr) {
+        return false;
+    }
+    v8::metadata::CatalogDraft draft;
+    draft.name = u"Справочник1";
+    draft.uuid = kCatalogUuid;
+    v8::metadata::CatalogWriteResult result;
+    if (!v8::metadata::applyEmptyCatalog(*editor, draft, &result, error)) {
+        return false;
+    }
+    return editor->save(error);
+}
+
+bool runUpdate(const std::filesystem::path& path, const v8::metadata::CatalogUpdate& update,
+               v8::metadata::CatalogUpdateResult* result, std::u16string* error) {
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, optionsNoBackup(), error);
+    if (editor == nullptr) {
+        return false;
+    }
+    if (!v8::metadata::updateCatalog(*editor, update, result, error)) {
+        editor->discard();
+        return false;
+    }
+    return editor->save(error);
+}
+
+/// Содержимое файла CONFIG по имени, распакованное в текст.
+bool readConfigText(const std::filesystem::path& path, std::u16string_view name,
+                    std::u16string* text, std::u16string* error) {
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(path, error);
+    if (database == nullptr) {
+        return false;
+    }
+    const v8::storage::Table* config = database->findTable(u"CONFIG");
+    if (config == nullptr) {
+        return false;
+    }
+    std::vector<FileRecord> rows;
+    if (!readFiles(*config, rows, error)) {
+        return false;
+    }
+    for (const FileRecord& row : rows) {
+        if (row.name == name) {
+            const std::string bytes = textOf(row);
+            *text = v8::base::fromUtf8(bytes);
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+V8_TEST(metadata_update_catalog_renames_and_edits_text) {
+    TempFile file("update-rename");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+
+    v8::metadata::CatalogUpdate update;
+    update.object = u"Справочник1";
+    update.name = u"Номенклатура";
+    update.synonym = u"Номенклатура";
+    update.comment = u"Справочник номенклатуры";
+    v8::metadata::CatalogUpdateResult result;
+    if (!runUpdate(file.path(), update, &result, &error)) {
+        CHECK(false);
+        std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+    CHECK_EQ(result.uuid, kCatalogUuid);
+    CHECK_EQ(result.oldName, u"Справочник1");
+    CHECK_EQ(result.name, u"Номенклатура");
+    CHECK_EQ(result.synonym, u"Номенклатура");
+    CHECK_EQ(result.comment, u"Справочник номенклатуры");
+
+    std::u16string objectText;
+    CHECK(readConfigText(file.path(), kCatalogUuid, &objectText, &error));
+    CHECK(objectText.find(u"{1,0," + kCatalogUuid + u"},\"Номенклатура\",") !=
+          std::u16string::npos);
+    CHECK(objectText.find(u"{1,\"ru\",\"Номенклатура\"}") != std::u16string::npos);
+    CHECK(objectText.find(u"\"Справочник номенклатуры\"") != std::u16string::npos);
+    CHECK(objectText.find(u"Справочник1") == std::u16string::npos);
+}
+
+V8_TEST(metadata_update_catalog_clears_synonym_and_comment) {
+    TempFile file("update-clear");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+
+    v8::metadata::CatalogUpdate update;
+    update.object = u"Справочник1";
+    update.synonym = u"Что-то";
+    update.comment = u"Комментарий";
+    v8::metadata::CatalogUpdateResult result;
+    CHECK(runUpdate(file.path(), update, &result, &error));
+
+    v8::metadata::CatalogUpdate clear;
+    clear.object = u"Справочник1";
+    clear.synonym = std::u16string();
+    clear.comment = std::u16string();
+    CHECK(runUpdate(file.path(), clear, &result, &error));
+    CHECK(result.synonym.empty());
+    CHECK(result.comment.empty());
+
+    std::u16string objectText;
+    CHECK(readConfigText(file.path(), kCatalogUuid, &objectText, &error));
+    CHECK(objectText.find(u"{0},\"\"") != std::u16string::npos);
+    CHECK(objectText.find(u"Что-то") == std::u16string::npos);
+}
+
+V8_TEST(metadata_update_catalog_keeps_schema_and_dbnames) {
+    TempFile file("update-structure");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+
+    // Схема и карта таблиц лежат не в CONFIG: DBSCHEMA — отдельная таблица,
+    // DBNames — строка таблицы PARAMS.
+    const auto readSchema = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* schema = database->findTable(u"DBSCHEMA");
+        if (schema == nullptr) {
+            return false;
+        }
+        std::vector<std::uint8_t> payload;
+        if (!readBlobPayload(*schema, 0, u"SERIALIZEDDATA", payload, &error)) {
+            return false;
+        }
+        *out = textOfPayload(payload);
+        return true;
+    };
+    const auto readDbNames = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* params = database->findTable(u"PARAMS");
+        if (params == nullptr) {
+            return false;
+        }
+        std::vector<FileRecord> rows;
+        if (!readFiles(*params, rows, &error)) {
+            return false;
+        }
+        for (const FileRecord& row : rows) {
+            if (row.name == u"DBNames") {
+                *out = v8::base::fromUtf8(textOf(row));
+                return true;
+            }
+        }
+        return false;
+    };
+
+    std::u16string schemaBefore;
+    std::u16string dbNamesBefore;
+    CHECK(readSchema(&schemaBefore));
+    CHECK(readDbNames(&dbNamesBefore));
+
+    v8::metadata::CatalogUpdate update;
+    update.object = u"Справочник1";
+    update.name = u"Товары";
+    v8::metadata::CatalogUpdateResult result;
+    CHECK(runUpdate(file.path(), update, &result, &error));
+
+    std::u16string schemaAfter;
+    std::u16string dbNamesAfter;
+    CHECK(readSchema(&schemaAfter));
+    CHECK(readDbNames(&dbNamesAfter));
+    CHECK(schemaAfter == schemaBefore);
+    CHECK(dbNamesAfter == dbNamesBefore);
+    CHECK(!schemaAfter.empty());
+
+    std::vector<std::u16string> problems;
+    CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+    CHECK(problems.empty());
+}
+
+V8_TEST(metadata_update_catalog_rejects_bad_and_taken_names) {
+    TempFile file("update-bad");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+
+    // Второй справочник, чтобы проверить занятое имя.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft draft;
+        draft.name = u"Контрагенты";
+        draft.uuid = kSecondCatalogUuid;
+        v8::metadata::CatalogWriteResult result;
+        CHECK(v8::metadata::applyEmptyCatalog(*editor, draft, &result, &error));
+        CHECK(editor->save(&error));
+    }
+
+    v8::metadata::CatalogUpdate taken;
+    taken.object = u"Справочник1";
+    taken.name = u"Контрагенты";
+    v8::metadata::CatalogUpdateResult result;
+    v8::storage::WriteOptions options = optionsNoBackup();
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), options, &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        CHECK(!v8::metadata::updateCatalog(*editor, taken, &result, &error));
+        CHECK(error.find(u"уже есть") != std::u16string::npos);
+        editor->discard();
+    }
+
+    v8::metadata::CatalogUpdate invalid;
+    invalid.object = u"Справочник1";
+    invalid.name = u"1НачинаетсяСЦифры";
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), options, &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        CHECK(!v8::metadata::updateCatalog(*editor, invalid, &result, &error));
+        CHECK(error.find(u"Недопустимое имя") != std::u16string::npos);
+        editor->discard();
+    }
+
+    v8::metadata::CatalogUpdate missing;
+    missing.object = u"НетТакого";
+    missing.comment = u"x";
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), options, &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        CHECK(!v8::metadata::updateCatalog(*editor, missing, &result, &error));
+        CHECK(error.find(u"не найден") != std::u16string::npos);
+        editor->discard();
+    }
+
+    v8::metadata::CatalogUpdate empty;
+    empty.object = u"Справочник1";
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), options, &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        CHECK(!v8::metadata::updateCatalog(*editor, empty, &result, &error));
+        CHECK(!error.empty());
+        editor->discard();
+    }
+}

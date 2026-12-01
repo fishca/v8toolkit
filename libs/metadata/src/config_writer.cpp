@@ -1306,6 +1306,292 @@ bool isValidCatalogName(std::u16string_view name, std::u16string* error) {
     return false;
 }
 
+/// Строка в тексте 1С: внутри кавычки удваиваются.  `pos` стоит на открывающей
+/// кавычке; в `end` — позиция сразу за закрывающей.
+bool readQuotedString(std::u16string_view text, std::size_t pos, std::size_t* end,
+                      std::u16string* value) {
+    if (pos >= text.size() || text[pos] != u'"') {
+        return false;
+    }
+    std::u16string out;
+    std::size_t i = pos + 1;
+    while (i < text.size()) {
+        if (text[i] == u'"') {
+            if (i + 1 < text.size() && text[i + 1] == u'"') {
+                out.push_back(u'"');
+                i += 2;
+                continue;
+            }
+            ++i;
+            *end = i;
+            *value = std::move(out);
+            return true;
+        }
+        out.push_back(text[i]);
+        ++i;
+    }
+    return false;
+}
+
+/// Границы элемента текста 1С: список `{...}` (с учётом вложенности и строк)
+/// или скаляр до запятой.  `pos` — начало после пробелов, `end` — за элементом.
+bool skipElement(std::u16string_view text, std::size_t pos, std::size_t* end,
+                 std::u16string* error) {
+    if (pos >= text.size()) {
+        setError(error, u"Неожиданный конец текста объекта");
+        return false;
+    }
+    if (text[pos] != u'{') {
+        std::size_t i = pos;
+        while (i < text.size() && text[i] != u',' && text[i] != u'}') {
+            ++i;
+        }
+        *end = i;
+        return true;
+    }
+
+    std::size_t depth = 0;
+    bool quoted = false;
+    for (std::size_t i = pos; i < text.size(); ++i) {
+        const char16_t ch = text[i];
+        if (quoted) {
+            if (ch == u'"') {
+                if (i + 1 < text.size() && text[i + 1] == u'"') {
+                    ++i;
+                    continue;
+                }
+                quoted = false;
+            }
+            continue;
+        }
+        if (ch == u'"') {
+            quoted = true;
+            continue;
+        }
+        if (ch == u'{') {
+            ++depth;
+            continue;
+        }
+        if (ch == u'}') {
+            --depth;
+            if (depth == 0) {
+                *end = i + 1;
+                return true;
+            }
+        }
+    }
+    setError(error, u"Список в тексте объекта не закрыт");
+    return false;
+}
+
+/// Границы и значения полей описателя объекта: имя, синоним, комментарий.
+struct DescriptorSpans {
+    std::size_t nameStart = 0;
+    std::size_t nameEnd = 0;
+    std::size_t synonymStart = 0;
+    std::size_t synonymEnd = 0;
+    std::size_t commentStart = 0;
+    std::size_t commentEnd = 0;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+};
+
+/// Ищет описатель `{1,0,<uuid>}` и читает три поля, которые правятся:
+/// «Имя», список синонимов и строку комментария.
+bool locateDescriptor(std::u16string_view text, std::u16string_view uuid, DescriptorSpans& spans,
+                      std::u16string* error) {
+    const std::u16string marker = u"{1,0," + std::u16string(uuid) + u"},";
+    std::size_t pos = text.find(marker);
+    if (pos == std::u16string_view::npos) {
+        setError(error, u"В тексте объекта нет описателя " + std::u16string(uuid));
+        return false;
+    }
+    pos += marker.size();
+    skipSpace(text, pos);
+
+    spans.nameStart = pos;
+    if (!readQuotedString(text, pos, &spans.nameEnd, &spans.name)) {
+        setError(error, u"Описатель объекта не содержит имени");
+        return false;
+    }
+    pos = spans.nameEnd;
+    skipSpace(text, pos);
+    if (pos >= text.size() || text[pos] != u',') {
+        setError(error, u"После имени объекта нет запятой");
+        return false;
+    }
+    ++pos;
+    skipSpace(text, pos);
+
+    spans.synonymStart = pos;
+    if (!skipElement(text, pos, &spans.synonymEnd, error)) {
+        return false;
+    }
+    const std::u16string_view synonymText =
+        text.substr(spans.synonymStart, spans.synonymEnd - spans.synonymStart);
+    // `{0}` — синонима нет, иначе пары «язык, текст»: берём `ru`, как читатель.
+    if (synonymText.size() > 2) {
+        std::vector<std::u16string> quoted;
+        std::size_t i = spans.synonymStart + 1;
+        while (i < spans.synonymEnd) {
+            if (text[i] == u'"') {
+                std::u16string value;
+                std::size_t end = 0;
+                if (!readQuotedString(text, i, &end, &value)) {
+                    break;
+                }
+                quoted.push_back(std::move(value));
+                i = end;
+                continue;
+            }
+            // Счётчик пар и запятые пропускаются посимвольно: цикл обязан
+            // двигаться, даже если наткнулся на неожиданный символ.
+            ++i;
+        }
+        for (std::size_t k = 0; k + 1 < quoted.size(); k += 2) {
+            if (v8::base::equalsIgnoreCase(quoted[k], u"ru")) {
+                spans.synonym = quoted[k + 1];
+                break;
+            }
+        }
+        if (spans.synonym.empty()) {
+            if (quoted.size() >= 2) {
+                spans.synonym = quoted[1];
+            } else if (quoted.size() == 1) {
+                spans.synonym = quoted[0];
+            }
+        }
+    }
+
+    pos = spans.synonymEnd;
+    skipSpace(text, pos);
+    if (pos >= text.size() || text[pos] != u',') {
+        setError(error, u"После синонима объекта нет запятой");
+        return false;
+    }
+    ++pos;
+    skipSpace(text, pos);
+
+    spans.commentStart = pos;
+    if (!readQuotedString(text, pos, &spans.commentEnd, &spans.comment)) {
+        setError(error, u"Описатель объекта не содержит комментария");
+        return false;
+    }
+    return true;
+}
+
+std::u16string quoteString(std::u16string_view value) {
+    std::u16string out;
+    out.reserve(value.size() + 2);
+    out += u'"';
+    for (const char16_t ch : value) {
+        if (ch == u'"') {
+            out += u"\"\"";
+        } else {
+            out += ch;
+        }
+    }
+    out += u'"';
+    return out;
+}
+
+/// Список синонимов для одного языка: платформа пишет `{1,"ru","Текст"}`.
+std::u16string synonymList(std::u16string_view synonym) {
+    if (synonym.empty()) {
+        return u"{0}";
+    }
+    return u"{1,\"ru\"," + quoteString(synonym) + u"}";
+}
+
+/// UUID справочников из корневого текста конфигурации: `{class,N,uuid,...}`.
+bool readCatalogUuids(std::u16string_view configText, std::vector<std::u16string>& uuids,
+                      std::u16string* error) {
+    const std::u16string marker = u"{" + std::u16string(kCatalogClassId) + u",";
+    const std::size_t start = configText.find(marker);
+    if (start == std::u16string_view::npos) {
+        setError(error, u"В тексте конфигурации нет списка справочников");
+        return false;
+    }
+    std::size_t i = start + marker.size();
+    std::uint64_t count = 0;
+    const std::size_t countStart = i;
+    while (i < configText.size() && configText[i] >= u'0' && configText[i] <= u'9') {
+        count = count * 10 + static_cast<std::uint64_t>(configText[i] - u'0');
+        ++i;
+    }
+    if (i == countStart) {
+        setError(error, u"Не удалось прочитать число справочников в тексте конфигурации");
+        return false;
+    }
+
+    uuids.clear();
+    if (i < configText.size() && configText[i] == u'}') {
+        if (count != 0) {
+            setError(error, u"Число справочников в списке не совпадает с заголовком");
+            return false;
+        }
+        return true;
+    }
+    if (i >= configText.size() || configText[i] != u',') {
+        setError(error, u"Не удалось прочитать список справочников в тексте конфигурации");
+        return false;
+    }
+    ++i;
+    while (i < configText.size() && configText[i] != u'}') {
+        const std::size_t entryStart = i;
+        while (i < configText.size() && configText[i] != u',' && configText[i] != u'}') {
+            ++i;
+        }
+        std::u16string entry(configText.substr(entryStart, i - entryStart));
+        while (!entry.empty() &&
+               (entry.back() == u'\r' || entry.back() == u'\n' || entry.back() == u' ')) {
+            entry.pop_back();
+        }
+        if (!entry.empty()) {
+            uuids.push_back(std::move(entry));
+        }
+        if (i < configText.size() && configText[i] == u',') {
+            ++i;
+        }
+    }
+    if (i >= configText.size()) {
+        setError(error, u"Список справочников в тексте конфигурации не закрыт");
+        return false;
+    }
+    if (uuids.size() != count) {
+        setError(error, u"Число справочников в списке не совпадает с заголовком");
+        return false;
+    }
+    return true;
+}
+
+/// Новая версия файла в `versions`: версия меняется только у изменённого
+/// файла, версия конфигурации — всегда, как при сохранении платформой.
+std::optional<std::u16string> bumpVersionEntry(std::u16string_view versionsText,
+                                               const std::u16string& name,
+                                               std::u16string* error) {
+    VersionsFile file;
+    if (!readVersions(versionsText, file, error)) {
+        return std::nullopt;
+    }
+    bool found = false;
+    for (auto& entry : file.files) {
+        if (entry.first != name) {
+            continue;
+        }
+        entry.second = v8::base::Guid::generate().toString();
+        found = true;
+        break;
+    }
+    if (!found) {
+        setError(error, u"В файле versions нет записи «" + name + u"»");
+        return std::nullopt;
+    }
+    file.configurationVersion = v8::base::Guid::generate().toString();
+    return writeVersions(file);
+}
+
 bool addEmptyCatalog(DatabaseEditor& editor, const CatalogDraft& draft, CatalogWriteResult* result,
                      std::u16string* error) {
     const Table* table = editor.findTable(kConfigTable);
@@ -1548,6 +1834,190 @@ bool applyEmptyCatalog(DatabaseEditor& editor, const CatalogDraft& draft,
         result->tableNumber = static_cast<std::uint32_t>(tableNumber);
         result->cachesReset = removedCaches;
         result->configurationCreated = configurationCreated;
+    }
+    return true;
+}
+
+bool updateCatalog(DatabaseEditor& editor, const CatalogUpdate& update,
+                   CatalogUpdateResult* result, std::u16string* error) {
+    if (!update.name.has_value() && !update.synonym.has_value() && !update.comment.has_value()) {
+        setError(error, u"Не указано, что менять: имя, синоним или комментарий");
+        return false;
+    }
+    const std::u16string objectName = v8::base::trim(update.object);
+    if (objectName.empty()) {
+        setError(error, u"Не указано имя справочника");
+        return false;
+    }
+
+    const Table* table = editor.findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    if (const Table* staged = editor.findTable(kStagedTable)) {
+        std::vector<FileRow> stagedRows;
+        if (!readFileRows(*staged, stagedRows, error)) {
+            return false;
+        }
+        if (!stagedRows.empty()) {
+            setError(error,
+                     u"В базе есть неприменённая конфигурация (CONFIGSAVE): примените её "
+                     u"платформой (1cv8 DESIGNER /UpdateDBCfg) или уберите, затем повторите");
+            return false;
+        }
+    }
+
+    const FileRow* rootRow = findFile(rows, kRootFile);
+    if (rootRow == nullptr) {
+        setError(error, u"В базе нет применённой конфигурации (в CONFIG нет файла root): "
+                        u"создайте конфигурацию платформой и повторите");
+        return false;
+    }
+    const std::optional<std::u16string> rootText = decodePayload(rootRow->stored, error);
+    if (!rootText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> configUuid = rootObjectUuid(*rootText);
+    if (!configUuid.has_value()) {
+        setError(error, u"Файл root не содержит идентификатор конфигурации");
+        return false;
+    }
+    const FileRow* configRow = findFile(rows, *configUuid);
+    if (configRow == nullptr) {
+        setError(error, u"В конфигурации нет файла " + *configUuid);
+        return false;
+    }
+    const std::optional<std::u16string> configText = decodePayload(configRow->stored, error);
+    if (!configText.has_value()) {
+        return false;
+    }
+    std::vector<std::u16string> catalogUuids;
+    if (!readCatalogUuids(*configText, catalogUuids, error)) {
+        return false;
+    }
+
+    // Имя справочника ищется по списку справочников конфигурации: он и есть
+    // источник истины о том, какие файлы описывают справочники.
+    const FileRow* objectRow = nullptr;
+    std::u16string objectText;
+    DescriptorSpans spans;
+    for (const std::u16string& uuid : catalogUuids) {
+        const FileRow* row = findFile(rows, uuid);
+        if (row == nullptr) {
+            continue;
+        }
+        const std::optional<std::u16string> text = decodePayload(row->stored, nullptr);
+        if (!text.has_value()) {
+            continue;
+        }
+        DescriptorSpans candidate;
+        if (!locateDescriptor(*text, uuid, candidate, nullptr)) {
+            continue;
+        }
+        if (v8::base::equalsIgnoreCase(candidate.name, objectName)) {
+            objectRow = row;
+            objectText = *text;
+            spans = std::move(candidate);
+            break;
+        }
+    }
+    if (objectRow == nullptr) {
+        setError(error, u"Справочник «" + objectName + u"» не найден в применённой конфигурации");
+        return false;
+    }
+    const auto sameRows = std::count_if(rows.begin(), rows.end(), [&](const FileRow& row) {
+        return row.name == objectRow->name;
+    });
+    if (sameRows != 1) {
+        setError(error, u"Файл " + objectRow->name + u" встречается в CONFIG несколько раз");
+        return false;
+    }
+
+    std::u16string newName = spans.name;
+    if (update.name.has_value()) {
+        newName = v8::base::trim(*update.name);
+        if (!isValidCatalogName(newName, error)) {
+            return false;
+        }
+        if (!v8::base::equalsIgnoreCase(newName, spans.name)) {
+            for (const std::u16string& uuid : catalogUuids) {
+                if (uuid == objectRow->name) {
+                    continue;
+                }
+                const FileRow* row = findFile(rows, uuid);
+                if (row == nullptr) {
+                    continue;
+                }
+                const std::optional<std::u16string> text = decodePayload(row->stored, nullptr);
+                if (!text.has_value()) {
+                    continue;
+                }
+                DescriptorSpans other;
+                if (!locateDescriptor(*text, uuid, other, nullptr)) {
+                    continue;
+                }
+                if (v8::base::equalsIgnoreCase(other.name, newName)) {
+                    setError(error, u"Справочник «" + newName + u"» уже есть в конфигурации");
+                    return false;
+                }
+            }
+        }
+    }
+    const std::u16string newSynonym =
+        update.synonym.has_value() ? v8::base::trim(*update.synonym) : spans.synonym;
+    const std::u16string newComment = update.comment.has_value() ? *update.comment : spans.comment;
+
+    std::u16string updated = objectText;
+    // Справа налево: замены не сдвигают границы ещё не тронутых полей.
+    if (update.comment.has_value()) {
+        updated.replace(spans.commentStart, spans.commentEnd - spans.commentStart,
+                        quoteString(newComment));
+    }
+    if (update.synonym.has_value()) {
+        updated.replace(spans.synonymStart, spans.synonymEnd - spans.synonymStart,
+                        synonymList(newSynonym));
+    }
+    if (update.name.has_value()) {
+        updated.replace(spans.nameStart, spans.nameEnd - spans.nameStart, quoteString(newName));
+    }
+
+    const FileRow* versionsRow = findFile(rows, kVersionsFile);
+    if (versionsRow == nullptr) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(versionsRow->stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedVersions =
+        bumpVersionEntry(*versionsText, objectRow->name, error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+
+    const std::vector<std::uint8_t> objectPayload = encodePayload(updated);
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    if (!replaceFileRow(editor, kConfigTable, *objectRow, v8::storage::deflateStored(objectPayload),
+                        objectPayload.size(), error)) {
+        return false;
+    }
+    if (!replaceFileRow(editor, kConfigTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(), error)) {
+        return false;
+    }
+
+    if (result != nullptr) {
+        result->uuid = objectRow->name;
+        result->oldName = spans.name;
+        result->name = newName;
+        result->synonym = newSynonym;
+        result->comment = newComment;
     }
     return true;
 }

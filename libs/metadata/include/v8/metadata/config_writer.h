@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -63,6 +64,46 @@ struct ConfigurationWriteResult {
     /// Rows of derived metadata caches (`PARAMS`) dropped by the write.
     std::size_t cachesReset = 0;
 };
+
+/// Changes to apply to one existing catalog (ADR-0038).  Empty optionals mean
+/// "leave as is"; an empty string clears the property.
+struct CatalogUpdate {
+    /// Current name of the catalog, e.g. `Справочник1`.
+    std::u16string object;
+    /// New name; must be a valid and free catalog name.
+    std::optional<std::u16string> name;
+    /// Synonym in the default language (`ru`); empty clears it.
+    std::optional<std::u16string> synonym;
+    /// Comment; empty clears it.
+    std::optional<std::u16string> comment;
+};
+
+struct CatalogUpdateResult {
+    /// UUID of the object — the name of its `CONFIG` file.
+    std::u16string uuid;
+    std::u16string oldName;
+    /// State after the write.
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    /// Rows of derived metadata caches (`PARAMS`) dropped by the write.
+    std::size_t cachesReset = 0;
+};
+
+/// Renames a catalog and changes its synonym and comment in the applied
+/// configuration of a file infobase (ADR-0038).
+///
+/// Only the object's own text in `CONFIG` changes: the name, the synonym list
+/// and the comment string of the descriptor; `versions` gets a new version for
+/// that file.  The physical table, `DBSCHEMA` and `DBNames` are keyed by UUID
+/// and table number, so a rename leaves the database structure alone.  Module
+/// texts (`<uuid>.0`, `<uuid>.3`) are not touched: what they contain is user
+/// source, even when the first line mentions the old name.
+///
+/// A staged configuration (`CONFIGSAVE`) must be applied or dropped first: the
+/// applied `CONFIG` is the source of the change.
+bool updateCatalog(v8::storage::DatabaseEditor& editor, const CatalogUpdate& update,
+                   CatalogUpdateResult* result, std::u16string* error);
 
 /// Creates the first configuration of a file infobase, so that a base created
 /// without a configuration can be edited without the platform (ADR-0033):

@@ -133,6 +133,8 @@ void printUsage() {
     printLine(u"  v8tool 1cd delrow <файл.1CD> <таблица> <запись>");
     printLine(u"                                                пометить строку удалённой");
     printLine(u"  v8tool 1cd repack <файл.1CD> --out <новый.1CD>  пересобрать файл базы");
+    printLine(u"  v8tool 1cd update <файл.1CD> <справочник>  правка справочника (--name, --synonym, --comment)");
+    printLine(u"                                                 (--dry-run, --no-backup)");
     printLine(u"  v8tool 1cd addcatalog <файл.1CD> <имя>   добавить справочник (--stage — только неприменённая)");
     printLine(u"                                                (--uuid, --dry-run, --no-backup)");
     printLine(u"                                                таблицы создаст платформа при "
@@ -2321,6 +2323,42 @@ int runOneCdRecord(const std::filesystem::path& path, const std::string& tableNa
     }
     return 0;
 }
+int runOneCdUpdate(const std::filesystem::path& path, const std::string& objectUtf8,
+                   const v8::metadata::CatalogUpdate& update,
+                   const v8::storage::WriteOptions& options) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+
+    v8::metadata::CatalogUpdate local = update;
+    local.object = v8::base::fromUtf8(objectUtf8);
+    v8::metadata::CatalogUpdateResult result;
+    if (!v8::metadata::updateCatalog(*editor, local, &result, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+
+    std::u16string line = u"Справочник «" + result.oldName + u"»: файл " + result.uuid;
+    if (result.name != result.oldName) {
+        line += u", новое имя «" + result.name + u"»";
+    }
+    if (local.synonym.has_value()) {
+        line += result.synonym.empty() ? u", синоним очищен"
+                                       : u", синоним «" + result.synonym + u"»";
+    }
+    if (local.comment.has_value()) {
+        line += result.comment.empty() ? u", комментарий очищен"
+                                       : u", комментарий «" + result.comment + u"»";
+    }
+    printLine(line + u".");
+    return finishEditorWrite(*editor, options, u"Записано в " + path.u16string());
+}
+
 int runOneCdDeleteRow(const std::filesystem::path& path, const std::string& tableName,
                       std::uint32_t record, const v8::storage::WriteOptions& options) {
     std::u16string error;
@@ -2832,9 +2870,66 @@ int runOneCd(const std::vector<std::string>& args,
         }
         return runOneCdInitConfig(paths[3], name, uuid, options);
     }
+    if (subcommand == "update") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd update <база> <справочник> "
+                       u"[--name <новое>] [--synonym <текст>] [--comment <текст>] "
+                       u"[--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        v8::metadata::CatalogUpdate update;
+        bool anyChange = false;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--dry-run") {
+                options.dryRun = true;
+                continue;
+            }
+            if (arg == "--no-backup") {
+                options.backup = false;
+                continue;
+            }
+            const auto takeValue = [&](const char* prefix, std::string& value) {
+                const std::string flag(prefix);
+                if (arg == flag && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (arg.rfind(flag + "=", 0) == 0) {
+                    value = arg.substr(flag.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            std::string value;
+            if (takeValue("--name", value)) {
+                update.name = v8::base::fromUtf8(value);
+                anyChange = true;
+                continue;
+            }
+            if (takeValue("--synonym", value)) {
+                update.synonym = v8::base::fromUtf8(value);
+                anyChange = true;
+                continue;
+            }
+            if (takeValue("--comment", value)) {
+                update.comment = v8::base::fromUtf8(value);
+                anyChange = true;
+                continue;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+            return 2;
+        }
+        if (!anyChange) {
+            printError(u"Укажите, что изменить: --name, --synonym или --comment");
+            return 2;
+        }
+        return runOneCdUpdate(paths[3], args[4], update, options);
+    }
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
                u". Доступны: info, tables, fields, index, record, dump, config, blobs, verify, "
-               u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, initconfig.");
+               u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, initconfig, update.");
     return 2;
 }
 
