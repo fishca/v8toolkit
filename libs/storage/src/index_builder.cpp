@@ -269,7 +269,6 @@ bool buildIndexObjectStream(const std::vector<IndexBuildData>& indexes, std::uin
             setError(error, u"Нулевая длина ключа индекса");
             return false;
         }
-        const std::size_t base = pages.size();
         std::vector<PlanPage> plan;
         std::size_t remaining = index.entries.size();
         std::size_t first = 0;

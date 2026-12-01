@@ -206,7 +206,8 @@ bool compactTableBlobs(DatabaseEditor::Impl& impl, const Table& table, std::u16s
                 // renumbering, so they are cleared.
                 if (refOffset >= 5) {
                     std::fill(row.begin() + static_cast<std::ptrdiff_t>(refOffset),
-                              row.begin() + static_cast<std::ptrdiff_t>(refOffset + 8), 0);
+                              row.begin() + static_cast<std::ptrdiff_t>(refOffset + 8),
+                              std::uint8_t{0});
                     if (field.nullable) {
                         row[field.offset] = 0;
                     }
