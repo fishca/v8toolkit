@@ -84,6 +84,15 @@ struct DatabaseEditor::Impl {
     std::set<std::u16string> blobDirty;
 
     bool reload(std::u16string* error) {
+        // The editor re-reads its own working copy through a fresh `Database`,
+        // so the stream buffers must reach the file first: otherwise the reader
+        // sees page zero as it was before the last growth.  Measured on
+        // libstdc++ 13 (ubuntu-latest, GCC 13): the file is 15 pages while the
+        // header still names 14, and appending rows fails with «Размер файла
+        // базы не соответствует числу страниц в заголовке».
+        if (!store->flushBuffers(error)) {
+            return false;
+        }
         view = Database::open(workingPath, error);
         return view != nullptr;
     }

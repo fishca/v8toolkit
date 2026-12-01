@@ -371,12 +371,19 @@ bool PageStore::appendPages(std::uint32_t count, std::uint32_t* first, std::u16s
     return true;
 }
 
-bool PageStore::flush(std::u16string* error) {
+bool PageStore::flushBuffers(std::u16string* error) {
     stream_.flush();
     if (!stream_) {
         if (error != nullptr) {
             *error = describeIo(working_, "Не удалось записать файл базы: ");
         }
+        return false;
+    }
+    return true;
+}
+
+bool PageStore::flush(std::u16string* error) {
+    if (!flushBuffers(error)) {
         return false;
     }
     return syncToDisk(working_, error);

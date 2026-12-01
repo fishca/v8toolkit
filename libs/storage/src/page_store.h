@@ -89,6 +89,12 @@ public:
     /// Flushes the working copy to stable storage.
     bool flush(std::u16string* error);
 
+    /// Flushes the write buffers into the operating system, keeping the
+    /// working copy open.  A fresh reader of the same file then sees every
+    /// byte written so far; the editor needs it before re-reading its own
+    /// working copy.
+    bool flushBuffers(std::u16string* error);
+
     /// Flushes, keeps (or skips) the backup and atomically replaces the target
     /// with the working copy.  After a successful commit the store is closed.
     bool commit(bool keepBackup, std::u16string* error);
