@@ -20,6 +20,14 @@ qtv8reader (https://github.com/fishca/qtv8reader)
   форм (libs/form) и табличных документов MXL (libs/mxl), а также часть
   просмотра в конфигураторе. В файлах указан исходный файл-первоисточник.
 
+Данные сортировки ICU 4.6 (libs/storage/src/index_key_icu46.inc)
+  Copyright (c) 1991-2011 Unicode, Inc.
+  Лицензия: Unicode License (https://www.unicode.org/license.txt).
+  Таблица весов, классов комбинируемости и контракций выгружена из ICU 4.6,
+  входящей в поставку 1С:Предприятие, и нужна для строкового ключа индексов
+  `.1CD`. Данные статичны и уведомление о лицензии продублировано в самом
+  файле; ICU в рантайме не загружается.
+
 MinGW-w64 runtime (libgcc, libstdc++, libwinpthread) — только Windows-сборки
   Copyright (C) Free Software Foundation, Inc.
   Распространяется под GNU GPL с исключением для runtime-библиотек.
