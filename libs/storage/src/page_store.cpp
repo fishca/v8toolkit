@@ -1,5 +1,7 @@
 #include "page_store.h"
 
+#include "v8/base/string_utils.h"
+
 #include <array>
 #include <cerrno>
 #include <chrono>
