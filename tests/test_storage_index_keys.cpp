@@ -1,4 +1,4 @@
-// Regression vectors for the index string sort key (ADR-0026).
+// Regression vectors for the index string sort key (ADR-0026, ADR-0027).
 //
 // Every key below was produced by the platform itself: the string was written
 // into an indexed field of a copy of a real 1CD base in a way that leaves the
@@ -511,6 +511,58 @@ constexpr StringVector kStringVectors[] = {
     {u"", "0100"},
 };
 
+/// Extended repertoire: Latin and Cyrillic blocks outside the first measured
+/// set, their combining marks, typography and currency.  Every key was
+/// produced by the platform the same way as the tables above (value into an
+/// indexed field, `/IBCheckAndRepair -ReIndex`, key read back) and matches the
+/// ICU 4.6 collator of the same installation with normalization off.
+struct RepertoireVector {
+    const char16_t* text;
+    const char* key;
+};
+
+constexpr RepertoireVector kRepertoireVectors[] = {
+    {u"\u01FB", "270186998d00"},
+    {u"\u01FB\u0323", "270186998dc500"},
+    {u"a\u030A\u0301", "270186998d00"},
+    {u"a\u0301\u0323", "2701868dc500"},
+    {u"e\u0323\u0301", "2f0186c58d00"},
+    {u"\u1E78", "4f0186a18d00"},
+    {u"\u1E9E", "4b4b0186e09d0500"},
+    {u"\u01C5", "2d5901859700"},
+    {u"\uFB00", "3131010600"},
+    {u"\uA66E", "5ca4010500"},
+    {u"\uA66C", "5ca4010500"},
+    {u"\u0468", "5d53010500"},
+    {u"\u04C1", "5c3a01869100"},
+    {u"\u0497", "5c40010500"},
+    {u"\u04A5", "5c9e010500"},
+    {u"\u045D", "5c5a01868f00"},
+    {u"\u04D1", "5c0a01869100"},
+    {u"\u04D7", "5c3401869100"},
+    {u"\u0438\u0323\u0306", "5c660186c500"},
+    {u"\u0418\u0306\u0323", "5c660186c500"},
+    {u"\u0438\u0301\u0306", "5c5a01868d9100"},
+    {u"\u0438\u0345\u0306", "5c5a0186d05d9100"},
+    {u"\u0344", "019d8d00"},
+    {u"\u0418\u0344", "5c5a01869d8d00"},
+    {u"\u00B5", "5b2e010500"},
+    {u"\u20BD", "e2ec0674010500"},
+    {u"\u20AC", "0f3c010500"},
+    {u"\u00AB\u0401\u043B\u043A\u0430\u00BB \u2014 \u0442\u0435\u0441\u0442\u2026",
+     "0aab5c347c6c0a030aad04061b045cc034bac00309090901859d1200"},
+    {u"\u2116 42", "4143041a16010900"},
+    {u"\u00BC \u00BD \u00BE", "140d22041a04140d22041604180d22041a010f00"},
+    {u"\u2153", "140d220418010700"},
+    {u"\u00B2\u00B3\u00B9", "161814010700"},
+    {u"\u2080\u2081\u2082", "121416010700"},
+    {u"\u2122 \u00A9 \u00AE", "4d3f040d1e040d20010a00"},
+    {u"Stra\u00DFe \u00C6r\u00F8 \u0141\u00F3d\u017A",
+     "4b4d49274b4b2f04272f4943043d432d590182e09d83e09d84a585d03d868d858d00"},
+    {u"\u0130stanbul \u0218\u021A \u0151\u0171 \u0111\u0110",
+     "374b4d2741294f3d044b4d04434f042d2d0186a37ecb86cb859f869f85d03d86d03d00"},
+};
+
 } // namespace
 
 V8_TEST(onecd_index_character_weights) {
@@ -546,6 +598,12 @@ V8_TEST(onecd_index_string_keys_secondary_level) {
     farAccent.push_back(u'\u0451');
     CHECK_EQ(sortKeyHex(farAccent),
              repeated("12", 127) + "5c34" + "0146479d00");
+}
+
+V8_TEST(onecd_index_icu_repertoire) {
+    for (const RepertoireVector& vector : kRepertoireVectors) {
+        CHECK_EQ(sortKeyHex(vector.text), std::string(vector.key));
+    }
 }
 
 V8_TEST(onecd_index_unknown_character_is_refused) {
