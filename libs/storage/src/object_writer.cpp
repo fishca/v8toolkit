@@ -1,6 +1,7 @@
 #include "object_writer.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <string_view>
 
@@ -104,7 +105,12 @@ bool ObjectWriter::syncHeaderPageCount(std::u16string* error) {
     }
     ByteWriter::u32At(header, kDatabasePageCountOffset,
                       static_cast<std::uint32_t>(store_->pageCount()));
-    return store_->writePage(0, header, error);
+    if (!store_->writePage(0, header, error)) {
+        return false;
+    }
+    std::fprintf(stderr, "DIAG sync page0 count=%u\n",
+                 static_cast<unsigned>(store_->pageCount()));
+    return true;
 }
 
 bool ObjectWriter::writeAll(std::uint32_t block, std::span<const std::uint8_t> stream,

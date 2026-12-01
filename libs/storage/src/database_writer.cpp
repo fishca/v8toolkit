@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string_view>
 
 #include "blob_chain.h"
@@ -89,9 +90,17 @@ struct DatabaseEditor::Impl {
         if (view == nullptr) {
             std::error_code code;
             const std::uint64_t size = std::filesystem::file_size(workingPath, code);
+            std::uint32_t headerPages = 0;
+            std::ifstream probe(workingPath, std::ios::binary);
+            std::array<std::uint8_t, 16> head{};
+            if (probe.read(reinterpret_cast<char*>(head.data()), 16)) {
+                headerPages = ByteReader::u32At(head, 12);
+            }
             std::fprintf(stderr,
-                         "DIAG reload failed: storePages=%u pageSize=%u fileSize=%llu error=%s\n",
+                         "DIAG reload failed: storePages=%u headerPages=%u pageSize=%u "
+                         "fileSize=%llu error=%s\n",
                          static_cast<unsigned>(store->pageCount()),
+                         static_cast<unsigned>(headerPages),
                          static_cast<unsigned>(store->pageSize()),
                          static_cast<unsigned long long>(code ? 0 : size),
                          v8::base::toUtf8(error == nullptr ? std::u16string() : *error).c_str());
