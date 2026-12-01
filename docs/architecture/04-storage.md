@@ -228,7 +228,7 @@ Platform8Demo (8.2.14, 8.3.8 со страницами 4 и 8 КиБ), свер�
 чтением onec_dtools, и `conf.cf` (478 элементов, совпадение с `CONFIG` по
 SHA-256).
 
-## Запись в 1CD (ADR-0024, ADR-0025, ADR-0026, ADR-0027, ADR-0028, ADR-0029)
+## Запись в 1CD (ADR-0024, ADR-0025, ADR-0026, ADR-0027, ADR-0028, ADR-0029, ADR-0030)
 
 Слой записи — `v8/storage/database_writer.h` и `v8/storage/index.h`:
 `DatabaseEditor`, читатель и сборщик индексов, `repackDatabase`,
@@ -238,9 +238,17 @@ SHA-256).
 (этап 1), [ADR-0025](../adr/0025-1cd-indexes.md) (индексы),
 [ADR-0026](../adr/0026-index-string-characters.md) (набор символов),
 [ADR-0027](../adr/0027-icu-collation-reference.md) (ключ = sort key ICU 4.6),
-[ADR-0028](../adr/0028-free-record-reuse.md) (свободные записи) и
-[ADR-0029](../adr/0029-1cd-free-pages.md) (свободные страницы);
+[ADR-0028](../adr/0028-free-record-reuse.md) (свободные записи),
+[ADR-0029](../adr/0029-1cd-free-pages.md) (свободные страницы) и
+[ADR-0030](../adr/0030-1cd-catalog-create.md) (создание справочника);
 факты формата — [internal/1cd-format.md §9, §11](../internal/1cd-format.md).
+
+Метаданные (первый шаг — справочник без реквизитов): `v8tool 1cd addcatalog`
+дописывает объект в **неприменённую** конфигурацию (`CONFIGSAVE`), как
+Конфигуратор сохраняет конфигурацию без обновления базы; таблицы создаёт
+платформа при `1cv8 DESIGNER /UpdateDBCfg` (ADR-0030). Чтение конфигурации
+(`cf config`, `cf tree`, `cf object`) предпочитает `CONFIGSAVE`, пока в ней
+есть живые строки, а `1cd info` сообщает о неприменённой конфигурации.
 
 Правила:
 
