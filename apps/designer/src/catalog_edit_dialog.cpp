@@ -8,7 +8,11 @@
 #include <QVBoxLayout>
 
 CatalogEditDialog::CatalogEditDialog(const QString& name, const QString& synonym,
-                                     const QString& comment, QWidget* parent)
+                                     const QString& comment, const QString& objectPresentation,
+                                     const QString& extendedObjectPresentation,
+                                     const QString& listPresentation,
+                                     const QString& extendedListPresentation,
+                                     const QString& explanation, QWidget* parent)
     : QDialog(parent) {
     setWindowTitle(tr("Свойства справочника"));
     setModal(true);
@@ -18,11 +22,18 @@ CatalogEditDialog::CatalogEditDialog(const QString& name, const QString& synonym
     synonym_ = new QLineEdit(synonym, this);
     comment_ = new QPlainTextEdit(comment, this);
     comment_->setTabChangesFocus(true);
-    comment_->setFixedHeight(72);
+    comment_->setFixedHeight(56);
+    objectPresentation_ = new QLineEdit(objectPresentation, this);
+    extendedObjectPresentation_ = new QLineEdit(extendedObjectPresentation, this);
+    listPresentation_ = new QLineEdit(listPresentation, this);
+    extendedListPresentation_ = new QLineEdit(extendedListPresentation, this);
+    explanation_ = new QPlainTextEdit(explanation, this);
+    explanation_->setTabChangesFocus(true);
+    explanation_->setFixedHeight(56);
 
     auto* hint = new QLabel(
         tr("Имя — идентификатор в конфигурации: буквы, цифры и «_», первым символом не цифра.\n"
-           "Синоним и комментарий — произвольный текст; пустое поле очищает свойство."),
+           "Остальные поля — произвольный текст; пустое поле очищает свойство."),
         this);
     hint->setWordWrap(true);
 
@@ -30,6 +41,11 @@ CatalogEditDialog::CatalogEditDialog(const QString& name, const QString& synonym
     form->addRow(tr("Имя:"), name_);
     form->addRow(tr("Синоним:"), synonym_);
     form->addRow(tr("Комментарий:"), comment_);
+    form->addRow(tr("Представление объекта:"), objectPresentation_);
+    form->addRow(tr("Расширенное представление объекта:"), extendedObjectPresentation_);
+    form->addRow(tr("Представление списка:"), listPresentation_);
+    form->addRow(tr("Расширенное представление списка:"), extendedListPresentation_);
+    form->addRow(tr("Пояснение:"), explanation_);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
@@ -39,7 +55,7 @@ CatalogEditDialog::CatalogEditDialog(const QString& name, const QString& synonym
     layout->addWidget(hint);
     layout->addLayout(form);
     layout->addWidget(buttons);
-    resize(460, 260);
+    resize(560, 430);
 }
 
 QString CatalogEditDialog::name() const {
@@ -52,4 +68,24 @@ QString CatalogEditDialog::synonym() const {
 
 QString CatalogEditDialog::comment() const {
     return comment_->toPlainText();
+}
+
+QString CatalogEditDialog::objectPresentation() const {
+    return objectPresentation_->text();
+}
+
+QString CatalogEditDialog::extendedObjectPresentation() const {
+    return extendedObjectPresentation_->text();
+}
+
+QString CatalogEditDialog::listPresentation() const {
+    return listPresentation_->text();
+}
+
+QString CatalogEditDialog::extendedListPresentation() const {
+    return extendedListPresentation_->text();
+}
+
+QString CatalogEditDialog::explanation() const {
+    return explanation_->toPlainText();
 }

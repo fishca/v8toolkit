@@ -57,8 +57,11 @@ bool CatalogEdit::update(const Request& request, Report* report, std::u16string*
         return false;
     }
     if (!request.name.has_value() && !request.synonym.has_value() &&
-        !request.comment.has_value()) {
-        setError(error, u"Не указано, что менять: имя, синоним или комментарий");
+        !request.comment.has_value() && !request.objectPresentation.has_value() &&
+        !request.extendedObjectPresentation.has_value() &&
+        !request.listPresentation.has_value() &&
+        !request.extendedListPresentation.has_value() && !request.explanation.has_value()) {
+        setError(error, u"Не указано, что менять: имя, синоним, комментарий или свойства объекта");
         return false;
     }
     if (request.name.has_value() && !v8::metadata::isValidCatalogName(*request.name, error)) {
@@ -78,6 +81,11 @@ bool CatalogEdit::update(const Request& request, Report* report, std::u16string*
     update.name = request.name;
     update.synonym = request.synonym;
     update.comment = request.comment;
+    update.objectPresentation = request.objectPresentation;
+    update.extendedObjectPresentation = request.extendedObjectPresentation;
+    update.listPresentation = request.listPresentation;
+    update.extendedListPresentation = request.extendedListPresentation;
+    update.explanation = request.explanation;
     v8::metadata::CatalogUpdateResult written;
     if (!v8::metadata::updateCatalog(*editor, update, &written, error)) {
         editor->discard();
@@ -95,6 +103,11 @@ bool CatalogEdit::update(const Request& request, Report* report, std::u16string*
         report->name = written.name;
         report->synonym = written.synonym;
         report->comment = written.comment;
+        report->objectPresentation = written.objectPresentation;
+        report->extendedObjectPresentation = written.extendedObjectPresentation;
+        report->listPresentation = written.listPresentation;
+        report->extendedListPresentation = written.extendedListPresentation;
+        report->explanation = written.explanation;
         report->backupPath = request.backup ? newestBackup(database) : std::filesystem::path();
     }
     return true;

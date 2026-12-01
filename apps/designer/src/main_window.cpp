@@ -2247,6 +2247,20 @@ bool MainWindow::applyCatalogEdit(const CatalogEdit::Request& request, const QSt
                       ? QStringLiteral("Комментарий очищен.")
                       : QStringLiteral("Комментарий: «%1».").arg(toQString(written.comment)));
     }
+    const std::pair<QString, const std::u16string*> presentationLines[] = {
+        {QStringLiteral("Представление объекта"), &written.objectPresentation},
+        {QStringLiteral("Расширенное представление объекта"),
+         &written.extendedObjectPresentation},
+        {QStringLiteral("Представление списка"), &written.listPresentation},
+        {QStringLiteral("Расширенное представление списка"), &written.extendedListPresentation},
+        {QStringLiteral("Пояснение"), &written.explanation},
+    };
+    for (const auto& [fieldTitle, value] : presentationLines) {
+        if (value->empty()) {
+            continue;
+        }
+        lines << QStringLiteral("%1: «%2».").arg(fieldTitle, toQString(*value));
+    }
     if (!written.backupPath.empty()) {
         lines << QStringLiteral("Резервная копия: %1")
                      .arg(QFileInfo(toQString(written.backupPath.u16string())).fileName());
@@ -2291,10 +2305,28 @@ bool MainWindow::editCatalog(int categoryIndex, int objectIndex, bool interactiv
         return false;
     }
 
-    const QString oldName = toQString(object.name);
-    const QString oldSynonym = toQString(object.synonym);
-    const QString oldComment = toQString(object.comment);
-    CatalogEditDialog dialog(oldName, oldSynonym, oldComment, this);
+    // Диалог показывает то, что записано в базе, а не в дереве: свойства
+    // представлений и пояснение дерево не читает (ADR-0039).
+    std::u16string readError;
+    v8::metadata::CatalogUpdateResult current;
+    if (!v8::metadata::readCatalogProperties(database, object.name, &current, &readError)) {
+        QMessageBox::warning(this, QStringLiteral("Свойства справочника"),
+                             toQString(readError));
+        return false;
+    }
+
+    const QString oldName = toQString(current.name);
+    const QString oldSynonym = toQString(current.synonym);
+    const QString oldComment = toQString(current.comment);
+    const QString oldObjectPresentation = toQString(current.objectPresentation);
+    const QString oldExtendedObjectPresentation = toQString(current.extendedObjectPresentation);
+    const QString oldListPresentation = toQString(current.listPresentation);
+    const QString oldExtendedListPresentation = toQString(current.extendedListPresentation);
+    const QString oldExplanation = toQString(current.explanation);
+
+    CatalogEditDialog dialog(oldName, oldSynonym, oldComment, oldObjectPresentation,
+                             oldExtendedObjectPresentation, oldListPresentation,
+                             oldExtendedListPresentation, oldExplanation, this);
     while (dialog.exec() == QDialog::Accepted) {
         const QString newName = dialog.name();
         std::u16string nameError;
@@ -2311,7 +2343,7 @@ bool MainWindow::editCatalog(int categoryIndex, int objectIndex, bool interactiv
 
         CatalogEdit::Request request;
         request.path = std::filesystem::path(cfPath_.toStdU16String());
-        request.object = object.name;
+        request.object = current.name;
         if (newName != oldName) {
             request.name = newName.toStdU16String();
         }
@@ -2321,8 +2353,27 @@ bool MainWindow::editCatalog(int categoryIndex, int objectIndex, bool interactiv
         if (dialog.comment() != oldComment) {
             request.comment = dialog.comment().toStdU16String();
         }
+        if (dialog.objectPresentation() != oldObjectPresentation) {
+            request.objectPresentation = dialog.objectPresentation().toStdU16String();
+        }
+        if (dialog.extendedObjectPresentation() != oldExtendedObjectPresentation) {
+            request.extendedObjectPresentation = dialog.extendedObjectPresentation().toStdU16String();
+        }
+        if (dialog.listPresentation() != oldListPresentation) {
+            request.listPresentation = dialog.listPresentation().toStdU16String();
+        }
+        if (dialog.extendedListPresentation() != oldExtendedListPresentation) {
+            request.extendedListPresentation =
+                dialog.extendedListPresentation().toStdU16String();
+        }
+        if (dialog.explanation() != oldExplanation) {
+            request.explanation = dialog.explanation().toStdU16String();
+        }
         if (!request.name.has_value() && !request.synonym.has_value() &&
-            !request.comment.has_value()) {
+            !request.comment.has_value() && !request.objectPresentation.has_value() &&
+            !request.extendedObjectPresentation.has_value() &&
+            !request.listPresentation.has_value() &&
+            !request.extendedListPresentation.has_value() && !request.explanation.has_value()) {
             statusBar()->showMessage(QStringLiteral("Изменений нет"));
             return false;
         }

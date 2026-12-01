@@ -23,6 +23,12 @@ public:
         std::optional<std::u16string> name;
         std::optional<std::u16string> synonym;
         std::optional<std::u16string> comment;
+        /// Представления и пояснение со страницы «Основные» (ADR-0039).
+        std::optional<std::u16string> objectPresentation;
+        std::optional<std::u16string> extendedObjectPresentation;
+        std::optional<std::u16string> listPresentation;
+        std::optional<std::u16string> extendedListPresentation;
+        std::optional<std::u16string> explanation;
         /// Оставить `<файл>.bak-YYYYmmdd-HHMMSS` перед заменой файла.
         bool backup = true;
     };
@@ -34,6 +40,11 @@ public:
         std::u16string name;
         std::u16string synonym;
         std::u16string comment;
+        std::u16string objectPresentation;
+        std::u16string extendedObjectPresentation;
+        std::u16string listPresentation;
+        std::u16string extendedListPresentation;
+        std::u16string explanation;
         std::filesystem::path backupPath;
     };
 
