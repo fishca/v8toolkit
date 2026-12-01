@@ -9,6 +9,7 @@
 #include <QString>
 
 #include "catalog_create.h"
+#include "catalog_edit.h"
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/configuration.h"
 
@@ -66,6 +67,15 @@ public:
     bool createCatalog(const QString& name, bool interactive = false,
                        CatalogCreate::Report* report = nullptr);
 
+    /// Правка справочника из контекстного меню: диалог с именем, синонимом и
+    /// комментарием, запись в базу и перестроение дерева (ADR-0038).
+    bool editCatalog(int categoryIndex, int objectIndex, bool interactive);
+
+    /// Переименование без диалога — путь для smoke-прогонов
+    /// (`--rename-catalog <было>=<стало>`): тот же писатель и то же
+    /// обновление дерева, что у пункта меню.
+    bool renameCatalog(const QString& from, const QString& to);
+
     /// Выделяет элемент конструктора по имени; используется снимками и
     /// smoke-прогонами, чтобы показать инспектор конкретного поля.
     bool selectDesignerElement(const QString& name);
@@ -74,6 +84,11 @@ protected:
     void closeEvent(QCloseEvent* event) override;
 
 private:
+    /// Общая часть правки справочника: закрыть Reader, записать, открыть базу
+    /// заново, показать дерево и сообщения.  Возвращает результат записи.
+    bool applyCatalogEdit(const CatalogEdit::Request& request, const QString& title,
+                          bool interactive);
+
     /// Куда сообщать об ошибке открытия: диалог — для выбора файла мышью,
     /// панель «Сообщения» — для аргумента командной строки, где модальное окно
     /// недопустимо.

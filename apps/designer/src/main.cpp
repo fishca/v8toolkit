@@ -105,6 +105,10 @@ int main(int argc, char** argv) {
             ++i;
             continue;
         }
+        if (argument == QStringLiteral("--rename-catalog")) {
+            i += 2;
+            continue;
+        }
         if (argument == QStringLiteral("--smoke-test")) {
             continue;
         }
@@ -125,6 +129,20 @@ int main(int argc, char** argv) {
     bool catalogFailed = false;
     if (addCatalogIndex >= 0 && addCatalogIndex + 1 < arguments.size()) {
         catalogFailed = !window.createCatalog(arguments.at(addCatalogIndex + 1));
+    }
+
+    // `--rename-catalog <было>=<стало>` идёт тем же путём, что пункт меню
+    // «Свойства справочника…», но без диалога (ADR-0038).
+    const int renameIndex = arguments.indexOf(QStringLiteral("--rename-catalog"));
+    if (renameIndex >= 0 && renameIndex + 1 < arguments.size()) {
+        const QString pair = arguments.at(renameIndex + 1);
+        const int separator = pair.indexOf(QLatin1Char('='));
+        if (separator < 0) {
+            qWarning("v8designer: --rename-catalog ждёт «старое=новое», получено: %s",
+                     qUtf8Printable(pair));
+        } else if (!window.renameCatalog(pair.left(separator), pair.mid(separator + 1))) {
+            catalogFailed = true;
+        }
     }
 
     // Пустая форма для smoke-прогонов и снимков конструктора.

@@ -46,6 +46,8 @@
 
 #include "bsl_highlighter.h"
 #include "catalog_create.h"
+#include "catalog_edit.h"
+#include "catalog_edit_dialog.h"
 #include "cf_catalog.h"
 #include "form_view.h"
 #include "formdesign/form_designer.h"
@@ -1857,11 +1859,23 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
 
     const std::vector<v8::metadata::cf::ObjectModule> modules = cfReader_->objectModules(object);
     const bool opensBody = object.typeTitle == u"Общая форма" || object.typeTitle == u"Общий макет";
-    if (modules.empty() && !opensBody) {
+    const bool isCatalog = object.typeTitle == u"Справочник";
+    if (modules.empty() && !opensBody && !isCatalog) {
         return;
     }
 
     QMenu menu(this);
+    if (isCatalog) {
+        // Правка свойств — как «Свойства» у 1С; писатель тот же, что у
+        // `v8tool 1cd update` (ADR-0038).
+        QAction* edit = menu.addAction(QStringLiteral("Свойства справочника…"));
+        connect(edit, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            editCatalog(categoryIndex, objectIndex, true);
+        });
+        if (opensBody || !modules.empty()) {
+            menu.addSeparator();
+        }
+    }
     if (opensBody) {
         QAction* action =
             menu.addAction(object.typeTitle == u"Общая форма" ? QStringLiteral("Открыть форму")
@@ -2185,6 +2199,147 @@ void MainWindow::openCfEntry(QTreeWidgetItem* item) {
     } else {
         openTemplateTab(title, key, payload);
     }
+}
+
+bool MainWindow::applyCatalogEdit(const CatalogEdit::Request& request, const QString& title,
+                                  bool interactive) {
+    // Файл базы освобождается до записи: Reader держит его открытым на чтение,
+    // а правка заменяет целевой файл целиком (ADR-0024).
+    QGuiApplication::setOverrideCursor(Qt::WaitCursor);
+    cfReader_.reset();
+    closeModuleTabs();
+    rootModules_.clear();
+    rootModulesLoaded_ = false;
+    std::u16string error;
+    CatalogEdit::Report written;
+    const bool updated = CatalogEdit::update(request, &written, &error);
+    QGuiApplication::restoreOverrideCursor();
+
+    // Дерево строится заново из файла — и после записи, и после ошибки.
+    openPath(cfPath_, interactive ? FailureReport::Dialog : FailureReport::Output);
+
+    if (!updated) {
+        const QString message = toQString(error);
+        qWarning("v8designer: правка справочника не выполнена: %s", qUtf8Printable(message));
+        appendOutput(message);
+        tabs_->setCurrentWidget(outputTab_);
+        statusBar()->showMessage(QStringLiteral("Правка не выполнена: %1").arg(message));
+        if (interactive) {
+            QMessageBox::warning(this, title, message);
+        }
+        return false;
+    }
+
+    QStringList lines;
+    if (written.name != written.oldName) {
+        lines << QStringLiteral("Справочник «%1» переименован в «%2».")
+                     .arg(toQString(written.oldName), toQString(written.name));
+    } else {
+        lines << QStringLiteral("Свойства справочника «%1» изменены.").arg(toQString(written.name));
+    }
+    if (request.synonym.has_value()) {
+        lines << (written.synonym.empty()
+                      ? QStringLiteral("Синоним очищен.")
+                      : QStringLiteral("Синоним: «%1».").arg(toQString(written.synonym)));
+    }
+    if (request.comment.has_value()) {
+        lines << (written.comment.empty()
+                      ? QStringLiteral("Комментарий очищен.")
+                      : QStringLiteral("Комментарий: «%1».").arg(toQString(written.comment)));
+    }
+    if (!written.backupPath.empty()) {
+        lines << QStringLiteral("Резервная копия: %1")
+                     .arg(QFileInfo(toQString(written.backupPath.u16string())).fileName());
+    }
+    for (const QString& line : lines) {
+        appendOutput(line);
+    }
+    // Переименованный объект остаётся выделенным, как в конфигураторе 1С.
+    selectTreeNode(toQString(written.name));
+    statusBar()->showMessage(lines.front());
+    if (interactive) {
+        QMessageBox::information(this, title, lines.join(QLatin1Char('\n')));
+    }
+    return true;
+}
+
+bool MainWindow::editCatalog(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("Свойства справочника"),
+            QStringLiteral("Запись поддерживается только для файловой базы 1CD.\n\n"
+                           "Открыто: %1\nКонтейнеры конфигурации (.cf, .cfe, .epf), как и "
+                           "демонстрационная конфигурация, остаются только для чтения "
+                           "(ADR-0032).")
+                .arg(cfPath_.isEmpty() ? QStringLiteral("демонстрационная конфигурация")
+                                       : QFileInfo(cfPath_).fileName()));
+        return false;
+    }
+
+    const QString oldName = toQString(object.name);
+    const QString oldSynonym = toQString(object.synonym);
+    const QString oldComment = toQString(object.comment);
+    CatalogEditDialog dialog(oldName, oldSynonym, oldComment, this);
+    while (dialog.exec() == QDialog::Accepted) {
+        const QString newName = dialog.name();
+        std::u16string nameError;
+        if (!v8::metadata::isValidCatalogName(newName.toStdU16String(), &nameError)) {
+            QMessageBox::warning(this, QStringLiteral("Недопустимое имя"), toQString(nameError));
+            continue;
+        }
+        if (newName != oldName && catalogNameTaken(newName)) {
+            QMessageBox::warning(
+                this, QStringLiteral("Имя занято"),
+                QStringLiteral("Справочник «%1» уже есть в конфигурации.").arg(newName));
+            continue;
+        }
+
+        CatalogEdit::Request request;
+        request.path = std::filesystem::path(cfPath_.toStdU16String());
+        request.object = object.name;
+        if (newName != oldName) {
+            request.name = newName.toStdU16String();
+        }
+        if (dialog.synonym() != oldSynonym) {
+            request.synonym = dialog.synonym().toStdU16String();
+        }
+        if (dialog.comment() != oldComment) {
+            request.comment = dialog.comment().toStdU16String();
+        }
+        if (!request.name.has_value() && !request.synonym.has_value() &&
+            !request.comment.has_value()) {
+            statusBar()->showMessage(QStringLiteral("Изменений нет"));
+            return false;
+        }
+        return applyCatalogEdit(request, QStringLiteral("Свойства справочника"), interactive);
+    }
+    return false;
+}
+
+bool MainWindow::renameCatalog(const QString& from, const QString& to) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    CatalogEdit::Request request;
+    request.path = std::filesystem::path(cfPath_.toStdU16String());
+    request.object = from.toStdU16String();
+    request.name = to.toStdU16String();
+    return applyCatalogEdit(request, QStringLiteral("Переименование справочника"), false);
 }
 
 bool MainWindow::openFormByName(const QString& objectQuery, const QString& formQuery) {
