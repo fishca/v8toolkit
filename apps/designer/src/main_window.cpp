@@ -11,6 +11,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QTextDocument>
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetricsF>
