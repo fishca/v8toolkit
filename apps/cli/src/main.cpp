@@ -23,6 +23,7 @@
 #include "v8/form/form.h"
 #include "v8/metadata/cf_catalog.h"
 #include "v8/metadata/cf_configuration.h"
+#include "v8/metadata/config_writer.h"
 #include "v8/mxl/mxl_reader.h"
 #include "v8/storage/bytes.h"
 #include "v8/storage/container.h"
@@ -117,6 +118,8 @@ void printUsage() {
               u"--blobs)");
     printLine(u"  v8tool 1cd config <файл.1CD>          конфигурация (--extract <каталог>, "
               u"--limit, --all)");
+    printLine(u"  v8tool 1cd blobs <файл.1CD> <таблица> <каталог>");
+    printLine(u"                                                выгрузить BLOB-поля строк в файлы");
     printLine(u"  v8tool 1cd verify <файл.1CD>          проверка структуры базы (--indexes)");
     printLine(u"  v8tool 1cd set <файл.1CD> <таблица> <запись> <поле> <значение>");
     printLine(u"                                                правка поля (--dry-run, --no-backup)");
@@ -127,6 +130,10 @@ void printUsage() {
     printLine(u"  v8tool 1cd delrow <файл.1CD> <таблица> <запись>");
     printLine(u"                                                пометить строку удалённой");
     printLine(u"  v8tool 1cd repack <файл.1CD> --out <новый.1CD>  пересобрать файл базы");
+    printLine(u"  v8tool 1cd addcatalog <файл.1CD> <имя>   добавить справочник в конфигурацию");
+    printLine(u"                                                (--uuid, --dry-run, --no-backup)");
+    printLine(u"                                                таблицы создаст платформа при "
+              u"применении конфигурации");
     printLine(u"");
     printLine(u"  v8tool cf info <файл.cf|.cfe|.epf|.erf>     сведения о контейнере");
     printLine(u"  v8tool cf list <файл> [--limit N]           элементы контейнера");
@@ -417,6 +424,19 @@ int runOneCdInfo(const std::filesystem::path& path) {
     }
     for (const std::u16string& warning : info.warnings) {
         printError(warning);
+    }
+    if (const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE")) {
+        std::uint64_t live = 0;
+        for (std::uint32_t record = 0; record < staged->recordCount(); ++record) {
+            v8::storage::Record row;
+            if (staged->readRecord(record, row, nullptr) && !row.deleted) {
+                ++live;
+            }
+        }
+        if (live != 0) {
+            printLine(u"Конфиг.:   есть неприменённая (CONFIGSAVE, файлов " + u16Number(live) +
+                      u") — примените её платформой");
+        }
     }
     return 0;
 }
@@ -1717,6 +1737,83 @@ int runOneCdConfig(const std::filesystem::path& path, const std::filesystem::pat
     if (!outDir.empty()) {
         printLine(u"Извлечено файлов: " + u16Number(extracted) + u" в " + outDir.u16string());
     }
+    if (const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE")) {
+        for (std::uint32_t record = 0; record < staged->recordCount(); ++record) {
+            v8::storage::Record row;
+            if (staged->readRecord(record, row, nullptr) && !row.deleted) {
+                printLine(u"Внимание: есть неприменённая конфигурация (CONFIGSAVE); "
+                          u"показана применённая (CONFIG).");
+                break;
+            }
+        }
+    }
+    return failed == 0 ? 0 : 1;
+}
+
+/// Выгружает BLOB-поля всех живых строк таблицы в файлы `<запись>.<поле>`.
+/// Нужно для разбора таблиц, где содержимое лежит не в `BINARYDATA` с
+/// `FILENAME` (например, `PARAMS` или `DBSCHEMA`), — и для сравнения двух
+/// баз между собой.
+int runOneCdBlobs(const std::filesystem::path& path, const std::string& tableNameUtf8,
+                  const std::filesystem::path& outDir) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(path, &error);
+    if (database == nullptr) {
+        printError(error);
+        return 1;
+    }
+    const v8::storage::Table* table = database->findTable(v8::base::fromUtf8(tableNameUtf8));
+    if (table == nullptr) {
+        printError(u"Таблица не найдена: " + v8::base::fromUtf8(tableNameUtf8));
+        return 1;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(outDir, ec);
+    if (ec && !std::filesystem::is_directory(outDir)) {
+        printError(u"Не удалось создать каталог: " + outDir.u16string());
+        return 1;
+    }
+
+    using v8::storage::ValueKind;
+    const std::vector<v8::storage::Field>& fields = table->fields();
+    std::uint64_t extracted = 0;
+    std::uint64_t failed = 0;
+    for (std::uint32_t index = 0; index < table->recordCount(); ++index) {
+        v8::storage::Record record;
+        if (!table->readRecord(index, record, &error)) {
+            printError(u"Запись " + u16Number(index) + u": " + error);
+            return 1;
+        }
+        if (record.deleted) {
+            continue;
+        }
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+            const v8::storage::Value& value = record.values[i];
+            if (value.kind != ValueKind::Image && value.kind != ValueKind::Text &&
+                value.kind != ValueKind::Memo) {
+                continue;
+            }
+            std::vector<std::uint8_t> bytes;
+            if (!table->readBlob(value.blob, bytes, &error)) {
+                printError(u"Запись " + u16Number(index) + u", поле " + fields[i].name + u": " +
+                           error);
+                ++failed;
+                continue;
+            }
+            const std::filesystem::path target = uniqueTargetPath(
+                outDir, u16Number(index) + u"." + sanitizeFileName(fields[i].name));
+            if (!writeBytes(target, bytes, &error)) {
+                printError(error);
+                ++failed;
+                continue;
+            }
+            printLine(target.u16string() + u" (" +
+                      u16Number(static_cast<std::uint64_t>(bytes.size())) + u" Б)");
+            ++extracted;
+        }
+    }
+    printLine(u"Извлечено: " + u16Number(extracted) + u", ошибок: " + u16Number(failed));
     return failed == 0 ? 0 : 1;
 }
 
@@ -2211,11 +2308,36 @@ int runOneCdRepack(const std::filesystem::path& source,
     return 0;
 }
 
+int runOneCdAddCatalog(const std::filesystem::path& path, const std::string& nameUtf8,
+                       const std::string& uuidUtf8, const v8::storage::WriteOptions& options) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::CatalogDraft draft;
+    draft.name = v8::base::fromUtf8(nameUtf8);
+    draft.uuid = v8::base::fromUtf8(uuidUtf8);
+    v8::metadata::CatalogWriteResult result;
+    if (!v8::metadata::addEmptyCatalog(*editor, draft, &result, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    printLine(u"Справочник «" + draft.name + u"»: файл " + result.uuid +
+              u" записан в неприменённую конфигурацию (CONFIGSAVE).");
+    printLine(u"Примените её: 1cv8 DESIGNER /F <база> /UpdateDBCfg — платформа создаст "
+              u"таблицы справочника.");
+    return finishEditorWrite(*editor, options, u"Записано в " + path.u16string());
+}
+
 int runOneCd(const std::vector<std::string>& args,
              const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 3) {
         printError(u"Укажите подкоманду: info, tables, fields, index, record, dump, "
-                   u"config, verify, set, putblob, addrow, delrow или repack");
+                   u"config, blobs, verify, set, putblob, addrow, delrow, repack или addcatalog");
         return 2;
     }
     const std::string& subcommand = args[2];
@@ -2357,6 +2479,13 @@ int runOneCd(const std::vector<std::string>& args,
             }
         }
         return runOneCdConfig(paths[3], outDir, limit, showDeleted);
+    }
+    if (subcommand == "blobs") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd blobs <база> <таблица> <каталог>");
+            return 2;
+        }
+        return runOneCdBlobs(paths[3], args[4], paths[5]);
     }
     if (subcommand == "verify") {
         if (args.size() < 4) {
@@ -2528,9 +2657,40 @@ int runOneCd(const std::vector<std::string>& args,
         }
         return runOneCdRepack(paths[3], target);
     }
+    if (subcommand == "addcatalog") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd addcatalog <база> <имя> [--uuid <uuid>] "
+                       u"[--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        std::string uuid;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--dry-run") {
+                options.dryRun = true;
+                continue;
+            }
+            if (arg == "--no-backup") {
+                options.backup = false;
+                continue;
+            }
+            if (arg == "--uuid" && i + 1 < args.size()) {
+                uuid = args[++i];
+                continue;
+            }
+            if (arg.rfind("--uuid=", 0) == 0) {
+                uuid = arg.substr(7);
+                continue;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+            return 2;
+        }
+        return runOneCdAddCatalog(paths[3], args[4], uuid, options);
+    }
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
-               u". Доступны: info, tables, fields, index, record, dump, config, verify, set, "
-               u"putblob, addrow, delrow, repack.");
+               u". Доступны: info, tables, fields, index, record, dump, config, blobs, verify, "
+               u"set, putblob, addrow, delrow, repack, addcatalog.");
     return 2;
 }
 

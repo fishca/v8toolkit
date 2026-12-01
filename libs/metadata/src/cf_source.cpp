@@ -84,9 +84,25 @@ private:
     std::unique_ptr<v8::storage::Container> container_;
 };
 
-/// The `CONFIG` table of a file infobase.  Every live row is one element:
-/// `FILENAME` is the name, `BINARYDATA` is the same deflate stream a container
-/// element would hold.
+/// The table that holds the current configuration: the staged `CONFIGSAVE`
+/// while it has live rows, otherwise the applied `CONFIG`.
+const v8::storage::Table* currentConfigTable(const v8::storage::Database& database) {
+    const v8::storage::Table* staged = database.findTable(u"CONFIGSAVE");
+    if (staged != nullptr) {
+        for (std::uint32_t record = 0; record < staged->recordCount(); ++record) {
+            v8::storage::Record row;
+            if (staged->readRecord(record, row, nullptr) && !row.deleted) {
+                return staged;
+            }
+        }
+    }
+    return database.findTable(u"CONFIG");
+}
+
+/// The current configuration of a file infobase.  `CONFIG` holds the applied
+/// copy and `CONFIGSAVE` the staged one; Designer treats the staged copy as the
+/// current configuration while it has live rows (that is how a saved but not
+/// applied configuration is stored, ADR-0030), so this source prefers it.
 class DatabaseSource final : public Source {
 public:
     static std::unique_ptr<Source> open(const std::filesystem::path& path, std::u16string* error) {
@@ -95,7 +111,7 @@ public:
             return nullptr;
         }
 
-        const v8::storage::Table* config = database->findTable(u"CONFIG");
+        const v8::storage::Table* config = currentConfigTable(*database);
         if (config == nullptr) {
             setError(error, u"В базе нет таблицы CONFIG — конфигурация не найдена");
             return nullptr;

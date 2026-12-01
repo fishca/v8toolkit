@@ -3,6 +3,7 @@ add_library(v8_metadata STATIC
     src/cf_configuration.cpp
     src/cf_source.cpp
     src/cf_text.cpp
+    src/config_writer.cpp
     src/configuration.cpp
     src/object_view.cpp)
 
