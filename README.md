@@ -162,6 +162,28 @@
   Проверка пройдена, замечаний нет.
   ```
 
+- **Правка справочника (имя, синоним, комментарий):** `v8tool 1cd update`
+  находит справочник по имени, проверяет новое имя (правила и занятость) и
+  переписывает только описатель объекта в `CONFIG` плюс `versions`:
+  `DBSCHEMA`, `DBNames`, таблица `_ReferenceNN` и кэши `PARAMS` не меняются,
+  модули не трогаются. В конфигураторе — «Свойства справочника…» в меню
+  объекта: диалог с тремя полями, проверка имени до записи, резервная копия и
+  перестроенное дерево с выделенным объектом (ADR-0038). Демо:
+
+  ```text
+  $ v8tool 1cd update ib/1Cv8.1CD Справочник1 --name Номенклатура \
+        --synonym Номенклатура --comment "Справочник номенклатуры"
+  Справочник «Справочник1»: файл 94f4f553-215a-4175-b9e1-cba25aee4c44,
+  новое имя «Номенклатура», синоним «Номенклатура»,
+  комментарий «Справочник номенклатуры».
+  Записано в ib/1Cv8.1CD
+  ```
+
+  Платформа 8.3.27 на такой базе выгружает `Catalogs/Номенклатура.xml` с новым
+  именем, синонимом и комментарием, а `/UpdateDBCfg` проходит без изменений.
+
+  ![Свойства справочника в конфигураторе после переименования](docs/images/designer-catalog-edit.png)
+
   ![Справочник, созданный из конфигуратора](docs/images/designer-add-catalog.png)
 
 - **Модули из базы:** `v8tool cf modules` печатает корневые модули
@@ -258,9 +280,9 @@
 
 - **CLI `v8tool`:** `version`, `check`, `lex`, `run`; `inspect`;
   `xml check`; `1cd
-  info/tables/fields/index/record/dump/config/verify/set/putblob/addrow/delrow/repack/addcatalog/initconfig`;
+  info/tables/fields/index/record/dump/config/verify/set/putblob/addrow/delrow/repack/addcatalog/initconfig/update`;
   `cf info/list/extract/config/tree/object/modules/form/mxl`.
-- **Тесты:** 175 unit-тестов (GUID, Decimal, UTF-16/UTF-8, лексер, парсер,
+- **Тесты:** 179 unit-тестов (GUID, Decimal, UTF-16/UTF-8, лексер, парсер,
   интерпретатор, метаданные, текст 1С и категории `.cf`, DEFLATE, страницы,
   синтетические базы 1CD двух раскладок и конфигурация в таблице `CONFIG`,
   контейнеры 1.5/1.6, вложенность и цепочки блоков, управляемые формы, MXL,
