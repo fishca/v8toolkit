@@ -1295,3 +1295,139 @@ V8_TEST(metadata_module_keeps_info_bytes) {
     CHECK(parsed->readPayload(*info, payload, nullptr, &error));
     CHECK(payload == customInfo);
 }
+
+V8_TEST(metadata_add_catalog_attribute_stages_configuration) {
+    TempFile file("attribute-add");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+
+    std::vector<v8::metadata::AttributeResult> before;
+    CHECK(v8::metadata::readCatalogAttributes(file.path(), u"Справочник1", &before, &error));
+    CHECK(before.empty());
+
+    std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+    CHECK(editor != nullptr);
+    if (editor == nullptr) {
+        return;
+    }
+    v8::metadata::CatalogAttributeDraft draft;
+    draft.catalog = u"Справочник1";
+    draft.name = u"Артикул";
+    draft.synonym = u"Артикул";
+    draft.comment = u"Код поставщика";
+    draft.kind = v8::metadata::AttributeKind::String;
+    draft.length = 20;
+    v8::metadata::AttributeResult added;
+    if (!v8::metadata::addCatalogAttribute(*editor, draft, &added, &error)) {
+        CHECK(false);
+        std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+    CHECK_EQ(added.name, u"Артикул");
+    CHECK_EQ(added.typeText, u"Строка(20)");
+    CHECK(editor->save(&error));
+    editor.reset();
+
+    std::vector<v8::metadata::AttributeResult> after;
+    CHECK(v8::metadata::readCatalogAttributes(file.path(), u"Справочник1", &after, &error));
+    CHECK_EQ(after.size(), std::size_t{1});
+    if (!after.empty()) {
+        CHECK_EQ(after[0].name, u"Артикул");
+        CHECK_EQ(after[0].synonym, u"Артикул");
+        CHECK_EQ(after[0].comment, u"Код поставщика");
+        CHECK_EQ(after[0].typeText, u"Строка(20)");
+    }
+
+    // Применённая конфигурация не тронута: реквизит меняет таблицу, поэтому
+    // правка идёт в неприменённую (ADR-0041).
+    std::u16string applied;
+    CHECK(readConfigText(file.path(), kCatalogUuid, &applied, &error));
+    CHECK(applied.find(u"cf4abea7-37b2-11d4-940f-008048da11f9,0") != std::u16string::npos);
+
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database == nullptr) {
+        return;
+    }
+    const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+    CHECK(staged != nullptr);
+    if (staged != nullptr) {
+        CHECK(staged->recordCount() > 1);
+    }
+    std::vector<std::u16string> problems;
+    CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+    CHECK(problems.empty());
+}
+
+V8_TEST(metadata_update_catalog_attribute_edits_fields) {
+    TempFile file("attribute-edit");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+
+    std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+    CHECK(editor != nullptr);
+    if (editor == nullptr) {
+        return;
+    }
+    v8::metadata::CatalogAttributeDraft draft;
+    draft.catalog = u"Справочник1";
+    draft.name = u"Артикул";
+    draft.kind = v8::metadata::AttributeKind::String;
+    draft.length = 20;
+    v8::metadata::AttributeResult result;
+    CHECK(v8::metadata::addCatalogAttribute(*editor, draft, &result, &error));
+    CHECK(editor->save(&error));
+    editor.reset();
+
+    editor = v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+    CHECK(editor != nullptr);
+    if (editor == nullptr) {
+        return;
+    }
+    v8::metadata::CatalogAttributeUpdate update;
+    update.catalog = u"Справочник1";
+    update.name = u"Артикул";
+    update.newName = u"АртикулПоставщика";
+    update.synonym = u"Артикул поставщика";
+    update.comment = u"Новый комментарий";
+    update.kind = v8::metadata::AttributeKind::Number;
+    update.digits = 12;
+    update.fraction = 3;
+    CHECK(v8::metadata::updateCatalogAttribute(*editor, update, &result, &error));
+    CHECK_EQ(result.name, u"АртикулПоставщика");
+    CHECK_EQ(result.typeText, u"Число(12,3)");
+    CHECK(editor->save(&error));
+    editor.reset();
+
+    std::vector<v8::metadata::AttributeResult> attributes;
+    CHECK(v8::metadata::readCatalogAttributes(file.path(), u"Справочник1", &attributes, &error));
+    CHECK_EQ(attributes.size(), std::size_t{1});
+    if (!attributes.empty()) {
+        CHECK_EQ(attributes[0].name, u"АртикулПоставщика");
+        CHECK_EQ(attributes[0].synonym, u"Артикул поставщика");
+        CHECK_EQ(attributes[0].comment, u"Новый комментарий");
+        CHECK_EQ(attributes[0].kind, v8::metadata::AttributeKind::Number);
+        CHECK_EQ(attributes[0].digits, std::uint32_t{12});
+        CHECK_EQ(attributes[0].fraction, std::uint32_t{3});
+    }
+
+    // Занятое имя и негодное имя отклоняются до записи.
+    editor = v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+    CHECK(editor != nullptr);
+    if (editor == nullptr) {
+        return;
+    }
+    v8::metadata::CatalogAttributeDraft duplicate = draft;
+    duplicate.name = u"АртикулПоставщика";
+    v8::metadata::AttributeResult ignored;
+    CHECK(!v8::metadata::addCatalogAttribute(*editor, duplicate, &ignored, &error));
+    CHECK(!error.empty());
+    editor->discard();
+
+    std::vector<std::u16string> problems;
+    CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+    CHECK(problems.empty());
+}

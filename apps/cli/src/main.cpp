@@ -138,6 +138,13 @@ void printUsage() {
     printLine(u"                                                 --extended-object-presentation,");
     printLine(u"                                                 --extended-list-presentation, --explanation)");
     printLine(u"                                                 (--dry-run, --no-backup)");
+    printLine(u"  v8tool 1cd attributes <файл.1CD> <справочник>");
+    printLine(u"                                                 реквизиты справочника");
+    printLine(u"  v8tool 1cd addattribute <файл.1CD> <справочник> --name <имя> --type <тип>");
+    printLine(u"                                                 добавить реквизит (--synonym, --comment,");
+    printLine(u"                                                 --dry-run, --no-backup)");
+    printLine(u"  v8tool 1cd setattribute <файл.1CD> <справочник> --name <имя> [--new-name|--type]");
+    printLine(u"                                                 правка реквизита");
     printLine(u"  v8tool 1cd module <файл.1CD> <справочник> <object|manager> [--out <файл>]");
     printLine(u"                                                 прочитать модуль объекта или менеджера");
     printLine(u"  v8tool 1cd setmodule <файл.1CD> <справочник> <object|manager> --file <файл.bsl>");
@@ -2473,6 +2480,131 @@ int runOneCdSetModule(const std::filesystem::path& path, const std::string& obje
     return code;
 }
 
+/// Тип реквизита из строки: `string[:20]`, `number[:10.2]`, `date`, `bool`.
+bool parseAttributeType(const std::string& text, v8::metadata::CatalogAttributeDraft* draft,
+                        std::u16string* error) {
+    const std::size_t colon = text.find(':');
+    const std::string name = text.substr(0, colon);
+    const std::string qualifiers = colon == std::string::npos ? std::string() : text.substr(colon + 1);
+    if (name == "string") {
+        draft->kind = v8::metadata::AttributeKind::String;
+        if (!qualifiers.empty()) {
+            draft->length = static_cast<std::uint32_t>(std::strtoul(qualifiers.c_str(), nullptr, 10));
+        }
+        if (draft->length == 0 || draft->length > 1024) {
+            *error = u"Длина строки должна быть от 1 до 1024";
+            return false;
+        }
+        return true;
+    }
+    if (name == "number") {
+        draft->kind = v8::metadata::AttributeKind::Number;
+        if (!qualifiers.empty()) {
+            const std::size_t dot = qualifiers.find('.');
+            draft->digits = static_cast<std::uint32_t>(
+                std::strtoul(qualifiers.substr(0, dot).c_str(), nullptr, 10));
+            if (dot != std::string::npos) {
+                draft->fraction = static_cast<std::uint32_t>(
+                    std::strtoul(qualifiers.substr(dot + 1).c_str(), nullptr, 10));
+            }
+        }
+        if (draft->digits == 0 || draft->digits > 38 || draft->fraction >= draft->digits) {
+            *error = u"Число: всего цифр 1..38, дробная часть меньше общего числа цифр";
+            return false;
+        }
+        return true;
+    }
+    if (name == "date") {
+        draft->kind = v8::metadata::AttributeKind::Date;
+        return true;
+    }
+    if (name == "bool" || name == "boolean") {
+        draft->kind = v8::metadata::AttributeKind::Boolean;
+        return true;
+    }
+    *error = u"Неизвестный тип реквизита: «" + v8::base::fromUtf8(text) +
+             u"» (string[:N], number[:D.F], date, bool)";
+    return false;
+}
+
+int runOneCdAttributes(const std::filesystem::path& path, const std::string& objectUtf8) {
+    std::u16string error;
+    std::vector<v8::metadata::AttributeResult> attributes;
+    if (!v8::metadata::readCatalogAttributes(path, v8::base::fromUtf8(objectUtf8), &attributes,
+                                             &error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Реквизиты справочника «" + v8::base::fromUtf8(objectUtf8) + u"»: " +
+              u16Number(static_cast<std::uint32_t>(attributes.size())));
+    for (const v8::metadata::AttributeResult& attribute : attributes) {
+        std::u16string line = u"  " + attribute.name;
+        while (line.size() < 28) {
+            line += u' ';
+        }
+        line += attribute.typeText;
+        if (!attribute.synonym.empty() && attribute.synonym != attribute.name) {
+            line += u", синоним «" + attribute.synonym + u"»";
+        }
+        if (!attribute.comment.empty()) {
+            line += u", комментарий «" + attribute.comment + u"»";
+        }
+        printLine(line);
+    }
+    return 0;
+}
+
+int runOneCdAddAttribute(const std::filesystem::path& path, const std::string& objectUtf8,
+                         const v8::metadata::CatalogAttributeDraft& draft,
+                         const v8::storage::WriteOptions& options) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::CatalogAttributeDraft local = draft;
+    local.catalog = v8::base::fromUtf8(objectUtf8);
+    v8::metadata::AttributeResult result;
+    if (!v8::metadata::addCatalogAttribute(*editor, local, &result, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    const int code = finishEditorWrite(*editor, options,
+                                       u"Реквизит «" + result.name + u"» (" + result.typeText +
+                                           u") записан в неприменённую конфигурацию.");
+    if (code == 0 && !options.dryRun) {
+        printLine(u"Примените конфигурацию в 1С: DESIGNER /UpdateDBCfg — платформа "
+                  u"перестроит таблицу справочника.");
+    }
+    return code;
+}
+
+int runOneCdSetAttribute(const std::filesystem::path& path, const std::string& objectUtf8,
+                         const v8::metadata::CatalogAttributeUpdate& update,
+                         const v8::storage::WriteOptions& options) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::CatalogAttributeUpdate local = update;
+    local.catalog = v8::base::fromUtf8(objectUtf8);
+    v8::metadata::AttributeResult result;
+    if (!v8::metadata::updateCatalogAttribute(*editor, local, &result, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    return finishEditorWrite(*editor, options,
+                             u"Реквизит «" + result.name + u"» (" + result.typeText +
+                                 u") записан в неприменённую конфигурацию.");
+}
+
 int runOneCdDeleteRow(const std::filesystem::path& path, const std::string& tableName,
                       std::uint32_t record, const v8::storage::WriteOptions& options) {
     std::u16string error;
@@ -3122,10 +3254,118 @@ int runOneCd(const std::vector<std::string>& args,
         }
         return runOneCdSetModule(paths[3], args[4], args[5], file, options);
     }
+    if (subcommand == "attributes") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd attributes <база> <справочник>");
+            return 2;
+        }
+        return runOneCdAttributes(paths[3], args[4]);
+    }
+    if (subcommand == "addattribute" || subcommand == "setattribute") {
+        const bool add = subcommand == "addattribute";
+        if (args.size() < 6) {
+            printError(add ? u"Использование: v8tool 1cd addattribute <база> <справочник> "
+                             u"--name <имя> --type <string[:N]|number[:D.F]|date|bool> "
+                             u"[--synonym <текст>] [--comment <текст>] [--dry-run] [--no-backup]"
+                           : u"Использование: v8tool 1cd setattribute <база> <справочник> "
+                             u"--name <имя> [--new-name <имя>] [--type <тип>] [--synonym <текст>] "
+                             u"[--comment <текст>] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        v8::metadata::CatalogAttributeDraft draft;
+        v8::metadata::CatalogAttributeUpdate update;
+        std::string name;
+        std::string type;
+        bool haveName = false;
+        bool haveType = false;
+        // args: 0 — программа, 1 — «1cd», 2 — подкоманда, 3 — база, 4 — справочник,
+        // дальше ключи; как и у `1cd update`.
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--dry-run") {
+                options.dryRun = true;
+                continue;
+            }
+            if (arg == "--no-backup") {
+                options.backup = false;
+                continue;
+            }
+            const auto takeValue = [&](const char* prefix, std::string& value) {
+                const std::string flag(prefix);
+                if (arg == flag && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (arg.rfind(flag + "=", 0) == 0) {
+                    value = arg.substr(flag.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            std::string value;
+            if (takeValue("--name", value)) {
+                name = value;
+                haveName = true;
+                continue;
+            }
+            if (takeValue("--type", value)) {
+                type = value;
+                haveType = true;
+                continue;
+            }
+            if (takeValue("--new-name", value)) {
+                update.newName = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (takeValue("--synonym", value)) {
+                if (add) {
+                    draft.synonym = v8::base::fromUtf8(value);
+                } else {
+                    update.synonym = v8::base::fromUtf8(value);
+                }
+                continue;
+            }
+            if (takeValue("--comment", value)) {
+                if (add) {
+                    draft.comment = v8::base::fromUtf8(value);
+                } else {
+                    update.comment = v8::base::fromUtf8(value);
+                }
+                continue;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+            return 2;
+        }
+        if (!haveName) {
+            printError(u"Укажите имя реквизита: --name <имя>");
+            return 2;
+        }
+        std::u16string typeError;
+        if (haveType) {
+            if (!parseAttributeType(type, &draft, &typeError)) {
+                printError(typeError);
+                return 2;
+            }
+            update.kind = draft.kind;
+            update.length = draft.length;
+            update.digits = draft.digits;
+            update.fraction = draft.fraction;
+        } else if (add) {
+            printError(u"Укажите тип реквизита: --type <string[:N]|number[:D.F]|date|bool>");
+            return 2;
+        }
+        if (add) {
+            draft.name = v8::base::fromUtf8(name);
+            return runOneCdAddAttribute(paths[3], args[4], draft, options);
+        }
+        update.name = v8::base::fromUtf8(name);
+        return runOneCdSetAttribute(paths[3], args[4], update, options);
+    }
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
                u". Доступны: info, tables, fields, index, record, dump, config, blobs, verify, "
                u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, initconfig, update, "
-               u"module, setmodule.");
+               u"module, setmodule, attributes, addattribute, setattribute.");
     return 2;
 }
 

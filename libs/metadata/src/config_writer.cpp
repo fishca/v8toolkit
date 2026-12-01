@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <optional>
 #include <span>
@@ -2381,6 +2383,691 @@ std::u16string_view catalogModuleTitle(CatalogModuleKind kind) {
 std::u16string_view catalogModuleSuffix(CatalogModuleKind kind) {
     return kind == CatalogModuleKind::Manager ? std::u16string_view(u".3")
                                               : std::u16string_view(u".0");
+}
+
+namespace {
+
+/// Коллекция «Реквизиты» в тексте справочника: `{cf4abea7-…,N,{…},{…}}`.
+constexpr std::u16string_view kAttributesCollection = u"cf4abea7-37b2-11d4-940f-008048da11f9";
+
+struct ValueSpan {
+    std::size_t start = 0;
+    std::size_t end = 0;
+};
+
+bool skipSpaces(std::u16string_view text, std::size_t& i) {
+    while (i < text.size() &&
+           (text[i] == u' ' || text[i] == u'\r' || text[i] == u'\n' || text[i] == u'\t')) {
+        ++i;
+    }
+    return i < text.size();
+}
+
+/// Пропускает одно значение формата 1С: строку с удвоением кавычек, список
+/// любой вложенности или голый токен до запятой/закрывающей скобки.
+bool skipValue(std::u16string_view text, std::size_t& i) {
+    if (!skipSpaces(text, i)) {
+        return false;
+    }
+    if (text[i] == u'"') {
+        ++i;
+        while (i < text.size()) {
+            if (text[i] == u'"') {
+                if (i + 1 < text.size() && text[i + 1] == u'"') {
+                    i += 2;
+                    continue;
+                }
+                ++i;
+                return true;
+            }
+            ++i;
+        }
+        return false;
+    }
+    if (text[i] == u'{') {
+        int depth = 0;
+        while (i < text.size()) {
+            const char16_t ch = text[i];
+            if (ch == u'"') {
+                if (!skipValue(text, i)) {
+                    return false;
+                }
+                continue;
+            }
+            if (ch == u'{') {
+                ++depth;
+                ++i;
+                continue;
+            }
+            if (ch == u'}') {
+                --depth;
+                ++i;
+                if (depth == 0) {
+                    return true;
+                }
+                continue;
+            }
+            ++i;
+        }
+        return false;
+    }
+    while (i < text.size() && text[i] != u',' && text[i] != u'}') {
+        ++i;
+    }
+    return true;
+}
+
+std::optional<ValueSpan> nextValueSpan(std::u16string_view text, std::size_t& i) {
+    if (!skipSpaces(text, i)) {
+        return std::nullopt;
+    }
+    const std::size_t start = i;
+    if (!skipValue(text, i)) {
+        return std::nullopt;
+    }
+    ValueSpan span;
+    span.start = start;
+    span.end = i;
+    return span;
+}
+
+/// Пропускает запятую между значениями списка.
+bool skipComma(std::u16string_view text, std::size_t& i) {
+    if (!skipSpaces(text, i) || text[i] != u',') {
+        return false;
+    }
+    ++i;
+    return true;
+}
+
+/// `{guid,N,...}`: границы списка, число элементов и границы самого числа.
+bool findAttributeCollection(std::u16string_view text, ValueSpan* list, std::uint32_t* count,
+                             ValueSpan* countSpan) {
+    const std::u16string needle = u"{" + std::u16string(kAttributesCollection);
+    const std::size_t open = text.find(needle);
+    if (open == std::u16string_view::npos) {
+        return false;
+    }
+    std::size_t i = open + 1;
+    if (!skipValue(text, i)) {
+        return false;
+    }
+    if (!skipSpaces(text, i) || text[i] != u',') {
+        return false;
+    }
+    ++i;
+    const std::optional<ValueSpan> number = nextValueSpan(text, i);
+    if (!number.has_value()) {
+        return false;
+    }
+    std::uint32_t parsed = 0;
+    for (std::size_t k = number->start; k < number->end; ++k) {
+        if (text[k] < u'0' || text[k] > u'9') {
+            return false;
+        }
+        parsed = parsed * 10 + static_cast<std::uint32_t>(text[k] - u'0');
+    }
+    std::size_t end = open;
+    if (!skipValue(text, end)) {
+        return false;
+    }
+    list->start = open;
+    list->end = end;
+    *count = parsed;
+    *countSpan = *number;
+    return true;
+}
+
+/// Тип реквизита в тексте: `{"S",20,1}`, `{"N",10,2,0}`, `{"D"}`, `{"B"}`.
+std::u16string attributePattern(AttributeKind kind, std::uint32_t length, std::uint32_t digits,
+                                std::uint32_t fraction) {
+    switch (kind) {
+    case AttributeKind::Number:
+        return u"{\"N\"," + numberText(digits) + u"," + numberText(fraction) + u",0}";
+    case AttributeKind::Date:
+        return u"{\"D\"}";
+    case AttributeKind::Boolean:
+        return u"{\"B\"}";
+    case AttributeKind::String:
+    default:
+        return u"{\"S\"," + numberText(length) + u",1}";
+    }
+}
+
+/// Элемент коллекции реквизитов: ровно та раскладка, которую пишет платформа
+/// 8.3.27 для реквизита с типом «строка» (замер ADR-0041).  Меняются только
+/// идентификатор, имя, синоним, комментарий и шаблон типа.
+std::u16string buildAttributeItem(const AttributeResult& attribute) {
+    const std::u16string pattern = attributePattern(attribute.kind, attribute.length,
+                                                    attribute.digits, attribute.fraction);
+    std::u16string item;
+    item += u"{\r\n{6,\r\n{27,\r\n{2,\r\n{3,\r\n{1,0,";
+    item += attribute.uuid;
+    item += u"},";
+    item += quoteString(attribute.name);
+    item += u",\r\n";
+    item += localizedList(attribute.synonym);
+    item += u",";
+    item += quoteString(attribute.comment);
+    item += u",0,0,00000000-0000-0000-0000-000000000000,0},\r\n{\"Pattern\",\r\n";
+    item += pattern;
+    item += u"\r\n}\r\n},0,\r\n{0},\r\n{0},0,\"\",0,\r\n{\"U\"},\r\n{\"U\"},0,";
+    item += u"00000000-0000-0000-0000-000000000000,2,0,\r\n{5006,0},\r\n{3,0,0},\r\n";
+    item += u"{0,0},0,\r\n{0},\r\n{\"S\",\"\"},0,0,0},0,0,1,1,0,\r\n";
+    item += u"{1,00000000-0000-0000-0000-000000000000}\r\n},0}";
+    return item;
+}
+
+/// Разбирает элемент коллекции и достаёт значения.
+bool parseAttributeItem(std::u16string_view item, AttributeResult* out) {
+    cf::TextNode root;
+    if (!cf::parseText(item, root, nullptr) || !root.isList() || root.children.empty()) {
+        return false;
+    }
+    const cf::TextNode* properties = root.children[0].isList() ? &root.children[0] : nullptr;
+    if (properties == nullptr || properties->children.size() < 2) {
+        return false;
+    }
+    const cf::TextNode* block = &properties->children[1];
+    if (!block->isList() || block->children.size() < 3) {
+        return false;
+    }
+    const cf::TextNode* inner = &block->children[1];
+    if (!inner->isList() || inner->children.size() < 3) {
+        return false;
+    }
+    const cf::TextNode* fields = &inner->children[1];
+    if (!fields->isList() || fields->children.size() < 5) {
+        return false;
+    }
+    const cf::TextNode* idList = &fields->children[1];
+    if (!idList->isList() || idList->children.size() < 3) {
+        return false;
+    }
+    AttributeResult attribute;
+    attribute.uuid = idList->children[2].scalar();
+    attribute.name = fields->children[2].scalar();
+    const cf::TextNode& synonym = fields->children[3];
+    if (synonym.isList()) {
+        for (const cf::TextNode& part : synonym.children) {
+            if (part.isString() && part.value != u"ru") {
+                attribute.synonym = part.value;
+            }
+        }
+    }
+    attribute.comment = fields->children[4].scalar();
+    const cf::TextNode* pattern = &inner->children[2];
+    if (pattern->isList() && pattern->children.size() >= 2) {
+        const cf::TextNode& type = pattern->children[1];
+        const std::u16string kind = type.isList() && !type.children.empty()
+                                        ? type.children[0].scalar()
+                                        : std::u16string();
+        if (kind == u"N" && type.children.size() >= 3) {
+            attribute.kind = AttributeKind::Number;
+            attribute.digits = static_cast<std::uint32_t>(type.children[1].toInteger());
+            attribute.fraction = static_cast<std::uint32_t>(type.children[2].toInteger());
+        } else if (kind == u"D") {
+            attribute.kind = AttributeKind::Date;
+        } else if (kind == u"B") {
+            attribute.kind = AttributeKind::Boolean;
+        } else {
+            attribute.kind = AttributeKind::String;
+            attribute.length = type.children.size() >= 2
+                                   ? static_cast<std::uint32_t>(type.children[1].toInteger())
+                                   : 0;
+        }
+    }
+    attribute.typeText = attributeTypeText(attribute.kind, attribute.length, attribute.digits,
+                                           attribute.fraction);
+    *out = attribute;
+    return true;
+}
+
+/// Имена всех реквизитов справочника — для проверки занятости имени.
+bool collectAttributeItems(std::u16string_view text, std::vector<ValueSpan>* items) {
+    ValueSpan list;
+    std::uint32_t count = 0;
+    ValueSpan countSpan;
+    if (!findAttributeCollection(text, &list, &count, &countSpan)) {
+        return false;
+    }
+    // За идентификатором коллекции идёт число элементов, потом сами элементы.
+    std::size_t i = list.start + 1;
+    if (!skipValue(text, i)) {
+        return false;
+    }
+    if (!skipSpaces(text, i) || text[i] != u',') {
+        return false;
+    }
+    ++i;
+    if (!skipValue(text, i)) {
+        return false;
+    }
+    for (std::uint32_t k = 0; k < count; ++k) {
+        if (!skipSpaces(text, i) || text[i] != u',') {
+            return false;
+        }
+        ++i;
+        const std::optional<ValueSpan> span = nextValueSpan(text, i);
+        if (!span.has_value()) {
+            return false;
+        }
+        items->push_back(*span);
+    }
+    return true;
+}
+
+/// Таблица текущей конфигурации: неприменённая `CONFIGSAVE`, если в ней есть
+/// строки, иначе применённая `CONFIG` (ADR-0030).
+const Table* currentFileTable(const Database& database, std::vector<FileRow>* rows,
+                              std::u16string* error) {
+    if (const Table* staged = database.findTable(kStagedTable)) {
+        std::vector<FileRow> stagedRows;
+        if (readFileRows(*staged, stagedRows, error) && !stagedRows.empty()) {
+            *rows = std::move(stagedRows);
+            return staged;
+        }
+    }
+    const Table* applied = database.findTable(kConfigTable);
+    if (applied == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return nullptr;
+    }
+    if (!readFileRows(*applied, *rows, error)) {
+        return nullptr;
+    }
+    return applied;
+}
+
+/// Новая версия файла в неприменённой конфигурации: без записи в versions
+/// список версий перестаёт отражать историю правок.
+bool bumpStagedVersions(DatabaseEditor& editor, const std::vector<FileRow>& rows,
+                        const std::u16string& name, std::u16string* error) {
+    const FileRow* versionsRow = findFile(rows, kVersionsFile);
+    if (versionsRow == nullptr) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(versionsRow->stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> updated = bumpVersionEntry(*versionsText, name, error);
+    if (!updated.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> payload = encodePayload(*updated);
+    return replaceFileRow(editor, kStagedTable, *versionsRow, v8::storage::deflateStored(payload),
+                          payload.size(), error);
+}
+
+/// Готовит неприменённую конфигурацию: если `CONFIGSAVE` пуста, копирует в неё
+/// все файлы применённой — так же поступает конфигуратор при сохранении.
+bool ensureStagedRows(DatabaseEditor& editor, std::vector<FileRow>* rows, std::u16string* error) {
+    const Table* staged = editor.findTable(kStagedTable);
+    if (staged == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIGSAVE: правка реквизитов требует "
+                        u"конфигуратора 1С формата 8.3.8");
+        return false;
+    }
+    std::vector<FileRow> stagedRows;
+    if (!readFileRows(*staged, stagedRows, error)) {
+        return false;
+    }
+    if (stagedRows.empty()) {
+        const Table* applied = editor.findTable(kConfigTable);
+        if (applied == nullptr) {
+            setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+            return false;
+        }
+        std::vector<FileRow> appliedRows;
+        if (!readFileRows(*applied, appliedRows, error)) {
+            return false;
+        }
+        for (const FileRow& row : appliedRows) {
+            if (!appendFileRow(editor, kStagedTable, row.name, row.attributes, row.dataSize,
+                               row.partNo, row.stored, error)) {
+                return false;
+            }
+        }
+        // appendRecord перечитывает рабочую копию: прежний указатель на таблицу
+        // больше не действителен, его надо взять заново.
+        staged = editor.findTable(kStagedTable);
+        if (staged == nullptr || !readFileRows(*staged, stagedRows, error)) {
+            return false;
+        }
+    }
+    *rows = std::move(stagedRows);
+    return true;
+}
+
+} // namespace
+
+std::u16string attributeTypeText(AttributeKind kind, std::uint32_t length, std::uint32_t digits,
+                                 std::uint32_t fraction) {
+    switch (kind) {
+    case AttributeKind::Number:
+        return u"Число(" + numberText(digits) + u"," + numberText(fraction) + u")";
+    case AttributeKind::Date:
+        return u"Дата";
+    case AttributeKind::Boolean:
+        return u"Булево";
+    case AttributeKind::String:
+    default:
+        return u"Строка(" + numberText(length) + u")";
+    }
+}
+
+bool readCatalogAttributes(const std::filesystem::path& databasePath, std::u16string_view catalog,
+                           std::vector<AttributeResult>* attributes, std::u16string* error) {
+    attributes->clear();
+    const std::unique_ptr<Database> database = Database::open(databasePath, error);
+    if (database == nullptr) {
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (currentFileTable(*database, &rows, error) == nullptr) {
+        return false;
+    }
+    const FileRow* objectRow = nullptr;
+    std::u16string objectText;
+    DescriptorSpans spans;
+    if (!findCatalogFile(rows, v8::base::trim(catalog), &objectRow, &objectText, &spans, error)) {
+        return false;
+    }
+    std::vector<ValueSpan> items;
+    if (!collectAttributeItems(objectText, &items)) {
+        setError(error, u"Коллекция реквизитов справочника «" + spans.name + u"» не опознана");
+        return false;
+    }
+    for (const ValueSpan& item : items) {
+        AttributeResult attribute;
+        if (parseAttributeItem(std::u16string_view(objectText).substr(item.start,
+                                                                      item.end - item.start),
+                               &attribute)) {
+            attributes->push_back(std::move(attribute));
+        }
+    }
+    return true;
+}
+
+bool addCatalogAttribute(DatabaseEditor& editor, const CatalogAttributeDraft& draft,
+                         AttributeResult* result, std::u16string* error) {
+    const std::u16string catalog = v8::base::trim(draft.catalog);
+    const std::u16string name = v8::base::trim(draft.name);
+    if (catalog.empty()) {
+        setError(error, u"Не указано имя справочника");
+        return false;
+    }
+    if (!isValidObjectName(name)) {
+        setError(error, u"Недопустимое имя реквизита: «" + name + u"»");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!ensureStagedRows(editor, &rows, error)) {
+        return false;
+    }
+    const FileRow* objectRow = nullptr;
+    std::u16string objectText;
+    DescriptorSpans spans;
+    if (!findCatalogFile(rows, catalog, &objectRow, &objectText, &spans, error)) {
+        return false;
+    }
+    ValueSpan list;
+    std::uint32_t count = 0;
+    ValueSpan countSpan;
+    if (!findAttributeCollection(objectText, &list, &count, &countSpan)) {
+        setError(error, u"В тексте справочника «" + spans.name + u"» нет коллекции реквизитов");
+        return false;
+    }
+    std::vector<ValueSpan> items;
+    if (!collectAttributeItems(objectText, &items)) {
+        setError(error, u"Коллекция реквизитов справочника «" + spans.name + u"» не опознана");
+        return false;
+    }
+    for (const ValueSpan& item : items) {
+        AttributeResult existing;
+        if (parseAttributeItem(std::u16string_view(objectText).substr(item.start,
+                                                                      item.end - item.start),
+                               &existing) &&
+            v8::base::equalsIgnoreCase(existing.name, name)) {
+            setError(error, u"Реквизит «" + name + u"» уже есть у справочника «" + spans.name + u"»");
+            return false;
+        }
+    }
+
+    AttributeResult attribute;
+    attribute.uuid = v8::base::Guid::generate().toString();
+    attribute.name = name;
+    attribute.synonym = v8::base::trim(draft.synonym);
+    attribute.comment = draft.comment;
+    attribute.kind = draft.kind;
+    attribute.length = draft.length;
+    attribute.digits = draft.digits;
+    attribute.fraction = draft.fraction;
+    attribute.typeText = attributeTypeText(attribute.kind, attribute.length, attribute.digits,
+                                           attribute.fraction);
+    const std::u16string item = buildAttributeItem(attribute);
+
+    std::u16string updated = objectText;
+    if (count == 0) {
+        const std::u16string replacement =
+            u"{" + std::u16string(kAttributesCollection) + u",1,\r\n" + item + u"}";
+        updated.replace(list.start, list.end - list.start, replacement);
+    } else {
+        const std::u16string newCount = numberText(count + 1);
+        const std::ptrdiff_t delta =
+            static_cast<std::ptrdiff_t>(newCount.size()) -
+            static_cast<std::ptrdiff_t>(countSpan.end - countSpan.start);
+        updated.replace(countSpan.start, countSpan.end - countSpan.start, newCount);
+        // skipValue возвращает позицию за закрывающей скобкой: элемент
+        // вставляется перед ней.
+        const std::size_t close = static_cast<std::size_t>(
+            static_cast<std::ptrdiff_t>(list.end - 1) + delta);
+        updated.insert(close, u",\r\n" + item);
+    }
+
+    const std::vector<std::uint8_t> payload = encodePayload(updated);
+    if (!replaceFileRow(editor, kStagedTable, *objectRow, v8::storage::deflateStored(payload),
+                        payload.size(), error)) {
+        return false;
+    }
+    if (!bumpStagedVersions(editor, rows, objectRow->name, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        *result = std::move(attribute);
+    }
+    return true;
+}
+
+bool updateCatalogAttribute(DatabaseEditor& editor, const CatalogAttributeUpdate& update,
+                            AttributeResult* result, std::u16string* error) {
+    const std::u16string catalog = v8::base::trim(update.catalog);
+    const std::u16string name = v8::base::trim(update.name);
+    if (catalog.empty() || name.empty()) {
+        setError(error, u"Не указаны справочник и имя реквизита");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!ensureStagedRows(editor, &rows, error)) {
+        return false;
+    }
+    const FileRow* objectRow = nullptr;
+    std::u16string objectText;
+    DescriptorSpans spans;
+    if (!findCatalogFile(rows, catalog, &objectRow, &objectText, &spans, error)) {
+        return false;
+    }
+    std::vector<ValueSpan> items;
+    if (!collectAttributeItems(objectText, &items)) {
+        setError(error, u"Коллекция реквизитов справочника «" + spans.name + u"» не опознана");
+        return false;
+    }
+
+    AttributeResult current;
+    ValueSpan itemSpan;
+    bool found = false;
+    for (const ValueSpan& item : items) {
+        AttributeResult candidate;
+        if (!parseAttributeItem(std::u16string_view(objectText).substr(item.start,
+                                                                      item.end - item.start),
+                                &candidate)) {
+            continue;
+        }
+        if (v8::base::equalsIgnoreCase(candidate.name, name)) {
+            current = candidate;
+            itemSpan = item;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        setError(error, u"У справочника «" + spans.name + u"» нет реквизита «" + name + u"»");
+        return false;
+    }
+
+    AttributeResult next = current;
+    if (update.newName.has_value()) {
+        const std::u16string newName = v8::base::trim(*update.newName);
+        if (!isValidObjectName(newName)) {
+            setError(error, u"Недопустимое имя реквизита: «" + newName + u"»");
+            return false;
+        }
+        for (const ValueSpan& other : items) {
+            AttributeResult candidate;
+            if (other.start == itemSpan.start) {
+                continue;
+            }
+            if (parseAttributeItem(std::u16string_view(objectText).substr(other.start,
+                                                                          other.end - other.start),
+                                   &candidate) &&
+                v8::base::equalsIgnoreCase(candidate.name, newName)) {
+                setError(error, u"Реквизит «" + newName + u"» уже есть у справочника «" +
+                                    spans.name + u"»");
+                return false;
+            }
+        }
+        next.name = newName;
+    }
+    if (update.synonym.has_value()) {
+        next.synonym = *update.synonym;
+    }
+    if (update.comment.has_value()) {
+        next.comment = *update.comment;
+    }
+    if (update.kind.has_value()) {
+        next.kind = *update.kind;
+    }
+    if (update.length.has_value()) {
+        next.length = *update.length;
+    }
+    if (update.digits.has_value()) {
+        next.digits = *update.digits;
+    }
+    if (update.fraction.has_value()) {
+        next.fraction = *update.fraction;
+    }
+    next.typeText = attributeTypeText(next.kind, next.length, next.digits, next.fraction);
+
+    // Правки идут по одному элементу коллекции: имя, синоним, комментарий и
+    // тип лежат в предсказуемых местах (замер ADR-0041).
+    const std::u16string_view itemText = std::u16string_view(objectText).substr(
+        itemSpan.start, itemSpan.end - itemSpan.start);
+    std::vector<std::pair<std::size_t, std::pair<std::size_t, std::u16string>>> replacements;
+    std::size_t i = itemText.find(u"{1,0,");
+    if (i != std::u16string_view::npos) {
+        if (!skipValue(itemText, i)) {
+            setError(error, u"Не удалось разобрать реквизит «" + current.name + u"»");
+            return false;
+        }
+        std::size_t cursor = i;
+        if (!skipComma(itemText, cursor)) {
+            setError(error, u"Не удалось разобрать имя реквизита «" + current.name + u"»");
+            return false;
+        }
+        const std::optional<ValueSpan> nameSpan = nextValueSpan(itemText, cursor);
+        if (!nameSpan.has_value()) {
+            setError(error, u"Не удалось разобрать имя реквизита «" + current.name + u"»");
+            return false;
+        }
+        std::size_t afterName = nameSpan->end;
+        if (!skipComma(itemText, afterName)) {
+            setError(error, u"Не удалось разобрать синоним реквизита «" + current.name + u"»");
+            return false;
+        }
+        const std::optional<ValueSpan> synonymSpan = nextValueSpan(itemText, afterName);
+        if (!synonymSpan.has_value()) {
+            setError(error, u"Не удалось разобрать синоним реквизита «" + current.name + u"»");
+            return false;
+        }
+        std::size_t afterSynonym = synonymSpan->end;
+        if (!skipComma(itemText, afterSynonym)) {
+            setError(error, u"Не удалось разобрать комментарий реквизита «" + current.name + u"»");
+            return false;
+        }
+        const std::optional<ValueSpan> commentSpan = nextValueSpan(itemText, afterSynonym);
+        if (!commentSpan.has_value()) {
+            setError(error, u"Не удалось разобрать комментарий реквизита «" + current.name + u"»");
+            return false;
+        }
+        if (update.newName.has_value()) {
+            replacements.push_back({nameSpan->start, {nameSpan->end - nameSpan->start,
+                                                      quoteString(next.name)}});
+        }
+        if (update.synonym.has_value()) {
+            replacements.push_back({synonymSpan->start, {synonymSpan->end - synonymSpan->start,
+                                                         localizedList(next.synonym)}});
+        }
+        if (update.comment.has_value()) {
+            replacements.push_back({commentSpan->start, {commentSpan->end - commentSpan->start,
+                                                         quoteString(next.comment)}});
+        }
+    }
+    if (update.kind.has_value() || update.length.has_value() || update.digits.has_value() ||
+        update.fraction.has_value()) {
+        const std::size_t pattern = itemText.find(u"{\"Pattern\",");
+        if (pattern == std::u16string_view::npos) {
+            setError(error, u"Не удалось разобрать тип реквизита «" + current.name + u"»");
+            return false;
+        }
+        std::size_t cursor = pattern + 1;
+        if (!skipValue(itemText, cursor) || !skipSpaces(itemText, cursor) ||
+            itemText[cursor] != u',') {
+            setError(error, u"Не удалось разобрать тип реквизита «" + current.name + u"»");
+            return false;
+        }
+        ++cursor;
+        const std::optional<ValueSpan> typeSpan = nextValueSpan(itemText, cursor);
+        if (!typeSpan.has_value()) {
+            setError(error, u"Не удалось разобрать тип реквизита «" + current.name + u"»");
+            return false;
+        }
+        replacements.push_back({typeSpan->start,
+                                {typeSpan->end - typeSpan->start,
+                                 attributePattern(next.kind, next.length, next.digits,
+                                                  next.fraction)}});
+    }
+
+    std::sort(replacements.begin(), replacements.end(),
+              [](const auto& lhs, const auto& rhs) { return lhs.first > rhs.first; });
+    std::u16string updated = objectText;
+    for (const auto& [offset, change] : replacements) {
+        updated.replace(itemSpan.start + offset, change.first, change.second);
+    }
+
+    const std::vector<std::uint8_t> payload = encodePayload(updated);
+    if (!replaceFileRow(editor, kStagedTable, *objectRow, v8::storage::deflateStored(payload),
+                        payload.size(), error)) {
+        return false;
+    }
+    if (!bumpStagedVersions(editor, rows, objectRow->name, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        *result = std::move(next);
+    }
+    return true;
 }
 
 bool readCatalogModule(const std::filesystem::path& databasePath, std::u16string_view catalog,

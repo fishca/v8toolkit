@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <vector>
 #include <string>
 #include <string_view>
 
@@ -156,6 +157,77 @@ struct ModuleUpdateResult {
 bool readCatalogModule(const std::filesystem::path& databasePath, std::u16string_view catalog,
                        CatalogModuleKind kind, std::u16string* text, bool* present,
                        std::u16string* error);
+
+/// Тип реквизита справочника.  Пока только скалярные типы, которые проект
+/// умеет и читать, и создавать (ADR-0041).
+enum class AttributeKind {
+    String,  ///< Строка(N)
+    Number,  ///< Число(D,F)
+    Date,    ///< Дата
+    Boolean, ///< Булево
+};
+
+/// Тип реквизита словами, как в палитре 1С: «Строка(20)», «Число(10,2)».
+std::u16string attributeTypeText(AttributeKind kind, std::uint32_t length,
+                                 std::uint32_t digits, std::uint32_t fraction);
+
+struct CatalogAttributeDraft {
+    /// Справочник, которому добавляется реквизит.
+    std::u16string catalog;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    AttributeKind kind = AttributeKind::String;
+    std::uint32_t length = 20;
+    std::uint32_t digits = 10;
+    std::uint32_t fraction = 2;
+};
+
+struct CatalogAttributeUpdate {
+    std::u16string catalog;
+    /// Текущее имя реквизита.
+    std::u16string name;
+    std::optional<std::u16string> newName;
+    std::optional<std::u16string> synonym;
+    std::optional<std::u16string> comment;
+    std::optional<AttributeKind> kind;
+    std::optional<std::uint32_t> length;
+    std::optional<std::uint32_t> digits;
+    std::optional<std::uint32_t> fraction;
+};
+
+struct AttributeResult {
+    std::u16string uuid;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    AttributeKind kind = AttributeKind::String;
+    std::uint32_t length = 0;
+    std::uint32_t digits = 0;
+    std::uint32_t fraction = 0;
+    std::u16string typeText;  ///< «Строка(20)» и т.п.
+};
+
+/// Реквизиты справочника из текущей конфигурации (применённой или
+/// неприменённой — как их видит конфигуратор, ADR-0030).
+bool readCatalogAttributes(const std::filesystem::path& databasePath, std::u16string_view catalog,
+                           std::vector<AttributeResult>* attributes, std::u16string* error);
+
+/// Добавляет реквизит в справочник.
+///
+/// Пишется **неприменённая** конфигурация (`CONFIGSAVE`): добавление
+/// реквизита меняет физическую таблицу, а её перестраивает платформа при
+/// обновлении конфигурации базы данных.  Применённая `CONFIG` не меняется —
+/// это то же состояние, что после сохранения конфигурации в конфигураторе
+/// 1С без «Обновить конфигурацию базы данных» (ADR-0041).
+bool addCatalogAttribute(v8::storage::DatabaseEditor& editor, const CatalogAttributeDraft& draft,
+                         AttributeResult* result, std::u16string* error);
+
+/// Меняет имя, синоним, комментарий или тип существующего реквизита.  Правило
+/// то же: правка идёт в неприменённую конфигурацию.
+bool updateCatalogAttribute(v8::storage::DatabaseEditor& editor,
+                            const CatalogAttributeUpdate& update, AttributeResult* result,
+                            std::u16string* error);
 
 /// Записывает текст модуля объекта или менеджера справочника.
 ///
