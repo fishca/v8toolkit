@@ -133,8 +133,15 @@ void printUsage() {
     printLine(u"  v8tool 1cd delrow <файл.1CD> <таблица> <запись>");
     printLine(u"                                                пометить строку удалённой");
     printLine(u"  v8tool 1cd repack <файл.1CD> --out <новый.1CD>  пересобрать файл базы");
-    printLine(u"  v8tool 1cd update <файл.1CD> <справочник>  правка справочника (--name, --synonym, --comment)");
+    printLine(u"  v8tool 1cd update <файл.1CD> <справочник>  правка справочника (--name, --synonym, --comment,");
+    printLine(u"                                                 --object-presentation, --list-presentation,");
+    printLine(u"                                                 --extended-object-presentation,");
+    printLine(u"                                                 --extended-list-presentation, --explanation)");
     printLine(u"                                                 (--dry-run, --no-backup)");
+    printLine(u"  v8tool 1cd module <файл.1CD> <справочник> <object|manager> [--out <файл>]");
+    printLine(u"                                                 прочитать модуль объекта или менеджера");
+    printLine(u"  v8tool 1cd setmodule <файл.1CD> <справочник> <object|manager> --file <файл.bsl>");
+    printLine(u"                                                 записать модуль (--dry-run, --no-backup)");
     printLine(u"  v8tool 1cd addcatalog <файл.1CD> <имя>   добавить справочник (--stage — только неприменённая)");
     printLine(u"                                                (--uuid, --dry-run, --no-backup)");
     printLine(u"                                                таблицы создаст платформа при "
@@ -2372,6 +2379,95 @@ int runOneCdUpdate(const std::filesystem::path& path, const std::string& objectU
     return finishEditorWrite(*editor, options, u"Записано в " + path.u16string());
 }
 
+/// «object» и «manager» — как в контрактах ядра; русские слова принимаются,
+/// потому что ими модули называют в конфигураторе.
+bool moduleKindFromName(const std::string& name, v8::metadata::CatalogModuleKind* kind) {
+    if (name == "object" || name == "объекта") {
+        *kind = v8::metadata::CatalogModuleKind::Object;
+        return true;
+    }
+    if (name == "manager" || name == "менеджера") {
+        *kind = v8::metadata::CatalogModuleKind::Manager;
+        return true;
+    }
+    return false;
+}
+
+int runOneCdModule(const std::filesystem::path& path, const std::string& objectUtf8,
+                   const std::string& kindName, const std::string& outPath) {
+    v8::metadata::CatalogModuleKind kind = v8::metadata::CatalogModuleKind::Object;
+    if (!moduleKindFromName(kindName, &kind)) {
+        printError(u"Вид модуля: object или manager");
+        return 2;
+    }
+    std::u16string error;
+    std::u16string text;
+    bool present = false;
+    if (!v8::metadata::readCatalogModule(path, v8::base::fromUtf8(objectUtf8), kind, &text, &present,
+                                         &error)) {
+        printError(error);
+        return 1;
+    }
+    if (!present) {
+        printLine(u"Модуль не создан: в CONFIG нет элемента для этого модуля.");
+        return 0;
+    }
+    if (outPath.empty()) {
+        printLine(text);
+        return 0;
+    }
+    std::ofstream stream(std::filesystem::path(v8::base::fromUtf8(outPath)),
+                         std::ios::binary | std::ios::trunc);
+    if (!stream) {
+        printError(u"Не удалось открыть файл для записи: " + v8::base::fromUtf8(outPath));
+        return 1;
+    }
+    const std::string bytes = v8::base::toUtf8(text);
+    stream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    if (!stream) {
+        printError(u"Не удалось записать файл: " + v8::base::fromUtf8(outPath));
+        return 1;
+    }
+    printLine(u"Модуль выгружен в " + v8::base::fromUtf8(outPath));
+    return 0;
+}
+
+int runOneCdSetModule(const std::filesystem::path& path, const std::string& objectUtf8,
+                      const std::string& kindName, const std::string& filePath,
+                      const v8::storage::WriteOptions& options) {
+    v8::metadata::CatalogModuleKind kind = v8::metadata::CatalogModuleKind::Object;
+    if (!moduleKindFromName(kindName, &kind)) {
+        printError(u"Вид модуля: object или manager");
+        return 2;
+    }
+    std::u16string error;
+    const std::u16string text = readSource(v8::base::fromUtf8(filePath), &error);
+    if (!error.empty()) {
+        printError(error);
+        return 1;
+    }
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::ModuleUpdateResult result;
+    if (!v8::metadata::updateCatalogModule(*editor, v8::base::fromUtf8(objectUtf8), kind, text,
+                                           &result, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    std::u16string line = std::u16string(v8::metadata::catalogModuleTitle(kind)) +
+                          u" справочника «" +
+                          v8::base::fromUtf8(objectUtf8) + u"»: элемент " + result.elementName;
+    line += result.created ? u", создан" : u", обновлён";
+    line += u", символов: " + u16Number(static_cast<std::uint32_t>(result.text.size()));
+    printLine(line + u".");
+    return finishEditorWrite(*editor, options, u"Записано в " + path.u16string());
+}
+
 int runOneCdDeleteRow(const std::filesystem::path& path, const std::string& tableName,
                       std::uint32_t record, const v8::storage::WriteOptions& options) {
     std::u16string error;
@@ -2967,9 +3063,64 @@ int runOneCd(const std::vector<std::string>& args,
         }
         return runOneCdUpdate(paths[3], args[4], update, options);
     }
+    if (subcommand == "module" || subcommand == "setmodule") {
+        if (args.size() < 6) {
+            printError(subcommand == "module"
+                           ? u"Использование: v8tool 1cd module <база> <справочник> "
+                             u"<object|manager> [--out <файл>]"
+                           : u"Использование: v8tool 1cd setmodule <база> <справочник> "
+                             u"<object|manager> --file <файл.bsl> [--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        std::string out;
+        std::string file;
+        bool haveFile = false;
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--dry-run") {
+                options.dryRun = true;
+                continue;
+            }
+            if (arg == "--no-backup") {
+                options.backup = false;
+                continue;
+            }
+            const auto takeValue = [&](const char* prefix, std::string& value) {
+                const std::string flag(prefix);
+                if (arg == flag && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (arg.rfind(flag + "=", 0) == 0) {
+                    value = arg.substr(flag.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            if (takeValue("--out", out)) {
+                continue;
+            }
+            if (takeValue("--file", file)) {
+                haveFile = true;
+                continue;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+            return 2;
+        }
+        if (subcommand == "module") {
+            return runOneCdModule(paths[3], args[4], args[5], out);
+        }
+        if (!haveFile) {
+            printError(u"Укажите файл модуля: --file <файл.bsl>");
+            return 2;
+        }
+        return runOneCdSetModule(paths[3], args[4], args[5], file, options);
+    }
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
                u". Доступны: info, tables, fields, index, record, dump, config, blobs, verify, "
-               u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, initconfig, update.");
+               u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, initconfig, update, "
+               u"module, setmodule.");
     return 2;
 }
 

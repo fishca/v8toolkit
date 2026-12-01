@@ -126,6 +126,49 @@ bool readCatalogProperties(const std::filesystem::path& databasePath, std::u16st
 bool updateCatalog(v8::storage::DatabaseEditor& editor, const CatalogUpdate& update,
                    CatalogUpdateResult* result, std::u16string* error);
 
+/// Модуль справочника, который конфигуратор показывает отдельной вкладкой.
+enum class CatalogModuleKind {
+    Object,  ///< «Модуль объекта», элемент `<uuid>.0`
+    Manager, ///< «Модуль менеджера», элемент `<uuid>.3`
+};
+
+/// Заголовок вкладки: «Модуль объекта» или «Модуль менеджера».
+std::u16string_view catalogModuleTitle(CatalogModuleKind kind);
+
+/// Суффикс элемента в `CONFIG` (`.0` или `.3`).
+std::u16string_view catalogModuleSuffix(CatalogModuleKind kind);
+
+struct ModuleUpdateResult {
+    /// Имя элемента в `CONFIG`, например `94f4f553-…-cba25aee4c44.0`.
+    std::u16string elementName;
+    /// Текст модуля после записи.
+    std::u16string text;
+    /// Элемента не было и он создан: так же поступает платформа, когда
+    /// пустой модуль впервые сохраняют.
+    bool created = false;
+    /// Строк кэшей (`PARAMS`), сброшенных записью.
+    std::size_t cachesReset = 0;
+};
+
+/// Читает текст модуля справочника из применённой конфигурации (ADR-0040).
+/// `present == false` — элемента в `CONFIG` нет; 1С показывает такой модуль
+/// пустым, и это нормальное состояние только что созданного справочника.
+bool readCatalogModule(const std::filesystem::path& databasePath, std::u16string_view catalog,
+                       CatalogModuleKind kind, std::u16string* text, bool* present,
+                       std::u16string* error);
+
+/// Записывает текст модуля объекта или менеджера справочника.
+///
+/// Модуль хранится элементом `<uuid>.0` / `<uuid>.3`: вложенный контейнер
+/// `1C:V8` 1.5 с двумя элементами, `info` (флаги модуля, 15 байт) и `text`
+/// (UTF-8 с BOM, без сжатия).  Правка пересобирает только этот контейнер;
+/// `info` сохраняется байт в байт, остальные файлы `CONFIG` не меняются.
+/// Если модуля не было, создаётся элемент с `info` `{3,1,0,"",0}` — ровно
+/// такой платформа пишет для впервые сохранённого модуля (ADR-0040).
+bool updateCatalogModule(v8::storage::DatabaseEditor& editor, std::u16string_view catalog,
+                         CatalogModuleKind kind, std::u16string_view text,
+                         ModuleUpdateResult* result, std::u16string* error);
+
 /// Creates the first configuration of a file infobase, so that a base created
 /// without a configuration can be edited without the platform (ADR-0033):
 /// writes `root`, `version`, `versions`, the configuration object and the
