@@ -34,6 +34,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0026](0026-index-string-characters.md) | Строковый ключ индекса: полный набор символов и вторичный уровень | accepted, развивает [0025](0025-1cd-indexes.md), уточнён в [0027](0027-icu-collation-reference.md) |
 | [0027](0027-icu-collation-reference.md) | Строковый ключ индекса — sort key ICU 4.6 | accepted, уточняет [0026](0026-index-string-characters.md); реализовано для латиницы и кириллицы |
 | [0028](0028-free-record-reuse.md) | Переиспользование свободных записей при вставке | accepted, уточняет [0024](0024-1cd-write.md) и [0025](0025-1cd-indexes.md) |
+| [0029](0029-1cd-free-pages.md) | Переиспользование свободных страниц при правке | accepted, уточняет [0024](0024-1cd-write.md), [0025](0025-1cd-indexes.md) и [0028](0028-free-record-reuse.md) |
 
 ## Шаблон
 
