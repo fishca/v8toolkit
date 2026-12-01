@@ -318,6 +318,10 @@ void MainWindow::buildMenu() {
     saveFormAction_->setShortcut(QKeySequence::Save);
     connect(saveFormAction_, &QAction::triggered, this, [this] { saveCurrentForm(); });
 
+    saveModuleAction_ = fileMenu->addAction(QStringLiteral("Сохранить модуль"));
+    saveModuleAction_->setShortcut(QKeySequence::Save);
+    saveModuleAction_->setEnabled(false);
+    connect(saveModuleAction_, &QAction::triggered, this, [this] { saveCurrentModule(); });
     saveFormAsAction_ = fileMenu->addAction(QStringLiteral("Сохранить форму как…"));
     connect(saveFormAsAction_, &QAction::triggered, this, [this] { saveCurrentFormAs(); });
 
@@ -1715,6 +1719,8 @@ void MainWindow::closeModuleTabs() {
             tabs_->removeTab(index);
         }
         moduleTabEditors_.remove(tab);
+        moduleBindings_.remove(tab);
+        moduleDirty_.remove(tab);
         tab->deleteLater();
     }
     moduleTabs_.clear();
@@ -2834,8 +2840,16 @@ void MainWindow::updateDesignerActions() {
     FormDesigner* designer = currentDesigner();
     const bool active = designer != nullptr;
     const bool hasSelection = active && designer->hasSelection();
+    // Ctrl+S один: когда открыта вкладка модуля, он принадлежит ей, иначе —
+    // форме.  Оба одновременно включёнными быть не могут.
+    const bool moduleTab = tabs_ != nullptr && tabs_->currentWidget() != nullptr &&
+                           moduleBindings_.contains(tabs_->currentWidget());
+    if (saveModuleAction_ != nullptr) {
+        saveModuleAction_->setEnabled(
+            moduleTab && moduleDirty_.value(tabs_->currentWidget(), false));
+    }
     if (saveFormAction_ != nullptr) {
-        saveFormAction_->setEnabled(active);
+        saveFormAction_->setEnabled(active && !moduleTab);
     }
     if (saveFormAsAction_ != nullptr) {
         saveFormAsAction_->setEnabled(active);
@@ -3010,11 +3024,29 @@ void MainWindow::openObjectModule(int categoryIndex, int objectIndex, int module
     // два модуля менеджера разных справочников выглядели бы одинаково.
     const QString title =
         toQString(object.displayName()) + QStringLiteral(": ") + toQString(module.title);
-    openModuleTab(title, toQString(module.elementName), toQString(module.text), module.present);
+
+    // Правка модулей пока есть только у справочников (ADR-0040): у остальных
+    // видов объектов нет ни измеренного формата записи, ни проверки.
+    CatalogModuleBinding binding;
+    bool editable = false;
+    const CfCatalog::CategoryInfo* categoryInfo = CfCatalog::category(toQString(category.guid));
+    if (categoryInfo != nullptr && categoryInfo->typeTitle == QStringLiteral("Справочник")) {
+        if (module.title == u"Модуль объекта") {
+            binding.kind = v8::metadata::CatalogModuleKind::Object;
+            editable = true;
+        } else if (module.title == u"Модуль менеджера") {
+            binding.kind = v8::metadata::CatalogModuleKind::Manager;
+            editable = true;
+        }
+        binding.objectName = object.name;
+    }
+    openModuleTab(title, toQString(module.elementName), toQString(module.text), module.present,
+                  editable ? &binding : nullptr);
 }
 
 void MainWindow::openModuleTab(const QString& title, const QString& elementName,
-                               const QString& text, bool present) {
+                               const QString& text, bool present,
+                               const CatalogModuleBinding* binding) {
     if (QWidget* existing = moduleTabs_.value(elementName)) {
         lastModuleTab_ = existing;
         tabs_->setCurrentWidget(existing);
@@ -3027,7 +3059,11 @@ void MainWindow::openModuleTab(const QString& title, const QString& elementName,
     const QString hintText =
         present ? QStringLiteral("Только чтение: текст модуля из базы, элемент %1").arg(elementName)
                 : QStringLiteral("Модуль не заполнен: элемента %1 в файле нет").arg(elementName);
-    auto* hint = new QLabel(hintText, tab);
+    auto* hint = new QLabel(binding != nullptr
+                                ? QStringLiteral("Правка: Ctrl+S сохраняет модуль в базу (элемент %1)")
+                                      .arg(elementName)
+                                : hintText,
+                            tab);
     hint->setObjectName(QStringLiteral("contentHint"));
     hint->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
@@ -3037,9 +3073,9 @@ void MainWindow::openModuleTab(const QString& title, const QString& elementName,
     editor->setFont(editorFont);
     editor->setTabStopDistance(QFontMetricsF(editorFont).horizontalAdvance(QLatin1Char(' ')) * 4);
     editor->setLineWrapMode(QPlainTextEdit::NoWrap);
-    // Записи в базу пока нет (ADR-0011), поэтому текст не редактируется:
-    // правки всё равно негде сохранить.
-    editor->setReadOnly(true);
+    // Модуль справочника правится и сохраняется в CONFIG (ADR-0040); остальное
+    // остаётся только для чтения: записывать его пока некуда.
+    editor->setReadOnly(binding == nullptr);
     editor->setPlainText(text);
     (void)new BslHighlighter(editor->document());
 
@@ -3050,8 +3086,170 @@ void MainWindow::openModuleTab(const QString& title, const QString& elementName,
     tabs_->setTabToolTip(tabIndex, QStringLiteral("%1\nЭлемент: %2").arg(title, elementName));
     moduleTabs_.insert(elementName, tab);
     moduleTabEditors_.insert(tab, editor);
+    if (binding != nullptr) {
+        moduleBindings_.insert(tab, *binding);
+        moduleDirty_.insert(tab, false);
+        // Звёздочка в заголовке — тот же признак несохранённых правок, что и
+        // в редакторах 1С; сохраняется только по Ctrl+S или пункту меню.
+        connect(editor->document(), &QTextDocument::modificationChanged, this,
+                [this, tab, title, editor](bool modified) {
+                    const int index = tabs_->indexOf(tab);
+                    if (index < 0) {
+                        return;
+                    }
+                    moduleDirty_[tab] = modified;
+                    tabs_->setTabText(index, modified ? title + QStringLiteral(" *") : title);
+                    if (tabs_->currentWidget() == tab) {
+                        updateDesignerActions();
+                    }
+                });
+        editor->document()->setModified(false);
+    }
     tabs_->setCurrentWidget(tab);
     statusBar()->showMessage(QStringLiteral("Открыт: ") + title);
+}
+
+
+bool MainWindow::openModuleByName(const QString& object, const QString& kindName) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    const std::u16string wanted = object.toStdU16String();
+    for (std::size_t categoryIndex = 0; categoryIndex < configuration.categories.size();
+         ++categoryIndex) {
+        v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+        if (CfCatalog::category(toQString(category.guid)) == nullptr) {
+            continue;
+        }
+        for (std::size_t objectIndex = 0; objectIndex < category.objects.size(); ++objectIndex) {
+            v8::metadata::cf::Object& candidate = category.objects[objectIndex];
+            if (!v8::base::equalsIgnoreCase(candidate.name, wanted)) {
+                continue;
+            }
+            const std::vector<v8::metadata::cf::ObjectModule> modules =
+                cfReader_->objectModules(candidate);
+            const std::u16string wantedTitle =
+                kindName == QStringLiteral("manager") ? u"Модуль менеджера" : u"Модуль объекта";
+            for (std::size_t moduleIndex = 0; moduleIndex < modules.size(); ++moduleIndex) {
+                if (modules[moduleIndex].title != wantedTitle) {
+                    continue;
+                }
+                openObjectModule(static_cast<int>(categoryIndex), static_cast<int>(objectIndex),
+                                 static_cast<int>(moduleIndex));
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool MainWindow::saveModuleFile(const QString& object, const QString& kindName,
+                              const QString& filePath) {
+    CatalogModuleBinding binding;
+    binding.objectName = object.toStdU16String();
+    binding.kind = kindName == QStringLiteral("manager")
+                       ? v8::metadata::CatalogModuleKind::Manager
+                       : v8::metadata::CatalogModuleKind::Object;
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        statusBar()->showMessage(QStringLiteral("Не удалось открыть файл: ") + filePath);
+        return false;
+    }
+    const QString text = QString::fromUtf8(file.readAll());
+    QString error;
+    if (!writeCatalogModule(binding, text, &error)) {
+        // Smoke-прогон идёт без диалога: причина должна попасть в файл рядом
+        // с базой, иначе неудачу нечем объяснить.
+        qWarning("v8designer: модуль не сохранён: %s", qUtf8Printable(error));
+        appendOutput(error);
+        statusBar()->showMessage(error);
+        return false;
+    }
+    return true;
+}
+
+bool MainWindow::writeCatalogModule(const CatalogModuleBinding& binding, const QString& text,
+                                   QString* error) {
+    // Reader держит файл открытым на чтение, а запись заменяет его целиком —
+    // как и у правки справочника, файл освобождается до записи (ADR-0024).
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> database =
+        v8::storage::DatabaseEditor::open(
+            CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String())), options,
+            &failure);
+    if (database == nullptr) {
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::ModuleUpdateResult result;
+    if (!v8::metadata::updateCatalogModule(*database, binding.objectName, binding.kind,
+                                           text.toStdU16String(), &result, &failure)) {
+        database->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    if (!database->save(&failure)) {
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    // Дерево перечитывается из файла, вкладки модулей остаются: имена
+    // элементов не менялись, а их текст теперь совпадает с базой.
+    reloadConfigurationSilently();
+    const QString verb = result.created ? QStringLiteral("создан") : QStringLiteral("сохранён");
+    statusBar()->showMessage(
+        QStringLiteral("Модуль %1: элемент %2").arg(verb, toQString(result.elementName)));
+    return true;
+}
+
+bool MainWindow::reloadConfigurationSilently() {
+    if (cfPath_.isEmpty()) {
+        return false;
+    }
+    std::u16string error;
+    std::unique_ptr<v8::metadata::cf::Reader> reader =
+        v8::metadata::cf::Reader::open(std::filesystem::path(cfPath_.toStdU16String()), &error);
+    if (reader == nullptr) {
+        appendOutput(toQString(error));
+        return false;
+    }
+    cfReader_ = std::move(reader);
+    rootModules_.clear();
+    rootModulesLoaded_ = false;
+    populateCfTree();
+    return true;
+}
+
+bool MainWindow::saveCurrentModule() {
+    QWidget* tab = tabs_->currentWidget();
+    if (tab == nullptr || !moduleBindings_.contains(tab)) {
+        return false;
+    }
+    auto* editor = moduleTabEditors_.value(tab);
+    if (editor == nullptr) {
+        return false;
+    }
+    const CatalogModuleBinding binding = moduleBindings_.value(tab);
+    QString error;
+    if (!writeCatalogModule(binding, editor->toPlainText(), &error)) {
+        QMessageBox::warning(this, QStringLiteral("Модуль не сохранён"), error);
+        return false;
+    }
+    editor->document()->setModified(false);
+    moduleDirty_[tab] = false;
+    updateDesignerActions();
+    return true;
 }
 
 void MainWindow::appendOutput(const QString& text) {

@@ -11,6 +11,7 @@
 #include "catalog_create.h"
 #include "catalog_edit.h"
 #include "v8/metadata/cf_configuration.h"
+#include "v8/metadata/config_writer.h"
 #include "v8/metadata/configuration.h"
 
 class QAction;
@@ -66,6 +67,14 @@ public:
     /// проверял тот же путь записи, но не ждал нажатия кнопки.
     bool createCatalog(const QString& name, bool interactive = false,
                        CatalogCreate::Report* report = nullptr);
+
+    /// Smoke-путь правки модуля: пишет текст из файла в модуль объекта или
+    /// менеджера справочника, без вкладки и диалогов (ADR-0040).
+    bool saveModuleFile(const QString& object, const QString& kindName, const QString& filePath);
+
+    /// Открывает вкладку модуля справочника по имени объекта; путь для
+    /// smoke-прогонов и снимков: вкладка та же, что открывает меню.
+    bool openModuleByName(const QString& object, const QString& kindName);
 
     /// Правка справочника из контекстного меню: диалог с именем, синонимом и
     /// комментарием, запись в базу и перестроение дерева (ADR-0038).
@@ -188,10 +197,25 @@ private:
     /// Opens one module of a metadata object («Модуль объекта», …) in its own
     /// read-only tab.
     void openObjectModule(int categoryIndex, int objectIndex, int moduleIndex);
-    /// Creates (or activates) the read-only tab of a module; `elementName`
-    /// identifies it, so the same module never opens twice.
+    /// Creates (or activates) the tab of a module; `elementName` identifies it,
+    /// so the same module never opens twice.
+    /// Модуль справочника, привязанный к вкладке: правки пишутся в базу
+    /// (ADR-0040).  Вкладки остальных объектов остаются «только чтение».
+    struct CatalogModuleBinding {
+        std::u16string objectName;
+        v8::metadata::CatalogModuleKind kind;
+    };
     void openModuleTab(const QString& title, const QString& elementName, const QString& text,
-                       bool present);
+                       bool present, const CatalogModuleBinding* binding = nullptr);
+    /// Сохраняет текст текущей вкладки модуля справочника; false — нечего
+    /// сохранять или запись отклонена.
+    bool saveCurrentModule();
+    /// Пишет модуль в базу тем же путём, что и вкладка (ADR-0040).
+    bool writeCatalogModule(const CatalogModuleBinding& binding, const QString& text,
+                            QString* error);
+    /// Перечитывает конфигурацию после записи, не закрывая вкладки: имена
+    /// элементов не меняются, поэтому открытые модули остаются валидными.
+    bool reloadConfigurationSilently();
     /// Closes the tabs opened for a previously opened base.
     void closeModuleTabs();
     /// Root modules of the open base, read once and cached.
@@ -224,6 +248,7 @@ private:
     QAction* newFormAction_ = nullptr;
     QAction* openFormAction_ = nullptr;
     QAction* saveFormAction_ = nullptr;
+    QAction* saveModuleAction_ = nullptr;
     QAction* saveFormAsAction_ = nullptr;
     QAction* closeFormAction_ = nullptr;
     QAction* undoFormAction_ = nullptr;
@@ -257,6 +282,8 @@ private:
     QHash<QWidget*, FormDesigner*> designerTabs_;
     QHash<QString, FormDesigner*> designerPaths_;
     QHash<QWidget*, QPlainTextEdit*> moduleTabEditors_;
+    QHash<QWidget*, CatalogModuleBinding> moduleBindings_;
+    QHash<QWidget*, bool> moduleDirty_;
     /// Last selected module tab: keeps «Выполнить» on the module the user
     /// opened even after the result switched the view to «Сообщения».
     QWidget* lastModuleTab_ = nullptr;

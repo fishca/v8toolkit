@@ -109,6 +109,14 @@ int main(int argc, char** argv) {
             i += 2;
             continue;
         }
+        if (argument == QStringLiteral("--set-module")) {
+            i += 3;
+            continue;
+        }
+        if (argument == QStringLiteral("--open-module")) {
+            i += 2;
+            continue;
+        }
         if (argument == QStringLiteral("--smoke-test")) {
             continue;
         }
@@ -122,11 +130,28 @@ int main(int argc, char** argv) {
         window.openFile(startupFile);
     }
 
+    // `--set-module <объект> <object|manager> <файл>` пишет модуль тем же
+    // путём, что и Ctrl+S на вкладке модуля (ADR-0040).
+    const int setModuleIndex = arguments.indexOf(QStringLiteral("--set-module"));
+    bool catalogFailed = false;
+    if (setModuleIndex >= 0 && setModuleIndex + 3 < arguments.size()) {
+        catalogFailed = !window.saveModuleFile(arguments.at(setModuleIndex + 1),
+                                               arguments.at(setModuleIndex + 2),
+                                               arguments.at(setModuleIndex + 3));
+    }
+
     // `--add-catalog <имя>` writes a catalog through the same code path as the
     // context menu item, but without dialogs: smoke runs check the real write
     // and the tree refresh, not a separate branch of code (ADR-0032).
+    const int openModuleIndex = arguments.indexOf(QStringLiteral("--open-module"));
+    if (openModuleIndex >= 0 && openModuleIndex + 2 < arguments.size()) {
+        if (!window.openModuleByName(arguments.at(openModuleIndex + 1),
+                                     arguments.at(openModuleIndex + 2))) {
+            catalogFailed = true;
+        }
+    }
+
     const int addCatalogIndex = arguments.indexOf(QStringLiteral("--add-catalog"));
-    bool catalogFailed = false;
     if (addCatalogIndex >= 0 && addCatalogIndex + 1 < arguments.size()) {
         catalogFailed = !window.createCatalog(arguments.at(addCatalogIndex + 1));
     }
