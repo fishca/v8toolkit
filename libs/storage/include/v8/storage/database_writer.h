@@ -15,6 +15,31 @@ namespace v8::storage {
 /// `field=value` pairs in their command-line text form.
 using FieldValues = std::vector<std::pair<std::u16string, std::u16string>>;
 
+/// One index of a table being created: the platform writes the trees of a new
+/// table empty, so only the key layout matters.
+struct NewTableIndex {
+    std::uint32_t keyLength = 0;
+    bool unique = false;
+};
+
+/// Everything needed to add one physical table to the database.
+struct NewTableSpec {
+    /// Full descriptor text (1cd-format.md §6) with a `{"Files",0,0,0}` node:
+    /// the page numbers of the new objects are patched into it.
+    std::u16string descriptor;
+    /// Indexes in descriptor order; empty when the table has none.
+    std::vector<NewTableIndex> indexes;
+    /// Create an empty blob object as well (tables with `I`/`NT`/`T` fields).
+    bool withBlobFile = false;
+};
+
+/// Page numbers of the objects created for a table; zero means "absent".
+struct TableLocations {
+    std::uint32_t data = 0;
+    std::uint32_t blob = 0;
+    std::uint32_t index = 0;
+};
+
 struct WriteOptions {
     /// Validate and apply all changes to the working copy, then throw it away
     /// instead of replacing the file.  The target file never changes.
@@ -63,6 +88,13 @@ public:
     /// Marks a row as deleted (pushes it onto the free-record chain of the
     /// table) and removes it from every index of the table.
     bool deleteRecord(std::u16string_view table, std::uint32_t record, std::u16string* error);
+
+    /// Appends a new table to the database: writes its objects (an empty data
+    /// file, an empty index file and, on request, a blob file), adds the
+    /// descriptor to the table catalog of the root object and returns the page
+    /// numbers.  The view is refreshed, so the table is immediately usable.
+    bool createTable(const NewTableSpec& spec, TableLocations* locations,
+                     std::u16string* error);
 
     /// Diagnostic: replaces the bytes of a live row exactly as given and does
     /// **not** touch the table's indexes.  Needed to stage states that the

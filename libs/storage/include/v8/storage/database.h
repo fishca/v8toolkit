@@ -180,6 +180,12 @@ public:
         return system_;
     }
 
+    /// Descriptor text exactly as stored in the table catalog: the writer
+    /// derives new tables from existing ones (fields, indexes, record lock).
+    const std::u16string& descriptor() const {
+        return descriptor_;
+    }
+
     /// Page numbers of the table's files (rows, blobs, indexes).
     const TableFiles& files() const {
         return files_;
@@ -231,6 +237,7 @@ private:
                              const std::shared_ptr<PageFile>& file, std::u16string* error);
 
     std::u16string name_;
+    std::u16string descriptor_;
     std::vector<Field> fields_;
     std::vector<IndexInfo> indexes_;
     TableFiles files_;

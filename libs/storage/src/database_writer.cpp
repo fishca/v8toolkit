@@ -7,6 +7,8 @@
 #include <cstring>
 #include <string_view>
 
+#include "blob_chain.h"
+#include "descriptor_text.h"
 #include "free_page_space.h"
 #include "index_builder.h"
 #include "index_key.h"
@@ -20,8 +22,20 @@
 namespace v8::storage {
 namespace {
 
-constexpr std::size_t kBlobChunkSize = 256;
-constexpr std::size_t kBlobChunkPayload = 250;
+using internal::chunkCount;
+using internal::kBlobChunkPayload;
+using internal::kBlobChunkSize;
+using internal::readBlobChain;
+using internal::withFilesNode;
+using internal::writeBlobChain;
+
+/// Root object of the 8.3.8 database and the chunk of its first blob, which
+/// holds the table catalog (1cd-format.md §5).
+constexpr std::uint32_t kRootObjectBlock = 2;
+constexpr std::uint32_t kRootCatalogChunk = 1;
+/// Locale of the root object and the `u32` table counter after it.
+constexpr std::size_t kRootLocaleSize = 32;
+constexpr std::size_t kRootCatalogHeader = kRootLocaleSize + 4;
 
 std::u16string ascii(std::string_view text) {
     return std::u16string(text.begin(), text.end());
@@ -260,6 +274,77 @@ bool compactTableBlobs(DatabaseEditor::Impl& impl, const Table& table, std::u16s
         return false;
     }
     return impl.writer->writeAll(table.files().blob, fresh, error);
+}
+
+/// Adds one descriptor to the table catalog of the root object and rewrites
+/// the root stream.  The catalog keeps the shape the platform writes: chunk 1
+/// holds the locale, the table counter and one chunk index per descriptor,
+/// the descriptors follow as chains of their own (1cd-format.md §5).
+bool appendTableDescriptor(DatabaseEditor::Impl& impl, std::u16string_view descriptor,
+                           std::u16string* error) {
+    auto reader = ObjectReader::open(impl.store, DatabaseFormat::Version8_3_8, kRootObjectBlock,
+                                     error);
+    if (!reader) {
+        return false;
+    }
+    std::vector<std::uint8_t> rootStream;
+    if (!reader->readAll(rootStream, error)) {
+        return false;
+    }
+    std::vector<std::uint8_t> catalog;
+    if (!readBlobChain(rootStream, kRootCatalogChunk, catalog, error)) {
+        return false;
+    }
+    if (catalog.size() < kRootCatalogHeader) {
+        setError(error, u"Каталог таблиц в корневом объекте слишком короткий");
+        return false;
+    }
+    const std::int32_t tableCount =
+        static_cast<std::int32_t>(ByteReader::u32At(catalog, kRootLocaleSize));
+    if (tableCount < 0 || tableCount > 1'000'000 ||
+        catalog.size() < kRootCatalogHeader + static_cast<std::size_t>(tableCount) * 4) {
+        setError(error, u"Некорректный каталог таблиц в корневом объекте");
+        return false;
+    }
+
+    std::vector<std::vector<std::uint8_t>> descriptors;
+    descriptors.reserve(static_cast<std::size_t>(tableCount) + 1);
+    for (std::int32_t i = 0; i < tableCount; ++i) {
+        const std::uint32_t chunk =
+            ByteReader::u32At(catalog, kRootCatalogHeader + static_cast<std::size_t>(i) * 4);
+        std::vector<std::uint8_t> bytes;
+        if (!readBlobChain(rootStream, chunk, bytes, error)) {
+            return false;
+        }
+        descriptors.push_back(std::move(bytes));
+    }
+    const std::string added = v8::base::toUtf8(descriptor);
+    descriptors.emplace_back(added.begin(), added.end());
+
+    // Chunk plan: chunk 0 is reserved, chunk 1 starts the catalog, then one
+    // chain per descriptor in catalog order.
+    const std::size_t catalogLength = kRootCatalogHeader + descriptors.size() * 4;
+    const std::size_t catalogChunks = chunkCount(catalogLength);
+    std::vector<std::uint32_t> firstChunk(descriptors.size());
+    std::uint32_t nextChunk = kRootCatalogChunk + static_cast<std::uint32_t>(catalogChunks);
+    for (std::size_t i = 0; i < descriptors.size(); ++i) {
+        firstChunk[i] = nextChunk;
+        nextChunk += static_cast<std::uint32_t>(chunkCount(descriptors[i].size()));
+    }
+    std::vector<std::uint8_t> rebuilt(static_cast<std::size_t>(nextChunk) * kBlobChunkSize,
+                                      std::uint8_t{0});
+    std::vector<std::uint8_t> catalogBytes(catalogLength, std::uint8_t{0});
+    std::memcpy(catalogBytes.data(), catalog.data(), kRootLocaleSize);
+    ByteWriter::u32At(catalogBytes, kRootLocaleSize,
+                      static_cast<std::uint32_t>(descriptors.size()));
+    for (std::size_t i = 0; i < descriptors.size(); ++i) {
+        ByteWriter::u32At(catalogBytes, kRootCatalogHeader + i * 4, firstChunk[i]);
+    }
+    writeBlobChain(rebuilt, kRootCatalogChunk, catalogBytes);
+    for (std::size_t i = 0; i < descriptors.size(); ++i) {
+        writeBlobChain(rebuilt, firstChunk[i], descriptors[i]);
+    }
+    return impl.writer->writeAll(kRootObjectBlock, rebuilt, error);
 }
 
 } // namespace
@@ -709,9 +794,64 @@ bool DatabaseEditor::deleteRecord(std::u16string_view tableName, std::uint32_t r
     return impl_->reload(error);
 }
 
+bool DatabaseEditor::createTable(const NewTableSpec& spec, TableLocations* locations,
+                                 std::u16string* error) {
+    const std::uint32_t pageSize = impl_->view->info().pageSize;
+    std::vector<IndexBuildData> indexes(spec.indexes.size());
+    for (std::size_t i = 0; i < spec.indexes.size(); ++i) {
+        indexes[i].keyLength = spec.indexes[i].keyLength;
+        indexes[i].unique = spec.indexes[i].unique;
+    }
+    std::vector<std::uint8_t> indexStream;
+    if (!indexes.empty() &&
+        !buildIndexObjectStream(indexes, pageSize, indexStream, error)) {
+        return false;
+    }
 
-bool DatabaseEditor::writeRecordRaw(std::u16string_view tableName, std::uint32_t record,
-                                    std::span<const std::uint8_t> bytes,
+    // The objects of the new table are appended at the end of the file.  The
+    // append-only writer is used on purpose: the free-page list belongs to the
+    // editing writer, and a page from it is not an object yet.
+    ObjectWriter appended(impl_->store);
+    const auto createObject = [&](std::span<const std::uint8_t> stream,
+                                  std::uint32_t* page) -> bool {
+        std::uint32_t header = 0;
+        if (!impl_->store->appendPages(1, &header, error)) {
+            return false;
+        }
+        if (!appended.writeAll(header, stream, error)) {
+            return false;
+        }
+        *page = header;
+        return true;
+    };
+    TableLocations created;
+    if (!createObject({}, &created.data)) {
+        return false;
+    }
+    if (spec.withBlobFile && !createObject({}, &created.blob)) {
+        return false;
+    }
+    if (!indexStream.empty() && !createObject(indexStream, &created.index)) {
+        return false;
+    }
+
+    const std::string descriptor =
+        withFilesNode(v8::base::toUtf8(spec.descriptor), created.data, created.blob,
+                      created.index);
+    if (!appendTableDescriptor(*impl_, v8::base::fromUtf8(descriptor), error)) {
+        return false;
+    }
+    impl_->dirty = true;
+    if (!impl_->reload(error)) {
+        return false;
+    }
+    if (locations != nullptr) {
+        *locations = created;
+    }
+    return true;
+}
+
+bool DatabaseEditor::writeRecordRaw(std::u16string_view tableName, std::uint32_t record,                                    std::span<const std::uint8_t> bytes,
                                     std::u16string* error) {
     const Table* table = findTable(tableName);
     if (table == nullptr) {

@@ -570,6 +570,7 @@ Table::~Table() = default;
 
 bool Table::initFromDescription(std::string_view descriptor, DatabaseFormat format,
                                 const std::shared_ptr<PageFile>& file, std::u16string* error) {
+    descriptor_ = base::fromUtf8(descriptor);
     std::u16string parseError;
     const auto parsed = internal::parseText(descriptor, &parseError);
     if (!parsed) {

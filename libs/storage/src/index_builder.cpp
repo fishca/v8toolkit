@@ -165,24 +165,15 @@ std::vector<std::uint8_t> buildLeafPage(const std::vector<IndexEntry>& entries, 
                                         bool unique, std::uint32_t prevPage,
                                         std::uint32_t nextPage, std::u16string* error) {
     std::vector<std::uint8_t> page(pageSize, std::uint8_t{0});
-    const std::size_t datasize = pageSize - kLeafHeader;
+    LeafLayout layout = plan.layout;
     if (plan.itemCount == 0) {
-        // The platform initialises empty leaf pages with maximal field sizes.
-        putU16(page, 0, static_cast<std::uint16_t>(2 | (plan.root ? 1 : 0)));
-        putU16(page, 2, 0);
-        putU32(page, 4, prevPage);
-        putU32(page, 8, nextPage);
-        putU16(page, 12, static_cast<std::uint16_t>(datasize));
-        putU32(page, 14, 0xFFFFFFFFu);
-        putU16(page, 18, 0xFFFF);
-        putU16(page, 20, 0xFFFF);
-        putU16(page, 22, 32);
-        putU16(page, 24, 16);
-        putU16(page, 26, 16);
-        putU16(page, 28, 8);
-        return page;
+        // An empty page still carries the layout of its key: the platform
+        // computes it for "no records yet" (record-number bits from the
+        // smallest possible number), so the masks match the key width.
+        if (!computeLeafLayout(entries, 0, 0, keyLength, pageSize, unique, layout, error)) {
+            return {};
+        }
     }
-    const LeafLayout& layout = plan.layout;
     putU16(page, 0, static_cast<std::uint16_t>(2 | (plan.root ? 1 : 0)));
     putU16(page, 2, static_cast<std::uint16_t>(plan.itemCount));
     putU32(page, 4, prevPage);
@@ -406,6 +397,9 @@ bool buildIndexObjectStream(const std::vector<IndexBuildData>& indexes, std::uin
         std::vector<std::uint8_t>& descriptor = pages[descriptors[indexNumber]];
         putU32(descriptor, 0, numbers[rootIndex]);
         putU16(descriptor, 4, static_cast<std::uint16_t>(keyLength));
+        // The platform marks every index descriptor with 0x80 in the word
+        // after the key length (measured on all 8.3.8 databases, ADR-0031).
+        putU16(descriptor, 6, 0x0080);
     }
 
     // Header page: first free page (none) followed by the start pages.

@@ -749,3 +749,81 @@ V8_TEST(onecd_write_keeps_backup) {
     }
     CHECK(found);
 }
+
+V8_TEST(onecd_create_table_adds_objects_and_descriptor) {
+    TempFile file("createtable");
+    CHECK(makeFixture(file));
+
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+    CHECK(editor != nullptr);
+    if (editor == nullptr) {
+        return;
+    }
+
+    v8::storage::NewTableSpec spec;
+    spec.descriptor =
+        u"{\"NEWT\",0,\n"
+        u"{\"Fields\",\n"
+        u"{\"ID\",\"B\",0,16,0,\"CS\"},\n"
+        u"{\"CODE\",\"NVC\",0,9,0,\"CI\"}\n"
+        u"},\n"
+        u"{\"Indexes\",\n"
+        u"{\"BYID\",1,\n"
+        u"{\"ID\",16}\n"
+        u"},\n"
+        u"{\"BYCODE\",0,\n"
+        u"{\"CODE\",9},\n"
+        u"{\"ID\",16}\n"
+        u"}\n"
+        u"},\n"
+        u"{\"Recordlock\",\"0\"},\n"
+        u"{\"Files\",0,0,0}\n"
+        u"}";
+    spec.indexes.push_back({16, true});
+    spec.indexes.push_back({29, false});
+
+    v8::storage::TableLocations locations;
+    if (!editor->createTable(spec, &locations, &error)) {
+        CHECK(false);
+        std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+    CHECK(locations.data != 0);
+    CHECK(locations.index != 0);
+    CHECK(locations.blob == 0);
+
+    const v8::storage::Table* created = editor->findTable(u"NEWT");
+    CHECK(created != nullptr);
+    if (created != nullptr) {
+        CHECK_EQ(created->fields().size(), 2u);
+        CHECK_EQ(created->recordCount(), 0u);
+        CHECK_EQ(created->indexes().size(), 2u);
+        CHECK(created->files().data == locations.data);
+        CHECK(created->files().index == locations.index);
+    }
+    CHECK(editor->save(&error));
+
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database == nullptr) {
+        return;
+    }
+    const v8::storage::Table* reopened = database->findTable(u"NEWT");
+    CHECK(reopened != nullptr);
+    if (reopened != nullptr) {
+        CHECK_EQ(reopened->fields().size(), 2u);
+        CHECK_EQ(reopened->recordCount(), 0u);
+        CHECK(reopened->indexes().size() == 2);
+        CHECK(database->findTable(u"TEST") != nullptr);
+    }
+
+    std::vector<std::u16string> problems;
+    CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+    for (const std::u16string& problem : problems) {
+        std::cerr << "  " << v8::base::toUtf8(problem) << '\n';
+    }
+    CHECK(problems.empty());
+}

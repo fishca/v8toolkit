@@ -6,6 +6,8 @@
 #include <string_view>
 #include <vector>
 
+#include "blob_chain.h"
+#include "descriptor_text.h"
 #include "object_reader.h"
 #include "object_writer.h"
 #include "page_store.h"
@@ -19,6 +21,13 @@
 namespace v8::storage {
 namespace {
 
+using internal::chunkCount;
+using internal::kBlobChunkSize;
+using internal::parseFilesNode;
+using internal::readBlobChain;
+using internal::withFilesNode;
+using internal::writeBlobChain;
+
 constexpr std::uint8_t kFreeSignature0 = 0x1C;
 constexpr std::uint8_t kFreeSignature1 = 0xFF;
 constexpr std::uint32_t kRootObjectPage = 2;
@@ -27,8 +36,6 @@ constexpr std::uint32_t kFreeObjectPage = 1;
 /// pages of a new file; everything else is appended.
 constexpr std::uint32_t kInitialPages = 3;
 constexpr std::size_t kDatabaseHeaderSize = 24;
-constexpr std::size_t kBlobChunkSize = 256;
-constexpr std::size_t kBlobChunkPayload = 250;
 
 std::u16string ascii(std::string_view text) {
     return std::u16string(text.begin(), text.end());
@@ -46,120 +53,6 @@ ObjectVersions versionsOf(std::span<const std::uint8_t> header) {
     versions.second = ByteReader::u32At(header, 8);
     versions.third = ByteReader::u32At(header, 12);
     return versions;
-}
-
-/// Reads a blob chain out of an object stream (see 1cd-format.md §4.6).
-bool readBlobChain(std::span<const std::uint8_t> stream, std::uint32_t start,
-                   std::vector<std::uint8_t>& out, std::u16string* error) {
-    out.clear();
-    std::uint32_t chunk = start;
-    std::uint64_t guard = 0;
-    while (chunk != 0) {
-        if (++guard > 10'000'000) {
-            setError(error, u"Цепочка BLOB зациклилась");
-            return false;
-        }
-        const std::uint64_t offset = static_cast<std::uint64_t>(chunk) * kBlobChunkSize;
-        if (offset + kBlobChunkSize > stream.size()) {
-            setError(error, u"Ссылка на BLOB-блок за пределами объекта");
-            return false;
-        }
-        const std::span<const std::uint8_t> record = stream.subspan(offset, kBlobChunkSize);
-        const std::uint32_t next = ByteReader::u32At(record, 0);
-        const std::uint32_t used = ByteReader::u16At(record, 4);
-        if (used > kBlobChunkPayload) {
-            setError(error, u"Блок BLOB содержит более 250 байт данных");
-            return false;
-        }
-        out.insert(out.end(), record.begin() + 6, record.begin() + 6 + used);
-        chunk = next;
-    }
-    return true;
-}
-
-void writeBlobChain(std::span<std::uint8_t> stream, std::uint32_t firstChunk,
-                    std::span<const std::uint8_t> payload) {
-    std::size_t offset = 0;
-    std::uint32_t chunk = firstChunk;
-    while (true) {
-        const std::size_t used = std::min(kBlobChunkPayload, payload.size() - offset);
-        const bool last = offset + used >= payload.size();
-        std::span<std::uint8_t> record = stream.subspan(
-            static_cast<std::size_t>(chunk) * kBlobChunkSize, kBlobChunkSize);
-        ByteWriter::u32At(record, 0, last ? 0 : chunk + 1);
-        ByteWriter::u16At(record, 4, static_cast<std::uint16_t>(used));
-        std::memcpy(record.data() + 6, payload.data() + offset, used);
-        if (last) {
-            return;
-        }
-        offset += used;
-        ++chunk;
-    }
-}
-
-/// Finds the last `{"Files",d,b,i}` node of a table descriptor.
-std::size_t filesNodePosition(std::string_view text) {
-    return text.rfind("{\"Files\",");
-}
-
-bool parseFilesNode(std::string_view text, std::uint32_t* data, std::uint32_t* blob,
-                    std::uint32_t* index) {
-    const std::size_t position = filesNodePosition(text);
-    if (position == std::string_view::npos) {
-        return false;
-    }
-    std::size_t cursor = position + 9;
-    std::uint32_t values[3] = {0, 0, 0};
-    for (int i = 0; i < 3; ++i) {
-        while (cursor < text.size() &&
-               (text[cursor] == ' ' || text[cursor] == '\r' || text[cursor] == '\n')) {
-            ++cursor;
-        }
-        std::uint64_t value = 0;
-        bool any = false;
-        while (cursor < text.size() && text[cursor] >= '0' && text[cursor] <= '9') {
-            value = value * 10 + static_cast<std::uint64_t>(text[cursor] - '0');
-            ++cursor;
-            any = true;
-        }
-        if (!any || value > 0xFFFFFFFFull) {
-            return false;
-        }
-        values[i] = static_cast<std::uint32_t>(value);
-        while (cursor < text.size() && text[cursor] == ' ') {
-            ++cursor;
-        }
-        if (i < 2) {
-            if (cursor >= text.size() || text[cursor] != ',') {
-                return false;
-            }
-            ++cursor;
-        }
-    }
-    *data = values[0];
-    *blob = values[1];
-    *index = values[2];
-    return true;
-}
-
-std::string withFilesNode(std::string_view text, std::uint32_t data, std::uint32_t blob,
-                          std::uint32_t index) {
-    const std::size_t position = filesNodePosition(text);
-    if (position == std::string_view::npos) {
-        return std::string(text);
-    }
-    const std::size_t close = text.find('}', position);
-    std::string result(text.substr(0, position));
-    result += "{\"Files\"," + std::to_string(data) + "," + std::to_string(blob) + "," +
-              std::to_string(index) + "}";
-    if (close != std::string_view::npos) {
-        result += text.substr(close + 1);
-    }
-    return result;
-}
-
-std::size_t chunkCount(std::size_t length) {
-    return (length + kBlobChunkPayload - 1) / kBlobChunkPayload;
 }
 
 struct SourceTable {

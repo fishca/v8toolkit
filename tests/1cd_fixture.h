@@ -540,5 +540,212 @@ inline std::vector<std::uint8_t> buildConfigDatabase(std::uint32_t pageSize = 40
     return pages.bytes();
 }
 
+/// Database with the file tables a real infobase keeps its metadata in, so the
+/// "create a catalog in the database" path (ADR-0031) can be exercised:
+///   CONFIG       — root, the configuration and `versions`
+///   CONFIGSAVE   — empty (one service record)
+///   PARAMS       — `DBNames` plus one derived cache that the writer drops
+///   DBSCHEMA     — schema text in SERIALIZEDDATA
+///   SCHEMASTORAGE— the same text in CURRENTSCHEMA
+/// `DBNames` is `{4,{3,...}}`, so the new table gets number 5.
+///
+/// `configuration == false` builds a base the platform created for a new
+/// infobase but never filled with a configuration: `CONFIG` and `CONFIGSAVE`
+/// hold only the service record, and the derived caches are absent (ADR-0033).
+inline std::vector<std::uint8_t> buildInfileDatabase(std::uint32_t pageSize = 4096,
+                                                     bool configuration = true) {
+    Pages pages(pageSize);
+    pages.alloc(); // 0: file header
+    pages.alloc(); // 1: free-page object
+    pages.alloc(); // 2: root object
+
+    /// Appends a payload to the blob object of one table.
+    struct Blobs {
+        std::vector<std::uint8_t> stream = std::vector<std::uint8_t>(256, std::uint8_t{0});
+        std::pair<std::uint32_t, std::uint32_t> add(std::span<const std::uint8_t> payload) {
+            const std::uint32_t first = static_cast<std::uint32_t>(stream.size() / 256);
+            std::size_t offset = 0;
+            std::uint32_t chunk = first;
+            while (true) {
+                const std::size_t used = std::min<std::size_t>(250, payload.size() - offset);
+                const bool last = offset + used >= payload.size();
+                std::array<std::uint8_t, 256> block{};
+                Pages::putU32At(block, 0, last ? 0 : chunk + 1);
+                Pages::putU16At(block, 4, static_cast<std::uint16_t>(used));
+                if (used != 0) {
+                    std::memcpy(block.data() + 6, payload.data() + offset, used);
+                }
+                stream.insert(stream.end(), block.begin(), block.end());
+                if (last) {
+                    break;
+                }
+                offset += used;
+                ++chunk;
+            }
+            return {first, static_cast<std::uint32_t>(payload.size())};
+        }
+    };
+
+    const std::string configUuid = "d8fe5572-554a-4485-88ea-09c0d601e7d9";
+    const std::string rootText = "{2," + configUuid + ",}";
+    const std::string configText = "{2,\r\n{" + configUuid +
+                                   "},\r\n{cf4abea6-37b2-11d4-940f-008048da11f9,0}\r\n}";
+    const std::string versionsText =
+        "{1,4,\"\",00000000-0000-0000-0000-000000000001,\"root\","
+        "00000000-0000-0000-0000-000000000002,\"" +
+        configUuid + "\",00000000-0000-0000-0000-000000000003,\"versions\","
+                     "00000000-0000-0000-0000-000000000004}";
+    const std::string dbNamesText =
+        "{4,\r\n{3,\r\n{00000000-0000-0000-0000-000000000011,\"STTSettings\",1},\r\n"
+        "{00000000-0000-0000-0000-000000000012,\"Fld\",2},\r\n"
+        "{00000000-0000-0000-0000-000000000013,\"Fld\",3}\r\n}\r\n}";
+    const std::string cacheText =
+        "{0,\r\n{26,e61ef7b8-f3e1-4f4b-8ac7-676e90524997,\r\n{\"Pattern\",\r\n"
+        "{\"#\",b6c3f16f-04ad-47b9-b812-d02f5730bc58}\r\n}\r\n}\r\n}";
+    const std::string schemaText =
+        "{0,\r\n{2,\r\n{\"TEST\",\"N\",2,\"\",\r\n{0},\r\n{0},\"\",0,0},\r\n"
+        "{\"TEST2\",\"N\",3,\"\",\r\n{0},\r\n{0},\"\",0,0}\r\n}\r\n}";
+
+    const std::string fileFields =
+        "{\"Fields\",\r\n"
+        "{\"FILENAME\",\"NVC\",0,40,0,\"CI\"},\r\n"
+        "{\"CREATION\",\"DT\",0,0,0,\"CS\"},\r\n"
+        "{\"MODIFIED\",\"DT\",0,0,0,\"CS\"},\r\n"
+        "{\"ATTRIBUTES\",\"N\",0,5,0,\"CS\"},\r\n"
+        "{\"DATASIZE\",\"N\",0,20,0,\"CS\"},\r\n"
+        "{\"BINARYDATA\",\"I\",0,0,0,\"CS\"},\r\n"
+        "{\"PARTNO\",\"N\",0,10,0,\"CS\"}\r\n},\r\n";
+
+    // CONFIG: three files of the applied configuration, or only the service
+    // record when the platform created the base but no configuration was
+    // written into it yet.
+    Blobs configBlobs;
+    std::vector<std::uint8_t> configData;
+    auto addConfigFile = [&](std::string_view name, std::string_view text) {
+        const std::vector<std::uint8_t> payload = v8test::storedDeflate(
+            std::span<const std::uint8_t>(
+                reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
+        const auto [chunk, length] = configBlobs.add(payload);
+        std::vector<std::uint8_t> record(kConfigRecordLength, std::uint8_t{0});
+        putFileRecord(record, name, chunk, length, static_cast<std::uint32_t>(text.size()));
+        configData.insert(configData.end(), record.begin(), record.end());
+    };
+    if (configuration) {
+        addConfigFile("root", rootText);
+        addConfigFile(configUuid, configText);
+        addConfigFile("versions", versionsText);
+    } else {
+        configData.assign(kConfigRecordLength, std::uint8_t{0});
+        configData[0] = 1;
+    }
+    const std::uint32_t configDataPage = writeObject838(pages, configData, false);
+    const std::uint32_t configBlobPage = writeObject838(pages, configBlobs.stream, false);
+
+    // CONFIGSAVE: only the service record.
+    std::vector<std::uint8_t> stagedData(kConfigRecordLength, std::uint8_t{0});
+    stagedData[0] = 1;
+    const std::uint32_t stagedDataPage = writeObject838(pages, stagedData, false);
+    const std::vector<std::uint8_t> emptyBlob(256, std::uint8_t{0});
+    const std::uint32_t stagedBlobPage = writeObject838(pages, emptyBlob, false);
+
+    // PARAMS: the service record, DBNames and one derived cache.
+    Blobs paramsBlobs;
+    std::vector<std::uint8_t> paramsData(kConfigRecordLength, std::uint8_t{0});
+    paramsData[0] = 1; // service record: the head of the free-record chain
+    auto addParamsFile = [&](std::string_view name, std::string_view text) {
+        const std::vector<std::uint8_t> payload = v8test::storedDeflate(
+            std::span<const std::uint8_t>(
+                reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
+        const auto [chunk, length] = paramsBlobs.add(payload);
+        std::vector<std::uint8_t> record(kConfigRecordLength, std::uint8_t{0});
+        putFileRecord(record, name, chunk, length, static_cast<std::uint32_t>(text.size()));
+        paramsData.insert(paramsData.end(), record.begin(), record.end());
+    };
+    addParamsFile("DBNames", dbNamesText);
+    if (configuration) {
+        addParamsFile("cache", cacheText);
+    }
+    const std::uint32_t paramsDataPage = writeObject838(pages, paramsData, false);
+    const std::uint32_t paramsBlobPage = writeObject838(pages, paramsBlobs.stream, false);
+
+    // DBSCHEMA: one row with the schema text, stored uncompressed like the
+    // platform does.
+    Blobs schemaBlobs;
+    const auto [schemaChunk, schemaLength] = schemaBlobs.add(std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(schemaText.data()), schemaText.size()));
+    std::vector<std::uint8_t> schemaData(9, std::uint8_t{0});
+    Pages::putU32(schemaData, 1, schemaChunk);
+    Pages::putU32(schemaData, 5, schemaLength);
+    const std::uint32_t schemaDataPage = writeObject838(pages, schemaData, false);
+    const std::uint32_t schemaBlobPage = writeObject838(pages, schemaBlobs.stream, false);
+
+    // SCHEMASTORAGE: the same text in CURRENTSCHEMA.
+    Blobs storageBlobs;
+    const auto [storageChunk, storageLength] = storageBlobs.add(std::span<const std::uint8_t>(
+        reinterpret_cast<const std::uint8_t*>(schemaText.data()), schemaText.size()));
+    std::vector<std::uint8_t> storageData(37, std::uint8_t{0});
+    putPackedNumber(storageData, 1, 10, 1);   // SCHEMAID
+    putPackedNumber(storageData, 7, 10, 1);   // STATUS
+    Pages::putU32(storageData, 13, storageChunk);
+    Pages::putU32(storageData, 17, storageLength);
+    const std::uint32_t storageDataPage = writeObject838(pages, storageData, false);
+    const std::uint32_t storageBlobPage = writeObject838(pages, storageBlobs.stream, false);
+
+    const std::string configDescriptor =
+        "{\"CONFIG\",0,\r\n" + fileFields + "{\"Indexes\"},\r\n{\"Recordlock\",\"0\"},\r\n"
+        "{\"Files\"," + std::to_string(configDataPage) + "," + std::to_string(configBlobPage) +
+        ",0}\r\n}";
+    const std::string stagedDescriptor =
+        "{\"CONFIGSAVE\",0,\r\n" + fileFields +
+        "{\"Indexes\"},\r\n{\"Recordlock\",\"0\"},\r\n"
+        "{\"Files\"," + std::to_string(stagedDataPage) + "," + std::to_string(stagedBlobPage) +
+        ",0}\r\n}";
+    const std::string paramsDescriptor =
+        "{\"PARAMS\",0,\r\n" + fileFields + "{\"Indexes\"},\r\n{\"Recordlock\",\"0\"},\r\n"
+        "{\"Files\"," + std::to_string(paramsDataPage) + "," + std::to_string(paramsBlobPage) +
+        ",0}\r\n}";
+    const std::string schemaDescriptor =
+        "{\"DBSCHEMA\",0,\r\n{\"Fields\",\r\n{\"SERIALIZEDDATA\",\"I\",0,0,0,\"CS\"}\r\n},\r\n"
+        "{\"Indexes\"},\r\n{\"Recordlock\",\"0\"},\r\n"
+        "{\"Files\"," + std::to_string(schemaDataPage) + "," + std::to_string(schemaBlobPage) +
+        ",0}\r\n}";
+    const std::string storageDescriptor =
+        "{\"SCHEMASTORAGE\",0,\r\n{\"Fields\",\r\n"
+        "{\"SCHEMAID\",\"N\",0,10,0,\"CS\"},\r\n{\"STATUS\",\"N\",0,10,0,\"CS\"},\r\n"
+        "{\"CURRENTSCHEMA\",\"I\",0,0,0,\"CS\"},\r\n{\"NEWGENCREATED\",\"I\",0,0,0,\"CS\"},\r\n"
+        "{\"NEWGENDROPPED\",\"I\",0,0,0,\"CS\"}\r\n},\r\n{\"Indexes\"},\r\n"
+        "{\"Recordlock\",\"0\"},\r\n"
+        "{\"Files\"," + std::to_string(storageDataPage) + "," + std::to_string(storageBlobPage) +
+        ",0}\r\n}";
+
+    writeObject838At(pages, 2,
+                     makeRootStream({configDescriptor, stagedDescriptor, paramsDescriptor,
+                                     schemaDescriptor, storageDescriptor}),
+                     false);
+
+    auto& freeObject = pages.pages[1];
+    freeObject.assign(pageSize, std::uint8_t{0});
+    freeObject[0] = 0x1C;
+    freeObject[1] = 0xFF;
+
+    auto& header = pages.pages[0];
+    std::memcpy(header.data(), "1CDBMSV8", 8);
+    header[8] = 8;
+    header[9] = 3;
+    header[10] = 8;
+    header[11] = 0;
+    Pages::putU32(header, 12, static_cast<std::uint32_t>(pages.pages.size()));
+    Pages::putU32(header, 16, 1);
+    Pages::putU32(header, 20, pageSize);
+    return pages.bytes();
+}
+
+/// File infobase created by the platform for a new base but never filled with a
+/// configuration: the base that `createInitialConfiguration` starts from
+/// (ADR-0033).
+inline std::vector<std::uint8_t> buildUninitializedDatabase(std::uint32_t pageSize = 4096) {
+    return buildInfileDatabase(pageSize, false);
+}
+
 } // namespace v8test
 
