@@ -219,6 +219,57 @@ Palette tealPalette() {
     };
 }
 
+/// Аква: светлый аквамарин со скриншота Pantone 14-4812 TCX Aqua Splash
+/// (#87CED2).  Кнопка по умолчанию залита самим образцом, поэтому текст на
+/// ней тёмный; кольцо фокуса и акцент оболочки — тот же оттенок на два тона
+/// темнее (#2C8F97), иначе линия фокуса на белом поле не видна.
+Palette aquaPalette() {
+    return {
+        .formBackground = rgb(0xF0F9FA),
+        .text = rgb(0x0E2A2D),
+        .muted = rgb(0x3D5E62),
+        .headingText = rgb(0x10626B),
+        .disabledText = rgb(0x6E8A8E),
+        .fieldBackground = rgb(0xFFFFFF),
+        .fieldBorder = rgb(0x86A6A9),
+        .readonlyBackground = rgb(0xE7F2F3),
+        .border = rgb(0xCFE3E5),
+        .borderStrong = rgb(0xA3BEC1),
+        .focus = rgb(0x2C8F97),
+        .link = rgb(0x0C5F68),
+        .selected = rgb(0xD9F0F2),
+        .hover = rgb(0xE6F4F5),
+        .success = rgb(0x14855C),
+        .danger = rgb(0xAD4A44),
+        .fieldButtonTop = rgb(0xF6FCFC),
+        .fieldButtonBottom = rgb(0xDCEDEF),
+        .fieldButtonHoverTop = rgb(0xFFFFFF),
+        .fieldButtonHoverBottom = rgb(0xCDE9EC),
+        .buttonFaceBottom = rgb(0xE3EFF0),
+        .buttonBorder = rgb(0xA1B9BC),
+        .buttonBorderBottom = rgb(0x86A0A3),
+        .buttonHoverTop = rgb(0xFFFFFF),
+        .buttonHoverBottom = rgb(0xD4EEF0),
+        .buttonHoverBorder = rgb(0x2C8F97),
+        .buttonDownTop = rgb(0xCFEAED),
+        .buttonDownBottom = rgb(0xBCDFE2),
+        .buttonDownBorder = rgb(0x1D7A82),
+        .buttonPrimaryTop = rgb(0x87CED2),
+        .buttonPrimaryBottom = rgb(0x6FBEC6),
+        .buttonPrimaryBorder = rgb(0x4E9FA8),
+        .buttonPrimaryBorderBottom = rgb(0x3C8892),
+        .primaryText = rgb(0x06272A),
+        .buttonDisabledFace = rgb(0xECF3F4),
+        .buttonDisabledBorder = rgb(0xD0E0E2),
+        .tabBackground = rgb(0xDCEDEF),
+        .tabBorder = rgb(0xA6C0C3),
+        .tableHeader = rgb(0xE8F4F5),
+        .tableGrid = rgb(0xCFE1E3),
+        .tableBorder = rgb(0x9AB5B8),
+        .tableAlternate = rgb(0xF8FCFC),
+    };
+}
+
 /// Изумруд: сочный зелёный акцент на прохладном светлом фоне.
 Palette emeraldPalette() {
     return {
@@ -369,6 +420,11 @@ const std::vector<Theme>& themeList() {
          QStringLiteral("Холодная синяя гамма с плотным индиговым акцентом: белые поля, "
                         "спокойный фон, кнопка по умолчанию — с белым текстом."),
          indigoPalette(), darkVariant(indigoPalette())},
+        {QStringLiteral("aqua"), QStringLiteral("Аква"),
+         QStringLiteral("Светлый аквамарин Pantone 14-4812 TCX Aqua Splash (#87CED2): "
+                        "почти белый фон, образец стоит на кнопке по умолчанию, текст "
+                        "на ней тёмный."),
+         aquaPalette(), darkVariant(aquaPalette())},
         {QStringLiteral("teal"), QStringLiteral("Бирюза"),
          QStringLiteral("Морская бирюза: свежий акцент и прохладный фон. Кнопка по "
                         "умолчанию светлая, с тёмным текстом."),
