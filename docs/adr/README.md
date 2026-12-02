@@ -41,7 +41,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0033](0033-initial-configuration.md) | Первая конфигурация пустой базы без платформы | accepted, дополняет [0030](0030-1cd-catalog-create.md) и [0031](0031-1cd-catalog-apply.md) |
 | [0034](0034-metadata-tree-branch-markers.md) | Маркеры раскрытия в дереве метаданных | accepted, уточняет [0013](0013-metadata-tree-layout.md) и [0022](0022-fluent-shell-and-dark-theme.md) |
 | [0036](0036-lossless-xml-tree.md) | Собственное lossless-дерево XML | accepted, развивает [0004](0004-edt-xml-lossless.md) |
-| [0043](0043-native-restructure.md) | Собственное перестроение таблиц при применении конфигурации | in progress |
+| [0043](0043-native-restructure.md) | Собственное перестроение таблиц при применении конфигурации | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
