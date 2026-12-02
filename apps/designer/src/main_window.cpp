@@ -3707,6 +3707,9 @@ bool MainWindow::addTabularSection(int categoryIndex, int objectIndex, bool inte
     if (!accepted || name.isEmpty()) {
         return false;
     }
+    // Ссылки в configuration живут в cfReader_: после сброса имя справочника
+    // нужно иметь копией, иначе обращение к object.name — use-after-free.
+    const std::u16string catalogName = object.name;
     cfReader_.reset();
     v8::storage::WriteOptions options;
     std::u16string failure;
@@ -3722,7 +3725,7 @@ bool MainWindow::addTabularSection(int categoryIndex, int objectIndex, bool inte
         return false;
     }
     v8::metadata::TabularSectionDraft draft;
-    draft.catalog = object.name;
+    draft.catalog = catalogName;
     draft.name = name.toStdU16String();
     draft.synonym = draft.name;
     v8::metadata::TabularSectionResult result;
@@ -3737,7 +3740,7 @@ bool MainWindow::addTabularSection(int categoryIndex, int objectIndex, bool inte
     }
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Табличная часть «%1» добавлена в справочник «%2»")
-                    .arg(name, toQString(object.name)));
+                    .arg(name, toQString(catalogName)));
     statusBar()->showMessage(
         QStringLiteral("Табличная часть записана в неприменённую конфигурацию"));
     if (interactive) {
@@ -3780,6 +3783,8 @@ bool MainWindow::removeTabularSection(int categoryIndex, int objectIndex, int se
         return false;
     }
     const QString sectionName = toQString(section.entries.front().name);
+    const std::u16string catalogName = object.name;
+    const std::u16string sectionName16 = section.entries.front().name;
     if (interactive) {
         QMessageBox box(QMessageBox::Question, QStringLiteral("Удалить табличную часть"),
                         QStringLiteral("Удалить табличную часть «%1»?\n\n"
@@ -3807,8 +3812,8 @@ bool MainWindow::removeTabularSection(int categoryIndex, int objectIndex, int se
         }
         return false;
     }
-    if (!v8::metadata::removeTabularSection(*database, object.name,
-                                            section.entries.front().name, &failure) ||
+    if (!v8::metadata::removeTabularSection(*database, catalogName, sectionName16,
+                                            &failure) ||
         !database->save(&failure)) {
         database->discard();
         reloadConfigurationSilently();
@@ -3875,6 +3880,7 @@ bool MainWindow::addTabularSectionAttribute(int categoryIndex, int objectIndex, 
     if (dialog.kind() == v8::metadata::AttributeKind::Reference) {
         draft.referenceName = dialog.referenceName().toStdU16String();
     }
+    const std::u16string catalogName = object.name;
     cfReader_.reset();
     v8::storage::WriteOptions options;
     std::u16string failure;
@@ -3887,7 +3893,7 @@ bool MainWindow::addTabularSectionAttribute(int categoryIndex, int objectIndex, 
         return false;
     }
     v8::metadata::AttributeResult result;
-    if (!v8::metadata::addTabularSectionAttribute(*database, object.name, sectionName, draft,
+    if (!v8::metadata::addTabularSectionAttribute(*database, catalogName, sectionName, draft,
                                                   &result, &failure) ||
         !database->save(&failure)) {
         database->discard();
@@ -3979,6 +3985,8 @@ bool MainWindow::editTabularSectionAttribute(int categoryIndex, int objectIndex,
     if (dialog.kind() == v8::metadata::AttributeKind::Reference) {
         update.referenceName = dialog.referenceName().toStdU16String();
     }
+    const std::u16string catalogName = object.name;
+    const std::u16string sectionName = sectionEntry.name;
     cfReader_.reset();
     v8::storage::WriteOptions options;
     std::u16string failure;
@@ -3991,7 +3999,7 @@ bool MainWindow::editTabularSectionAttribute(int categoryIndex, int objectIndex,
         return false;
     }
     v8::metadata::AttributeResult result;
-    if (!v8::metadata::updateTabularSectionAttribute(*database, object.name, sectionEntry.name,
+    if (!v8::metadata::updateTabularSectionAttribute(*database, catalogName, sectionName,
                                                      update, &result, &failure) ||
         !database->save(&failure)) {
         database->discard();
