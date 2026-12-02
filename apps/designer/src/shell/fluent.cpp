@@ -5,6 +5,9 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QPalette>
+#include <QSettings>
+#include <QStyle>
+#include <QStyleFactory>
 #include <QWidget>
 
 #include <algorithm>
@@ -340,6 +343,110 @@ QMessageBox QPushButton:hover { background: @controlHover; }
     sheet.replace(QStringLiteral("@selection"), t.selection.name());
     sheet.replace(QStringLiteral("@stroke"), t.stroke.name());
     return sheet;
+}
+
+namespace {
+
+/// Стиль, с которым приложение стартовало: к нему возвращает «Системный».
+QString platformStyleName() {
+    static const QString name = [] {
+        const QStyle* style = QApplication::style();
+        return style != nullptr ? style->objectName().toLower() : QStringLiteral("fusion");
+    }();
+    return name;
+}
+
+/// Последний успешно применённый ключ стиля: objectName у QStyle заполнен не
+/// всеми плагинами, а меню и диагностика должны показывать именно выбор.
+QString& activeStyleName() {
+    static QString name = platformStyleName();
+    return name;
+}
+
+}  // namespace
+
+QStringList interfaceStyles() {
+    return QStyleFactory::keys();
+}
+
+QString interfaceStyleLabel(const QString& id) {
+    if (id == QStringLiteral("windows11")) {
+        return QStringLiteral("Windows 11");
+    }
+    if (id == QStringLiteral("windowsvista")) {
+        return QStringLiteral("Windows Vista");
+    }
+    if (id == QStringLiteral("windows")) {
+        return QStringLiteral("Windows (классический)");
+    }
+    if (id == QStringLiteral("fusion")) {
+        return QStringLiteral("Fusion");
+    }
+    return id;
+}
+
+QString currentInterfaceStyle() {
+    return activeStyleName();
+}
+
+QString platformInterfaceStyle() {
+    return platformStyleName();
+}
+
+QString savedInterfaceStyle() {
+    QSettings stored(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("v8toolkit"),
+                     QStringLiteral("v8designer"));
+    QString id = stored.value(QStringLiteral("ui/style")).toString();
+    if (id.isEmpty()) {
+        QSettings portable(QCoreApplication::applicationDirPath() +
+                               QStringLiteral("/v8designer.ini"),
+                           QSettings::IniFormat);
+        id = portable.value(QStringLiteral("ui/style")).toString();
+    }
+    // Стиль мог исчезнуть из сборки (другая платформа Qt) — не ломаем запуск.
+    for (const QString& known : QStyleFactory::keys()) {
+        if (known.compare(id, Qt::CaseInsensitive) == 0) {
+            return known;
+        }
+    }
+    return QString();
+}
+
+void applyInterfaceStyle(const QString& id, bool persist) {
+    QString target = id.isEmpty() ? platformStyleName() : id;
+    // Ключи QStyleFactory регистрозависимы («Fusion», «windows11»), а CLI и
+    // настройки хранят их в нижнем регистре: приводим к каноническому виду.
+    for (const QString& known : QStyleFactory::keys()) {
+        if (known.compare(target, Qt::CaseInsensitive) == 0) {
+            target = known;
+            break;
+        }
+    }
+    QStyle* created = QStyleFactory::create(target);
+    if (created == nullptr) {
+        return;
+    }
+    QApplication::setStyle(created);
+    activeStyleName() = target.toLower();
+    // Смена стиля сбрасывает палитру и часть QSS-состояний: накладываем
+    // оформление оболочки заново, иначе тёмная тема теряет цвета.
+    apply();
+    if (persist) {
+        QSettings stored(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("v8toolkit"),
+                         QStringLiteral("v8designer"));
+        stored.setValue(QStringLiteral("ui/style"),
+                        target.compare(platformStyleName(), Qt::CaseInsensitive) == 0
+                            ? QString()
+                            : target);
+        stored.sync();
+        if (stored.status() != QSettings::NoError) {
+            QSettings portable(QCoreApplication::applicationDirPath() +
+                                   QStringLiteral("/v8designer.ini"),
+                               QSettings::IniFormat);
+            portable.setValue(QStringLiteral("ui/style"), target);
+            portable.sync();
+        }
+    }
 }
 
 void apply() {

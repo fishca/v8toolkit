@@ -226,3 +226,7 @@
 - Формат даты в строке — provisional до compatibility-тестов.
 
 Подробности и обоснования — в [03-language.md](architecture/03-language.md).
+
+Стиль Qt (`Fusion`, `Windows 11`, `Windows Vista`, классический)
+переключается без перезапуска: «Вид → Стиль интерфейса» или `--ui-style`;
+выбор сохраняется в `v8designer.ini`. На запись конфигурации не влияет.

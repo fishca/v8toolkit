@@ -419,6 +419,38 @@ void MainWindow::buildMenu() {
         themeActions_.insert(id, action);
     }
 
+    QMenu* styleMenu = viewMenu->addMenu(QStringLiteral("Стиль интерфейса"));
+    styleMenu->setToolTip(
+        QStringLiteral("Стиль Qt для стандартных контролов; цвета задаёт гамма формы"));
+    auto* styleGroup = new QActionGroup(this);
+    styleGroup->setExclusive(true);
+    const QString platformStyle = v8::shell::platformInterfaceStyle();
+    const QString activeStyle = v8::shell::currentInterfaceStyle();
+    QAction* systemStyle = styleMenu->addAction(QStringLiteral("Системный (по умолчанию)"));
+    systemStyle->setCheckable(true);
+    systemStyle->setChecked(activeStyle == platformStyle);
+    connect(systemStyle, &QAction::triggered, this, [this] {
+        v8::shell::applyInterfaceStyle(QString(), true);
+        appendOutput(QStringLiteral("Стиль интерфейса: системный"));
+    });
+    styleGroup->addAction(systemStyle);
+    styleMenu->addSeparator();
+    for (const QString& styleId : v8::shell::interfaceStyles()) {
+        const QString lower = styleId.toLower();
+        if (lower == platformStyle) {
+            continue;
+        }
+        QAction* action = styleMenu->addAction(v8::shell::interfaceStyleLabel(lower));
+        action->setCheckable(true);
+        action->setChecked(lower == activeStyle);
+        connect(action, &QAction::triggered, this, [this, styleId, lower] {
+            v8::shell::applyInterfaceStyle(styleId, true);
+            appendOutput(QStringLiteral("Стиль интерфейса: %1")
+                             .arg(v8::shell::interfaceStyleLabel(lower)));
+        });
+        styleGroup->addAction(action);
+    }
+
     viewMenu->addSeparator();
     QAction* galleryAction = viewMenu->addAction(QStringLiteral("Галерея элементов управления"));
     galleryAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+G")));

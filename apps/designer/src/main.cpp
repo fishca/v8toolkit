@@ -68,6 +68,33 @@ int main(int argc, char** argv) {
         v8::formui::setAppearance(v8::formui::Appearance::Dark);
     }
 
+    // Стиль Qt выбирается после гаммы и светлой/тёмной половины: смена стиля
+    // пересобирает палитру, и ей нужна уже выбранная гамма.  Пункт «Системный»
+    // возвращает стиль, зафиксированный до первого переключения.
+    v8::shell::platformInterfaceStyle();
+    const int styleIndex = arguments.indexOf(QStringLiteral("--ui-style"));
+    const QString cliStyle = styleIndex >= 0 && styleIndex + 1 < arguments.size()
+                                 ? arguments.at(styleIndex + 1)
+                                 : QString();
+    const QString styleToApply =
+        cliStyle.isEmpty() ? v8::shell::savedInterfaceStyle() : cliStyle;
+    if (!styleToApply.isEmpty()) {
+        v8::shell::applyInterfaceStyle(styleToApply, false);
+    }
+    // Диагностика для smoke-прогонов: какой стиль реально создан.  Без этого
+    // проверить переключатель можно только глазами по скриншоту.
+    if (arguments.contains(QStringLiteral("--print-style"))) {
+        const QString styleName = v8::shell::currentInterfaceStyle();
+        // У GUI-приложения Windows нет наследуемого stdout при запуске из
+        // проводника; файл рядом с текущим каталогом читают smoke-прогоны.
+        QFile styleFile(QStringLiteral("v8designer-style.txt"));
+        if (styleFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            styleFile.write(styleName.toUtf8());
+            styleFile.write("\n");
+        }
+        return 0;
+    }
+
     MainWindow window;
     window.show();
     // Тёмная шапка ставится после показа: до создания нативного окна DWM
@@ -91,6 +118,7 @@ int main(int argc, char** argv) {
         const QString& argument = arguments.at(i);
         if (argument == QStringLiteral("--screenshot") || argument == QStringLiteral("--select") ||
             argument == QStringLiteral("--theme") || argument == QStringLiteral("--appearance") ||
+            argument == QStringLiteral("--ui-style") ||
             argument == QStringLiteral("--gallery-screenshot") ||
             argument == QStringLiteral("--designer-select")) {
             ++i;

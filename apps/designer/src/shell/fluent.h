@@ -3,6 +3,7 @@
 #include <QColor>
 #include <QFont>
 #include <QString>
+#include <QStringList>
 
 class QWidget;
 
@@ -35,6 +36,25 @@ struct Tokens {
 
 /// Пересчитывает роли из текущей гаммы formui и её светлой/тёмной половины.
 void refresh();
+
+/// Стили Qt Widgets, доступные в этой сборке (`Fusion`, `windows11`, …).
+QStringList interfaceStyles();
+
+/// Человеческое имя стиля для меню.
+QString interfaceStyleLabel(const QString& id);
+
+/// Текущий стиль приложения (имя объекта QStyle, в нижнем регистре).
+QString currentInterfaceStyle();
+
+/// Стиль платформы, зафиксированный при первом обращении (до переключений).
+QString platformInterfaceStyle();
+
+/// Сохранённый пользователем стиль; пусто — стиль платформы.
+QString savedInterfaceStyle();
+
+/// Переключает стиль Qt и заново накладывает палитру/таблицу стилей оболочки.
+/// `id` пустой — вернуть стиль платформы, зафиксированный при старте.
+void applyInterfaceStyle(const QString& id, bool persist);
 
 const Tokens& tokens();
 
