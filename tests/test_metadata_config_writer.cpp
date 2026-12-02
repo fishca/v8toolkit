@@ -2279,3 +2279,29 @@ V8_TEST(metadata_remove_tabular_section_keeps_table) {
         CHECK(database->findTable(tableName) != nullptr);  // платформа таблицу не удаляет
     }
 }
+
+V8_TEST(metadata_reserved_attribute_names_rejected) {
+    CHECK(v8::metadata::isReservedCatalogAttributeName(u"Владелец"));
+    CHECK(v8::metadata::isReservedCatalogAttributeName(u"Код"));
+    CHECK(v8::metadata::isReservedCatalogAttributeName(u"наименование"));
+    CHECK(!v8::metadata::isReservedCatalogAttributeName(u"Артикул"));
+    CHECK(v8::metadata::isReservedTabularAttributeName(u"НомерСтроки"));
+    CHECK(v8::metadata::isReservedTabularAttributeName(u"Ссылка"));
+    CHECK(!v8::metadata::isReservedTabularAttributeName(u"Цена"));
+
+    TempFile file("reserved");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+    CHECK(editor != nullptr);
+    if (editor == nullptr) {
+        return;
+    }
+    v8::metadata::CatalogAttributeDraft draft;
+    draft.catalog = u"Справочник1";
+    draft.name = u"Владелец";
+    v8::metadata::AttributeResult ignored;
+    CHECK(!v8::metadata::addCatalogAttribute(*editor, draft, &ignored, &error));
+    CHECK(error.find(u"зарезервировано") != std::u16string::npos);
+}

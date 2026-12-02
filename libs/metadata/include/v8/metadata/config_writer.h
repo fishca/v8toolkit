@@ -168,6 +168,12 @@ enum class AttributeKind {
     Reference, ///< СправочникСсылка.<Имя> (ADR-0045)
 };
 
+/// Зарезервированные имена реквизитов справочника: платформа не даёт
+/// переопределить стандартные поля (`Ссылка`, `Код`, `Наименование`, …).
+bool isReservedCatalogAttributeName(std::u16string_view name);
+/// То же для реквизита табличной части (`Ссылка`, `НомерСтроки`, …).
+bool isReservedTabularAttributeName(std::u16string_view name);
+
 /// Тип реквизита словами, как в палитре 1С: «Строка(20)», «Число(10,2)».
 std::u16string attributeTypeText(AttributeKind kind, std::uint32_t length,
                                  std::uint32_t digits, std::uint32_t fraction);

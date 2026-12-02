@@ -199,6 +199,19 @@ std::u16string currentTimestamp() {
     return v8::base::fromUtf8(text);
 }
 
+namespace {
+
+bool reservedNameIn(std::u16string_view name, std::initializer_list<std::u16string_view> names) {
+    for (const std::u16string_view reserved : names) {
+        if (v8::base::equalsIgnoreCase(name, reserved)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
 bool isValidObjectName(std::u16string_view name) {
     if (name.empty() || name.size() > 80) {
         return false;
@@ -1449,6 +1462,26 @@ bool ensureConfiguration(DatabaseEditor& editor, bool* created, std::size_t* cac
     return true;
 }
 } // namespace
+
+bool isReservedCatalogAttributeName(std::u16string_view name) {
+    // Стандартные реквизиты справочника: платформа отвергает их переопределение
+    // (замер: «Недопустимое имя реквизита - Владелец»).  Список — стандартные
+    // поля таблицы справочника; регистр не важен.
+    return reservedNameIn(name, {u"Ссылка", u"ВерсияДанных", u"ПометкаУдаления",
+                                 u"Предопределенный", u"ИмяПредопределенныхДанных",
+                                 u"Код", u"Наименование", u"Родитель", u"Владелец",
+                                 u"ЭтоГруппа"});
+}
+
+bool isReservedTabularAttributeName(std::u16string_view name) {
+    // У строки табличной части свои стандартные поля; остальные имена
+    // совпадают со справочником, но проверять их строже не нужно.
+    if (reservedNameIn(name, {u"Ссылка", u"НомерСтроки"})) {
+        return true;
+    }
+    return isReservedCatalogAttributeName(name);
+}
+
 
 bool isValidCatalogName(std::u16string_view name, std::u16string* error) {
     const std::u16string trimmed = v8::base::trim(name);
@@ -4848,6 +4881,10 @@ bool addTabularSection(DatabaseEditor& editor, const TabularSectionDraft& draft,
             setError(error, u"Недопустимое имя реквизита ТЧ: «" + attributeName + u"»");
             return false;
         }
+        if (isReservedTabularAttributeName(attributeName)) {
+            setError(error, u"Имя «" + attributeName + u"» зарезервировано платформой");
+            return false;
+        }
         for (const std::u16string& existing : attributeNames) {
             if (v8::base::equalsIgnoreCase(existing, attributeName)) {
                 setError(error, u"Реквизит «" + attributeName + u"» указан дважды");
@@ -5074,6 +5111,10 @@ bool addTabularSectionAttribute(DatabaseEditor& editor, std::u16string_view cata
         setError(error, u"Недопустимое имя реквизита ТЧ: «" + attributeName + u"»");
         return false;
     }
+    if (isReservedTabularAttributeName(attributeName)) {
+        setError(error, u"Имя «" + attributeName + u"» зарезервировано платформой");
+        return false;
+    }
     std::vector<FileRow> rows;
     if (!ensureStagedRows(editor, &rows, error)) {
         return false;
@@ -5279,6 +5320,10 @@ bool updateTabularSectionAttribute(DatabaseEditor& editor, std::u16string_view c
         const std::u16string newName = v8::base::trim(*update.newName);
         if (!isValidObjectName(newName)) {
             setError(error, u"Недопустимое имя реквизита: «" + newName + u"»");
+            return false;
+        }
+        if (isReservedTabularAttributeName(newName)) {
+            setError(error, u"Имя «" + newName + u"» зарезервировано платформой");
             return false;
         }
         for (const ValueSpan& other : items) {
@@ -5539,6 +5584,10 @@ bool addCatalogAttribute(DatabaseEditor& editor, const CatalogAttributeDraft& dr
         setError(error, u"Недопустимое имя реквизита: «" + name + u"»");
         return false;
     }
+    if (isReservedCatalogAttributeName(name)) {
+        setError(error, u"Имя «" + name + u"» зарезервировано платформой");
+        return false;
+    }
     std::vector<FileRow> rows;
     if (!ensureStagedRows(editor, &rows, error)) {
         return false;
@@ -5680,6 +5729,10 @@ bool updateCatalogAttribute(DatabaseEditor& editor, const CatalogAttributeUpdate
         const std::u16string newName = v8::base::trim(*update.newName);
         if (!isValidObjectName(newName)) {
             setError(error, u"Недопустимое имя реквизита: «" + newName + u"»");
+            return false;
+        }
+        if (isReservedCatalogAttributeName(newName)) {
+            setError(error, u"Имя «" + newName + u"» зарезервировано платформой");
             return false;
         }
         for (const ValueSpan& other : items) {
