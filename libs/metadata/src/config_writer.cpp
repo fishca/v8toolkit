@@ -2874,6 +2874,156 @@ std::u16string attributeFieldLine(const std::u16string& fieldName, const Attribu
 
 } // namespace
 
+/// Переводит значение реквизита из одного типа в другой так, как это делает
+/// пользователь в конфигураторе: строки разбираются в числа и даты, числа и
+/// булево печатаются словами.  Нераспознанное значение становится пустым —
+/// как и у платформы, которая не придумывает данные.
+/// Что нужно сделать для реквизита со сменой типа: пересоздать поле и
+/// перенести в него значения, снятые до перестройки.
+struct RetypePlan {
+    std::u16string field;
+    AttributeResult from;
+    AttributeResult to;
+    std::vector<std::pair<bool, std::u16string>> values;  // deleted, текст
+};
+
+std::u16string convertAttributeValue(AttributeKind from, const AttributeResult& to,
+                                     const std::u16string& text) {
+    const std::u16string value = v8::base::trim(text);
+    if (value.empty()) {
+        return u"";
+    }
+    switch (to.kind) {
+    case AttributeKind::String: {
+        std::u16string result = value;
+        if (from == AttributeKind::Boolean) {
+            result = value == u"true" ? u"Да" : u"Нет";
+        }
+        if (result.size() > to.length) {
+            result.resize(to.length);
+        }
+        return result;
+    }
+    case AttributeKind::Number: {
+        if (from == AttributeKind::Boolean) {
+            return value == u"true" ? u"1" : u"0";
+        }
+        if (from == AttributeKind::Date) {
+            return u"";
+        }
+        std::u16string digits;
+        bool seenDot = false;
+        std::uint32_t fraction = 0;
+        for (const char16_t ch : value) {
+            if (ch == u' ' || ch == u'\t') {
+                continue;
+            }
+            if (ch == u',') {
+                if (seenDot) {
+                    return u"";
+                }
+                seenDot = true;
+                digits += u'.';
+                continue;
+            }
+            if (ch == u'.') {
+                if (seenDot) {
+                    return u"";
+                }
+                seenDot = true;
+                digits += ch;
+                continue;
+            }
+            if ((ch == u'-' || ch == u'+') && digits.empty()) {
+                if (ch == u'-') {
+                    digits += ch;
+                }
+                continue;
+            }
+            if (ch < u'0' || ch > u'9') {
+                return u"";
+            }
+            if (seenDot) {
+                if (fraction >= to.fraction) {
+                    continue;  // лишние знаки после точки отбрасываются
+                }
+                ++fraction;
+            }
+            digits += ch;
+        }
+        if (digits.empty() || digits == u"-" || digits == u".") {
+            return u"";
+        }
+        std::uint32_t integral = 0;
+        for (const char16_t ch : digits) {
+            if (ch == u'.') {
+                break;
+            }
+            if (ch >= u'0' && ch <= u'9') {
+                ++integral;
+            }
+        }
+        if (integral > to.digits) {
+            return u"";
+        }
+        return digits;
+    }
+    case AttributeKind::Boolean: {
+        if (from == AttributeKind::Number) {
+            return value == u"0" ? u"false" : u"true";
+        }
+        if (from == AttributeKind::String) {
+            std::u16string lower;
+            lower.reserve(value.size());
+            for (const char16_t ch : value) {
+                lower += (ch >= u'A' && ch <= u'Z') ? static_cast<char16_t>(ch - u'A' + u'a') : ch;
+            }
+            if (lower == u"true" || lower == u"да" || lower == u"1" || lower == u"yes") {
+                return u"true";
+            }
+            if (lower == u"false" || lower == u"нет" || lower == u"0" || lower == u"no") {
+                return u"false";
+            }
+        }
+        return u"";
+    }
+    case AttributeKind::Date: {
+        if (from != AttributeKind::String) {
+            return u"";
+        }
+        // Формат базы: ДД.ММ.ГГГГ[ ЧЧ:ММ:СС].  Проверяем структуру, а точную
+        // проверку календаря делает кодек поля.
+        std::u16string datePart = value;
+        const std::size_t space = value.find(u' ');
+        if (space != std::u16string::npos) {
+            datePart = value.substr(0, space);
+        }
+        const std::size_t first = datePart.find(u'.');
+        const std::size_t second = first == std::u16string::npos
+                                       ? std::u16string::npos
+                                       : datePart.find(u'.', first + 1);
+        if (first == std::u16string::npos || second == std::u16string::npos) {
+            return u"";
+        }
+        return value;
+    }
+    }
+    return u"";
+}
+
+/// Вставляет строку поля в текст дескриптора таблицы перед узлом `Indexes`.
+std::u16string insertDescriptorField(std::u16string_view descriptor,
+                                     const std::u16string& fieldLine) {
+    const std::u16string marker = u"\n},\n{\"Indexes\"";
+    const std::size_t pos = descriptor.find(marker);
+    if (pos == std::u16string_view::npos) {
+        return std::u16string(descriptor);
+    }
+    std::u16string result(descriptor);
+    result.insert(pos, u",\n" + fieldLine);
+    return result;
+}
+
 bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::u16string* error) {
     if (result != nullptr) {
         *result = ApplyResult{};
@@ -2954,10 +3104,52 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
             maxTableNumber = entry.number;
         }
     }
+    // Новые справочники видны по списку объектов конфигурации: в DBNames их
+    // ещё нет, искать там нечего.
+    std::vector<std::u16string> newCatalogUuids;
+    {
+        const auto childrenOf = [&](const std::vector<FileRow>& rows,
+                                    std::vector<std::u16string>* out) {
+            const FileRow* root = findFile(rows, kRootFile);
+            if (root == nullptr) {
+                return;
+            }
+            const std::optional<std::u16string> rootText = decodePayload(root->stored, nullptr);
+            if (!rootText.has_value()) {
+                return;
+            }
+            const std::optional<std::u16string> configUuid = rootObjectUuid(*rootText);
+            if (!configUuid.has_value()) {
+                return;
+            }
+            const FileRow* config = findFile(rows, *configUuid);
+            if (config == nullptr) {
+                return;
+            }
+            const std::optional<std::u16string> configText = decodePayload(config->stored, nullptr);
+            if (!configText.has_value()) {
+                return;
+            }
+            readCatalogUuids(*configText, *out, nullptr);
+        };
+        std::vector<std::u16string> stagedCatalogs;
+        std::vector<std::u16string> appliedCatalogs;
+        childrenOf(stagedRows, &stagedCatalogs);
+        childrenOf(appliedRows, &appliedCatalogs);
+        for (const std::u16string& uuid : stagedCatalogs) {
+            if (std::find(appliedCatalogs.begin(), appliedCatalogs.end(), uuid) ==
+                appliedCatalogs.end()) {
+                newCatalogUuids.push_back(uuid);
+            }
+        }
+    }
     for (const FileRow& staged : stagedRows) {
         if (staged.name == kVersionsFile || staged.name == kRootFile) {
             continue;
         }
+        const bool isNewCatalog =
+            std::find(newCatalogUuids.begin(), newCatalogUuids.end(), staged.name) !=
+            newCatalogUuids.end();
         // Справочник — тот файл, чей UUID числится в DBNames видом Reference.
         const DbNameEntry* tableEntry = nullptr;
         for (const DbNameEntry& entry : names) {
@@ -2966,14 +3158,14 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
                 break;
             }
         }
-        if (tableEntry == nullptr) {
+        if (tableEntry == nullptr && !isNewCatalog) {
             continue;  // остальные объекты структуру базы не меняют
         }
-        // Номер копируем сразу: ниже список DBNames перечитывается, и указатель
-        // на его элемент становится недействительным.
-        const std::uint32_t tableNumber = tableEntry->number;
         const FileRow* appliedRow = findFile(appliedRows, staged.name);
         if (appliedRow == nullptr) {
+            if (!isNewCatalog) {
+                continue;
+            }
             // Новый справочник: текст уже в неприменённой конфигурации, нужно
             // создать физическую таблицу и записи DBSCHEMA/DBNames (ADR-0031).
             const std::optional<std::u16string> stagedText = decodePayload(staged.stored, error);
@@ -2984,24 +3176,92 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
             if (!locateDescriptor(*stagedText, staged.name, spans, nullptr)) {
                 continue;  // не справочник — просто файл
             }
+            // Реквизиты нового справочника становятся полями его таблицы;
+            // их GUID — те же UUID, что у реквизитов (связь через DBNames).
             std::vector<ValueSpan> newItems;
-            if (collectAttributeItems(*stagedText, &newItems) && !newItems.empty()) {
-                setError(error, u"Новый справочник «" + spans.name +
-                                    u"» с реквизитами требует платформы: своё создание "
-                                    u"поддерживает пока только пустой справочник");
-                return false;
+            std::vector<AttributeResult> newAttributes;
+            collectAttributeItems(*stagedText, &newItems);
+            for (const ValueSpan& item : newItems) {
+                AttributeResult attribute;
+                if (parseAttributeItem(
+                        std::u16string_view(*stagedText).substr(item.start,
+                                                               item.end - item.start),
+                        &attribute)) {
+                    newAttributes.push_back(std::move(attribute));
+                }
             }
             const std::uint32_t newTableNumber = ++maxTableNumber;
-            const std::u16string newTableName = u"_Reference" + numberText(newTableNumber);
+            // Сначала поля реквизитов: они нужны и дескриптору таблицы, и
+            // описанию схемы.
+            std::vector<std::pair<AttributeResult, TableFieldDraft>> newFields;
+            std::vector<std::u16string> newFieldLines;
+            for (const AttributeResult& attribute : newAttributes) {
+                const std::uint32_t fieldNumber = ++maxField;
+                const std::u16string fieldName = u"_FLD" + numberText(fieldNumber);
+                newFieldLines.push_back(attributeFieldLine(fieldName, attribute));
+                TableFieldDraft draft;
+                draft.name = u"Fld" + numberText(fieldNumber);
+                switch (attribute.kind) {
+                case AttributeKind::Number:
+                    draft.type = u'N';
+                    draft.digits = attribute.digits;
+                    draft.fraction = attribute.fraction;
+                    break;
+                case AttributeKind::Date:
+                    draft.type = u'D';
+                    break;
+                case AttributeKind::Boolean:
+                    draft.type = u'B';
+                    break;
+                case AttributeKind::String:
+                default:
+                    draft.type = u'S';
+                    draft.length = attribute.length;
+                    break;
+                }
+                newFields.emplace_back(attribute, draft);
+            }
+            std::u16string newDescriptor = buildTableDescriptor(newTableNumber);
+            for (const std::u16string& line : newFieldLines) {
+                newDescriptor = insertDescriptorField(newDescriptor, line);
+            }
             v8::storage::NewTableSpec spec;
-            spec.descriptor = buildTableDescriptor(newTableNumber);
+            spec.descriptor = newDescriptor;
             spec.indexes = catalogIndexes();
             v8::storage::TableLocations locations;
             if (!editor.createTable(spec, &locations, error)) {
                 return false;
             }
+            // Запись таблицы в DBSCHEMA (и её копию в SCHEMASTORAGE) делает
+            // тот же код, что при создании справочника платформой.
             if (!addTableToSchema(editor, newTableNumber, error)) {
                 return false;
+            }
+            if (!readServiceText(editor, u"DBSCHEMA", schemaRecord, u"SERIALIZEDDATA",
+                                 &schemaText, error)) {
+                return false;
+            }
+            for (const auto& [attribute, draft] : newFields) {
+                const std::optional<std::u16string> updatedSchema =
+                    addSchemaField(schemaText, newTableNumber, draft, error);
+                if (!updatedSchema.has_value()) {
+                    return false;
+                }
+                schemaText = *updatedSchema;
+                // Номер поля закодирован в имени `Fld<NN>`.
+                std::uint32_t fieldNumber = 0;
+                for (const char16_t ch : draft.name) {
+                    if (ch >= u'0' && ch <= u'9') {
+                        fieldNumber = fieldNumber * 10 + static_cast<std::uint32_t>(ch - u'0');
+                    }
+                }
+                const std::optional<std::u16string> namesWithField =
+                    addDbNamesField(dbNamesText, attribute.uuid, fieldNumber, error);
+                if (!namesWithField.has_value()) {
+                    return false;
+                }
+                dbNamesText = *namesWithField;
+                names = parseDbNameEntries(dbNamesText);
             }
             if (!addTableToDbNames(editor, dbNamesText, dbNamesRecord, staged.name,
                                    newTableNumber, error)) {
@@ -3013,6 +3273,9 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
             // добавится на этапе переноса.
             continue;
         }
+        // Номер копируем сразу: ниже список DBNames перечитывается, и указатель
+        // на его элемент становится недействительным.
+        const std::uint32_t tableNumber = tableEntry->number;
         if (appliedRow->stored == staged.stored) {
             continue;
         }
@@ -3042,6 +3305,7 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
         }
         std::vector<std::u16string> fieldLines;
         std::vector<AttributeResult> added;
+        std::vector<RetypePlan> retypePlans;
         for (const ValueSpan& item : stagedItems) {
             AttributeResult attribute;
             if (!parseAttributeItem(
@@ -3173,6 +3437,26 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
             }
             const std::uint32_t fieldNumber = fieldEntry->number;
             const std::u16string schemaName = u"Fld" + numberText(fieldNumber);
+            // Значения снимаются до перестройки: после неё поле уже пустое.
+            RetypePlan plan;
+            plan.field = u"_FLD" + numberText(fieldNumber);
+            plan.from = *old;
+            plan.to = attribute;
+            const std::u16string planTable = u"_Reference" + numberText(tableNumber);
+            if (const Table* source = editor.findTable(planTable)) {
+                const std::optional<std::size_t> index = fieldIndex(*source, plan.field);
+                if (index.has_value()) {
+                    for (std::uint32_t record = 0; record < source->recordCount(); ++record) {
+                        v8::storage::Record row;
+                        if (!source->readRecord(record, row, error)) {
+                            return false;
+                        }
+                        plan.values.emplace_back(
+                            row.deleted,
+                            row.deleted ? std::u16string() : row.values[*index].text);
+                    }
+                }
+            }
             const std::optional<std::u16string> withoutSchema =
                 removeSchemaField(schemaText, tableNumber, schemaName, error);
             if (!withoutSchema.has_value()) {
@@ -3207,6 +3491,7 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
             schemaText = *withSchema;
             fieldLines.push_back(attributeFieldLine(u"_FLD" + numberText(fieldNumber), attribute));
             removedFields.push_back(u"_FLD" + numberText(fieldNumber));
+            retypePlans.push_back(std::move(plan));
         }
         // Сначала убираем поля (у смены типа имя совпадает с новым), потом
         // добавляем: порядок важен для addTableFields.
@@ -3223,6 +3508,23 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
                 return false;
             }
             attributesAdded += fieldLines.size();
+        }
+        for (const RetypePlan& plan : retypePlans) {
+            const std::u16string tableName = u"_Reference" + numberText(tableNumber);
+            for (std::size_t record = 0; record < plan.values.size(); ++record) {
+                if (plan.values[record].first || plan.values[record].second.empty()) {
+                    continue;
+                }
+                const std::u16string converted =
+                    convertAttributeValue(plan.from.kind, plan.to, plan.values[record].second);
+                if (converted.empty()) {
+                    continue;
+                }
+                if (!editor.setField(tableName, static_cast<std::uint32_t>(record), plan.field,
+                                     converted, error)) {
+                    return false;
+                }
+            }
         }
     }
 
