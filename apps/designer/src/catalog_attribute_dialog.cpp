@@ -27,7 +27,12 @@ CatalogAttributeDialog::CatalogAttributeDialog(QWidget* parent) : QDialog(parent
     kind_->addItem(QStringLiteral("Число"), static_cast<int>(AttributeKind::Number));
     kind_->addItem(QStringLiteral("Дата"), static_cast<int>(AttributeKind::Date));
     kind_->addItem(QStringLiteral("Булево"), static_cast<int>(AttributeKind::Boolean));
+    kind_->addItem(QStringLiteral("Ссылка"), static_cast<int>(AttributeKind::Reference));
     form->addRow(QStringLiteral("Тип"), kind_);
+
+    target_ = new QComboBox(this);
+    target_->setEnabled(false);
+    form->addRow(QStringLiteral("Справочник"), target_);
 
     length_ = new QSpinBox(this);
     length_->setRange(1, 1024);
@@ -83,11 +88,21 @@ void CatalogAttributeDialog::updateTypeFields() {
     length_->setEnabled(isString);
     digits_->setEnabled(isNumber);
     fraction_->setEnabled(isNumber);
+    target_->setEnabled(kind == AttributeKind::Reference);
+}
+
+void CatalogAttributeDialog::setReferenceTargets(const QStringList& names) {
+    const QString current = target_->currentText();
+    target_->clear();
+    target_->addItems(names);
+    if (!current.isEmpty()) {
+        target_->setCurrentText(current);
+    }
 }
 
 void CatalogAttributeDialog::setExisting(const QString& name, AttributeKind kind, int length,
                                          int digits, int fraction, const QString& synonym,
-                                         const QString& comment) {
+                                         const QString& comment, const QString& referenceName) {
     setWindowTitle(QStringLiteral("Свойства реквизита"));
     name_->setText(name);
     kind_->setCurrentIndex(kind_->findData(static_cast<int>(kind)));
@@ -96,6 +111,15 @@ void CatalogAttributeDialog::setExisting(const QString& name, AttributeKind kind
     fraction_->setValue(fraction);
     synonym_->setText(synonym);
     comment_->setPlainText(comment);
+    if (!referenceName.isEmpty()) {
+        const int index = target_->findText(referenceName);
+        if (index >= 0) {
+            target_->setCurrentIndex(index);
+        } else {
+            target_->addItem(referenceName);
+            target_->setCurrentText(referenceName);
+        }
+    }
     updateTypeFields();
 }
 
@@ -127,11 +151,20 @@ int CatalogAttributeDialog::fraction() const {
     return fraction_->value();
 }
 
+QString CatalogAttributeDialog::referenceName() const {
+    return target_->currentText().trimmed();
+}
+
 void CatalogAttributeDialog::accept() {
     const QString attributeName = name();
     if (attributeName.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("Имя реквизита"),
                              QStringLiteral("Имя не может быть пустым."));
+        return;
+    }
+    if (kind() == AttributeKind::Reference && target_->currentText().trimmed().isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Тип ссылки"),
+                             QStringLiteral("Выберите справочник для ссылки."));
         return;
     }
     if (kind() == AttributeKind::Number && fraction() >= digits()) {

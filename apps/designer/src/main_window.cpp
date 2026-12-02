@@ -3360,6 +3360,21 @@ bool MainWindow::saveCurrentModule() {
 
 namespace {
 
+/// Имена справочников конфигурации — цели для типа «Ссылка».
+QStringList catalogTargets(const v8::metadata::cf::Configuration& configuration) {
+    QStringList names;
+    for (const v8::metadata::cf::Category& category : configuration.categories) {
+        if (category.typeTitle != u"Справочник") {
+            continue;
+        }
+        for (const v8::metadata::cf::Object& object : category.objects) {
+            names << toQString(object.name);
+        }
+    }
+    names.sort();
+    return names;
+}
+
 /// «Строка(20)», «Число(10,2)», «Дата», «Булево» → параметры диалога.
 bool parseTypeText(const QString& text, v8::metadata::AttributeKind* kind, int* length, int* digits,
                    int* fraction) {
@@ -3394,6 +3409,10 @@ bool parseTypeText(const QString& text, v8::metadata::AttributeKind* kind, int* 
     }
     if (trimmed == QStringLiteral("Булево")) {
         *kind = v8::metadata::AttributeKind::Boolean;
+        return true;
+    }
+    if (trimmed.startsWith(QStringLiteral("СправочникСсылка"))) {
+        *kind = v8::metadata::AttributeKind::Reference;
         return true;
     }
     return false;
@@ -3461,6 +3480,7 @@ bool MainWindow::addCatalogAttribute(int categoryIndex, int objectIndex, bool in
         return false;
     }
     CatalogAttributeDialog dialog(this);
+    dialog.setReferenceTargets(catalogTargets(configuration));
     if (dialog.exec() != QDialog::Accepted) {
         return false;
     }
@@ -3473,6 +3493,9 @@ bool MainWindow::addCatalogAttribute(int categoryIndex, int objectIndex, bool in
     draft.length = static_cast<std::uint32_t>(dialog.length());
     draft.digits = static_cast<std::uint32_t>(dialog.digits());
     draft.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    if (dialog.kind() == v8::metadata::AttributeKind::Reference) {
+        draft.referenceName = dialog.referenceName().toStdU16String();
+    }
     QString message;
     QString error;
     if (!writeAttributeChange(true, toQString(object.name), draft,
@@ -3536,8 +3559,13 @@ bool MainWindow::editCatalogAttribute(int categoryIndex, int objectIndex, int en
     }
 
     CatalogAttributeDialog dialog(this);
+    dialog.setReferenceTargets(catalogTargets(configuration));
+    const QString existingReference =
+        kind == v8::metadata::AttributeKind::Reference
+            ? toQString(entry.typeText).section(QLatin1Char('.'), 1, 1)
+            : QString();
     dialog.setExisting(toQString(entry.name), kind, length, digits, fraction,
-                       toQString(entry.synonym), toQString(entry.comment));
+                       toQString(entry.synonym), toQString(entry.comment), existingReference);
     if (dialog.exec() != QDialog::Accepted) {
         return false;
     }
@@ -3602,9 +3630,13 @@ bool MainWindow::addAttributeByName(const QString& catalog, const QString& name,
     int fraction = 2;
     // Smoke-путь принимает и «Строка(25)», и краткую запись `string:25`.
     const QString brief = typeText.trimmed();
-    if (brief.startsWith(QStringLiteral("string")) || brief.startsWith(QStringLiteral("number")) ||
-        brief == QStringLiteral("date") || brief == QStringLiteral("bool") ||
-        brief == QStringLiteral("boolean")) {
+    if (brief.startsWith(QStringLiteral("ref"))) {
+        kind = v8::metadata::AttributeKind::Reference;
+        draft.referenceName =
+            brief.section(QLatin1Char(':'), 1, 1).toStdU16String();
+    } else if (brief.startsWith(QStringLiteral("string")) ||
+        brief.startsWith(QStringLiteral("number")) || brief == QStringLiteral("date") ||
+        brief == QStringLiteral("bool") || brief == QStringLiteral("boolean")) {
         const QString kindName = brief.section(QLatin1Char(':'), 0, 0);
         const QString tail = brief.section(QLatin1Char(':'), 1, 1);
         if (kindName == QStringLiteral("string")) {
@@ -3741,6 +3773,7 @@ bool MainWindow::addTabularSectionAttribute(int categoryIndex, int objectIndex, 
     }
     const std::u16string sectionName = section.entries.front().name;
     CatalogAttributeDialog dialog(this);
+    dialog.setReferenceTargets(catalogTargets(configuration));
     if (dialog.exec() != QDialog::Accepted) {
         return false;
     }
@@ -3752,6 +3785,9 @@ bool MainWindow::addTabularSectionAttribute(int categoryIndex, int objectIndex, 
     draft.length = static_cast<std::uint32_t>(dialog.length());
     draft.digits = static_cast<std::uint32_t>(dialog.digits());
     draft.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    if (dialog.kind() == v8::metadata::AttributeKind::Reference) {
+        draft.referenceName = dialog.referenceName().toStdU16String();
+    }
     cfReader_.reset();
     v8::storage::WriteOptions options;
     std::u16string failure;
@@ -3834,8 +3870,13 @@ bool MainWindow::editTabularSectionAttribute(int categoryIndex, int objectIndex,
         return false;
     }
     CatalogAttributeDialog dialog(this);
+    dialog.setReferenceTargets(catalogTargets(configuration));
+    const QString existingReference =
+        kind == v8::metadata::AttributeKind::Reference
+            ? toQString(child.typeText).section(QLatin1Char('.'), 1, 1)
+            : QString();
     dialog.setExisting(toQString(child.name), kind, length, digits, fraction,
-                       toQString(child.synonym), toQString(child.comment));
+                       toQString(child.synonym), toQString(child.comment), existingReference);
     if (dialog.exec() != QDialog::Accepted) {
         return false;
     }
@@ -3848,6 +3889,9 @@ bool MainWindow::editTabularSectionAttribute(int categoryIndex, int objectIndex,
     update.length = static_cast<std::uint32_t>(dialog.length());
     update.digits = static_cast<std::uint32_t>(dialog.digits());
     update.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    if (dialog.kind() == v8::metadata::AttributeKind::Reference) {
+        update.referenceName = dialog.referenceName().toStdU16String();
+    }
     cfReader_.reset();
     v8::storage::WriteOptions options;
     std::u16string failure;
@@ -3914,7 +3958,11 @@ bool MainWindow::addTabularSectionAttributeByName(const QString& catalog, const 
     int digits = 10;
     int fraction = 2;
     const QString brief = typeText.trimmed();
-    if (brief.startsWith(QStringLiteral("string")) ||
+    QString referenceName;
+    if (brief.startsWith(QStringLiteral("ref"))) {
+        kind = v8::metadata::AttributeKind::Reference;
+        referenceName = brief.section(QLatin1Char(':'), 1, 1);
+    } else if (brief.startsWith(QStringLiteral("string")) ||
         brief.startsWith(QStringLiteral("number")) || brief == QStringLiteral("date") ||
         brief == QStringLiteral("bool") || brief == QStringLiteral("boolean")) {
         const QString kindName = brief.section(QLatin1Char(':'), 0, 0);
@@ -3946,6 +3994,7 @@ bool MainWindow::addTabularSectionAttributeByName(const QString& catalog, const 
     draft.length = static_cast<std::uint32_t>(length);
     draft.digits = static_cast<std::uint32_t>(digits);
     draft.fraction = static_cast<std::uint32_t>(fraction);
+    draft.referenceName = referenceName.toStdU16String();
     cfReader_.reset();
     v8::storage::WriteOptions options;
     std::u16string failure;

@@ -2,6 +2,7 @@
 
 #include <QDialog>
 #include <QString>
+#include <QStringList>
 
 #include "v8/metadata/config_writer.h"
 
@@ -18,12 +19,17 @@ public:
 
     /// Заполняет поля для правки существующего реквизита.
     void setExisting(const QString& name, v8::metadata::AttributeKind kind, int length,
-                     int digits, int fraction, const QString& synonym, const QString& comment);
+                     int digits, int fraction, const QString& synonym, const QString& comment,
+                     const QString& referenceName = QString());
+
+    /// Список справочников для типа «Ссылка».
+    void setReferenceTargets(const QStringList& names);
 
     QString name() const;
     QString synonym() const;
     QString comment() const;
     v8::metadata::AttributeKind kind() const;
+    QString referenceName() const;
     int length() const;
     int digits() const;
     int fraction() const;
@@ -34,6 +40,7 @@ private:
 
     QLineEdit* name_ = nullptr;
     QComboBox* kind_ = nullptr;
+    QComboBox* target_ = nullptr;
     QSpinBox* length_ = nullptr;
     QSpinBox* digits_ = nullptr;
     QSpinBox* fraction_ = nullptr;
