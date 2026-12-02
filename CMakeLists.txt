@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(v8toolkit
-    VERSION 0.9.0
+    VERSION 0.10.0
     DESCRIPTION "Open-source core of a 1C:Enterprise-like platform"
     LANGUAGES CXX)
 
