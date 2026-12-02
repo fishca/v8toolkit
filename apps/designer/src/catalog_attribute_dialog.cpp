@@ -55,8 +55,8 @@ CatalogAttributeDialog::CatalogAttributeDialog(QWidget* parent) : QDialog(parent
     layout->addLayout(form);
     auto* hint = new QLabel(
         QStringLiteral("Реквизит меняет таблицу справочника, поэтому правка пишется в "
-                       "неприменённую конфигурацию. Применить её: DESIGNER /UpdateDBCfg "
-                       "или «Обновить конфигурацию базы данных» в 1С."),
+                       "неприменённую конфигурацию. Нажмите «Обновить БД» — конфигуратор "
+                       "применит её сам, без установленной 1С."),
         this);
     hint->setObjectName(QStringLiteral("contentHint"));
     hint->setWordWrap(true);
