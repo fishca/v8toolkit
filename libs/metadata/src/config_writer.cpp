@@ -790,6 +790,25 @@ std::optional<std::u16string> rootObjectUuid(std::u16string_view rootText) {
     return std::u16string(rootText.substr(uuidStart, i - uuidStart));
 }
 
+/// UUID самого объекта конфигурации (не файла root): в описателе root он
+/// записан как `{1,0,<uuid>},"Имя",…`.  От него строятся имена корневых
+/// модулей `<uuid>.0/.5/.6/.7`.
+std::optional<std::u16string> configurationObjectUuid(std::u16string_view metadataText) {
+    const std::size_t marker = metadataText.find(u"{1,0,");
+    if (marker == std::u16string_view::npos) {
+        return std::nullopt;
+    }
+    std::size_t i = marker + 5;
+    const std::size_t start = i;
+    while (i < metadataText.size() && metadataText[i] != u'}' && metadataText[i] != u',') {
+        ++i;
+    }
+    if (i == start || i >= metadataText.size() || metadataText[i] != u'}') {
+        return std::nullopt;
+    }
+    return std::u16string(metadataText.substr(start, i - start));
+}
+
 /// What has to change in the configuration when a catalog is added: the new
 /// object text plus the refreshed object list and `versions` file.
 struct PreparedCatalog {
@@ -6614,6 +6633,185 @@ bool removeCommonModule(DatabaseEditor& editor, std::u16string_view name,
         }
     }
     return editor.deleteRecord(kConfigTable, objectCopy.record, error);
+}
+
+namespace {
+
+/// Имя элемента корневого модуля: `<uuid конфигурации>.<слот>`.
+std::optional<std::u16string> rootModuleElementName(const std::vector<FileRow>& rows,
+                                                    cf::RootModuleKind kind,
+                                                    std::u16string* error) {
+    const FileRow* rootRow = findFile(rows, kRootFile);
+    const FileRow* versionsRow = findFile(rows, kVersionsFile);
+    if (rootRow == nullptr || versionsRow == nullptr) {
+        setError(error, u"В конфигурации нет файла root или versions");
+        return std::nullopt;
+    }
+    const std::optional<std::u16string> rootText = decodePayload(rootRow->stored, error);
+    if (!rootText.has_value()) {
+        return std::nullopt;
+    }
+    const std::optional<std::u16string> descriptorName = rootObjectUuid(*rootText);
+    if (!descriptorName.has_value()) {
+        setError(error, u"Файл root не содержит идентификатор конфигурации");
+        return std::nullopt;
+    }
+    const FileRow* descriptorRow = findFile(rows, *descriptorName);
+    if (descriptorRow == nullptr) {
+        setError(error, u"В конфигурации нет описателя " + *descriptorName);
+        return std::nullopt;
+    }
+    const std::optional<std::u16string> descriptorText =
+        decodePayload(descriptorRow->stored, error);
+    if (!descriptorText.has_value()) {
+        return std::nullopt;
+    }
+    const std::optional<std::u16string> configUuid =
+        configurationObjectUuid(*descriptorText);
+    if (!configUuid.has_value()) {
+        setError(error, u"Описатель конфигурации не содержит идентификатор объекта");
+        return std::nullopt;
+    }
+    const int suffix = cf::rootModuleSuffix(kind);
+    if (suffix < 0) {
+        setError(error, u"Неизвестный вид корневого модуля");
+        return std::nullopt;
+    }
+    return *configUuid + u"." + numberText(static_cast<std::uint64_t>(suffix));
+}
+
+}  // namespace
+
+bool readRootModule(const std::filesystem::path& databasePath, cf::RootModuleKind kind,
+                    RootModuleReadResult* result, std::u16string* error) {
+    if (result == nullptr) {
+        setError(error, u"Не передан результат чтения корневого модуля");
+        return false;
+    }
+    *result = RootModuleReadResult{};
+    const std::unique_ptr<Database> database = Database::open(databasePath, error);
+    if (database == nullptr) {
+        return false;
+    }
+    const Table* table = database->findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    const std::optional<std::u16string> elementName = rootModuleElementName(rows, kind, error);
+    if (!elementName.has_value()) {
+        return false;
+    }
+    result->elementName = *elementName;
+    const FileRow* moduleRow = findFile(rows, *elementName);
+    if (moduleRow == nullptr) {
+        return true;
+    }
+    result->present = true;
+    const std::optional<std::vector<std::uint8_t>> payload =
+        v8::storage::inflateRaw(moduleRow->stored, v8::storage::kDefaultInflateLimit, error);
+    if (!payload.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> text = decodeModulePayload(*payload);
+    if (!text.has_value()) {
+        setError(error, u"Не удалось прочитать текст элемента " + *elementName);
+        return false;
+    }
+    result->text = *text;
+    return true;
+}
+
+bool updateRootModule(DatabaseEditor& editor, cf::RootModuleKind kind, std::u16string_view text,
+                      RootModuleWriteResult* result, std::u16string* error) {
+    const Table* table = editor.findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    if (const Table* staged = editor.findTable(kStagedTable)) {
+        std::vector<FileRow> stagedRows;
+        if (!readFileRows(*staged, stagedRows, error)) {
+            return false;
+        }
+        if (!stagedRows.empty()) {
+            setError(error, u"В базе есть неприменённая конфигурация (CONFIGSAVE): примените её "
+                            u"платформой (1cv8 DESIGNER /UpdateDBCfg) или уберите, затем повторите");
+            return false;
+        }
+    }
+    const std::optional<std::u16string> elementName = rootModuleElementName(rows, kind, error);
+    if (!elementName.has_value()) {
+        return false;
+    }
+    const FileRow* moduleRow = findFile(rows, *elementName);
+    std::vector<std::uint8_t> info = textWithBom(kModuleInfoDefault);
+    if (moduleRow != nullptr) {
+        const std::optional<std::vector<std::uint8_t>> payload =
+            v8::storage::inflateRaw(moduleRow->stored, v8::storage::kDefaultInflateLimit, error);
+        if (!payload.has_value()) {
+            return false;
+        }
+        info = moduleInfoBytes(*payload);
+    }
+    const std::vector<std::uint8_t> container =
+        buildModuleContainer(info, text, nullptr);
+    if (container.empty()) {
+        setError(error, u"Не удалось собрать контейнер корневого модуля");
+        return false;
+    }
+    const FileRow* versionsRow = findFile(rows, kVersionsFile);
+    if (versionsRow == nullptr) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(versionsRow->stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    VersionsFile versions;
+    const bool haveVersion = readVersions(*versionsText, versions, nullptr) &&
+                             std::any_of(versions.files.begin(), versions.files.end(),
+                                         [&](const auto& entry) {
+                                             return v8::base::equalsIgnoreCase(entry.first,
+                                                                               *elementName);
+                                         });
+    const std::optional<std::u16string> updatedVersions =
+        haveVersion ? bumpVersionEntry(*versionsText, *elementName, error)
+                    : addVersionEntry(*versionsText, *elementName,
+                                      v8::base::Guid::generate().toString(), error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> stored = v8::storage::deflateStored(container);
+    const bool created = moduleRow == nullptr;
+    if (created) {
+        if (!appendFileRow(editor, kConfigTable, *elementName, u"0",
+                           numberText(container.size()), u"0", stored, error)) {
+            return false;
+        }
+    } else if (!replaceFileRow(editor, kConfigTable, *moduleRow, stored, container.size(), error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    if (!replaceFileRow(editor, kConfigTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(), error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->elementName = *elementName;
+        result->text = std::u16string(text);
+        result->created = created;
+    }
+    return true;
 }
 
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,

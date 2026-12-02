@@ -2521,3 +2521,45 @@ V8_TEST(metadata_remove_common_module) {
     CHECK(!v8::metadata::readCommonModuleProperties(file.path(), u"Удаляемый", &properties,
                                                     &error));
 }
+
+V8_TEST(metadata_root_modules_round_trip) {
+    TempFile file("root-modules");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    const std::pair<v8::metadata::cf::RootModuleKind, const char16_t*> cases[] = {
+        {v8::metadata::cf::RootModuleKind::ManagedApplication, u"Процедура А()\nКонецПроцедуры"},
+        {v8::metadata::cf::RootModuleKind::Session, u"Процедура Б()\nКонецПроцедуры"},
+        {v8::metadata::cf::RootModuleKind::ExternalConnection, u"Процедура В()\nКонецПроцедуры"},
+        {v8::metadata::cf::RootModuleKind::OrdinaryApplication, u"Процедура Г()\nКонецПроцедуры"},
+    };
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        for (const auto& item : cases) {
+            v8::metadata::RootModuleWriteResult result;
+            CHECK(v8::metadata::updateRootModule(*editor, item.first, item.second, &result,
+                                                 &error));
+            CHECK(result.created);
+            CHECK(!result.elementName.empty());
+        }
+        CHECK(editor->save(&error));
+    }
+    for (const auto& item : cases) {
+        v8::metadata::RootModuleReadResult result;
+        CHECK(v8::metadata::readRootModule(file.path(), item.first, &result, &error));
+        CHECK(result.present);
+        CHECK_EQ(result.text, std::u16string(item.second));
+        const std::u16string suffix =
+            result.elementName.substr(result.elementName.find_last_of(u'.') + 1);
+        const int expected = v8::metadata::cf::rootModuleSuffix(item.first);
+        CHECK_EQ(suffix, std::u16string(1, static_cast<char16_t>(u'0' + expected)));
+    }
+}

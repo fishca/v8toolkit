@@ -9,6 +9,7 @@
 #include <filesystem>
 
 #include "v8/storage/database_writer.h"
+#include "v8/metadata/cf_configuration.h"
 
 namespace v8::metadata {
 
@@ -390,6 +391,29 @@ bool readCommonModule(const std::filesystem::path& databasePath, std::u16string_
 /// и версии обоих файлов.
 bool removeCommonModule(v8::storage::DatabaseEditor& editor, std::u16string_view name,
                         std::u16string* error);
+
+/// Чтение корневого модуля конфигурации («Модуль управляемого приложения»,
+/// «Модуль сеанса», «Модуль внешнего соединения», «Модуль обычного
+/// приложения»).  Элемент называется `<uuid конфигурации>.<слот>`; если его
+/// нет, `present` = false, но имя элемента всё равно заполняется.
+struct RootModuleReadResult {
+    std::u16string elementName;
+    std::u16string text;
+    bool present = false;
+};
+bool readRootModule(const std::filesystem::path& databasePath, cf::RootModuleKind kind,
+                    RootModuleReadResult* result, std::u16string* error);
+
+/// Запись корневого модуля: создаёт элемент `<uuid>.<слот>` с контейнером 1.5
+/// (`info` + `text`) и записью в `versions` либо обновляет существующий.
+struct RootModuleWriteResult {
+    std::u16string elementName;
+    std::u16string text;
+    bool created = false;
+};
+bool updateRootModule(v8::storage::DatabaseEditor& editor, cf::RootModuleKind kind,
+                      std::u16string_view text, RootModuleWriteResult* result,
+                      std::u16string* error);
 
 /// Читает свойства общего модуля (имя, синоним, комментарий, флаги).
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,

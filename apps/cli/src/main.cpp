@@ -159,6 +159,8 @@ void printUsage() {
     printLine(u"  v8tool 1cd setcommonmodule <файл.1CD> <имя> --file <модуль.bsl>  записать модуль");
     printLine(u"  v8tool 1cd setcommonprops <файл.1CD> <имя> [--new-name ...] [флаги]  свойства модуля");
     printLine(u"  v8tool 1cd removecommonmodule <файл.1CD> <имя>  удалить общий модуль");
+    printLine(u"  v8tool 1cd rootmodule <файл.1CD> <managed|session|external|ordinary> [--out]");
+    printLine(u"  v8tool 1cd setrootmodule <файл.1CD> <вид> --file <модуль.bsl>");
     printLine(u"  v8tool 1cd addcatalog <файл.1CD> <имя>   добавить справочник (--stage — только неприменённая)");
     printLine(u"                                                (--uuid, --dry-run, --no-backup)");
     printLine(u"                                                таблицы создаст платформа при "
@@ -4084,6 +4086,128 @@ int runOneCd(const std::vector<std::string>& args,
         printLine(u"Общий модуль «" + v8::base::fromUtf8(args[4]) + u"» удалён");
         return 0;
     }
+    const auto rootModuleKind = [](const std::string& value)
+        -> std::optional<v8::metadata::cf::RootModuleKind> {
+        if (value == "managed" || value == "УправляемоеПриложение") {
+            return v8::metadata::cf::RootModuleKind::ManagedApplication;
+        }
+        if (value == "session" || value == "Сеанс") {
+            return v8::metadata::cf::RootModuleKind::Session;
+        }
+        if (value == "external" || value == "ВнешнееСоединение") {
+            return v8::metadata::cf::RootModuleKind::ExternalConnection;
+        }
+        if (value == "ordinary" || value == "ОбычноеПриложение") {
+            return v8::metadata::cf::RootModuleKind::OrdinaryApplication;
+        }
+        return std::nullopt;
+    };
+
+    if (subcommand == "rootmodule") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd rootmodule <база> "
+                       u"<managed|session|external|ordinary> [--out <файл>]");
+            return 2;
+        }
+        const std::optional<v8::metadata::cf::RootModuleKind> kind = rootModuleKind(args[4]);
+        if (!kind.has_value()) {
+            printError(u"Неизвестный вид модуля: " + v8::base::fromUtf8(args[4]));
+            return 2;
+        }
+        std::string out;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            if (args[i] == "--out" && i + 1 < args.size()) {
+                out = args[++i];
+            }
+        }
+        v8::metadata::RootModuleReadResult result;
+        std::u16string error;
+        if (!v8::metadata::readRootModule(paths[3], *kind, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        if (out.empty()) {
+            printLine(u"Элемент: " + result.elementName +
+                      (result.present ? u" (есть)" : u" (нет)"));
+            if (result.present) {
+                printLine(u"--- текст ---");
+                printLine(result.text);
+            }
+            return 0;
+        }
+        std::ofstream file(out, std::ios::binary | std::ios::trunc);
+        if (!file) {
+            printError(u"Не удалось открыть файл для записи: " + v8::base::fromUtf8(out));
+            return 1;
+        }
+        const std::string utf8 = v8::base::toUtf8(result.text);
+        file.write(utf8.data(), static_cast<std::streamsize>(utf8.size()));
+        if (!file) {
+            printError(u"Не удалось записать файл: " + v8::base::fromUtf8(out));
+            return 1;
+        }
+        printLine(u"Модуль выгружен в " + v8::base::fromUtf8(out));
+        return 0;
+    }
+
+    if (subcommand == "setrootmodule") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd setrootmodule <база> "
+                       u"<managed|session|external|ordinary> --file <модуль.bsl> "
+                       u"[--dry-run] [--no-backup]");
+            return 2;
+        }
+        const std::optional<v8::metadata::cf::RootModuleKind> kind = rootModuleKind(args[4]);
+        if (!kind.has_value()) {
+            printError(u"Неизвестный вид модуля: " + v8::base::fromUtf8(args[4]));
+            return 2;
+        }
+        std::string file;
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            if (args[i] == "--file" && i + 1 < args.size()) {
+                file = args[++i];
+            } else if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            }
+        }
+        if (file.empty()) {
+            printError(u"Не указан --file <модуль.bsl>");
+            return 2;
+        }
+        std::ifstream input(file, std::ios::binary);
+        if (!input) {
+            printError(u"Не удалось открыть файл: " + v8::base::fromUtf8(file));
+            return 1;
+        }
+        std::string body((std::istreambuf_iterator<char>(input)),
+                         std::istreambuf_iterator<char>());
+        if (body.size() >= 3 && static_cast<unsigned char>(body[0]) == 0xEF &&
+            static_cast<unsigned char>(body[1]) == 0xBB &&
+            static_cast<unsigned char>(body[2]) == 0xBF) {
+            body.erase(0, 3);
+        }
+        std::u16string error;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::RootModuleWriteResult result;
+        if (!v8::metadata::updateRootModule(*editor, *kind, v8::base::fromUtf8(body), &result,
+                                            &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Корневой модуль " + result.elementName +
+                  (result.created ? u" создан" : u" сохранён"));
+        return 0;
+    }
+
     if (subcommand == "addcatalog") {
         if (args.size() < 5) {
             printError(u"Использование: v8tool 1cd addcatalog <база> <имя> [--stage] "
