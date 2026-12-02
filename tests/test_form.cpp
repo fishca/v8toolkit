@@ -519,3 +519,59 @@ V8_TEST(form_titles) {
     CHECK_EQ(v8::form::groupKindTitle(1), u"Подменю");
     CHECK_EQ(v8::form::groupKindTitle(0), u"Группа");
 }
+
+V8_TEST(form_xml_parses_titles_data_paths_and_tables) {
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <AutoCommandBar name="ФормаКоманднаяПанель" id="-1">
+        <ChildItems>
+            <Button name="Записать" id="1">
+                <CommandName>Form.StandardCommand.Write</CommandName>
+            </Button>
+        </ChildItems>
+    </AutoCommandBar>
+    <ChildItems>
+        <LabelDecoration name="Пояснение" id="2">
+            <Title><v8:item><v8:lang>ru</v8:lang><v8:content>Привет</v8:content></v8:item></Title>
+        </LabelDecoration>
+        <UsualGroup name="Группа" id="3">
+            <Group>Horizontal</Group>
+            <ChildItems>
+                <InputField name="Поле" id="4"><DataPath>Объект.Имя</DataPath></InputField>
+            </ChildItems>
+        </UsualGroup>
+        <Table name="Список" id="5">
+            <DataPath>Список</DataPath>
+            <ChildItems>
+                <InputField name="СписокСсылка" id="6">
+                    <DataPath>Список.Ссылка</DataPath>
+                </InputField>
+            </ChildItems>
+        </Table>
+    </ChildItems>
+    <Attributes>
+        <Attribute name="Список" id="1">
+            <Title><v8:item><v8:lang>ru</v8:lang><v8:content>Список</v8:content></v8:item></Title>
+            <Type><v8:Type>v8:ValueTable</v8:Type></Type>
+            <Columns>
+                <Column name="Ссылка" id="1">
+                    <Title><v8:item><v8:lang>ru</v8:lang><v8:content>Ссылка</v8:content></v8:item></Title>
+                </Column>
+            </Columns>
+        </Attribute>
+    </Attributes>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK_EQ(form.items.size(), 4u);
+    CHECK(form.items[0].type == v8::form::ItemType::Group);
+    CHECK_EQ(form.items[0].groupKind, 9);
+    CHECK_EQ(form.items[0].children.size(), 1u);
+    CHECK_EQ(form.items[0].children[0].title, u"Записать");
+    CHECK_EQ(form.items[1].title, u"Привет");
+    CHECK(form.items[2].orientation == 1);
+    CHECK_EQ(form.items[3].children[0].title, u"Ссылка");
+    CHECK_EQ(form.attributes.size(), 1u);
+    CHECK_EQ(form.attributes[0].columns.size(), 1u);
+}

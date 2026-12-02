@@ -98,6 +98,10 @@ struct Item {
     /// Text of the data path when the form stores it as text; the binary form
     /// stores GUID references instead, so this is usually empty for now.
     std::u16string dataPath;
+    /// Команда кнопки (`Form.StandardCommand.WriteAndClose`) и ссылка на
+    /// картинку из XML-выгрузки.
+    std::u16string commandName;
+    std::u16string picture;
     bool showTitle = true;
     bool visible = true;
     TitleLocation titleLocation = TitleLocation::Auto;
@@ -105,6 +109,9 @@ struct Item {
     GroupBehavior behavior = GroupBehavior::Usual;
     bool hasBehavior = false;
     bool collapsed = false;
+    bool enabled = true;
+    bool readOnly = false;
+    bool defaultButton = false;
     /// Orientation of a page from its {18,...} block; -1 when not a page.
     int pageMode = -1;
     /// Width and height in form units (tenths of a pixel), -1 — auto.
@@ -123,6 +130,8 @@ struct Attribute {
     /// Type hint from the attribute record, e.g. "Строка(40)"; empty when the
     /// record does not carry it.
     std::u16string typeHint;
+    /// Для реквизита-таблицы значений — колонки из XML-выгрузки.
+    std::vector<Attribute> columns;
 };
 
 /// Form command (команда формы).
@@ -157,6 +166,12 @@ bool looksLikeForm(std::span<const std::uint8_t> payload);
 /// the data is not a managed form.
 bool parseForm(std::span<const std::uint8_t> payload, Form* form,
                std::u16string* error = nullptr);
+
+/// Разбирает XML-выгрузку управляемой формы (`Ext/Form.xml`) в ту же модель,
+/// что и двоичная форма.  Так просмотрщик и будущий конструктор работают с
+/// одним деревом элементов: XML даёт заголовки, DataPath, страницы, команды и
+/// колонки таблиц, которых в двоичном потоке нет.
+bool parseFormXml(std::u16string_view xml, Form* form, std::u16string* error = nullptr);
 
 /// Human-readable Russian names for the viewer tree.
 std::u16string itemTypeTitle(ItemType type);

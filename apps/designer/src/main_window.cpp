@@ -3647,6 +3647,31 @@ void MainWindow::showContentMessage(const QString& key, const QString& title, co
     addContentTab(key, title, page);
 }
 
+bool MainWindow::openFormXmlFile(const QString& path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        appendOutput(QStringLiteral("Не удалось открыть XML формы: %1").arg(path));
+        return false;
+    }
+    const QByteArray bytes = file.readAll();
+    const QString xml = QString::fromUtf8(bytes);
+    v8::form::Form form;
+    std::u16string error;
+    if (!v8::form::parseFormXml(xml.toStdU16String(), &form, &error)) {
+        appendOutput(QStringLiteral("Форма %1 не разобрана: %2").arg(path, toQString(error)));
+        return false;
+    }
+    QDir directory = QFileInfo(path).dir();
+    if (directory.dirName() == QStringLiteral("Ext")) {
+        directory.cdUp();
+    }
+    const QString title = form.title.empty() ? directory.dirName() : toQString(form.title);
+    auto* view = new FormView(tabs_);
+    view->setForm(form, title, path);
+    addContentTab(path, title, view);
+    return true;
+}
+
 void MainWindow::openFormTab(const QString& title, const QString& elementName,
                              const std::vector<std::uint8_t>& payload) {
     v8::form::Form form;

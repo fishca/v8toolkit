@@ -28,7 +28,12 @@
 #include <QVBoxLayout>
 
 #include "bsl_highlighter.h"
+#include "v8/base/string_utils.h"
+#include "formui/form_buttons.h"
+#include "formui/form_containers.h"
+#include "formui/form_fields.h"
 #include "formui/form_style.h"
+#include "formui/form_table.h"
 
 namespace {
 
@@ -353,7 +358,7 @@ QWidget* FormView::buildItemWidget(const v8::form::Item& item) {
 
 QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
     if (isPages(item)) {
-        auto* tabs = new QTabWidget(previewContent_);
+        auto* tabs = new v8::formui::TabWidget(previewContent_);
         for (const v8::form::Item& page : item.children) {
             if (!page.visible) {
                 continue;
@@ -377,11 +382,8 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
     }
 
     if (isCommandBar(item)) {
-        auto* bar = new QFrame(previewContent_);
-        bar->setFrameShape(QFrame::StyledPanel);
-        auto* barLayout = new QHBoxLayout(bar);
-        barLayout->setContentsMargins(4, 2, 4, 2);
-        barLayout->setSpacing(4);
+        auto* bar = new v8::formui::CommandBar(previewContent_);
+        int buttons = 0;
         for (const v8::form::Item& child : item.children) {
             if (!child.visible) {
                 continue;
@@ -390,74 +392,48 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
                 if (child.title.empty()) {
                     continue;
                 }
-                auto* button = new QPushButton(itemLabel(child), bar);
-                button->setFlat(true);
-                button->setAutoDefault(false);
-                barLayout->addWidget(button);
-            } else {
-                QWidget* widget = buildItemWidget(child);
-                if (widget != nullptr) {
-                    barLayout->addWidget(widget);
-                }
+                auto* button = new v8::formui::Button(toQString(child.title), bar);
+                button->setKind(v8::formui::Button::Kind::Flat);
+                bar->addButton(button);
+                ++buttons;
             }
         }
-        barLayout->addStretch(1);
-        if (item.children.empty()) {
+        bar->addStretch();
+        if (buttons == 0) {
             delete bar;
             return nullptr;
         }
         return bar;
     }
 
-    // Обычная группа: заголовок, рамка и элементы внутри.  Ориентация
-    // 1 — горизонтальная, во всех остальных случаях — вертикальная, как
-    // показывает форма сама (FormView в qtv8reader делает так же).
-    QWidget* container = nullptr;
-    QVBoxLayout* outer = nullptr;
-    if (item.showTitle && !item.title.empty() &&
-        item.representation != v8::form::GroupRepresentation::None) {
-        auto* box = new QGroupBox(toQString(item.title), previewContent_);
-        container = box;
-        outer = new QVBoxLayout(box);
-    } else {
-        auto* frame = new QFrame(previewContent_);
-        if (item.representation == v8::form::GroupRepresentation::Strong ||
-            item.representation == v8::form::GroupRepresentation::Normal) {
-            frame->setFrameShape(QFrame::StyledPanel);
-        } else {
-            frame->setFrameShape(QFrame::NoFrame);
-        }
-        container = frame;
-        outer = new QVBoxLayout(frame);
-    }
-    outer->setContentsMargins(8, 6, 8, 6);
-    outer->setSpacing(6);
-
-    if (item.showTitle && !item.title.empty() &&
-        item.representation == v8::form::GroupRepresentation::None) {
-        auto* title = new QLabel(toQString(item.title), container);
-        QFont titleFont = title->font();
-        titleFont.setBold(true);
-        title->setFont(titleFont);
-        outer->addWidget(title);
-    }
+    // Обычная группа: рамка 1С, заголовок на линии рамки и содержимое.
+    const QString groupTitle = item.showTitle ? toQString(item.title) : QString();
+    auto* group = new v8::formui::Group(groupTitle, previewContent_);
+    group->setFrameVisible(item.representation != v8::form::GroupRepresentation::None);
+    group->setTitleVisible(item.showTitle && !item.title.empty());
+    group->setCollapsible(item.hasBehavior && item.behavior == v8::form::GroupBehavior::Collapsible);
+    group->setCollapsed(item.collapsed);
+    QVBoxLayout* body = group->contentLayout();
+    body->setSpacing(6);
 
     bool hasChildren = false;
     if (item.orientation == 1) {
-        auto* row = new QHBoxLayout();
-        row->setSpacing(8);
+        auto* row = new QWidget(group);
+        auto* rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(8);
         for (const v8::form::Item& child : item.children) {
             if (!child.visible) {
                 continue;
             }
             QWidget* widget = buildItemWidget(child);
             if (widget != nullptr) {
-                row->addWidget(widget);
+                rowLayout->addWidget(widget);
                 hasChildren = true;
             }
         }
-        row->addStretch(1);
-        outer->addLayout(row);
+        rowLayout->addStretch(1);
+        body->addWidget(row);
     } else {
         for (const v8::form::Item& child : item.children) {
             if (!child.visible) {
@@ -465,16 +441,16 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
             }
             QWidget* widget = buildItemWidget(child);
             if (widget != nullptr) {
-                outer->addWidget(widget);
+                body->addWidget(widget);
                 hasChildren = true;
             }
         }
     }
     if (!hasChildren && item.title.empty()) {
-        delete container;
+        delete group;
         return nullptr;
     }
-    return container;
+    return group;
 }
 
 QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
@@ -482,23 +458,23 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     QWidget* editor = nullptr;
     switch (item.fieldKind) {
     case v8::form::FieldKind::Label: {
-        auto* label = new QLabel(caption, previewContent_);
+        auto* label = new v8::formui::Label(caption, previewContent_);
         label->setWordWrap(true);
         return label;
     }
     case v8::form::FieldKind::CheckBox: {
-        auto* check = new QCheckBox(caption, previewContent_);
-        return check;
+        return new v8::formui::CheckBox(caption, previewContent_);
     }
     case v8::form::FieldKind::RadioButton: {
         auto* group = new QWidget(previewContent_);
         auto* layout = new QVBoxLayout(group);
         layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(3);
         if (item.choiceItems.empty()) {
-            layout->addWidget(new QRadioButton(caption, group));
+            layout->addWidget(new v8::formui::RadioButton(caption, group));
         } else {
             for (std::size_t i = 0; i < item.choiceItems.size(); ++i) {
-                auto* radio = new QRadioButton(toQString(item.choiceItems[i]), group);
+                auto* radio = new v8::formui::RadioButton(toQString(item.choiceItems[i]), group);
                 if (i == 0) {
                     radio->setChecked(true);
                 }
@@ -508,42 +484,37 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
         return group;
     }
     case v8::form::FieldKind::Calendar: {
-        auto* date = new QDateEdit(previewContent_);
-        date->setDisplayFormat(QStringLiteral("dd.MM.yyyy"));
-        date->setEnabled(false);
-        return date;
+        auto* date = new v8::formui::DateField(previewContent_);
+        date->setMinimumWidth(140);
+        editor = date;
+        break;
     }
-    case v8::form::FieldKind::Picture: {
-        auto* picture = new QLabel(QStringLiteral("картинка"), previewContent_);
-        picture->setAlignment(Qt::AlignCenter);
-        picture->setFrameShape(QFrame::StyledPanel);
-        picture->setMinimumSize(64, 48);
-        return picture;
+    case v8::form::FieldKind::SpreadSheetDocument: {
+        auto* placeholder = new v8::formui::Label(
+            item.dataPath.empty() ? QStringLiteral("Табличный документ")
+                                  : toQString(item.dataPath),
+            previewContent_);
+        placeholder->setAlignment(Qt::AlignCenter);
+        placeholder->setMinimumHeight(160);
+        placeholder->setStyleSheet(QStringLiteral("border: 1px solid #b1b1b1; background: #ffffff;"));
+        return placeholder;
     }
     case v8::form::FieldKind::Input:
     case v8::form::FieldKind::Unknown:
-    case v8::form::FieldKind::SpreadSheetDocument:
-    case v8::form::FieldKind::TextDocument:
-    case v8::form::FieldKind::ProgressBar:
-    case v8::form::FieldKind::TrackBar:
-    case v8::form::FieldKind::Chart:
-    case v8::form::FieldKind::GraphicalSchema:
-    case v8::form::FieldKind::HTMLDocument:
-    case v8::form::FieldKind::FormattedDocument:
-    case v8::form::FieldKind::Planner:
-    case v8::form::FieldKind::PDFDocument:
     default: {
-        auto* input = new QLineEdit(previewContent_);
-        input->setReadOnly(true);
-        if (item.fieldKind != v8::form::FieldKind::Input &&
-            item.fieldKind != v8::form::FieldKind::Unknown) {
+        auto* input = new v8::formui::LineEdit(previewContent_);
+        if (item.fieldKind == v8::form::FieldKind::Input) {
+            if (!item.dataPath.empty()) {
+                input->setPlaceholderText(toQString(item.dataPath));
+            }
+        } else if (item.fieldKind != v8::form::FieldKind::Unknown) {
             input->setPlaceholderText(toQString(v8::form::fieldKindTitle(item.fieldKind)));
         }
-        int width = 220;
         if (item.widthUnits > 0) {
-            width = std::clamp(item.widthUnits * 10, 80, 600);
+            input->setFixedWidth(std::clamp(item.widthUnits * 10, 90, 700));
+        } else {
+            input->setMinimumWidth(160);
         }
-        input->setFixedWidth(width);
         editor = input;
         break;
     }
@@ -552,26 +523,30 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     if (editor == nullptr) {
         return nullptr;
     }
-
-    // Подпись поля: слева, сверху, справа или снизу от редактора.  Скрытая
-    // подпись (TitleLocation=None) оставляет только редактор.
     if (item.titleLocation == v8::form::TitleLocation::None || caption.isEmpty()) {
         return editor;
     }
 
-    auto* container = new QWidget(previewContent_);
+    // В 1С подпись поля справа выровнена и заканчивается двоеточием; FieldRow
+    // делает это сам, поэтому отдельные ярлыки для Auto/Left не нужны.
+    if (item.titleLocation == v8::form::TitleLocation::Auto ||
+        item.titleLocation == v8::form::TitleLocation::Left) {
+        auto* row = new v8::formui::FieldRow(caption, editor, previewContent_);
+        row->setCaptionWidth(110);
+        return row;
+    }
+
+    auto* box = new QWidget(previewContent_);
     QBoxLayout* layout = nullptr;
     if (item.titleLocation == v8::form::TitleLocation::Top ||
         item.titleLocation == v8::form::TitleLocation::Bottom) {
-        layout = new QVBoxLayout(container);
+        layout = new QVBoxLayout(box);
     } else {
-        layout = new QHBoxLayout(container);
+        layout = new QHBoxLayout(box);
     }
     layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(6);
-    auto* label = new QLabel(caption, container);
-    label->setMinimumWidth(std::min(160, label->sizeHint().width()));
-
+    layout->setSpacing(4);
+    auto* label = new v8::formui::Label(caption, box);
     const bool labelFirst = item.titleLocation != v8::form::TitleLocation::Right &&
                             item.titleLocation != v8::form::TitleLocation::Bottom;
     if (labelFirst) {
@@ -587,33 +562,48 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     } else {
         layout->addStretch(1);
     }
-    return container;
+    editor->setParent(box);
+    return box;
 }
 
 QWidget* FormView::buildButtonWidget(const v8::form::Item& item) {
-    auto* button = new QPushButton(itemLabel(item), previewContent_);
+    auto* button = new v8::formui::Button(itemLabel(item), previewContent_);
+    button->setKind(item.defaultButton ? v8::formui::Button::Kind::Primary
+                                       : v8::formui::Button::Kind::Normal);
     button->setMinimumWidth(96);
-    // Кнопка 1С занимает свою ширину, а не всю строку группы.
-    button->setMaximumWidth(260);
+    button->setMaximumWidth(280);
     button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
-    button->setAutoDefault(false);
     return button;
 }
 
 QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
+    const auto columnLabel = [this](const v8::form::Item& column) {
+        if (!column.title.empty()) {
+            return toQString(column.title);
+        }
+        const std::u16string key =
+            column.dataPath.empty() ? column.name : column.dataPath;
+        for (const v8::form::Attribute& attribute : form_.attributes) {
+            if ((!key.empty() && (attribute.name == key ||
+                                  v8::base::equalsIgnoreCase(attribute.name, key))) &&
+                !attribute.synonym.empty()) {
+                return toQString(attribute.synonym);
+            }
+        }
+        return column.name.empty() ? QStringLiteral("Колонка") : toQString(column.name);
+    };
     QStringList headers;
-    // Колонки таблицы — поля, в том числе вложенные в группу колонок
-    // (ColumnGroup): 1С показывает их плоским заголовком таблицы, а сам
-    // заголовок группы выше подписей колонок в макете не рисуется.
     const std::function<void(const v8::form::Item&)> collect =
-        [&headers, &collect, &item](const v8::form::Item& node) {
+        [&headers, &collect, &columnLabel](const v8::form::Item& node) {
             for (const v8::form::Item& child : node.children) {
                 if (!child.visible || isServiceItem(child)) {
                     continue;
                 }
-                if (child.type == v8::form::ItemType::Field) {
-                    headers << tableColumnLabel(item, child);
-                } else if (child.type == v8::form::ItemType::Group) {
+                if (child.type == v8::form::ItemType::Field ||
+                    child.type == v8::form::ItemType::Column) {
+                    headers << columnLabel(child);
+                } else if (child.type == v8::form::ItemType::Group &&
+                           (child.groupKind == 8 || child.groupKind == 5 || child.groupKind == 3)) {
                     collect(child);
                 }
             }
@@ -623,14 +613,16 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
         headers << QStringLiteral("Колонка 1") << QStringLiteral("Колонка 2");
     }
 
-    auto* table = new QTableWidget(3, headers.size(), previewContent_);
+    auto* table = new v8::formui::Table(previewContent_);
+    table->setColumnCount(headers.size());
     table->setHorizontalHeaderLabels(headers);
-    table->verticalHeader()->setVisible(true);
+    table->verticalHeader()->setVisible(false);
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setSelectionMode(QAbstractItemView::NoSelection);
-    table->setMinimumHeight(120);
-    table->setMaximumHeight(180);
+    table->setRowCount(3);
+    table->setMinimumHeight(140);
+    table->setMaximumHeight(280);
     for (int row = 0; row < table->rowCount(); ++row) {
         for (int column = 0; column < table->columnCount(); ++column) {
             table->setItem(row, column, new QTableWidgetItem(QString()));
@@ -640,13 +632,10 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
 }
 
 QWidget* FormView::buildDecorationWidget(const v8::form::Item& item) {
-    const QString text = itemLabel(item);
-    auto* label = new QLabel(text, previewContent_);
+    auto* label = new v8::formui::Label(itemLabel(item), previewContent_);
     label->setWordWrap(true);
     if (!item.title.empty()) {
-        QFont font = label->font();
-        font.setBold(true);
-        label->setFont(font);
+        label->setBold(true);
     }
     return label;
 }

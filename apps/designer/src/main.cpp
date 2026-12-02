@@ -157,6 +157,10 @@ int main(int argc, char** argv) {
             i += 2;
             continue;
         }
+        if (argument == QStringLiteral("--open-form-xml")) {
+            ++i;
+            continue;
+        }
         if (argument == QStringLiteral("--add-attribute")) {
             i += 3;
             continue;
@@ -406,6 +410,14 @@ int main(int argc, char** argv) {
     const int formIndex = arguments.indexOf(QStringLiteral("--open-form"));
     if (formIndex >= 0 && formIndex + 2 < arguments.size()) {
         window.openFormByName(arguments.at(formIndex + 1), arguments.at(formIndex + 2));
+    }
+
+    // `--open-form-xml <Form.xml>` показывает платформенную XML-выгрузку
+    // управляемой формы: заголовки, DataPath, страницы и колонки таблиц есть
+    // только там, двоичная форма их именами не хранит.
+    const int formXmlIndex = arguments.indexOf(QStringLiteral("--open-form-xml"));
+    if (formXmlIndex >= 0 && formXmlIndex + 1 < arguments.size()) {
+        window.openFormXmlFile(arguments.at(formXmlIndex + 1));
     }
 
     // `--open-template <объект> <макет>` — то же для табличного документа MXL.
