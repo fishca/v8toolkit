@@ -5,6 +5,7 @@
 #include <iostream>
 #include <memory>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -25,8 +26,10 @@
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/edt_project.h"
 #include "v8/metadata/config_writer.h"
+#include "v8/metadata/db_schema.h"
 #include "v8/mxl/mxl_reader.h"
 #include "v8/storage/bytes.h"
+#include "v8/storage/deflate.h"
 #include "v8/storage/container.h"
 #include "v8/storage/database.h"
 #include "v8/storage/database_writer.h"
@@ -2606,6 +2609,239 @@ int runOneCdGetBlob(const std::filesystem::path& path, const std::string& tableN
 /// «1cd blobfield <база> <таблица> <запись> <поле> [файл]»: BLOB-значение
 /// конкретного поля конкретной записи, распакованное.  Служебные таблицы вроде
 /// `DBSCHEMA` не имеют FILENAME, поэтому `1cd getblob` им не подходит.
+/// GUID в виде, которым платформа пишет поля в `DBNames`: без скобок.
+std::u16string randomFieldGuid() {
+    static std::mt19937 generator(std::random_device{}());
+    static std::uniform_int_distribution<int> digit(0, 15);
+    static const char* hex = "0123456789abcdef";
+    std::u16string text;
+    for (int i = 0; i < 32; ++i) {
+        if (i == 8 || i == 12 || i == 16 || i == 20) {
+            text += u'-';
+        }
+        text += static_cast<char16_t>(hex[digit(generator)]);
+    }
+    return text;
+}
+
+/// Номер таблицы из её имени: `_Reference53` → 53.
+std::optional<std::uint32_t> tableNumberFromName(const std::string& name) {
+    std::size_t pos = name.size();
+    while (pos > 0 && name[pos - 1] >= '0' && name[pos - 1] <= '9') {
+        --pos;
+    }
+    if (pos == name.size() || pos == 0) {
+        return std::nullopt;
+    }
+    return static_cast<std::uint32_t>(std::strtoul(name.c_str() + pos, nullptr, 10));
+}
+
+std::optional<std::size_t> fieldIndexByName(const v8::storage::Table& table,
+                                            std::u16string_view name) {
+    for (std::size_t i = 0; i < table.fields().size(); ++i) {
+        if (v8::base::equalsIgnoreCase(table.fields()[i].name, name)) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
+/// «1cd addfield <база> <таблица> <имя> <тип> [--dry-run]»: добавляет поле в
+/// физическую таблицу и приводит описания `DBSCHEMA`/`DBNames` к тому виду,
+/// который оставляет платформа.  Пока — служебный шаг перестроения (ADR-0043).
+/// «1cd apply <база> [--dry-run]»: применяет неприменённую конфигурацию сами,
+/// без платформы (ADR-0043).
+int runOneCdApply(const std::filesystem::path& path, bool dryRun) {
+    std::u16string error;
+    v8::storage::WriteOptions options;
+    options.dryRun = dryRun;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (!editor) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::ApplyResult result;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &result, &error)) {
+        printError(error);
+        return 1;
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Применено файлов: " + u16Number(static_cast<std::uint32_t>(result.filesApplied)) +
+              u", перестроено таблиц под новые реквизиты: " +
+              u16Number(static_cast<std::uint32_t>(result.attributesAdded)) +
+              (dryRun ? u" (пробный прогон)" : u""));
+    return 0;
+}
+
+int runOneCdAddField(const std::filesystem::path& path, const std::string& tableName,
+                     [[maybe_unused]] const std::string& fieldName, const std::string& typeSpec,
+                     bool dryRun) {
+    std::u16string error;
+    std::unique_ptr<v8::storage::Database> view = v8::storage::Database::open(path, &error);
+    if (view == nullptr) {
+        printError(error);
+        return 1;
+    }
+    const v8::storage::Table* params = view->findTable(u"PARAMS");
+    const v8::storage::Table* schema = view->findTable(u"DBSCHEMA");
+    if (params == nullptr || schema == nullptr) {
+        printError(u"База без служебных таблиц PARAMS/DBSCHEMA — не тот формат");
+        return 1;
+    }
+    const std::optional<std::size_t> fileNameIndex = fieldIndexByName(*params, u"FILENAME");
+    const std::optional<std::size_t> payloadIndex = fieldIndexByName(*params, u"BINARYDATA");
+    if (!fileNameIndex || !payloadIndex) {
+        printError(u"У PARAMS нет полей FILENAME/BINARYDATA");
+        return 1;
+    }
+    std::uint32_t dbNamesRecord = 0;
+    bool dbNamesFound = false;
+    for (std::uint32_t record = 0; record < params->recordCount(); ++record) {
+        v8::storage::Record row;
+        if (!params->readRecord(record, row, &error)) {
+            printError(error);
+            return 1;
+        }
+        if (row.deleted || row.values[*fileNameIndex].text != u"DBNames") {
+            continue;
+        }
+        dbNamesRecord = record;
+        dbNamesFound = true;
+        break;
+    }
+    if (!dbNamesFound) {
+        printError(u"В PARAMS нет файла DBNames");
+        return 1;
+    }
+    const auto readTextValue = [&](const v8::storage::Table& table, std::uint32_t record,
+                                   std::u16string_view field) -> std::optional<std::u16string> {
+        const std::optional<std::size_t> index = fieldIndexByName(table, field);
+        if (!index) {
+            return std::nullopt;
+        }
+        v8::storage::Record row;
+        if (!table.readRecord(record, row, &error)) {
+            return std::nullopt;
+        }
+        std::vector<std::uint8_t> stored;
+        if (!table.readBlob(row.values[*index].blob, stored, &error)) {
+            return std::nullopt;
+        }
+        const std::optional<std::vector<std::uint8_t>> inflated =
+            v8::storage::inflateRaw(stored, v8::storage::kDefaultInflateLimit, &error);
+        const std::vector<std::uint8_t>& payload = inflated ? *inflated : stored;
+        std::string utf8(payload.begin(), payload.end());
+        if (utf8.size() >= 3 && static_cast<unsigned char>(utf8[0]) == 0xEF) {
+            utf8.erase(0, 3);
+        }
+        return v8::base::fromUtf8(utf8);
+    };
+
+    const std::optional<std::u16string> dbNames = readTextValue(*params, dbNamesRecord,
+                                                                u"BINARYDATA");
+    const std::optional<std::u16string> schemaBefore = readTextValue(*schema, 1,
+                                                                     u"SERIALIZEDDATA");
+    if (!dbNames || !schemaBefore) {
+        printError(u"Не удалось прочитать DBNames или DBSCHEMA");
+        return 1;
+    }
+    const std::optional<std::uint32_t> tableNumber = tableNumberFromName(tableName);
+    if (!tableNumber) {
+        printError(u"Из имени таблицы не понять номер: " + v8::base::fromUtf8(tableName));
+        return 1;
+    }
+    const std::uint32_t fieldNumber = v8::metadata::maxDbNamesField(*dbNames).value_or(0) + 1;
+
+    // Разбор типа: string[:N], number[:D.F], bool.
+    v8::metadata::TableFieldDraft draft;
+    draft.name = u"Fld" + u16Number(fieldNumber);
+    std::u16string descriptorLine = u"{\"_FLD" + u16Number(fieldNumber) + u"\",";
+    if (typeSpec == "bool") {
+        draft.type = u'B';
+        descriptorLine += u"\"L\",0,0,0,\"CI\"}";
+    } else if (typeSpec.rfind("number", 0) == 0) {
+        draft.type = u'N';
+        std::uint32_t digits = 10;
+        std::uint32_t fraction = 2;
+        const std::size_t dot = typeSpec.find('.');
+        const std::size_t colon = typeSpec.find(':');
+        if (colon != std::string::npos) {
+            digits = static_cast<std::uint32_t>(std::strtoul(typeSpec.c_str() + colon + 1,
+                                                             nullptr, 10));
+            if (dot != std::string::npos && dot > colon) {
+                fraction = static_cast<std::uint32_t>(std::strtoul(typeSpec.c_str() + dot + 1,
+                                                                   nullptr, 10));
+            }
+        }
+        draft.digits = digits;
+        draft.fraction = fraction;
+        descriptorLine += u"\"N\",0," + u16Number(digits) + u"," + u16Number(fraction) +
+                          u",\"CI\"}";
+    } else {
+        draft.type = u'S';
+        std::uint32_t length = 20;
+        const std::size_t colon = typeSpec.find(':');
+        if (colon != std::string::npos) {
+            length = static_cast<std::uint32_t>(std::strtoul(typeSpec.c_str() + colon + 1,
+                                                             nullptr, 10));
+        }
+        draft.length = length;
+        descriptorLine += u"\"NVC\",0," + u16Number(length) + u",0,\"CI\"}";
+    }
+    const std::optional<std::u16string> schemaAfter =
+        v8::metadata::addSchemaField(*schemaBefore, *tableNumber, draft, &error);
+    if (!schemaAfter) {
+        printError(error);
+        return 1;
+    }
+    const std::optional<std::u16string> dbNamesAfter =
+        v8::metadata::addDbNamesField(*dbNames, randomFieldGuid(), fieldNumber, &error);
+    if (!dbNamesAfter) {
+        printError(error);
+        return 1;
+    }
+
+    // Читающий view держит файл открытым: на Windows это не даёт заменить
+    // базу при сохранении, поэтому закрываем его до открытия редактора.
+    view.reset();
+    v8::storage::WriteOptions options;
+    options.dryRun = dryRun;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (!editor) {
+        printError(error);
+        return 1;
+    }
+    if (!editor->addTableFields(v8::base::fromUtf8(tableName), {std::move(descriptorLine)},
+                                &error)) {
+        printError(error);
+        return 1;
+    }
+    const auto rawBytes = [](const std::u16string& text) {
+        const std::string utf8 = v8::base::toUtf8(text);
+        std::vector<std::uint8_t> bytes{0xEF, 0xBB, 0xBF};
+        bytes.insert(bytes.end(), utf8.begin(), utf8.end());
+        return bytes;
+    };
+    if (!editor->setBlob(u"DBSCHEMA", 1, u"SERIALIZEDDATA", rawBytes(*schemaAfter), &error) ||
+        !editor->setBlob(u"PARAMS", dbNamesRecord, u"BINARYDATA", rawBytes(*dbNamesAfter),
+                         &error)) {
+        printError(error);
+        return 1;
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Поле _FLD" + u16Number(fieldNumber) + u" добавлено в " +
+              v8::base::fromUtf8(tableName) + (dryRun ? u" (пробный прогон)" : u""));
+    return 0;
+}
+
 int runOneCdBlobField(const std::filesystem::path& path, const std::string& tableName,
                       std::uint32_t record, const std::string& fieldName,
                       const std::string& outPath) {
@@ -3406,6 +3642,32 @@ int runOneCd(const std::vector<std::string>& args,
         }
         return runOneCdGetBlob(paths[3], args[4], args[5], args.size() > 6 ? args[6] : std::string());
     }
+    if (subcommand == "apply") {
+        bool dryRun = false;
+        for (std::size_t i = 4; i < args.size(); ++i) {
+            if (args[i] == "--dry-run") {
+                dryRun = true;
+            }
+        }
+        return runOneCdApply(paths[3], dryRun);
+    }
+    if (subcommand == "addfield") {
+        bool dryRun = false;
+        std::vector<std::string> positional;
+        for (std::size_t i = 4; i < args.size(); ++i) {
+            if (args[i] == "--dry-run") {
+                dryRun = true;
+            } else {
+                positional.push_back(args[i]);
+            }
+        }
+        if (positional.size() < 3) {
+            printError(u"Использование: v8tool 1cd addfield <база> <таблица> <имя> "
+                       u"<string[:N]|number[:D.F]|bool> [--dry-run]");
+            return 2;
+        }
+        return runOneCdAddField(paths[3], positional[0], positional[1], positional[2], dryRun);
+    }
     if (subcommand == "blobfield") {
         if (args.size() < 7) {
             printError(u"Использование: v8tool 1cd blobfield <база> <таблица> <запись> <поле> [файл]");
@@ -3526,7 +3788,7 @@ int runOneCd(const std::vector<std::string>& args,
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
                u". Доступны: info, tables, fields, index, record, dump, config, blobs, verify, "
                u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, initconfig, update, "
-               u"module, setmodule, attributes, addattribute, setattribute, getblob, blobfield.");
+               u"module, setmodule, attributes, addattribute, setattribute, getblob, blobfield, addfield, apply.");
     return 2;
 }
 

@@ -272,6 +272,24 @@ bool createInitialConfiguration(v8::storage::DatabaseEditor& editor,
 bool addEmptyCatalog(v8::storage::DatabaseEditor& editor, const CatalogDraft& draft,
                      CatalogWriteResult* result, std::u16string* error);
 
+/// Итог собственного применения неприменённой конфигурации (ADR-0043).
+struct ApplyResult {
+    /// Сколько файлов конфигурации перенесено в `CONFIG`.
+    std::size_t filesApplied = 0;
+    /// Сколько реквизитов потребовало перестроения таблиц.
+    std::size_t attributesAdded = 0;
+};
+
+/// Применяет неприменённую конфигурацию без платформы (ADR-0043): для каждого
+/// нового реквизита справочника перестраивает физическую таблицу (добавляет
+/// поле), дописывает `DBSCHEMA` и `DBNames` (GUID поля — UUID реквизита), затем
+/// переносит файлы `CONFIGSAVE` в `CONFIG` и очищает первую.
+///
+/// Не поддерживается: появление новых справочников (нужна новая таблица),
+/// удаление и смена типа реквизитов — для них пока нужна платформа.
+bool applyStagedConfiguration(v8::storage::DatabaseEditor& editor, ApplyResult* result,
+                              std::u16string* error);
+
 /// Adds a catalog to the database completely, without the platform (ADR-0031):
 /// the metadata go to the applied `CONFIG`, the physical table `_ReferenceNN`
 /// is created in the file, and the `DBSCHEMA` (with its `SCHEMASTORAGE` copy)
