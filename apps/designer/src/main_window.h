@@ -75,6 +75,11 @@ public:
     /// Добавляет реквизит справочника: диалог, запись в неприменённую
     /// конфигурацию и перечитывание дерева (ADR-0041).
     bool addCatalogAttribute(int categoryIndex, int objectIndex, bool interactive);
+    bool addTabularSection(int categoryIndex, int objectIndex, bool interactive);
+    bool addTabularSectionAttribute(int categoryIndex, int objectIndex, int sectionIndex,
+                                    bool interactive);
+    bool editTabularSectionAttribute(int categoryIndex, int objectIndex, int sectionIndex,
+                                     int entryIndex, int childIndex, bool interactive);
 
     /// Правит реквизит из дерева: имя, тип, синоним, комментарий.
     bool editCatalogAttribute(int categoryIndex, int objectIndex, int entryIndex, bool interactive);
@@ -82,6 +87,9 @@ public:
     /// Smoke-путь: добавить реквизит по имени справочника и типу
     /// (`string:20`, `number:10.2`, `date`, `bool`).
     bool addAttributeByName(const QString& catalog, const QString& name, const QString& typeText);
+    bool addTabularSectionByName(const QString& catalog, const QString& section);
+    bool addTabularSectionAttributeByName(const QString& catalog, const QString& section,
+                                          const QString& name, const QString& typeText);
 
     /// Smoke-путь обновления конфигурации: применить неприменённое без диалогов.
     bool applyStagedConfiguration(QString* error);

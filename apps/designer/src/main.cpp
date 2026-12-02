@@ -121,6 +121,14 @@ int main(int argc, char** argv) {
             i += 3;
             continue;
         }
+        if (argument == QStringLiteral("--add-tabsection")) {
+            i += 2;
+            continue;
+        }
+        if (argument == QStringLiteral("--add-ts-attribute")) {
+            i += 4;
+            continue;
+        }
         if (argument == QStringLiteral("--smoke-test")) {
             continue;
         }
@@ -155,6 +163,23 @@ int main(int argc, char** argv) {
         if (!window.addAttributeByName(arguments.at(addAttributeIndex + 1),
                                        arguments.at(addAttributeIndex + 2),
                                        arguments.at(addAttributeIndex + 3))) {
+            catalogFailed = true;
+        }
+    }
+
+    const int addTsIndex = arguments.indexOf(QStringLiteral("--add-tabsection"));
+    if (addTsIndex >= 0 && addTsIndex + 2 < arguments.size()) {
+        if (!window.addTabularSectionByName(arguments.at(addTsIndex + 1),
+                                            arguments.at(addTsIndex + 2))) {
+            catalogFailed = true;
+        }
+    }
+    const int addTsAttributeIndex = arguments.indexOf(QStringLiteral("--add-ts-attribute"));
+    if (addTsAttributeIndex >= 0 && addTsAttributeIndex + 4 < arguments.size()) {
+        if (!window.addTabularSectionAttributeByName(
+                arguments.at(addTsAttributeIndex + 1), arguments.at(addTsAttributeIndex + 2),
+                arguments.at(addTsAttributeIndex + 3),
+                arguments.at(addTsAttributeIndex + 4))) {
             catalogFailed = true;
         }
     }
