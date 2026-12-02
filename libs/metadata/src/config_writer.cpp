@@ -3841,6 +3841,324 @@ bool readCatalogAttributes(const std::filesystem::path& databasePath, std::u16st
     return true;
 }
 
+namespace {
+
+constexpr std::u16string_view kTabularSectionsCollection =
+    u"932159f9-95b2-4e76-a8dd-8849fe5c5ded";
+constexpr std::u16string_view kTabularAttributesCollection =
+    u"888744e1-b616-11d4-9436-004095e12fc7";
+
+/// Список коллекции по её GUID: `{<guid>,<count>,<element>...}`.
+bool findCollectionByGuid(std::u16string_view text, std::u16string_view guid, ValueSpan* list,
+                          std::uint32_t* count) {
+    const std::u16string needle = u"{" + std::u16string(guid);
+    const std::size_t open = text.find(needle);
+    if (open == std::u16string_view::npos) {
+        return false;
+    }
+    std::size_t i = open + 1;
+    if (!skipValue(text, i)) {
+        return false;
+    }
+    if (!skipSpaces(text, i) || text[i] != u',') {
+        return false;
+    }
+    ++i;
+    const std::optional<ValueSpan> number = nextValueSpan(text, i);
+    if (!number.has_value()) {
+        return false;
+    }
+    std::uint32_t parsed = 0;
+    for (std::size_t k = number->start; k < number->end; ++k) {
+        if (text[k] < u'0' || text[k] > u'9') {
+            return false;
+        }
+        parsed = parsed * 10 + static_cast<std::uint32_t>(text[k] - u'0');
+    }
+    std::size_t end = open;
+    if (!skipValue(text, end)) {
+        return false;
+    }
+    list->start = open;
+    list->end = end;
+    *count = parsed;
+    return true;
+}
+
+bool collectCollectionItems(std::u16string_view text, std::u16string_view guid,
+                            std::vector<ValueSpan>* items) {
+    ValueSpan list;
+    std::uint32_t count = 0;
+    if (!findCollectionByGuid(text, guid, &list, &count)) {
+        return false;
+    }
+    std::size_t i = list.start + 1;
+    if (!skipValue(text, i) || !skipSpaces(text, i) || text[i] != u',') {
+        return false;
+    }
+    ++i;
+    if (!skipValue(text, i)) {  // число элементов
+        return false;
+    }
+    for (std::uint32_t k = 0; k < count; ++k) {
+        if (!skipSpaces(text, i) || text[i] != u',') {
+            return false;
+        }
+        ++i;
+        const std::optional<ValueSpan> span = nextValueSpan(text, i);
+        if (!span.has_value()) {
+            return false;
+        }
+        items->push_back(*span);
+    }
+    return true;
+}
+
+/// Ищет описание элемента: `{1,0,<uuid>},"Имя",{1,"ru","Синоним"},"Комментарий"`.
+const cf::TextNode* findNamedDescriptor(const cf::TextNode& node, std::size_t depth) {
+    if (depth > 8) {
+        return nullptr;
+    }
+    if (node.isList() && node.children.size() >= 2 && node.children[0].scalar() == u"0") {
+        const cf::TextNode& inner = node.children[1];
+        if (inner.isList() && inner.children.size() >= 4 &&
+            inner.children[0].scalar() == u"3") {
+            const cf::TextNode& ids = inner.children[1];
+            if (ids.isList() && ids.children.size() >= 3 &&
+                ids.children[0].scalar() == u"1" && ids.children[1].scalar() == u"0") {
+                return &node;
+            }
+        }
+    }
+    for (const cf::TextNode& child : node.children) {
+        if (const cf::TextNode* found = findNamedDescriptor(child, depth + 1)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+void readNameSynonymComment(const cf::TextNode& descriptor, std::u16string* uuid,
+                            std::u16string* name, std::u16string* synonym,
+                            std::u16string* comment) {
+    const cf::TextNode& inner = descriptor.children[1];
+    const cf::TextNode& ids = inner.children[1];
+    *uuid = ids.children[2].scalar();
+    *name = inner.children[2].scalar();
+    const cf::TextNode& synonymNode = inner.children[3];
+    if (synonymNode.isList()) {
+        for (const cf::TextNode& part : synonymNode.children) {
+            if (part.isString() && part.value != u"ru") {
+                *synonym = part.value;
+            }
+        }
+    }
+    if (inner.children.size() > 4) {
+        *comment = inner.children[4].scalar();
+    }
+}
+
+/// Описание реквизита табличной части: `{2,{...},"Pattern"...}` внутри
+/// элемента `{8,{27,...}}` (раскладка отличается от реквизитов справочника).
+const cf::TextNode* findAttributeDescriptor(const cf::TextNode& node, std::size_t depth) {
+    if (depth > 8) {
+        return nullptr;
+    }
+    if (node.isList() && node.children.size() >= 2 && node.children[0].scalar() == u"2") {
+        const cf::TextNode& fields = node.children[1];
+        if (fields.isList() && fields.children.size() >= 5 &&
+            fields.children[1].isList() && fields.children[1].children.size() >= 3 &&
+            fields.children[1].children[0].scalar() == u"1" &&
+            fields.children[1].children[1].scalar() == u"0") {
+            return &node;
+        }
+    }
+    for (const cf::TextNode& child : node.children) {
+        if (const cf::TextNode* found = findAttributeDescriptor(child, depth + 1)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+bool parseTabularAttribute(std::u16string_view item, AttributeResult* out) {
+    cf::TextNode root;
+    if (!cf::parseText(item, root, nullptr)) {
+        return false;
+    }
+    const cf::TextNode* descriptor = findAttributeDescriptor(root, 0);
+    if (descriptor == nullptr) {
+        return false;
+    }
+    AttributeResult attribute;
+    readNameSynonymComment(*descriptor, &attribute.uuid, &attribute.name,
+                           &attribute.synonym, &attribute.comment);
+    const cf::TextNode& pattern = descriptor->children[2];
+    if (pattern.isList() && pattern.children.size() >= 2) {
+        const cf::TextNode& type = pattern.children[1];
+        const std::u16string kind =
+            type.isList() && !type.children.empty() ? type.children[0].scalar()
+                                                    : std::u16string();
+        if (kind == u"N" && type.children.size() >= 3) {
+            attribute.kind = AttributeKind::Number;
+            attribute.digits = static_cast<std::uint32_t>(type.children[1].toInteger());
+            attribute.fraction = static_cast<std::uint32_t>(type.children[2].toInteger());
+            attribute.typeText = u"Число(" + numberText(attribute.digits) + u"." +
+                                 numberText(attribute.fraction) + u")";
+        } else if (kind == u"D") {
+            attribute.kind = AttributeKind::Date;
+            attribute.typeText = u"Дата";
+        } else if (kind == u"B") {
+            attribute.kind = AttributeKind::Boolean;
+            attribute.typeText = u"Булево";
+        } else if (kind == u"S") {
+            attribute.kind = AttributeKind::String;
+            attribute.length = type.children.size() >= 2
+                                   ? static_cast<std::uint32_t>(type.children[1].toInteger())
+                                   : 0;
+            attribute.typeText = u"Строка(" + numberText(attribute.length) + u")";
+        } else {
+            attribute.kind = AttributeKind::String;
+            attribute.typeText = u"Ссылка";
+        }
+    }
+    *out = std::move(attribute);
+    return true;
+}
+
+/// `DBNames` из таблицы `PARAMS` читающей базы: `BINARYDATA` — deflate + UTF-8.
+bool readDbNamesFromDatabase(const Database& database, std::u16string& text,
+                             std::u16string* error) {
+    const Table* table = database.findTable(u"PARAMS");
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы PARAMS");
+        return false;
+    }
+    const std::optional<std::size_t> nameIndex = fieldIndex(*table, u"FILENAME");
+    const std::optional<std::size_t> dataIndex = fieldIndex(*table, u"BINARYDATA");
+    if (!nameIndex.has_value() || !dataIndex.has_value()) {
+        setError(error, u"В PARAMS нет полей FILENAME и BINARYDATA");
+        return false;
+    }
+    for (std::uint32_t record = 0; record < table->recordCount(); ++record) {
+        v8::storage::Record row;
+        if (!table->readRecord(record, row, error) || row.deleted) {
+            continue;
+        }
+        if (row.values.size() <= *dataIndex || row.values[*nameIndex].text != u"DBNames") {
+            continue;
+        }
+        std::vector<std::uint8_t> stored = row.values[*dataIndex].bytes;
+        if (stored.empty() && !row.values[*dataIndex].blob.empty()) {
+            if (!table->readBlob(row.values[*dataIndex].blob, stored, error)) {
+                return false;
+            }
+        }
+        // `DBNames` пишется платформой сжатым, а нашим применением —
+        // без сжатия (ADR-0043): пробуем deflate, затем читаем как текст.
+        std::optional<std::u16string> decoded = decodePayload(stored, nullptr);
+        if (!decoded.has_value()) {
+            decoded = cf::decodeText(stored);
+        }
+        if (!decoded.has_value()) {
+            setError(error, u"Не удалось прочитать текст DBNames");
+            return false;
+        }
+        text = *decoded;
+        return true;
+    }
+    setError(error, u"В PARAMS нет записи DBNames");
+    return false;
+}
+
+}  // namespace
+
+bool parseTabularSectionsText(std::u16string_view catalogText, std::u16string_view catalogUuid,
+                             std::u16string_view dbNamesText,
+                             std::vector<TabularSectionResult>* sections,
+                             std::u16string* error) {
+    sections->clear();
+    const std::vector<DbNameEntry> names = parseDbNameEntries(std::u16string(dbNamesText));
+    std::uint32_t catalogTableNumber = 0;
+    for (const DbNameEntry& entry : names) {
+        if (entry.kind == u"Reference" && entry.guid == std::u16string(catalogUuid)) {
+            catalogTableNumber = entry.number;
+            break;
+        }
+    }
+    if (catalogTableNumber == 0) {
+        setError(error, u"В DBNames нет таблицы справочника");
+        return false;
+    }
+    std::vector<ValueSpan> items;
+    if (!collectCollectionItems(catalogText, kTabularSectionsCollection, &items)) {
+        return true;  // табличных частей нет — это не ошибка
+    }
+    for (const ValueSpan& item : items) {
+        const std::u16string_view itemText = catalogText.substr(item.start, item.end - item.start);
+        cf::TextNode root;
+        if (!cf::parseText(itemText, root, nullptr)) {
+            continue;
+        }
+        const cf::TextNode* descriptor = findNamedDescriptor(root, 0);
+        if (descriptor == nullptr) {
+            continue;
+        }
+        TabularSectionResult section;
+        readNameSynonymComment(*descriptor, &section.uuid, &section.name, &section.synonym,
+                               &section.comment);
+        for (const DbNameEntry& entry : names) {
+            if (entry.kind == u"VT" && entry.guid == section.uuid) {
+                section.tableNumber = entry.number;
+                break;
+            }
+        }
+        if (section.tableNumber != 0) {
+            section.tableName = u"_Reference" + numberText(catalogTableNumber) + u"_VT" +
+                                numberText(section.tableNumber);
+        }
+        std::vector<ValueSpan> attributeItems;
+        if (collectCollectionItems(itemText, kTabularAttributesCollection, &attributeItems)) {
+            for (const ValueSpan& attributeItem : attributeItems) {
+                AttributeResult attribute;
+                if (parseTabularAttribute(
+                        itemText.substr(attributeItem.start,
+                                        attributeItem.end - attributeItem.start),
+                        &attribute)) {
+                    section.attributes.push_back(std::move(attribute));
+                }
+            }
+        }
+        sections->push_back(std::move(section));
+    }
+    return true;
+}
+
+bool readCatalogTabularSections(const std::filesystem::path& databasePath,
+                                std::u16string_view catalog,
+                                std::vector<TabularSectionResult>* sections,
+                                std::u16string* error) {
+    const std::unique_ptr<Database> database = Database::open(databasePath, error);
+    if (database == nullptr) {
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (currentFileTable(*database, &rows, error) == nullptr) {
+        return false;
+    }
+    const FileRow* objectRow = nullptr;
+    std::u16string objectText;
+    DescriptorSpans spans;
+    if (!findCatalogFile(rows, v8::base::trim(catalog), &objectRow, &objectText, &spans, error)) {
+        return false;
+    }
+    std::u16string dbNamesText;
+    if (!readDbNamesFromDatabase(*database, dbNamesText, error)) {
+        return false;
+    }
+    return parseTabularSectionsText(objectText, objectRow->name, dbNamesText, sections, error);
+}
+
 bool addCatalogAttribute(DatabaseEditor& editor, const CatalogAttributeDraft& draft,
                          AttributeResult* result, std::u16string* error) {
     const std::u16string catalog = v8::base::trim(draft.catalog);

@@ -3085,6 +3085,39 @@ int runOneCdAttributes(const std::filesystem::path& path, const std::string& obj
     return 0;
 }
 
+int runOneCdTabulars(const std::filesystem::path& path, const std::string& objectUtf8) {
+    std::u16string error;
+    std::vector<v8::metadata::TabularSectionResult> sections;
+    if (!v8::metadata::readCatalogTabularSections(path, v8::base::fromUtf8(objectUtf8), &sections,
+                                                  &error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Табличные части справочника «" + v8::base::fromUtf8(objectUtf8) + u"»: " +
+              u16Number(static_cast<std::uint32_t>(sections.size())));
+    for (const v8::metadata::TabularSectionResult& section : sections) {
+        std::u16string header = u"  " + section.name;
+        if (section.tableNumber != 0) {
+            header += u" [VT" + u16Number(section.tableNumber) + u", " + section.tableName + u"]";
+        }
+        header += u", реквизитов: " +
+                  u16Number(static_cast<std::uint32_t>(section.attributes.size()));
+        printLine(header);
+        for (const v8::metadata::AttributeResult& attribute : section.attributes) {
+            std::u16string line = u"    " + attribute.name;
+            while (line.size() < 30) {
+                line += u' ';
+            }
+            line += attribute.typeText;
+            if (!attribute.synonym.empty() && attribute.synonym != attribute.name) {
+                line += u", синоним «" + attribute.synonym + u"»";
+            }
+            printLine(line);
+        }
+    }
+    return 0;
+}
+
 int runOneCdAddAttribute(const std::filesystem::path& path, const std::string& objectUtf8,
                          const v8::metadata::CatalogAttributeDraft& draft,
                          const v8::storage::WriteOptions& options) {
@@ -3888,6 +3921,13 @@ int runOneCd(const std::vector<std::string>& args,
         }
         return runOneCdAttributes(paths[3], args[4]);
     }
+    if (subcommand == "tabulars") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd tabulars <база> <справочник>");
+            return 2;
+        }
+        return runOneCdTabulars(paths[3], args[4]);
+    }
     if (subcommand == "addattribute" || subcommand == "setattribute") {
         const bool add = subcommand == "addattribute";
         if (args.size() < 6) {
@@ -3992,7 +4032,7 @@ int runOneCd(const std::vector<std::string>& args,
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
                u". Доступны: info, tables, fields, index, record, dump, config, blobs, verify, "
                u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, initconfig, update, "
-               u"module, setmodule, attributes, addattribute, setattribute, getblob, blobfield, addfield, apply, removeattribute, clearcaches, putraw, syncschema, purgecache.");
+               u"module, setmodule, attributes, tabulars, addattribute, setattribute, getblob, blobfield, addfield, apply, removeattribute, clearcaches, putraw, syncschema, purgecache.");
     return 2;
 }
 

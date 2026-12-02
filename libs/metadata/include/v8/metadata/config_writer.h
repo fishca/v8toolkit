@@ -213,6 +213,32 @@ struct AttributeResult {
 bool readCatalogAttributes(const std::filesystem::path& databasePath, std::u16string_view catalog,
                            std::vector<AttributeResult>* attributes, std::u16string* error);
 
+/// Табличная часть справочника: метаданные плюс физическая таблица, которую
+/// ей назначила база (`DBNames`: `{uuid,"VT",N}`).
+struct TabularSectionResult {
+    std::u16string uuid;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    std::uint32_t tableNumber = 0;
+    std::u16string tableName;  ///< «_Reference53_VT103»
+    std::vector<AttributeResult> attributes;
+};
+
+/// Разбор табличных частей по готовым текстам: `catalogText` — текст
+/// справочника из `CONFIG`/`CONFIGSAVE`, `catalogUuid` — его uuid,
+/// `dbNamesText` — текст `DBNames`.  Выделено из чтения базы для тестов.
+bool parseTabularSectionsText(std::u16string_view catalogText, std::u16string_view catalogUuid,
+                             std::u16string_view dbNamesText,
+                             std::vector<TabularSectionResult>* sections,
+                             std::u16string* error);
+
+/// Табличные части справочника из текущей конфигурации (ADR-0044).
+bool readCatalogTabularSections(const std::filesystem::path& databasePath,
+                                std::u16string_view catalog,
+                                std::vector<TabularSectionResult>* sections,
+                                std::u16string* error);
+
 /// Добавляет реквизит в справочник.
 ///
 /// Пишется **неприменённая** конфигурация (`CONFIGSAVE`): добавление
