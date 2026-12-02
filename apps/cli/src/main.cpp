@@ -2525,6 +2525,20 @@ bool parseAttributeType(const std::string& text, v8::metadata::CatalogAttributeD
         }
         draft->kind = v8::metadata::AttributeKind::Reference;
         draft->referenceName = v8::base::fromUtf8(qualifiers);
+        // Составная ссылка: ref:Справочник1,Справочник2.
+        std::size_t start = 0;
+        while (start <= qualifiers.size()) {
+            const std::size_t comma = qualifiers.find(',', start);
+            const std::string part = qualifiers.substr(
+                start, comma == std::string::npos ? std::string::npos : comma - start);
+            if (!part.empty()) {
+                draft->referenceNames.push_back(v8::base::fromUtf8(part));
+            }
+            if (comma == std::string::npos) {
+                break;
+            }
+            start = comma + 1;
+        }
         return true;
     }
     if (name == "date") {
@@ -2536,7 +2550,7 @@ bool parseAttributeType(const std::string& text, v8::metadata::CatalogAttributeD
         return true;
     }
     *error = u"Неизвестный тип реквизита: «" + v8::base::fromUtf8(text) +
-             u"» (string[:N], number[:D.F], date, bool, ref:<Справочник>)";
+             u"» (string[:N], number[:D.F], date, bool, ref:<Справочник[,Справочник]>)";
     return false;
 }
 
@@ -4234,7 +4248,7 @@ int runOneCd(const std::vector<std::string>& args,
         const bool add = subcommand == "addattribute";
         if (args.size() < 6) {
             printError(add ? u"Использование: v8tool 1cd addattribute <база> <справочник> "
-                             u"--name <имя> --type <string[:N]|number[:D.F]|date|bool|ref:<Справочник>> "
+                             u"--name <имя> --type <string[:N]|number[:D.F]|date|bool|ref:<Справочник[,Справочник]>> "
                              u"[--synonym <текст>] [--comment <текст>] [--dry-run] [--no-backup]"
                            : u"Использование: v8tool 1cd setattribute <база> <справочник> "
                              u"--name <имя> [--new-name <имя>] [--type <тип>] [--synonym <текст>] "

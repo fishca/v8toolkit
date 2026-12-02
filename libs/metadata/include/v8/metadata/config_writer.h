@@ -190,6 +190,8 @@ struct CatalogAttributeDraft {
     std::uint32_t fraction = 2;
     /// Для `Reference`: имя справочника-цели.
     std::u16string referenceName;
+    /// Для составной ссылки: имена всех справочников-целей.
+    std::vector<std::u16string> referenceNames;
 };
 
 struct CatalogAttributeUpdate {
@@ -224,6 +226,11 @@ struct AttributeResult {
     /// Имя таблицы-цели в `DBSCHEMA` (`Reference53`); заполняется при
     /// применении по `DBNames`.
     std::u16string referenceTable;
+    /// Для ссылки: все типы-цели (`{"#",uuid}` шаблона).  У одиночной ссылки
+    /// ровно один элемент; больше одного — составной тип.
+    std::vector<std::u16string> referenceTypeUuids;
+    /// Для ссылки: имена целей в порядке типов — для вывода.
+    std::vector<std::u16string> referenceNames;
 };
 
 /// Реквизиты справочника из текущей конфигурации (применённой или

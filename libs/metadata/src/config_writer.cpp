@@ -965,6 +965,9 @@ std::u16string buildTableDescriptor(std::uint32_t number) {
 }
 
 std::u16string attributeFieldName(std::uint32_t number, AttributeKind kind);
+bool isCompositeReference(const AttributeResult& attribute);
+std::vector<std::u16string> attributeFieldLines(std::uint32_t number,
+                                                const AttributeResult& attribute);
 
 /// Поле реквизита табличной части в дескрипторе: числа и булево — `CS`,
 /// строки — `CI` (замер ADR-0044).
@@ -998,6 +1001,9 @@ std::u16string tabularSchemaType(const AttributeResult& attribute) {
     case AttributeKind::Boolean:
         return u"{\"L\",0,0,\"\",0}";
     case AttributeKind::Reference:
+        if (isCompositeReference(attribute)) {
+            return u"{2,\r\n{\"E\",0,0,\"\",0},\r\n{\"R\",0,0,\"\",4}\r\n}";
+        }
         return u"{\"R\",0,0,\"" + attribute.referenceTable + u"\",3}";
     case AttributeKind::String:
     default:
@@ -1021,8 +1027,9 @@ std::u16string buildTabularDescriptor(
     text += u"{\"_KEYFIELD\",\"B\",0,4,0,\"CS\"}," + crlf;
     text += u"{\"_LINENO" + numberText(lineNumber) + u"\",\"N\",0,5,0,\"CS\"}";
     for (const auto& [fieldNumber, attribute] : attributes) {
-        text += u"," + crlf + tabularFieldLine(attributeFieldName(fieldNumber, attribute.kind),
-                                                         attribute);
+        for (const std::u16string& line : attributeFieldLines(fieldNumber, attribute)) {
+            text += u"," + crlf + line;
+        }
     }
     text += crlf + u"}," + crlf;
     text += u"{\"Indexes\"," + crlf;
@@ -1059,6 +1066,11 @@ std::u16string buildTabularSchemaEntry(
     for (const auto& [fieldNumber, attribute] : attributes) {
         text += u"," + crlf;
         text += u"{\"Fld" + numberText(fieldNumber) + u"\",0," + crlf;
+        if (isCompositeReference(attribute)) {
+            // У составной ссылки узел типа сразу список `{2,{"E",…},{"R",…}}`.
+            text += tabularSchemaType(attribute) + u",\"\",0}";
+            continue;
+        }
         text += u"{1," + crlf;
         text += tabularSchemaType(attribute) + crlf;
         text += u"},\"\",0}";
@@ -2705,10 +2717,19 @@ bool findAttributeCollection(std::u16string_view text, ValueSpan* list, std::uin
 /// Тип реквизита в тексте: `{"S",20,1}`, `{"N",10,2,0}`, `{"D"}`, `{"B"}`.
 std::u16string attributePattern(AttributeKind kind, std::uint32_t length, std::uint32_t digits,
                                 std::uint32_t fraction,
-                                const std::u16string& referenceTypeUuid = std::u16string()) {
+                                const std::vector<std::u16string>& referenceTypeUuids = {}) {
     switch (kind) {
-    case AttributeKind::Reference:
-        return u"{\"#\"," + referenceTypeUuid + u"}";
+    case AttributeKind::Reference: {
+        // Одиночная ссылка — `{"#",uuid}`; составная — список таких узлов.
+        std::u16string text;
+        for (const std::u16string& typeUuid : referenceTypeUuids) {
+            if (!text.empty()) {
+                text += u",\r\n";
+            }
+            text += u"{\"#\"," + typeUuid + u"}";
+        }
+        return text;
+    }
     case AttributeKind::Number:
         return u"{\"N\"," + numberText(digits) + u"," + numberText(fraction) + u",0}";
     case AttributeKind::Date:
@@ -2724,10 +2745,20 @@ std::u16string attributePattern(AttributeKind kind, std::uint32_t length, std::u
 /// Элемент коллекции реквизитов: ровно та раскладка, которую пишет платформа
 /// 8.3.27 для реквизита с типом «строка» (замер ADR-0041).  Меняются только
 /// идентификатор, имя, синоним, комментарий и шаблон типа.
+std::vector<std::u16string> attributeTypeUuids(const AttributeResult& attribute) {
+    if (!attribute.referenceTypeUuids.empty()) {
+        return attribute.referenceTypeUuids;
+    }
+    if (!attribute.referenceTypeUuid.empty()) {
+        return {attribute.referenceTypeUuid};
+    }
+    return {};
+}
+
 std::u16string buildAttributeItem(const AttributeResult& attribute) {
     const std::u16string pattern = attributePattern(attribute.kind, attribute.length,
                                                     attribute.digits, attribute.fraction,
-                                                    attribute.referenceTypeUuid);
+                                                    attributeTypeUuids(attribute));
     std::u16string item;
     item += u"{\r\n{6,\r\n{27,\r\n{2,\r\n{3,\r\n{1,0,";
     item += attribute.uuid;
@@ -2741,7 +2772,11 @@ std::u16string buildAttributeItem(const AttributeResult& attribute) {
     item += pattern;
     item += u"\r\n}\r\n},0,\r\n{0},\r\n{0},0,\"\",0,\r\n{\"U\"},\r\n{\"U\"},0,";
     item += u"00000000-0000-0000-0000-000000000000,2,0,\r\n{5006,0},\r\n{3,0,0},\r\n";
-    item += u"{0,0},0,\r\n{0},\r\n{\"S\",\"\"},0,0,0},0,0,1,1,0,\r\n";
+    const bool composite = attribute.kind == AttributeKind::Reference &&
+                           attributeTypeUuids(attribute).size() > 1;
+    item += u"{0,0},0,\r\n{0},\r\n";
+    item += composite ? u"{\"U\"}" : u"{\"S\",\"\"}";
+    item += u",0,0,0},0,0,1,1,0,\r\n";
     item += u"{1,00000000-0000-0000-0000-000000000000}\r\n},0}";
     return item;
 }
@@ -2800,8 +2835,15 @@ bool parseAttributeItem(std::u16string_view item, AttributeResult* out) {
             attribute.kind = AttributeKind::Boolean;
         } else if (kind == u"#") {
             attribute.kind = AttributeKind::Reference;
-            if (type.children.size() >= 2) {
-                attribute.referenceTypeUuid = type.children[1].scalar();
+            for (std::size_t t = 1; t < pattern->children.size(); ++t) {
+                const cf::TextNode& typeNode = pattern->children[t];
+                if (typeNode.isList() && typeNode.children.size() >= 2 &&
+                    typeNode.children[0].scalar() == u"#") {
+                    attribute.referenceTypeUuids.push_back(typeNode.children[1].scalar());
+                }
+            }
+            if (!attribute.referenceTypeUuids.empty()) {
+                attribute.referenceTypeUuid = attribute.referenceTypeUuids.front();
             }
             attribute.typeText = u"СправочникСсылка";
         } else {
@@ -3067,6 +3109,7 @@ TableFieldDraft attributeTableDraft(const std::u16string& fieldName,
     case AttributeKind::Reference:
         draft.type = u'R';
         draft.referenceTable = attribute.referenceTable;
+        draft.compositeReference = isCompositeReference(attribute);
         break;
     case AttributeKind::String:
     default:
@@ -3080,6 +3123,31 @@ TableFieldDraft attributeTableDraft(const std::u16string& fieldName,
 /// Имя поля реквизита: у ссылки платформа добавляет суффикс `RREF`.
 std::u16string attributeFieldName(std::uint32_t number, AttributeKind kind) {
     return u"_FLD" + numberText(number) + (kind == AttributeKind::Reference ? u"RREF" : u"");
+}
+
+std::u16string attributeFieldLine(const std::u16string& fieldName,
+                                  const AttributeResult& attribute);
+
+bool isCompositeReference(const AttributeResult& attribute) {
+    return attribute.kind == AttributeKind::Reference &&
+           attribute.referenceTypeUuids.size() > 1;
+}
+
+/// Поля составной ссылки: `_FLD<n>_TYPE` B1, `_FLD<n>_RTREF` B4,
+/// `_FLD<n>_RRREF` B16 (замер: платформа хранит тип, номер таблицы и uuid).
+std::vector<std::u16string> compositeReferenceFieldLines(std::uint32_t number) {
+    const std::u16string base = u"_FLD" + numberText(number);
+    return {u"{\"" + base + u"_TYPE\",\"B\",0,1,0,\"CS\"}",
+            u"{\"" + base + u"_RTREF\",\"B\",0,4,0,\"CS\"}",
+            u"{\"" + base + u"_RRREF\",\"B\",0,16,0,\"CS\"}"};
+}
+
+std::vector<std::u16string> attributeFieldLines(std::uint32_t number,
+                                                const AttributeResult& attribute) {
+    if (isCompositeReference(attribute)) {
+        return compositeReferenceFieldLines(number);
+    }
+    return {attributeFieldLine(attributeFieldName(number, attribute.kind), attribute)};
 }
 
 /// Строка описания поля физической таблицы для реквизита.
@@ -3381,10 +3449,12 @@ bool syncConfigurationSchema(DatabaseEditor& editor, ApplyResult* result,
             if (hasField) {
                 continue;  // поле уже есть в таблице
             }
-            const std::u16string fieldName = attributeFieldName(fieldNumber, attribute.kind);
-            fieldLines.push_back(attributeFieldLine(fieldName, attribute));
+            for (const std::u16string& line : attributeFieldLines(fieldNumber, attribute)) {
+                fieldLines.push_back(line);
+            }
             TableFieldDraft draft;
             draft.name = u"Fld" + numberText(fieldNumber);
+            draft.compositeReference = isCompositeReference(attribute);
             switch (attribute.kind) {
             case AttributeKind::Number:
                 draft.type = u'N';
@@ -3557,7 +3627,8 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
     }
     const auto withReference = [&](const AttributeResult& attribute) {
         AttributeResult copy = attribute;
-        if (copy.kind == AttributeKind::Reference && copy.referenceTable.empty()) {
+        if (copy.kind == AttributeKind::Reference && !isCompositeReference(copy) &&
+            copy.referenceTable.empty()) {
             const auto found = referenceTables.find(copy.referenceTypeUuid);
             if (found != referenceTables.end()) {
                 copy.referenceTable = found->second;
@@ -3660,10 +3731,12 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
             for (const AttributeResult& rawAttribute : newAttributes) {
                 const AttributeResult attribute = withReference(rawAttribute);
                 const std::uint32_t fieldNumber = ++maxField;
-                const std::u16string fieldName = attributeFieldName(fieldNumber, attribute.kind);
-                newFieldLines.push_back(attributeFieldLine(fieldName, attribute));
+                for (const std::u16string& line : attributeFieldLines(fieldNumber, attribute)) {
+                    newFieldLines.push_back(line);
+                }
                 TableFieldDraft draft;
                 draft.name = u"Fld" + numberText(fieldNumber);
+                draft.compositeReference = isCompositeReference(attribute);
                 switch (attribute.kind) {
                 case AttributeKind::Number:
                     draft.type = u'N';
@@ -3785,17 +3858,19 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
                 continue;
             }
             attribute = withReference(attribute);
-            if (attribute.kind == AttributeKind::Reference &&
+            if (attribute.kind == AttributeKind::Reference && !isCompositeReference(attribute) &&
                 attribute.referenceTable.empty()) {
                 setError(error, u"Не найден справочник для ссылочного реквизита «" +
                                     attribute.name + u"»");
                 return false;
             }
             const std::uint32_t fieldNumber = ++maxField;
-            const std::u16string fieldName = attributeFieldName(fieldNumber, attribute.kind);
-            fieldLines.push_back(attributeFieldLine(fieldName, attribute));
+            for (const std::u16string& line : attributeFieldLines(fieldNumber, attribute)) {
+                fieldLines.push_back(line);
+            }
             TableFieldDraft draft;
             draft.name = u"Fld" + numberText(fieldNumber);
+            draft.compositeReference = isCompositeReference(attribute);
             switch (attribute.kind) {
             case AttributeKind::Number:
                 draft.type = u'N';
@@ -3949,6 +4024,7 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
             schemaText = *withoutSchema;
             TableFieldDraft draft;
             draft.name = schemaName;
+            draft.compositeReference = isCompositeReference(attribute);
             switch (attribute.kind) {
             case AttributeKind::Number:
                 draft.type = u'N';
@@ -4075,7 +4151,7 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
                     for (const AttributeResult& rawAttribute : section.attributes) {
                         const AttributeResult attribute = withReference(rawAttribute);
                         if (attribute.kind == AttributeKind::Reference &&
-                            attribute.referenceTable.empty()) {
+                            !isCompositeReference(attribute) && attribute.referenceTable.empty()) {
                             setError(error, u"Не найден справочник для ссылочного реквизита ТЧ «" +
                                                 attribute.name + u"»");
                             return false;
@@ -4227,8 +4303,9 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
                         return false;
                     }
                     schemaText = *withSchema;
-                    fieldLines.push_back(tabularFieldLine(
-                        attributeFieldName(fieldNumber, next->kind), *next));
+                    for (const std::u16string& line : attributeFieldLines(fieldNumber, *next)) {
+                        fieldLines.push_back(line);
+                    }
                     removedFields.push_back(attributeFieldName(fieldNumber, previous.kind));
                     plans.push_back(std::move(plan));
                 }
@@ -4243,14 +4320,15 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
                     }
                     const AttributeResult effective = withReference(attribute);
                     if (effective.kind == AttributeKind::Reference &&
-                        effective.referenceTable.empty()) {
+                        !isCompositeReference(effective) && effective.referenceTable.empty()) {
                         setError(error, u"Не найден справочник для ссылочного реквизита ТЧ «" +
                                             effective.name + u"»");
                         return false;
                     }
                     const std::uint32_t fieldNumber = ++maxField;
-                    fieldLines.push_back(tabularFieldLine(
-                        attributeFieldName(fieldNumber, effective.kind), effective));
+                    for (const std::u16string& line : attributeFieldLines(fieldNumber, effective)) {
+                        fieldLines.push_back(line);
+                    }
                     const std::optional<std::u16string> withSchema = addSchemaFieldByName(
                         schemaText, u"VT" + numberText(section.tableNumber),
                         attributeTableDraft(u"Fld" + numberText(fieldNumber), effective), error);
@@ -4466,6 +4544,63 @@ bool resolveCatalogReference(const std::vector<FileRow>& rows, std::u16string_vi
     return true;
 }
 
+/// Цели ссылки из черновика: список `referenceNames` (составная) или одно
+/// `referenceName` (возможно, с запятыми — для CLI).
+std::vector<std::u16string> referenceTargetsOf(const CatalogAttributeDraft& draft) {
+    if (!draft.referenceNames.empty()) {
+        return draft.referenceNames;
+    }
+    std::vector<std::u16string> targets;
+    std::size_t start = 0;
+    while (start <= draft.referenceName.size()) {
+        const std::size_t comma = draft.referenceName.find(u',', start);
+        const std::u16string part = v8::base::trim(std::u16string_view(draft.referenceName)
+                                                       .substr(start, comma == std::u16string::npos
+                                                                           ? std::u16string::npos
+                                                                           : comma - start));
+        if (!part.empty()) {
+            targets.push_back(part);
+        }
+        if (comma == std::u16string::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    return targets;
+}
+
+/// Разрешает все цели ссылки; у составной заполняет `referenceTypeUuids`,
+/// `referenceNames` и текст типа, у одиночной — ещё и `referenceTable` позже.
+bool resolveReferenceTargets(const std::vector<FileRow>& rows,
+                             const std::vector<std::u16string>& targets,
+                             AttributeResult* attribute, std::u16string* error) {
+    if (targets.empty()) {
+        setError(error, u"Для ссылочного реквизита укажите справочник");
+        return false;
+    }
+    attribute->referenceTypeUuids.clear();
+    attribute->referenceNames.clear();
+    std::u16string typeText;
+    for (const std::u16string& target : targets) {
+        std::u16string objectUuid;
+        std::u16string typeUuid;
+        std::u16string canonical;
+        if (!resolveCatalogReference(rows, target, &objectUuid, &typeUuid, &canonical, error)) {
+            return false;
+        }
+        if (attribute->referenceTypeUuids.empty()) {
+            attribute->referenceUuid = objectUuid;
+            attribute->referenceTypeUuid = typeUuid;
+        } else {
+            typeText += u", ";
+        }
+        attribute->referenceTypeUuids.push_back(typeUuid);
+        attribute->referenceNames.push_back(canonical);
+        typeText += u"СправочникСсылка." + canonical;
+    }
+    attribute->typeText = typeText;
+    return true;
+}
 
 }  // namespace
 
@@ -4498,11 +4633,25 @@ bool readCatalogAttributes(const std::filesystem::path& databasePath, std::u16st
                                &attribute)) {
             if (attribute.kind == AttributeKind::Reference &&
                 !attribute.referenceTypeUuid.empty()) {
-                std::u16string name;
-                std::u16string uuid;
-                if (catalogByReferenceType(rows, attribute.referenceTypeUuid, &name, &uuid)) {
-                    attribute.referenceUuid = uuid;
-                    attribute.typeText = u"СправочникСсылка." + name;
+                if (attribute.referenceTypeUuids.empty()) {
+                    attribute.referenceTypeUuids.push_back(attribute.referenceTypeUuid);
+                }
+                std::u16string typeText;
+                for (const std::u16string& typeUuid : attribute.referenceTypeUuids) {
+                    std::u16string name;
+                    std::u16string uuid;
+                    if (!catalogByReferenceType(rows, typeUuid, &name, &uuid)) {
+                        continue;
+                    }
+                    if (typeText.empty()) {
+                        attribute.referenceUuid = uuid;
+                    } else {
+                        typeText += u", ";
+                    }
+                    typeText += u"СправочникСсылка." + name;
+                }
+                if (!typeText.empty()) {
+                    attribute.typeText = typeText;
                 }
             }
             attributes->push_back(std::move(attribute));
@@ -4686,8 +4835,15 @@ bool parseTabularAttribute(std::u16string_view item, AttributeResult* out) {
             attribute.typeText = u"Булево";
         } else if (kind == u"#") {
             attribute.kind = AttributeKind::Reference;
-            if (type.children.size() >= 2) {
-                attribute.referenceTypeUuid = type.children[1].scalar();
+            for (std::size_t t = 1; t < pattern.children.size(); ++t) {
+                const cf::TextNode& typeNode = pattern.children[t];
+                if (typeNode.isList() && typeNode.children.size() >= 2 &&
+                    typeNode.children[0].scalar() == u"#") {
+                    attribute.referenceTypeUuids.push_back(typeNode.children[1].scalar());
+                }
+            }
+            if (!attribute.referenceTypeUuids.empty()) {
+                attribute.referenceTypeUuid = attribute.referenceTypeUuids.front();
             }
             attribute.typeText = u"СправочникСсылка";
         } else if (kind == u"S") {
@@ -4759,7 +4915,7 @@ namespace {
 std::u16string buildTabularAttributeItem(const AttributeResult& attribute) {
     const std::u16string pattern = attributePattern(attribute.kind, attribute.length,
                                                     attribute.digits, attribute.fraction,
-                                                    attribute.referenceTypeUuid);
+                                                    attributeTypeUuids(attribute));
     std::u16string item;
     item += u"{\r\n{8,\r\n{27,\r\n{2,\r\n{3,\r\n{1,0,";
     item += attribute.uuid;
@@ -4906,14 +5062,8 @@ bool addTabularSection(DatabaseEditor& editor, const TabularSectionDraft& draft,
         attribute.digits = attributeDraft.digits;
         attribute.fraction = attributeDraft.fraction;
         if (attribute.kind == AttributeKind::Reference) {
-            if (attributeDraft.referenceName.empty()) {
-                setError(error, u"Для ссылочного реквизита укажите справочник");
-                return false;
-            }
-            std::u16string canonical;
-            if (!resolveCatalogReference(rows, attributeDraft.referenceName,
-                                         &attribute.referenceUuid,
-                                         &attribute.referenceTypeUuid, &canonical, error)) {
+            if (!resolveReferenceTargets(rows, referenceTargetsOf(attributeDraft), &attribute,
+                                         error)) {
                 return false;
             }
         }
@@ -5171,16 +5321,9 @@ bool addTabularSectionAttribute(DatabaseEditor& editor, std::u16string_view cata
     attribute.typeText = attributeTypeText(attribute.kind, attribute.length, attribute.digits,
                                            attribute.fraction);
     if (attribute.kind == AttributeKind::Reference) {
-        if (draft.referenceName.empty()) {
-            setError(error, u"Для ссылочного реквизита укажите справочник");
+        if (!resolveReferenceTargets(rows, referenceTargetsOf(draft), &attribute, error)) {
             return false;
         }
-        std::u16string canonical;
-        if (!resolveCatalogReference(rows, draft.referenceName, &attribute.referenceUuid,
-                                     &attribute.referenceTypeUuid, &canonical, error)) {
-            return false;
-        }
-        attribute.typeText = u"СправочникСсылка." + canonical;
     }
     const std::u16string item = buildTabularAttributeItem(attribute);
 
@@ -5448,7 +5591,7 @@ bool updateTabularSectionAttribute(DatabaseEditor& editor, std::u16string_view c
         replacements.push_back({typeSpan->start,
                                 {typeSpan->end - typeSpan->start,
                                  attributePattern(next.kind, next.length, next.digits,
-                                                  next.fraction, next.referenceTypeUuid)}});
+                                                  next.fraction, attributeTypeUuids(next))}});
     }
     std::sort(replacements.begin(), replacements.end(),
               [](const auto& lhs, const auto& rhs) { return lhs.first > rhs.first; });
@@ -5561,11 +5704,25 @@ bool readCatalogTabularSections(const std::filesystem::path& databasePath,
                 attribute.referenceTypeUuid.empty()) {
                 continue;
             }
-            std::u16string name;
-            std::u16string uuid;
-            if (catalogByReferenceType(rows, attribute.referenceTypeUuid, &name, &uuid)) {
-                attribute.referenceUuid = uuid;
-                attribute.typeText = u"СправочникСсылка." + name;
+            if (attribute.referenceTypeUuids.empty()) {
+                attribute.referenceTypeUuids.push_back(attribute.referenceTypeUuid);
+            }
+            std::u16string typeText;
+            for (const std::u16string& typeUuid : attribute.referenceTypeUuids) {
+                std::u16string name;
+                std::u16string uuid;
+                if (!catalogByReferenceType(rows, typeUuid, &name, &uuid)) {
+                    continue;
+                }
+                if (typeText.empty()) {
+                    attribute.referenceUuid = uuid;
+                } else {
+                    typeText += u", ";
+                }
+                typeText += u"СправочникСсылка." + name;
+            }
+            if (!typeText.empty()) {
+                attribute.typeText = typeText;
             }
         }
     }
@@ -5633,16 +5790,9 @@ bool addCatalogAttribute(DatabaseEditor& editor, const CatalogAttributeDraft& dr
     attribute.typeText = attributeTypeText(attribute.kind, attribute.length, attribute.digits,
                                            attribute.fraction);
     if (attribute.kind == AttributeKind::Reference) {
-        if (draft.referenceName.empty()) {
-            setError(error, u"Для ссылочного реквизита укажите справочник");
+        if (!resolveReferenceTargets(rows, referenceTargetsOf(draft), &attribute, error)) {
             return false;
         }
-        std::u16string canonical;
-        if (!resolveCatalogReference(rows, draft.referenceName, &attribute.referenceUuid,
-                                     &attribute.referenceTypeUuid, &canonical, error)) {
-            return false;
-        }
-        attribute.typeText = u"СправочникСсылка." + canonical;
     }
     const std::u16string item = buildAttributeItem(attribute);
 
@@ -5859,7 +6009,7 @@ bool updateCatalogAttribute(DatabaseEditor& editor, const CatalogAttributeUpdate
         replacements.push_back({typeSpan->start,
                                 {typeSpan->end - typeSpan->start,
                                  attributePattern(next.kind, next.length, next.digits,
-                                                  next.fraction, next.referenceTypeUuid)}});
+                                                  next.fraction, attributeTypeUuids(next))}});
     }
 
     std::sort(replacements.begin(), replacements.end(),

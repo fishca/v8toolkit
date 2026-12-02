@@ -195,7 +195,11 @@ std::optional<std::u16string> addSchemaFieldByName(std::u16string_view schema,
         typeText = u"{\"B\",0,0,\"\",0}";
         break;
     case u'R':
-        typeText = u"{\"R\",0,0,\"" + field.referenceTable + u"\",3}";
+        if (field.compositeReference) {
+            typeText = u"{2,\r\n{\"E\",0,0,\"\",0},\r\n{\"R\",0,0,\"\",4}\r\n}";
+        } else {
+            typeText = u"{\"R\",0,0,\"" + field.referenceTable + u"\",3}";
+        }
         break;
     case u'S':
     default:
@@ -215,7 +219,10 @@ std::optional<std::u16string> addSchemaFieldByName(std::u16string_view schema,
         insertAt -= 2;
     }
     const std::u16string fieldText =
-        u",\r\n{\"" + field.name + u"\",0,\r\n{1,\r\n" + typeText + u"\r\n},\"\",0}";
+        field.compositeReference
+            ? u",\r\n{\"" + field.name + u"\",0,\r\n" + typeText + u",\"\",0}"
+            : u",\r\n{\"" + field.name + u"\",0,\r\n{1,\r\n" + typeText +
+                  u"\r\n},\"\",0}";
     result.insert(insertAt, fieldText);
     result.replace(countStart, i - countStart, number(count + 1));
     return result;

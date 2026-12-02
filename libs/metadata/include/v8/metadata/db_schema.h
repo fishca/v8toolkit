@@ -16,6 +16,8 @@ struct TableFieldDraft {
     char16_t type = u'S';
     /// Для `R`: имя таблицы-цели в схеме, например `Reference53`.
     std::u16string referenceTable;
+    /// Составная ссылка: схема платформы — `{2,{"E",0,0,"",0},{"R",0,0,"",4}}`.
+    bool compositeReference = false;
     std::uint32_t length = 20;
     std::uint32_t digits = 10;
     std::uint32_t fraction = 2;
