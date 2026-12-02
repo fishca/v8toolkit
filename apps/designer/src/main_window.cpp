@@ -69,8 +69,10 @@
 #include "v8/bsl/interpreter.h"
 #include "v8/bsl/parser.h"
 #include "v8/form/form.h"
+#include "v8/metadata/config_writer.h"
 #include "v8/metadata/object_view.h"
 #include "v8/mxl/mxl_reader.h"
+#include "v8/storage/database_writer.h"
 
 namespace {
 
@@ -3679,6 +3681,32 @@ bool MainWindow::hasStagedConfiguration() const {
     return false;
 }
 
+bool MainWindow::applyDatabaseNatively(QString* error) {
+    if (cfPath_.isEmpty()) {
+        *error = QStringLiteral("База не открыта.");
+        return false;
+    }
+    std::u16string error16;
+    v8::storage::WriteOptions options;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(std::filesystem::path(cfPath_.toStdU16String()),
+                                          options, &error16);
+    if (!editor) {
+        *error = QString::fromStdU16String(error16);
+        return false;
+    }
+    v8::metadata::ApplyResult result;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &result, &error16)) {
+        *error = QString::fromStdU16String(error16);
+        return false;
+    }
+    if (!editor->save(&error16)) {
+        *error = QString::fromStdU16String(error16);
+        return false;
+    }
+    return true;
+}
+
 bool MainWindow::updateDatabaseConfiguration(QString* error) {
     if (cfPath_.isEmpty()) {
         *error = QStringLiteral("База не открыта.");
@@ -3690,12 +3718,25 @@ bool MainWindow::updateDatabaseConfiguration(QString* error) {
     }
     // 1С не сможет заменить файл, пока его держит наша читалка.
     cfReader_.reset();
+
+    // Сначала пробуем применить конфигурацию сами (ADR-0043): это работает,
+    // когда менялись только реквизиты существующих справочников.
+    QString nativeError;
+    if (applyDatabaseNatively(&nativeError)) {
+        reloadConfigurationSilently();
+        statusBar()->showMessage(
+            QStringLiteral("Конфигурация базы данных обновлена без платформы 1С."), 8000);
+        return true;
+    }
+
     const QString executable = findPlatformExecutable();
     if (executable.isEmpty()) {
         reloadConfigurationSilently();
-        *error = QStringLiteral(
-            "Не найден 1cv8.exe. Укажите путь в переменной V8_1CV8_EXE — перестроить "
-            "таблицы может только платформа (ADR-0042).");
+        *error = nativeError.isEmpty()
+                     ? QStringLiteral("Не найден 1cv8.exe. Укажите путь в переменной "
+                                      "V8_1CV8_EXE — перестроить таблицы может только "
+                                      "платформа (ADR-0042).")
+                     : nativeError;
         return false;
     }
     QTemporaryDir temporary;
