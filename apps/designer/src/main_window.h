@@ -50,7 +50,9 @@ public:
     /// double click (ADR-0019).
     bool openFormByName(const QString& objectQuery, const QString& formQuery);
     /// Открывает управляемую форму из XML-выгрузки платформы (`Ext/Form.xml`).
-    bool openFormXmlFile(const QString& path, int pageIndex = -1);
+    bool openFormXmlFile(const QString& path, int pageIndex = -1,
+                         const QString& itemName = QString(),
+                         const QString& titleEdit = QString());
 
     /// Opens a template of a metadata object by names (`--open-template`).
     bool openTemplateByName(const QString& objectQuery, const QString& templateQuery);

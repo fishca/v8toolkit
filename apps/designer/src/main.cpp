@@ -161,7 +161,9 @@ int main(int argc, char** argv) {
             ++i;
             continue;
         }
-        if (argument == QStringLiteral("--form-page")) {
+        if (argument == QStringLiteral("--form-page") ||
+            argument == QStringLiteral("--form-item") ||
+            argument == QStringLiteral("--form-title")) {
             ++i;
             continue;
         }
@@ -425,7 +427,16 @@ int main(int argc, char** argv) {
         const int page = pageIdx >= 0 && pageIdx + 1 < arguments.size()
                              ? arguments.at(pageIdx + 1).toInt()
                              : -1;
-        window.openFormXmlFile(arguments.at(formXmlIndex + 1), page);
+        const int itemIdx = arguments.indexOf(QStringLiteral("--form-item"));
+        const QString itemName = itemIdx >= 0 && itemIdx + 1 < arguments.size()
+                                     ? arguments.at(itemIdx + 1)
+                                     : QString();
+        const int titleIdx = arguments.indexOf(QStringLiteral("--form-title"));
+        const QString titleEdit = titleIdx >= 0 && titleIdx + 1 < arguments.size()
+                                      ? arguments.at(titleIdx + 1)
+                                      : QString();
+        window.openFormXmlFile(arguments.at(formXmlIndex + 1), page, itemName,
+                               titleEdit);
     }
 
     // `--open-template <объект> <макет>` — то же для табличного документа MXL.

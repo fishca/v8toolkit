@@ -6,6 +6,12 @@
 #include <QAbstractItemView>
 #include <QBoxLayout>
 #include <QCheckBox>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QLineEdit>
+#include <QPainter>
+#include <QScrollBar>
+#include <QSpinBox>
 #include <QDateEdit>
 #include <QFont>
 #include <QFontDatabase>
@@ -223,6 +229,28 @@ QString tableColumnLabel(const v8::form::Item& table, const v8::form::Item& colu
     return name.isEmpty() ? QStringLiteral("Колонка") : name;
 }
 
+/// Рамка вокруг выбранного в дереве элемента.  Отдельный прозрачный виджет
+/// поверх области прокрутки: собственного «выделения» у произвольных
+/// formui-контролов нет, а менять их стиль на время выбора нельзя.
+class FormSelectionOverlay final : public QWidget {
+public:
+    explicit FormSelectionOverlay(QWidget* parent) : QWidget(parent) {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        hide();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        QPen pen(v8::formui::style::kFocus);
+        pen.setStyle(Qt::DashLine);
+        pen.setWidth(2);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRect(rect().adjusted(1, 1, -2, -2));
+    }
+};
+
 } // namespace
 
 FormView::FormView(QWidget* parent) : QWidget(parent) {
@@ -245,7 +273,12 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     formLayout->setContentsMargins(0, 0, 0, 0);
 
     auto* splitter = new QSplitter(Qt::Horizontal, formPage);
-    tree_ = new QTreeWidget(splitter);
+
+    auto* leftPanel = new QWidget(splitter);
+    auto* leftLayout = new QVBoxLayout(leftPanel);
+    leftLayout->setContentsMargins(0, 0, 0, 0);
+    leftLayout->setSpacing(6);
+    tree_ = new QTreeWidget(leftPanel);
     tree_->setHeaderLabels({QStringLiteral("Элемент"), QStringLiteral("Вид")});
     tree_->setColumnWidth(0, 200);
     tree_->header()->setStretchLastSection(true);
@@ -254,17 +287,84 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     tree_->setUniformRowHeights(true);
     tree_->setAlternatingRowColors(true);
 
-    previewArea_ = new QScrollArea(splitter);
+    // Инспектор выбранного элемента. Правки идут в модель формы и сразу
+    // пересобирают превью; запись обратно в Form.xml — следующий шаг.
+    auto* inspectorBox = new QGroupBox(QStringLiteral("Свойства элемента"), leftPanel);
+    auto* inspectorForm = new QFormLayout(inspectorBox);
+    inspectorForm->setContentsMargins(8, 8, 8, 8);
+    inspectorForm->setSpacing(4);
+    inspectorName_ = new QLabel(QStringLiteral("—"), inspectorBox);
+    inspectorName_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    inspectorKind_ = new QLabel(QString(), inspectorBox);
+    inspectorKind_->setStyleSheet(QStringLiteral("color: ") +
+                                  v8::formui::style::kMuted.name());
+    titleEdit_ = new QLineEdit(inspectorBox);
+    visibleCheck_ = new QCheckBox(QStringLiteral("Показывать"), inspectorBox);
+    widthSpin_ = new QSpinBox(inspectorBox);
+    widthSpin_->setRange(0, 200);
+    widthSpin_->setSpecialValueText(QStringLiteral("Авто"));
+    heightSpin_ = new QSpinBox(inspectorBox);
+    heightSpin_->setRange(0, 200);
+    heightSpin_->setSpecialValueText(QStringLiteral("Авто"));
+    auto* applyButton = new QPushButton(QStringLiteral("Применить"), inspectorBox);
+    inspectorForm->addRow(QStringLiteral("Элемент"), inspectorName_);
+    inspectorForm->addRow(QStringLiteral("Тип"), inspectorKind_);
+    inspectorForm->addRow(QStringLiteral("Заголовок"), titleEdit_);
+    inspectorForm->addRow(QString(), visibleCheck_);
+    inspectorForm->addRow(QStringLiteral("Ширина"), widthSpin_);
+    inspectorForm->addRow(QStringLiteral("Высота"), heightSpin_);
+    inspectorForm->addRow(QString(), applyButton);
+    inspector_ = inspectorBox;
+    inspectorBox->setEnabled(false);
+    leftLayout->addWidget(tree_, 1);
+    leftLayout->addWidget(inspectorBox);
+
+    previewPanel_ = new QWidget(splitter);
+    auto* previewPanelLayout = new QVBoxLayout(previewPanel_);
+    previewPanelLayout->setContentsMargins(0, 0, 0, 0);
+    previewArea_ = new QScrollArea(previewPanel_);
     previewArea_->setWidgetResizable(true);
     previewArea_->setFrameShape(QFrame::NoFrame);
+    previewPanelLayout->addWidget(previewArea_);
+    selectionOverlay_ = new FormSelectionOverlay(previewArea_->viewport());
 
-    splitter->addWidget(tree_);
-    splitter->addWidget(previewArea_);
+    splitter->addWidget(leftPanel);
+    splitter->addWidget(previewPanel_);
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
-    splitter->setSizes({260, 1000});
+    splitter->setSizes({320, 960});
     formLayout->addWidget(splitter);
     tabs_->addTab(formPage, QStringLiteral("Форма"));
+
+    connect(tree_, &QTreeWidget::itemSelectionChanged, this, [this] {
+        QTreeWidgetItem* node = tree_->currentItem();
+        if (node == nullptr) {
+            return;
+        }
+        const auto pointer = node->data(0, Qt::UserRole).value<qulonglong>();
+        if (pointer != 0) {
+            selectItem(reinterpret_cast<const v8::form::Item*>(pointer));
+        }
+    });
+    connect(applyButton, &QPushButton::clicked, this, [this] { applyInspector(); });
+    connect(previewArea_->verticalScrollBar(), &QScrollBar::valueChanged, this,
+            [this](int) {
+                if (selectedItem_ != nullptr) {
+                    auto it = widgets_.constFind(reinterpret_cast<quintptr>(selectedItem_));
+                    if (it != widgets_.constEnd()) {
+                        highlightWidget(it.value());
+                    }
+                }
+            });
+    connect(previewArea_->horizontalScrollBar(), &QScrollBar::valueChanged, this,
+            [this](int) {
+                if (selectedItem_ != nullptr) {
+                    auto it = widgets_.constFind(reinterpret_cast<quintptr>(selectedItem_));
+                    if (it != widgets_.constEnd()) {
+                        highlightWidget(it.value());
+                    }
+                }
+            });
 
     auto* attributesPage = new QWidget(tabs_);
     auto* attributesLayout = new QVBoxLayout(attributesPage);
@@ -315,6 +415,7 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
     form_ = form;
     title_ = title;
     elementName_ = elementName;
+    selectedItem_ = nullptr;
 
     header_->setText(title_);
     if (!form_.title.empty() && toQString(form_.title) != title_) {
@@ -322,7 +423,7 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
         // заголовке окна 1С показывает её Title.
         header_->setText(title_ + QStringLiteral(" — ") + toQString(form_.title));
     }
-    QString hint = QStringLiteral("Только чтение · управляемая форма из базы");
+    QString hint = QStringLiteral("Просмотр · управляемая форма из базы · правки в превью");
     if (!elementName_.isEmpty()) {
         hint += QStringLiteral(" · элемент ") + elementName_;
     }
@@ -336,6 +437,7 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
     fillAttributes();
     fillCommands();
     fillModule();
+    updateInspector(nullptr);
 
     tabs_->setTabText(1, QStringLiteral("Реквизиты (%1)").arg(attributes_->rowCount()));
     tabs_->setTabText(2, QStringLiteral("Команды (%1)").arg(commands_->rowCount()));
@@ -343,6 +445,7 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
 
 void FormView::selectFormPage(int index) {
     if (formPages_ != nullptr && index >= 0 && index < formPages_->count()) {
+        activePage_ = index;
         formPages_->setCurrentIndex(index);
     }
 }
@@ -360,6 +463,7 @@ void FormView::refreshAppearance() {
 
 void FormView::fillTree() {
     tree_->clear();
+    treeNodes_.clear();
     for (const v8::form::Item& item : form_.items) {
         if (!isServiceItem(item)) {
             addTreeItem(nullptr, item);
@@ -372,6 +476,9 @@ void FormView::addTreeItem(QTreeWidgetItem* parent, const v8::form::Item& item) 
     auto* node = parent == nullptr ? new QTreeWidgetItem(tree_) : new QTreeWidgetItem(parent);
     node->setText(0, itemLabel(item));
     node->setText(1, itemKindLabel(item));
+    node->setData(0, Qt::UserRole,
+                 QVariant::fromValue<qulonglong>(reinterpret_cast<quintptr>(&item)));
+    treeNodes_.insert(reinterpret_cast<quintptr>(&item), node);
 
     if (!item.visible) {
         const QBrush grey = palette().mid();
@@ -399,8 +506,148 @@ void FormView::addTreeItem(QTreeWidgetItem* parent, const v8::form::Item& item) 
     }
 }
 
+void FormView::registerWidget(const v8::form::Item& item, QWidget* widget) {
+    if (widget == nullptr) {
+        return;
+    }
+    const quintptr key = reinterpret_cast<quintptr>(&item);
+    widgets_.insert(key, widget);
+    widget->setProperty("v8FormItem", QVariant::fromValue<qulonglong>(key));
+    widget->installEventFilter(this);
+    for (QWidget* child : widget->findChildren<QWidget*>()) {
+        child->installEventFilter(this);
+    }
+}
+
+void FormView::selectItem(const v8::form::Item* item) {
+    if (item == nullptr) {
+        return;
+    }
+    selectedItem_ = const_cast<v8::form::Item*>(item);
+    const quintptr key = reinterpret_cast<quintptr>(item);
+    QTreeWidgetItem* node = treeNodes_.value(key, nullptr);
+    if (node != nullptr && tree_->currentItem() != node) {
+        const QSignalBlocker blocker(tree_);
+        tree_->setCurrentItem(node);
+    }
+    updateInspector(item);
+    auto it = widgets_.constFind(key);
+    if (it != widgets_.constEnd()) {
+        highlightWidget(it.value());
+    } else {
+        clearHighlight();
+    }
+}
+
+void FormView::updateInspector(const v8::form::Item* item) {
+    const bool hasItem = item != nullptr && inspector_ != nullptr;
+    inspector_->setEnabled(hasItem);
+    if (!hasItem) {
+        inspectorName_->setText(QStringLiteral("—"));
+        inspectorKind_->clear();
+        titleEdit_->clear();
+        visibleCheck_->setChecked(true);
+        widthSpin_->setValue(0);
+        heightSpin_->setValue(0);
+        return;
+    }
+    inspectorName_->setText(item->name.empty() ? QStringLiteral("(без имени)")
+                                               : toQString(item->name));
+    inspectorKind_->setText(itemKindLabel(*item));
+    titleEdit_->setText(toQString(item->title));
+    visibleCheck_->setChecked(item->visible);
+    widthSpin_->setValue(std::max(item->widthUnits, 0));
+    heightSpin_->setValue(std::max(item->heightUnits, 0));
+}
+
+void FormView::applyInspector() {
+    if (selectedItem_ == nullptr) {
+        return;
+    }
+    selectedItem_->title = titleEdit_->text().toStdU16String();
+    selectedItem_->visible = visibleCheck_->isChecked();
+    selectedItem_->widthUnits = widthSpin_->value() > 0 ? widthSpin_->value() : -1;
+    selectedItem_->heightUnits = heightSpin_->value() > 0 ? heightSpin_->value() : -1;
+    const v8::form::Item* keep = selectedItem_;
+    fillTree();
+    fillPreview();
+    selectItem(keep);
+    hint_->setText(hint_->text() + QStringLiteral(" · изменено: ") +
+                   (keep->name.empty() ? QStringLiteral("элемент")
+                                       : toQString(keep->name)));
+}
+
+void FormView::highlightWidget(QWidget* widget) {
+    if (widget == nullptr || selectionOverlay_ == nullptr ||
+        !widget->isVisible() || widget->width() <= 0 || widget->height() <= 0) {
+        clearHighlight();
+        return;
+    }
+    const QPoint origin = widget->mapTo(previewArea_->viewport(), QPoint(0, 0));
+    QRect rect(origin, widget->size());
+    rect = rect.adjusted(-2, -2, 2, 2);
+    selectionOverlay_->setGeometry(rect);
+    selectionOverlay_->show();
+    selectionOverlay_->raise();
+    previewArea_->ensureWidgetVisible(widget, 24, 24);
+}
+
+void FormView::clearHighlight() {
+    if (selectionOverlay_ != nullptr) {
+        selectionOverlay_->hide();
+    }
+}
+
+bool FormView::selectFormItem(const QString& name) {
+    for (auto it = treeNodes_.constBegin(); it != treeNodes_.constEnd(); ++it) {
+        const auto* item = reinterpret_cast<const v8::form::Item*>(it.key());
+        if (item != nullptr && toQString(item->name) == name) {
+            tree_->setCurrentItem(it.value());
+            selectItem(item);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool FormView::setFormItemTitle(const QString& name, const QString& title) {
+    for (auto it = treeNodes_.constBegin(); it != treeNodes_.constEnd(); ++it) {
+        auto* item = reinterpret_cast<v8::form::Item*>(it.key());
+        if (item == nullptr || toQString(item->name) != name) {
+            continue;
+        }
+        item->title = title.toStdU16String();
+        fillTree();
+        fillPreview();
+        selectItem(item);
+        return true;
+    }
+    return false;
+}
+
+bool FormView::eventFilter(QObject* watched, QEvent* event) {
+    if (event->type() == QEvent::MouseButtonPress) {
+        QWidget* widget = qobject_cast<QWidget*>(watched);
+        while (widget != nullptr && !widget->property("v8FormItem").isValid()) {
+            widget = widget->parentWidget();
+        }
+        if (widget != nullptr) {
+            const auto pointer = widget->property("v8FormItem").value<qulonglong>();
+            if (pointer != 0) {
+                selectItem(reinterpret_cast<const v8::form::Item*>(pointer));
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
 void FormView::fillPreview() {
+    if (formPages_ != nullptr) {
+        activePage_ = formPages_->currentIndex();
+    }
     formPages_ = nullptr;
+    widgets_.clear();
+    clearHighlight();
     if (previewLayout_ != nullptr) {
         QLayoutItem* item = nullptr;
         while ((item = previewLayout_->takeAt(0)) != nullptr) {
@@ -435,6 +682,7 @@ void FormView::addItemsToLayout(QVBoxLayout* layout,
         }
         QWidget* widget = buildItemWidget(item);
         if (widget != nullptr) {
+            registerWidget(item, widget);
             layout->addWidget(widget);
         }
     }
@@ -513,6 +761,11 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
             return nullptr;
         }
         formPages_ = tabs;
+        connect(tabs, &QTabWidget::currentChanged, this,
+                [this](int index) { activePage_ = index; });
+        if (activePage_ >= 0 && activePage_ < tabs->count()) {
+            tabs->setCurrentIndex(activePage_);
+        }
         return tabs;
     }
 
@@ -544,6 +797,7 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
                                             toQString(child.title)) +
                                         24);
             }
+            registerWidget(child, button);
             // Вложенные панели внутри групп рисуем обычными кнопками:
             // плоские подписи без рамок сливаются в нечитаемую строку.
             bar->addButton(button, false);
@@ -584,6 +838,7 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
                 if (widget == nullptr) {
                     continue;
                 }
+                registerWidget(child, widget);
                 grid->addWidget(widget, index / item.columnsCount,
                                 index % item.columnsCount);
                 ++index;
@@ -602,6 +857,7 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
                 }
                 QWidget* widget = buildItemWidget(child);
                 if (widget != nullptr) {
+                    registerWidget(child, widget);
                     rowLayout->addWidget(widget);
                     hasChildren = true;
                 }
@@ -616,6 +872,7 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
             }
             QWidget* widget = buildItemWidget(child);
             if (widget != nullptr) {
+                registerWidget(child, widget);
                 body->addWidget(widget);
                 hasChildren = true;
             }

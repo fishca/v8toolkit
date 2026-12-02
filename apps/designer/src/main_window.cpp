@@ -3647,7 +3647,9 @@ void MainWindow::showContentMessage(const QString& key, const QString& title, co
     addContentTab(key, title, page);
 }
 
-bool MainWindow::openFormXmlFile(const QString& path, int pageIndex) {
+bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
+                                 const QString& itemName,
+                                 const QString& titleEdit) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         appendOutput(QStringLiteral("Не удалось открыть XML формы: %1").arg(path));
@@ -3670,6 +3672,16 @@ bool MainWindow::openFormXmlFile(const QString& path, int pageIndex) {
     view->setForm(form, title, path);
     addContentTab(path, title, view);
     view->selectFormPage(pageIndex);
+    if (!itemName.isEmpty()) {
+        view->selectFormItem(itemName);
+    }
+    if (!titleEdit.isEmpty()) {
+        const int separator = titleEdit.indexOf(QLatin1Char('='));
+        if (separator > 0) {
+            view->setFormItemTitle(titleEdit.left(separator),
+                                   titleEdit.mid(separator + 1));
+        }
+    }
     return true;
 }
 
@@ -5144,7 +5156,7 @@ void MainWindow::updateCommandHint() {
     } else if (dynamic_cast<FormDesigner*>(current) != nullptr) {
         hint = QStringLiteral("Форма · конструктор");
     } else if (dynamic_cast<FormView*>(current) != nullptr) {
-        hint = QStringLiteral("Управляемая форма · только чтение");
+        hint = QStringLiteral("Управляемая форма · просмотр");
     } else if (dynamic_cast<v8::formui::ControlGallery*>(current) != nullptr) {
         hint = QStringLiteral("Галерея контролов");
     } else if (current == propertiesStack_) {

@@ -1,12 +1,16 @@
 #pragma once
 
+#include <QHash>
 #include <QString>
 #include <QWidget>
 
 #include "v8/form/form.h"
 
+class QCheckBox;
 class QLabel;
+class QLineEdit;
 class QPlainTextEdit;
+class QSpinBox;
 class QScrollArea;
 class QTabWidget;
 class QTableWidget;
@@ -34,6 +38,15 @@ public:
     /// читают палитру при создании.
     void refreshAppearance();
 
+    /// Выбирает элемент формы по имени (для снимков и проверок без мыши).
+    bool selectFormItem(const QString& name);
+
+    /// Меняет заголовок элемента в модели формы (без записи в XML).
+    bool setFormItemTitle(const QString& name, const QString& title);
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+
 private:
     void fillTree();
     void fillPreview();
@@ -41,6 +54,12 @@ private:
     void fillCommands();
     void fillModule();
     void addTreeItem(QTreeWidgetItem* parent, const v8::form::Item& item);
+    void registerWidget(const v8::form::Item& item, QWidget* widget);
+    void selectItem(const v8::form::Item* item);
+    void updateInspector(const v8::form::Item* item);
+    void applyInspector();
+    void highlightWidget(QWidget* widget);
+    void clearHighlight();
     void addItemsToLayout(QVBoxLayout* layout, const std::vector<v8::form::Item>& items);
     QWidget* buildItemWidget(const v8::form::Item& item);
     QWidget* buildGroupWidget(const v8::form::Item& item);
@@ -56,11 +75,24 @@ private:
     QLabel* hint_ = nullptr;
     QTabWidget* tabs_ = nullptr;
     QTreeWidget* tree_ = nullptr;
+    QWidget* previewPanel_ = nullptr;
+    QWidget* selectionOverlay_ = nullptr;
+    QHash<quintptr, QWidget*> widgets_;
+    QHash<quintptr, QTreeWidgetItem*> treeNodes_;
+    v8::form::Item* selectedItem_ = nullptr;
+    QLabel* inspectorName_ = nullptr;
+    QLabel* inspectorKind_ = nullptr;
+    QLineEdit* titleEdit_ = nullptr;
+    QCheckBox* visibleCheck_ = nullptr;
+    QSpinBox* widthSpin_ = nullptr;
+    QSpinBox* heightSpin_ = nullptr;
+    QWidget* inspector_ = nullptr;
     QScrollArea* previewArea_ = nullptr;
     QWidget* previewContent_ = nullptr;
     QVBoxLayout* previewLayout_ = nullptr;
     QTableWidget* attributes_ = nullptr;
     QTableWidget* commands_ = nullptr;
     QTabWidget* formPages_ = nullptr;
+    int activePage_ = 0;
     QPlainTextEdit* module_ = nullptr;
 };
