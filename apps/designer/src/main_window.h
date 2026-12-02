@@ -98,6 +98,11 @@ public:
     bool editCommonModule(int categoryIndex, int objectIndex, bool interactive);
     /// Удаление общего модуля: файлы, список класса и версии.
     bool removeCommonModule(int categoryIndex, int objectIndex, bool interactive);
+    /// Параметры сеанса: создание из меню ветки и правка свойств объекта.
+    bool addSessionParameterFromTree();
+    bool editSessionParameter(int categoryIndex, int objectIndex, bool interactive);
+    /// Создание без диалога для smoke: `--add-session-param <имя> <тип>`.
+    bool addSessionParameterByName(const QString& name, const QString& typeSpec);
     bool removeTabularSectionByName(const QString& catalog, const QString& section);
     bool addTabularSectionAttributeByName(const QString& catalog, const QString& section,
                                           const QString& name, const QString& typeText);

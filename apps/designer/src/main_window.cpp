@@ -52,6 +52,7 @@
 #include "bsl_highlighter.h"
 #include "catalog_create.h"
 #include "common_module_dialog.h"
+#include "session_parameter_dialog.h"
 #include "catalog_edit.h"
 #include "catalog_attribute_dialog.h"
 #include "catalog_edit_dialog.h"
@@ -1933,6 +1934,16 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
     }
 
     if (kind == static_cast<int>(TreeNodeKind::Category) &&
+        item->data(0, ItemGuidRole).toString() ==
+            QStringLiteral("24c43748-c938-45d0-8d14-01424a72b11e")) {
+        QMenu menu(this);
+        QAction* action = menu.addAction(QStringLiteral("Добавить параметр сеанса…"));
+        connect(action, &QAction::triggered, this, [this] { addSessionParameterFromTree(); });
+        menu.exec(tree_->viewport()->mapToGlobal(anchor));
+        return;
+    }
+
+    if (kind == static_cast<int>(TreeNodeKind::Category) &&
         item->data(0, ItemGuidRole).toString() == QStringLiteral("0fe48980-252d-11d6-a3c7-0050bae0a776")) {
         QMenu menu(this);
         QAction* action = menu.addAction(QStringLiteral("Добавить общий модуль…"));
@@ -2037,7 +2048,8 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
     const std::vector<v8::metadata::cf::ObjectModule> modules = cfReader_->objectModules(object);
     const bool opensBody = object.typeTitle == u"Общая форма" || object.typeTitle == u"Общий макет";
     const bool isCatalog = object.typeTitle == u"Справочник";
-    if (modules.empty() && !opensBody && !isCatalog) {
+    const bool isSessionParameter = object.typeTitle == u"Параметр сеанса";
+    if (modules.empty() && !opensBody && !isCatalog && !isSessionParameter) {
         return;
     }
 
@@ -2051,6 +2063,15 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         QAction* removeModule = menu.addAction(QStringLiteral("Удалить общий модуль…"));
         connect(removeModule, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             removeCommonModule(categoryIndex, objectIndex, true);
+        });
+        if (!modules.empty()) {
+            menu.addSeparator();
+        }
+    }
+    if (isSessionParameter) {
+        QAction* properties = menu.addAction(QStringLiteral("Свойства параметра сеанса…"));
+        connect(properties, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            editSessionParameter(categoryIndex, objectIndex, true);
         });
         if (!modules.empty()) {
             menu.addSeparator();
@@ -2127,6 +2148,238 @@ bool MainWindow::catalogNameTaken(const QString& name) const {
         }
     }
     return false;
+}
+
+namespace {
+
+v8::metadata::AttributeKind sessionKindFromDialog(int value) {
+    switch (value) {
+    case 1:
+        return v8::metadata::AttributeKind::Number;
+    case 2:
+        return v8::metadata::AttributeKind::Date;
+    case 3:
+        return v8::metadata::AttributeKind::Boolean;
+    case 4:
+        return v8::metadata::AttributeKind::Reference;
+    default:
+        return v8::metadata::AttributeKind::String;
+    }
+}
+
+QStringList sessionCatalogNames(const v8::metadata::cf::Configuration& configuration) {
+    QStringList names;
+    for (const v8::metadata::cf::Category& category : configuration.categories) {
+        if (category.typeTitle != u"Справочник") {
+            continue;
+        }
+        for (const v8::metadata::cf::Object& object : category.objects) {
+            names << toQString(object.name);
+        }
+    }
+    names.sort();
+    return names;
+}
+
+int sessionDialogKind(v8::metadata::AttributeKind kind) {
+    switch (kind) {
+    case v8::metadata::AttributeKind::Number:
+        return 1;
+    case v8::metadata::AttributeKind::Date:
+        return 2;
+    case v8::metadata::AttributeKind::Boolean:
+        return 3;
+    case v8::metadata::AttributeKind::Reference:
+        return 4;
+    default:
+        return 0;
+    }
+}
+
+}  // namespace
+
+bool MainWindow::addSessionParameterFromTree() {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    SessionParameterDialog dialog(sessionCatalogNames(cfReader_->configuration()), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::SessionParameterDraft draft;
+    draft.name = dialog.name().toStdU16String();
+    draft.synonym = dialog.synonym().toStdU16String();
+    draft.comment = dialog.comment().toStdU16String();
+    draft.kind = sessionKindFromDialog(dialog.kind());
+    draft.digits = static_cast<std::uint32_t>(dialog.digits());
+    draft.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    draft.referenceName = dialog.reference().toStdU16String();
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Параметр сеанса"), toQString(failure));
+        return false;
+    }
+    v8::metadata::SessionParameterResult result;
+    if (!v8::metadata::addSessionParameter(*editor, draft, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Параметр сеанса"), toQString(failure));
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Параметр сеанса «%1» создан").arg(toQString(result.name)));
+    return true;
+}
+
+bool MainWindow::editSessionParameter(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Параметр сеанса") {
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    std::vector<v8::metadata::SessionParameterInfo> parameters;
+    std::u16string failure;
+    if (!v8::metadata::listSessionParameters(database, &parameters, &failure)) {
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Параметр сеанса"), toQString(failure));
+        }
+        return false;
+    }
+    const auto found = std::find_if(parameters.begin(), parameters.end(),
+                                    [&](const auto& item) {
+                                        return v8::base::equalsIgnoreCase(item.uuid, object.guid);
+                                    });
+    if (found == parameters.end()) {
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Параметр сеанса"),
+                                 QStringLiteral("Параметр не найден в конфигурации"));
+        }
+        return false;
+    }
+    SessionParameterDialog dialog(sessionCatalogNames(configuration), this);
+    dialog.setValues(toQString(found->name), toQString(found->synonym),
+                     toQString(found->comment), sessionDialogKind(found->kind),
+                     static_cast<int>(found->digits), static_cast<int>(found->fraction),
+                     toQString(found->referenceNames.empty() ? std::u16string()
+                                                             : found->referenceNames.front()));
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::SessionParameterUpdate update;
+    update.uuid = found->uuid;
+    update.newName = dialog.name().toStdU16String();
+    update.synonym = dialog.synonym().toStdU16String();
+    update.comment = dialog.comment().toStdU16String();
+    update.kind = sessionKindFromDialog(dialog.kind());
+    update.digits = static_cast<std::uint32_t>(dialog.digits());
+    update.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    update.referenceName = dialog.reference().toStdU16String();
+    update.referenceTypeUuids = found->referenceTypeUuids;
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Параметр сеанса"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::SessionParameterResult result;
+    if (!v8::metadata::updateSessionParameter(*editor, update, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Параметр сеанса"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Параметр сеанса «%1» сохранён").arg(toQString(result.name)));
+    return true;
+}
+
+bool MainWindow::addSessionParameterByName(const QString& name, const QString& typeSpec) {
+    v8::metadata::SessionParameterDraft draft;
+    draft.name = name.toStdU16String();
+    const QString type = typeSpec.trimmed();
+    if (type.startsWith(QStringLiteral("ref:"))) {
+        draft.kind = v8::metadata::AttributeKind::Reference;
+        draft.referenceName = type.mid(4).toStdU16String();
+    } else if (type == QStringLiteral("date")) {
+        draft.kind = v8::metadata::AttributeKind::Date;
+    } else if (type == QStringLiteral("bool")) {
+        draft.kind = v8::metadata::AttributeKind::Boolean;
+    } else if (type.startsWith(QStringLiteral("number"))) {
+        draft.kind = v8::metadata::AttributeKind::Number;
+        const int colon = type.indexOf(QLatin1Char(':'));
+        if (colon >= 0) {
+            const QStringList parts = type.mid(colon + 1).split(QLatin1Char('.'));
+            if (!parts.isEmpty()) {
+                draft.digits = static_cast<std::uint32_t>(parts[0].toUInt());
+            }
+            if (parts.size() > 1) {
+                draft.fraction = static_cast<std::uint32_t>(parts[1].toUInt());
+            }
+        }
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        appendOutput(toQString(failure));
+        return false;
+    }
+    v8::metadata::SessionParameterResult result;
+    if (!v8::metadata::addSessionParameter(*editor, draft, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        appendOutput(toQString(failure));
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Параметр сеанса «%1» создан").arg(toQString(result.name)));
+    return true;
 }
 
 bool MainWindow::addCommonModuleByName(const QString& name) {

@@ -153,6 +153,10 @@ int main(int argc, char** argv) {
             i += 2;
             continue;
         }
+        if (argument == QStringLiteral("--add-session-param")) {
+            i += 2;
+            continue;
+        }
         if (argument == QStringLiteral("--add-attribute")) {
             i += 3;
             continue;
@@ -194,6 +198,14 @@ int main(int argc, char** argv) {
         catalogFailed = !window.saveModuleFile(arguments.at(setModuleIndex + 1),
                                                arguments.at(setModuleIndex + 2),
                                                arguments.at(setModuleIndex + 3));
+    }
+
+    const int addSessionParamIndex = arguments.indexOf(QStringLiteral("--add-session-param"));
+    if (addSessionParamIndex >= 0 && addSessionParamIndex + 2 < arguments.size()) {
+        if (!window.addSessionParameterByName(arguments.at(addSessionParamIndex + 1),
+                                              arguments.at(addSessionParamIndex + 2))) {
+            catalogFailed = true;
+        }
     }
 
     const int setRootModuleIndex = arguments.indexOf(QStringLiteral("--set-root-module"));

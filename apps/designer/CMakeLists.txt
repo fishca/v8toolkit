@@ -21,6 +21,7 @@ qt_add_executable(v8designer
     src/catalog_create.h
     src/catalog_attribute_dialog.cpp
     src/common_module_dialog.cpp
+    src/session_parameter_dialog.cpp
     src/catalog_edit.cpp
     src/catalog_edit.h
     src/catalog_edit_dialog.cpp
@@ -28,6 +29,7 @@ qt_add_executable(v8designer
     src/cf_catalog.cpp
     src/cf_catalog.h
     src/common_module_dialog.h
+    src/session_parameter_dialog.h
     src/metadata_icons.cpp
     src/metadata_icons.h
     src/form_view.cpp
