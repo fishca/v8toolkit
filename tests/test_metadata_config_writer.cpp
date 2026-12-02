@@ -9,6 +9,7 @@
 #include "test_framework.h"
 #include "v8/base/string_utils.h"
 #include "v8/metadata/config_writer.h"
+#include "v8/metadata/db_schema.h"
 #include "v8/storage/database.h"
 #include "v8/storage/container.h"
 #include "v8/storage/container_writer.h"
@@ -1430,4 +1431,49 @@ V8_TEST(metadata_update_catalog_attribute_edits_fields) {
     std::vector<std::u16string> problems;
     CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
     CHECK(problems.empty());
+}
+
+V8_TEST(metadata_schema_adds_field_exactly_like_platform) {
+    // Тексты взяты из реальной базы: до и после применения платформой
+    // реквизита «строка 20» у таблицы Reference53 (замер ADR-0043).
+    const std::u16string before =
+        u"{\"Reference53\",\"N\",53,\"\",\r\n{6,\r\n{\"ID\",0,\r\n{1,\r\n{\"R\",0,0,\"Reference53\",2}\r\n},\"\",0},\r\n{\"Version\",0,\r\n{1,\r\n{\"V\",0,0,\"\",0}\r\n},\"\",0},\r\n{\"Marked\",0,\r\n{1,\r\n{\"L\",0,0,\"\",0}\r\n},\"\",0},\r\n{\"PredefinedID\",0,\r\n{1,\r\n{\"B\",16,0,\"\",0}\r\n},\"\",0},\r\n{\"Code\",0,\r\n{1,\r\n{\"S\",2147483657,0,\"\",0}\r\n},\"\",0},\r\n{\"Description\",0,\r\n{1,\r\n{\"S\",2147483673,0,\"\",0}\r\n},\"\",0}\r\n},\r\n{0},\r\n{3,\r\n{\"ByPredefinedIDNotUniq\",0,\r\n{1,\"PredefinedID\"},0,0,0,\r\n{0},0,0},\r\n{\"Code\",1,\r\n{2,\"Code\",\"ID\"},0,0,0,\r\n{0},0,0},\r\n{\"Descr\",1,\r\n{2,\"Description\",\"ID\"},0,0,0,\r\n{0},0,0}\r\n},1,\"R\",\r\n{0},\r\n{0},\"\",0,0}";
+    const std::u16string after =
+        u"{\"Reference53\",\"N\",53,\"\",\r\n{7,\r\n{\"ID\",0,\r\n{1,\r\n{\"R\",0,0,\"Reference53\",2}\r\n},\"\",0},\r\n{\"Version\",0,\r\n{1,\r\n{\"V\",0,0,\"\",0}\r\n},\"\",0},\r\n{\"Marked\",0,\r\n{1,\r\n{\"L\",0,0,\"\",0}\r\n},\"\",0},\r\n{\"PredefinedID\",0,\r\n{1,\r\n{\"B\",16,0,\"\",0}\r\n},\"\",0},\r\n{\"Code\",0,\r\n{1,\r\n{\"S\",2147483657,0,\"\",0}\r\n},\"\",0},\r\n{\"Description\",0,\r\n{1,\r\n{\"S\",2147483673,0,\"\",0}\r\n},\"\",0},\r\n{\"Fld63\",0,\r\n{1,\r\n{\"S\",2147483668,0,\"\",0}\r\n},\"\",0}\r\n},\r\n{0},\r\n{3,\r\n{\"ByPredefinedIDNotUniq\",0,\r\n{1,\"PredefinedID\"},0,0,0,\r\n{0},0,0},\r\n{\"Code\",1,\r\n{2,\"Code\",\"ID\"},0,0,0,\r\n{0},0,0},\r\n{\"Descr\",1,\r\n{2,\"Description\",\"ID\"},0,0,0,\r\n{0},0,0}\r\n},1,\"R\",\r\n{0},\r\n{0},\"\",0,0}";
+
+    CHECK_EQ(v8::metadata::schemaFieldCount(before, 53).value_or(0), std::uint32_t{6});
+    CHECK_EQ(v8::metadata::schemaFieldCount(after, 53).value_or(0), std::uint32_t{7});
+    v8::metadata::TableFieldDraft field;
+    field.name = u"Fld63";
+    field.type = u'S';
+    field.length = 20;
+    std::u16string error;
+    const std::optional<std::u16string> updated =
+        v8::metadata::addSchemaField(before, 53, field, &error);
+    CHECK(updated.has_value());
+    if (!updated.has_value()) {
+        std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+    // Байт в байт как у платформы: и счётчик полей, и само описание.
+    CHECK_EQ(*updated, after);
+}
+
+V8_TEST(metadata_dbnames_adds_field_entry) {
+    const std::u16string names =
+        u"{2,\r\n{2,\r\n{00000000-0000-0000-0000-000000000000,\"Consts\",1},\r\n"
+        u"{c2df2841-7553-48d2-908a-24c456c023bd,\"Fld\",2}\r\n}\r\n}";
+    CHECK_EQ(v8::metadata::maxDbNamesField(names).value_or(0), std::uint32_t{2});
+    std::u16string error;
+    const std::optional<std::u16string> updated = v8::metadata::addDbNamesField(
+        names, u"5111a3f4-0000-4000-8000-000000000001", 3, &error);
+    CHECK(updated.has_value());
+    if (!updated.has_value()) {
+        std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+    CHECK(updated->rfind(u"\"Fld\",3}", 0) == 0 ||
+          updated->find(u"{\"Fld\",3}") != std::u16string::npos ||
+          updated->find(u"\"Fld\",3}") != std::u16string::npos);
+    CHECK(updated->find(u"{3,\r\n{3,") == 0);
 }

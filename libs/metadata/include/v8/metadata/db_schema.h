@@ -1,0 +1,44 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace v8::metadata {
+
+/// Описание нового поля таблицы для перестроения: то, что нужно и описанию
+/// таблицы (`DBSCHEMA`), и её физической раскладке (ADR-0043).
+struct TableFieldDraft {
+    /// Имя поля без префикса: `Fld63` (в таблице — `_FLD63`).
+    std::u16string name;
+    /// `S` — строка, `N` — число, `D` — дата, `B` — булево.
+    char16_t type = u'S';
+    std::uint32_t length = 20;
+    std::uint32_t digits = 10;
+    std::uint32_t fraction = 2;
+};
+
+/// Добавляет поле в описание таблицы `Reference<number>` внутри текста
+/// `DBSCHEMA`: считает число полей, дописывает поле перед закрывающей скобкой
+/// списка и увеличивает счётчик.  Текст остаётся в формате платформы.
+std::optional<std::u16string> addSchemaField(std::u16string_view schema,
+                                             std::uint32_t tableNumber,
+                                             const TableFieldDraft& field,
+                                             std::u16string* error);
+
+/// Сколько полей у таблицы `Reference<number>` по тексту `DBSCHEMA`; пусто,
+/// если таблицы в описании нет.
+std::optional<std::uint32_t> schemaFieldCount(std::u16string_view schema,
+                                              std::uint32_t tableNumber);
+
+/// Добавляет запись поля в `DBNames`: `{<guid>,"Fld",<number>}` и сдвигает
+/// счётчики в заголовке.  `fieldNumber` — тот же номер, что у `Fld<number>`.
+std::optional<std::u16string> addDbNamesField(std::u16string_view names,
+                                              const std::u16string& fieldGuid,
+                                              std::uint32_t fieldNumber, std::u16string* error);
+
+/// Максимальный номер поля в `DBNames` (для выбора номера нового поля).
+std::optional<std::uint32_t> maxDbNamesField(std::u16string_view names);
+
+} // namespace v8::metadata
