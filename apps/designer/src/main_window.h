@@ -71,6 +71,8 @@ public:
     /// Smoke-путь правки модуля: пишет текст из файла в модуль объекта или
     /// менеджера справочника, без вкладки и диалогов (ADR-0040).
     bool saveModuleFile(const QString& object, const QString& kindName, const QString& filePath);
+    /// Smoke-путь корневого модуля: `--set-root-module <вид> <файл>`.
+    bool setRootModuleFile(const QString& kindName, const QString& filePath);
 
     /// Добавляет реквизит справочника: диалог, запись в неприменённую
     /// конфигурацию и перечитывание дерева (ADR-0041).
@@ -262,6 +264,10 @@ private:
         /// Модуль общего модуля: пишется updateCommonModule, а не модуль
         /// справочника.
         bool commonModule = false;
+        /// Корневой модуль конфигурации: пишется updateRootModule.
+        bool rootModule = false;
+        v8::metadata::cf::RootModuleKind rootKind =
+            v8::metadata::cf::RootModuleKind::ManagedApplication;
     };
     void openModuleTab(const QString& title, const QString& elementName, const QString& text,
                        bool present, const CatalogModuleBinding* binding = nullptr);

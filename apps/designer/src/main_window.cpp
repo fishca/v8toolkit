@@ -78,15 +78,16 @@
 
 namespace {
 
-/// Строка дерева в духе WinUI compact: 32 px вместо 24.  Высота задаётся
-/// делегатом, потому что QSS не умеет менять sizeHint строки.
+/// Строка дерева: высоту задаёт делегат, потому что QSS не умеет менять
+/// sizeHint строки.  Значение регулируется «Вид → Интервал в дереве…» и
+/// хранится в настройках (по умолчанию 26 px — компактнее прежних 32).
 class TreeRowDelegate : public QStyledItemDelegate {
 public:
     explicit TreeRowDelegate(QObject* parent = nullptr) : QStyledItemDelegate(parent) {}
 
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override {
         QSize size = QStyledItemDelegate::sizeHint(option, index);
-        size.setHeight(32);
+        size.setHeight(v8::shell::treeRowHeight());
         return size;
     }
 };
@@ -467,6 +468,24 @@ void MainWindow::buildMenu() {
     QAction* galleryAction = viewMenu->addAction(QStringLiteral("Галерея элементов управления"));
     galleryAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+G")));
     connect(galleryAction, &QAction::triggered, this, [this] { openControlGallery(); });
+
+    QAction* treeSpacingAction = viewMenu->addAction(QStringLiteral("Интервал в дереве…"));
+    connect(treeSpacingAction, &QAction::triggered, this, [this] {
+        bool accepted = false;
+        const int value = QInputDialog::getInt(
+            this, QStringLiteral("Дерево метаданных"),
+            QStringLiteral("Высота строки, px (18–44):"), v8::shell::treeRowHeight(), 18, 44, 1,
+            &accepted);
+        if (!accepted) {
+            return;
+        }
+        v8::shell::setTreeRowHeight(value, true);
+        if (tree_ != nullptr) {
+            tree_->doItemsLayout();
+            tree_->viewport()->update();
+        }
+        appendOutput(QStringLiteral("Высота строки дерева: %1 px").arg(value));
+    });
 
     QMenu* configurationMenu = menuBar()->addMenu(QStringLiteral("&Конфигурация"));
     updateDbAction_ = configurationMenu->addAction(
@@ -1843,21 +1862,15 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         // У внешних обработок и отчётов корневых модулей не бывает: без них
         // контекстное меню не нужно.
         const std::vector<v8::metadata::cf::RootModule>& modules = rootModules();
-        const auto present = std::count_if(
-            modules.begin(), modules.end(),
-            [](const v8::metadata::cf::RootModule& module) { return module.present; });
-        if (present == 0) {
-            return;
-        }
 
         QMenu menu(this);
         for (int index = 0; index < static_cast<int>(modules.size()); ++index) {
             const v8::metadata::cf::RootModule& module = modules[index];
-            QAction* action = menu.addAction(openModuleLabel(module.title));
-            action->setEnabled(module.present);
+            QAction* action = menu.addAction(
+                module.present ? openModuleLabel(module.title)
+                               : QStringLiteral("Создать: %1").arg(toQString(module.title)));
             if (!module.present) {
-                action->setToolTip(QStringLiteral("В этой конфигурации модуля нет"));
-                continue;
+                action->setToolTip(QStringLiteral("Модуль будет создан при первом сохранении"));
             }
             connect(action, &QAction::triggered, this, [this, index] { openRootModule(index); });
         }
@@ -2516,11 +2529,29 @@ void MainWindow::openRootModule(int moduleIndex) {
         return;
     }
     const v8::metadata::cf::RootModule& module = modules[moduleIndex];
-    if (!module.present) {
-        return;
+    CatalogModuleBinding binding;
+    binding.rootModule = true;
+    binding.rootKind = module.kind;
+    // У отсутствующего модуля элемента ещё нет: читаем имя слота из базы,
+    // чтобы вкладка сразу знала, какой файл создаст Ctrl+S.
+    std::u16string elementName = module.elementName;
+    std::u16string text = module.text;
+    if (elementName.empty()) {
+        const std::filesystem::path database =
+            CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+        v8::metadata::RootModuleReadResult read;
+        std::u16string failure;
+        if (!database.empty() &&
+            v8::metadata::readRootModule(database, module.kind, &read, &failure)) {
+            elementName = read.elementName;
+            text = read.text;
+        } else if (!failure.empty()) {
+            appendOutput(toQString(failure));
+            return;
+        }
     }
-    openModuleTab(toQString(module.title), toQString(module.elementName), toQString(module.text),
-                  true);
+    openModuleTab(toQString(module.title), toQString(elementName), toQString(text),
+                  module.present, &binding);
 }
 
 void MainWindow::activateCfObject(QTreeWidgetItem* item) {
@@ -3631,12 +3662,23 @@ bool MainWindow::writeCatalogModule(const CatalogModuleBinding& binding, const Q
         return false;
     }
     v8::metadata::ModuleUpdateResult result;
-    const bool written =
-        binding.commonModule
-            ? v8::metadata::updateCommonModule(*database, binding.objectName,
-                                               text.toStdU16String(), &result, &failure)
-            : v8::metadata::updateCatalogModule(*database, binding.objectName, binding.kind,
-                                                text.toStdU16String(), &result, &failure);
+    bool written = false;
+    if (binding.rootModule) {
+        v8::metadata::RootModuleWriteResult rootResult;
+        written = v8::metadata::updateRootModule(*database, binding.rootKind,
+                                                 text.toStdU16String(), &rootResult, &failure);
+        if (written) {
+            result.elementName = rootResult.elementName;
+            result.text = rootResult.text;
+            result.created = rootResult.created;
+        }
+    } else if (binding.commonModule) {
+        written = v8::metadata::updateCommonModule(*database, binding.objectName,
+                                                   text.toStdU16String(), &result, &failure);
+    } else {
+        written = v8::metadata::updateCatalogModule(*database, binding.objectName, binding.kind,
+                                                    text.toStdU16String(), &result, &failure);
+    }
     if (!written) {
         database->discard();
         reloadConfigurationSilently();
@@ -3677,6 +3719,40 @@ bool MainWindow::reloadConfigurationSilently() {
     rootModulesLoaded_ = false;
     populateCfTree();
     refreshUpdateAvailability();
+    return true;
+}
+
+bool MainWindow::setRootModuleFile(const QString& kindName, const QString& filePath) {
+    v8::metadata::cf::RootModuleKind kind;
+    if (kindName == QStringLiteral("managed")) {
+        kind = v8::metadata::cf::RootModuleKind::ManagedApplication;
+    } else if (kindName == QStringLiteral("session")) {
+        kind = v8::metadata::cf::RootModuleKind::Session;
+    } else if (kindName == QStringLiteral("external")) {
+        kind = v8::metadata::cf::RootModuleKind::ExternalConnection;
+    } else if (kindName == QStringLiteral("ordinary")) {
+        kind = v8::metadata::cf::RootModuleKind::OrdinaryApplication;
+    } else {
+        appendOutput(QStringLiteral("Неизвестный корневой модуль: %1").arg(kindName));
+        return false;
+    }
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) {
+        appendOutput(QStringLiteral("Не удалось открыть модуль: %1").arg(filePath));
+        return false;
+    }
+    QByteArray body = file.readAll();
+    if (body.startsWith("\xEF\xBB\xBF")) {
+        body.remove(0, 3);
+    }
+    CatalogModuleBinding binding;
+    binding.rootModule = true;
+    binding.rootKind = kind;
+    QString error;
+    if (!writeCatalogModule(binding, QString::fromUtf8(body), &error)) {
+        appendOutput(error);
+        return false;
+    }
     return true;
 }
 

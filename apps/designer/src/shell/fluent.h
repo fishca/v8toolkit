@@ -62,6 +62,12 @@ bool nativeViewEnabled();
 bool savedNativeView();
 void setNativeView(bool enabled, bool persist);
 
+/// Высота строки дерева метаданных в пикселях (18–44, по умолчанию 26).
+/// QSS меняет только отступы текста, а высоту строки задаёт делегат дерева.
+int treeRowHeight();
+int savedTreeRowHeight();
+void setTreeRowHeight(int pixels, bool persist);
+
 const Tokens& tokens();
 
 /// Шрифт оболочки: та же гарнитура, что у форм, но с шагом типографики

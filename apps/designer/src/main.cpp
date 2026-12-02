@@ -75,6 +75,7 @@ int main(int argc, char** argv) {
     v8::shell::setNativeView(v8::shell::savedNativeView() ||
                                  arguments.contains(QStringLiteral("--native-view")),
                              false);
+    v8::shell::setTreeRowHeight(v8::shell::savedTreeRowHeight(), false);
     const int styleIndex = arguments.indexOf(QStringLiteral("--ui-style"));
     const QString cliStyle = styleIndex >= 0 && styleIndex + 1 < arguments.size()
                                  ? arguments.at(styleIndex + 1)
@@ -148,6 +149,10 @@ int main(int argc, char** argv) {
             i += 2;
             continue;
         }
+        if (argument == QStringLiteral("--set-root-module")) {
+            i += 2;
+            continue;
+        }
         if (argument == QStringLiteral("--add-attribute")) {
             i += 3;
             continue;
@@ -189,6 +194,14 @@ int main(int argc, char** argv) {
         catalogFailed = !window.saveModuleFile(arguments.at(setModuleIndex + 1),
                                                arguments.at(setModuleIndex + 2),
                                                arguments.at(setModuleIndex + 3));
+    }
+
+    const int setRootModuleIndex = arguments.indexOf(QStringLiteral("--set-root-module"));
+    if (setRootModuleIndex >= 0 && setRootModuleIndex + 2 < arguments.size()) {
+        if (!window.setRootModuleFile(arguments.at(setRootModuleIndex + 1),
+                                      arguments.at(setRootModuleIndex + 2))) {
+            catalogFailed = true;
+        }
     }
 
     // `--add-catalog <имя>` writes a catalog through the same code path as the

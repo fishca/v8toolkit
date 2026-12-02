@@ -160,8 +160,52 @@ QFont font(int pixels, bool semibold) {
     return value;
 }
 
-QString styleSheet() {
+/// Подставляет роли палитры в QSS: `@text` → #rrggbb.
+QString withTokens(QString sheet) {
     const Tokens& t = tokens();
+    sheet.replace(QStringLiteral("@window"), t.window.name());
+    sheet.replace(QStringLiteral("@layerAlt"), t.layerAlt.name());
+    sheet.replace(QStringLiteral("@layer"), t.layer.name());
+    sheet.replace(QStringLiteral("@text"), t.text.name());
+    sheet.replace(QStringLiteral("@secondary"), t.secondary.name());
+    sheet.replace(QStringLiteral("@tertiary"), t.tertiary.name());
+    sheet.replace(QStringLiteral("@controlStroke"), t.controlStroke.name());
+    sheet.replace(QStringLiteral("@controlFill"), t.controlFill.name());
+    sheet.replace(QStringLiteral("@controlHover"), t.controlHover.name());
+    sheet.replace(QStringLiteral("@accentPressed"), t.accentPressed.name());
+    sheet.replace(QStringLiteral("@accentHover"), t.accentHover.name());
+    sheet.replace(QStringLiteral("@onAccent"), t.onAccent.name());
+    sheet.replace(QStringLiteral("@accent"), t.accent.name());
+    sheet.replace(QStringLiteral("@selection"), t.selection.name());
+    sheet.replace(QStringLiteral("@stroke"), t.stroke.name());
+    return sheet;
+}
+
+/// Минимальное оформление, которое остаётся в «нативном виде»: меню и
+/// всплывающие списки.  Без него на тёмной палитре нативный стиль рисует
+/// светлую подложку с белым текстом — пункты не видны.
+QString popupStyleSheet() {
+    return withTokens(QStringLiteral(R"(
+QMenuBar#mainMenuBar { background: @window; border-bottom: 1px solid @stroke; padding: 2px 6px; }
+QMenuBar#mainMenuBar::item { background: transparent; color: @text; padding: 6px 10px; border-radius: 4px; }
+QMenuBar#mainMenuBar::item:selected { background: @controlHover; }
+QMenuBar#mainMenuBar::item:pressed { background: @controlHover; }
+QMenu { background: @layer; color: @text; border: 1px solid @stroke; border-radius: 8px; padding: 4px; }
+QMenu::item { padding: 6px 28px 6px 12px; border-radius: 4px; }
+QMenu::item:selected { background: @selection; color: @text; }
+QMenu::item:disabled { color: @tertiary; }
+QMenu::separator { height: 1px; background: @stroke; margin: 4px 8px; }
+QComboBox QAbstractItemView {
+    background: @layer; color: @text; border: 1px solid @stroke;
+    selection-background-color: @selection; selection-color: @text; outline: 0;
+}
+QToolTip { background: @layer; color: @text; border: 1px solid @stroke; padding: 4px 8px; }
+QMessageBox { background: @layer; }
+QMessageBox QLabel { color: @text; }
+)"));
+}
+
+QString styleSheet() {
     QString sheet = QStringLiteral(R"(
 QMainWindow#mainWindow { background: @window; }
 QWidget#contentRoot { background: @window; }
@@ -263,7 +307,7 @@ QLineEdit#treeFilter {
 QLineEdit#treeFilter:focus { border-color: @accent; }
 
 QTreeWidget#metadataTree { background: transparent; border: none; color: @text; outline: 0; }
-QTreeWidget#metadataTree::item { padding: 6px 6px; border-radius: 4px; }
+QTreeWidget#metadataTree::item { padding: 0px 6px; border-radius: 4px; }
 QTreeWidget#metadataTree::item:hover { background: @controlHover; }
 QTreeWidget#metadataTree::item:selected { background: @selection; color: @text; }
 QTreeWidget#metadataTree::branch { background: transparent; }
@@ -327,22 +371,7 @@ QMessageBox QPushButton {
 QMessageBox QPushButton:hover { background: @controlHover; }
 )");
 
-    sheet.replace(QStringLiteral("@window"), t.window.name());
-    sheet.replace(QStringLiteral("@layerAlt"), t.layerAlt.name());
-    sheet.replace(QStringLiteral("@layer"), t.layer.name());
-    sheet.replace(QStringLiteral("@text"), t.text.name());
-    sheet.replace(QStringLiteral("@secondary"), t.secondary.name());
-    sheet.replace(QStringLiteral("@tertiary"), t.tertiary.name());
-    sheet.replace(QStringLiteral("@controlStroke"), t.controlStroke.name());
-    sheet.replace(QStringLiteral("@controlFill"), t.controlFill.name());
-    sheet.replace(QStringLiteral("@controlHover"), t.controlHover.name());
-    sheet.replace(QStringLiteral("@accentPressed"), t.accentPressed.name());
-    sheet.replace(QStringLiteral("@accentHover"), t.accentHover.name());
-    sheet.replace(QStringLiteral("@onAccent"), t.onAccent.name());
-    sheet.replace(QStringLiteral("@accent"), t.accent.name());
-    sheet.replace(QStringLiteral("@selection"), t.selection.name());
-    sheet.replace(QStringLiteral("@stroke"), t.stroke.name());
-    return sheet;
+    return withTokens(sheet);
 }
 
 namespace {
@@ -367,6 +396,12 @@ QString& activeStyleName() {
 bool& nativeView() {
     static bool enabled = false;
     return enabled;
+}
+
+/// Высота строки дерева; читается делегатом на каждый sizeHint.
+int& treeRowHeightValue() {
+    static int height = 26;
+    return height;
 }
 
 }  // namespace
@@ -397,6 +432,42 @@ QString currentInterfaceStyle() {
 
 QString platformInterfaceStyle() {
     return platformStyleName();
+}
+
+int treeRowHeight() {
+    return treeRowHeightValue();
+}
+
+int savedTreeRowHeight() {
+    QSettings stored(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("v8toolkit"),
+                     QStringLiteral("v8designer"));
+    int value = 26;
+    if (stored.contains(QStringLiteral("ui/treeRowHeight"))) {
+        value = stored.value(QStringLiteral("ui/treeRowHeight"), 26).toInt();
+    } else {
+        QSettings portable(QCoreApplication::applicationDirPath() +
+                               QStringLiteral("/v8designer.ini"),
+                           QSettings::IniFormat);
+        value = portable.value(QStringLiteral("ui/treeRowHeight"), 26).toInt();
+    }
+    return value < 18 ? 18 : (value > 44 ? 44 : value);
+}
+
+void setTreeRowHeight(int pixels, bool persist) {
+    treeRowHeightValue() = pixels < 18 ? 18 : (pixels > 44 ? 44 : pixels);
+    if (persist) {
+        QSettings stored(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("v8toolkit"),
+                         QStringLiteral("v8designer"));
+        stored.setValue(QStringLiteral("ui/treeRowHeight"), treeRowHeightValue());
+        stored.sync();
+        if (stored.status() != QSettings::NoError) {
+            QSettings portable(QCoreApplication::applicationDirPath() +
+                                   QStringLiteral("/v8designer.ini"),
+                               QSettings::IniFormat);
+            portable.setValue(QStringLiteral("ui/treeRowHeight"), treeRowHeightValue());
+            portable.sync();
+        }
+    }
 }
 
 bool nativeViewEnabled() {
@@ -502,7 +573,7 @@ void apply() {
         app->setPalette(buildPalette(tokens()));
         // «Нативный вид»: QSS не ставим вовсе (пустая строка очищает прежнюю),
         // палитра остаётся, чтобы тёмная половина не превращалась в светлую.
-        app->setStyleSheet(nativeView() ? QString() : styleSheet());
+        app->setStyleSheet(nativeView() ? popupStyleSheet() : styleSheet());
     }
 }
 
