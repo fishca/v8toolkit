@@ -925,6 +925,46 @@ bool DatabaseEditor::createTable(const NewTableSpec& spec, TableLocations* locat
     return true;
 }
 
+/// Убирает строки полей из текста дескриптора таблицы.  Дескрипторы платформы
+/// и наши собственные держат каждое поле отдельной строкой с LF.
+std::u16string withRemovedFields(std::u16string_view descriptor,
+                                 const std::vector<std::u16string>& fieldNames) {
+    std::u16string kept;
+    kept.reserve(descriptor.size());
+    std::size_t pos = 0;
+    while (pos <= descriptor.size()) {
+        const std::size_t lineEnd = descriptor.find(u'\n', pos);
+        const std::u16string_view line =
+            descriptor.substr(pos, lineEnd == std::u16string_view::npos ? std::u16string_view::npos
+                                                                       : lineEnd - pos);
+        bool drop = false;
+        for (const std::u16string& name : fieldNames) {
+            const std::u16string prefix = u"{\"" + name + u"\",";
+            if (line.rfind(prefix, 0) == 0) {
+                drop = true;
+                break;
+            }
+        }
+        if (!drop) {
+            kept.append(line);
+            if (lineEnd != std::u16string_view::npos) {
+                kept += u'\n';
+            }
+        }
+        if (lineEnd == std::u16string_view::npos) {
+            break;
+        }
+        pos = lineEnd + 1;
+    }
+    // Удалённое поле могло быть последним в списке: тогда у предыдущего
+    // остаётся висячая запятая.
+    const std::size_t trailing = kept.find(u",\n}");
+    if (trailing != std::u16string::npos) {
+        kept.erase(trailing, 1);
+    }
+    return kept;
+}
+
 bool DatabaseEditor::addTableFields(std::u16string_view tableName,
                                     const std::vector<std::u16string>& fieldLines,
                                     std::u16string* error) {
@@ -988,6 +1028,108 @@ bool DatabaseEditor::addTableFields(std::u16string_view tableName,
                     oldLength);
     }
     // Новые поля дописываются в конец записи и получают пустые значения.
+    if (!impl_->writer->writeAll(updated->files().data, newStream, error)) {
+        return false;
+    }
+    impl_->dirty = true;
+    return impl_->reload(error);
+}
+
+bool DatabaseEditor::removeTableFields(std::u16string_view tableName,
+                                       const std::vector<std::u16string>& fieldNames,
+                                       std::u16string* error) {
+    if (fieldNames.empty()) {
+        return true;
+    }
+    const Table* table = findTable(tableName);
+    if (table == nullptr) {
+        setError(error, u"Таблица не найдена: " + std::u16string(tableName));
+        return false;
+    }
+    if (table->files().data == 0) {
+        setError(error, tablePrefix(table->name()) + u"нет файла данных");
+        return false;
+    }
+    const std::uint32_t oldLength = table->recordLength();
+    const std::vector<Field> oldFields = table->fields();
+    for (const std::u16string& name : fieldNames) {
+        const Field* field = table->findField(name);
+        if (field == nullptr) {
+            setError(error, tablePrefix(table->name()) + u"нет поля " + name);
+            return false;
+        }
+        for (const IndexInfo& index : table->indexes()) {
+            for (const std::u16string& keyField : index.fields) {
+                if (v8::base::equalsIgnoreCase(keyField, name)) {
+                    setError(error, tablePrefix(table->name()) + u"поле " + name +
+                                        u" входит в индекс " + index.name +
+                                        u": перестроение индексов пока не поддержано");
+                    return false;
+                }
+            }
+        }
+    }
+    const std::u16string descriptor = withRemovedFields(table->descriptor(), fieldNames);
+    if (descriptor == table->descriptor()) {
+        setError(error, tablePrefix(table->name()) + u"не удалось убрать поля из описания");
+        return false;
+    }
+    if (!replaceTableDescriptor(*impl_, table->name(), descriptor, error)) {
+        return false;
+    }
+    impl_->dirty = true;
+    if (!impl_->reload(error)) {
+        return false;
+    }
+    const Table* updated = findTable(tableName);
+    if (updated == nullptr) {
+        setError(error, u"Таблица пропала после правки описания: " +
+                            std::u16string(tableName));
+        return false;
+    }
+    const std::uint32_t newLength = updated->recordLength();
+    if (newLength >= oldLength) {
+        setError(error, tablePrefix(updated->name()) + u"длина записи не уменьшилась");
+        return false;
+    }
+
+    auto reader = ObjectReader::open(impl_->store, DatabaseFormat::Version8_3_8,
+                                     updated->files().data, error);
+    if (!reader) {
+        return false;
+    }
+    std::vector<std::uint8_t> oldStream;
+    if (!reader->readAll(oldStream, error)) {
+        return false;
+    }
+    if (oldStream.size() % oldLength != 0) {
+        setError(error, tablePrefix(updated->name()) + u"длина записей не делит файл данных");
+        return false;
+    }
+    const std::size_t rows = oldStream.size() / oldLength;
+    std::vector<std::uint8_t> newStream(rows * newLength, std::uint8_t{0});
+    for (std::size_t row = 0; row < rows; ++row) {
+        const std::uint8_t* source = oldStream.data() + row * oldLength;
+        std::uint8_t* target = newStream.data() + row * newLength;
+        // Первый байт записи — признак удаления; без него стёртые строки
+        // «оживают» и база перестаёт открываться.
+        target[0] = source[0];
+        // Поля переносятся по именам: смещения после удаления сдвинулись.
+        for (const Field& field : updated->fields()) {
+            const auto it = std::find_if(oldFields.begin(), oldFields.end(),
+                                         [&](const Field& old) {
+                                             return v8::base::equalsIgnoreCase(old.name, field.name);
+                                         });
+            if (it == oldFields.end()) {
+                continue;
+            }
+            if (field.offset + field.size > newLength || it->offset + it->size > oldLength) {
+                setError(error, tablePrefix(updated->name()) + u"раскладка полей не сходится");
+                return false;
+            }
+            std::memcpy(target + field.offset, source + it->offset, field.size);
+        }
+    }
     if (!impl_->writer->writeAll(updated->files().data, newStream, error)) {
         return false;
     }

@@ -105,6 +105,13 @@ public:
                         const std::vector<std::u16string>& fieldLines,
                         std::u16string* error);
 
+    /// Removes fields from an existing table (ADR-0043): drops their lines from
+    /// the descriptor and re-lays every row without them.  Fields that take
+    /// part in an index are refused: index objects are not rebuilt here.
+    bool removeTableFields(std::u16string_view table,
+                           const std::vector<std::u16string>& fieldNames,
+                           std::u16string* error);
+
     /// Diagnostic: replaces the bytes of a live row exactly as given and does
     /// **not** touch the table's indexes.  Needed to stage states that the
     /// platform itself repairs (`1C:Designer /IBCheckAndRepair -ReIndex`), for
