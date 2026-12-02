@@ -72,6 +72,9 @@ int main(int argc, char** argv) {
     // пересобирает палитру, и ей нужна уже выбранная гамма.  Пункт «Системный»
     // возвращает стиль, зафиксированный до первого переключения.
     v8::shell::platformInterfaceStyle();
+    v8::shell::setNativeView(v8::shell::savedNativeView() ||
+                                 arguments.contains(QStringLiteral("--native-view")),
+                             false);
     const int styleIndex = arguments.indexOf(QStringLiteral("--ui-style"));
     const QString cliStyle = styleIndex >= 0 && styleIndex + 1 < arguments.size()
                                  ? arguments.at(styleIndex + 1)

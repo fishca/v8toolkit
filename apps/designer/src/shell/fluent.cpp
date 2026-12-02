@@ -363,6 +363,12 @@ QString& activeStyleName() {
     return name;
 }
 
+/// Режим без QSS; значение читает `apply()` и переключатель в меню.
+bool& nativeView() {
+    static bool enabled = false;
+    return enabled;
+}
+
 }  // namespace
 
 QStringList interfaceStyles() {
@@ -391,6 +397,44 @@ QString currentInterfaceStyle() {
 
 QString platformInterfaceStyle() {
     return platformStyleName();
+}
+
+bool nativeViewEnabled() {
+    return nativeView();
+}
+
+bool savedNativeView() {
+    QSettings stored(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("v8toolkit"),
+                     QStringLiteral("v8designer"));
+    QString value = stored.value(QStringLiteral("ui/nativeView")).toString();
+    if (value.isEmpty()) {
+        QSettings portable(QCoreApplication::applicationDirPath() +
+                               QStringLiteral("/v8designer.ini"),
+                           QSettings::IniFormat);
+        value = portable.value(QStringLiteral("ui/nativeView")).toString();
+    }
+    return value == QStringLiteral("1") || value.compare(QStringLiteral("true"),
+                                                         Qt::CaseInsensitive) == 0;
+}
+
+void setNativeView(bool enabled, bool persist) {
+    nativeView() = enabled;
+    apply();
+    if (persist) {
+        QSettings stored(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("v8toolkit"),
+                         QStringLiteral("v8designer"));
+        stored.setValue(QStringLiteral("ui/nativeView"), enabled ? QStringLiteral("1")
+                                                                : QString());
+        stored.sync();
+        if (stored.status() != QSettings::NoError) {
+            QSettings portable(QCoreApplication::applicationDirPath() +
+                                   QStringLiteral("/v8designer.ini"),
+                               QSettings::IniFormat);
+            portable.setValue(QStringLiteral("ui/nativeView"),
+                              enabled ? QStringLiteral("1") : QString());
+            portable.sync();
+        }
+    }
 }
 
 QString savedInterfaceStyle() {
@@ -456,7 +500,9 @@ void apply() {
         // перебила бы моноширинный шрифт редактора.
         app->setFont(font(14));
         app->setPalette(buildPalette(tokens()));
-        app->setStyleSheet(styleSheet());
+        // «Нативный вид»: QSS не ставим вовсе (пустая строка очищает прежнюю),
+        // палитра остаётся, чтобы тёмная половина не превращалась в светлую.
+        app->setStyleSheet(nativeView() ? QString() : styleSheet());
     }
 }
 

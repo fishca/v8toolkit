@@ -56,6 +56,12 @@ QString savedInterfaceStyle();
 /// `id` пустой — вернуть стиль платформы, зафиксированный при старте.
 void applyInterfaceStyle(const QString& id, bool persist);
 
+/// «Нативный вид»: палитра оболочки остаётся, но QSS не применяется —
+/// контролы рисует выбранный стиль Qt.  Позволяет увидеть разницу стилей.
+bool nativeViewEnabled();
+bool savedNativeView();
+void setNativeView(bool enabled, bool persist);
+
 const Tokens& tokens();
 
 /// Шрифт оболочки: та же гарнитура, что у форм, но с шагом типографики

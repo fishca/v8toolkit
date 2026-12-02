@@ -422,6 +422,18 @@ void MainWindow::buildMenu() {
     QMenu* styleMenu = viewMenu->addMenu(QStringLiteral("Стиль интерфейса"));
     styleMenu->setToolTip(
         QStringLiteral("Стиль Qt для стандартных контролов; цвета задаёт гамма формы"));
+    QAction* nativeViewAction = styleMenu->addAction(QStringLiteral("Нативный вид"));
+    nativeViewAction->setCheckable(true);
+    nativeViewAction->setChecked(v8::shell::nativeViewEnabled());
+    nativeViewAction->setToolTip(
+        QStringLiteral("Без таблицы стилей оболочки: видны чекбоксы, стрелки и "
+                       "отступы выбранного стиля Qt"));
+    connect(nativeViewAction, &QAction::toggled, this, [this](bool enabled) {
+        v8::shell::setNativeView(enabled, true);
+        appendOutput(enabled ? QStringLiteral("Включён нативный вид (без QSS)")
+                             : QStringLiteral("Возвращено оформление оболочки"));
+    });
+    styleMenu->addSeparator();
     auto* styleGroup = new QActionGroup(this);
     styleGroup->setExclusive(true);
     const QString platformStyle = v8::shell::platformInterfaceStyle();
