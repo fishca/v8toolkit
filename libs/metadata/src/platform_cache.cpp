@@ -1,6 +1,5 @@
 #include "v8/metadata/platform_cache.h"
 
-#include <algorithm>
 #include <cstdint>
 #include <fstream>
 #include <optional>
@@ -81,7 +80,9 @@ std::optional<std::string> configurationUuid(const std::filesystem::path& databa
         if (!table->readRecord(record, row, &error) || row.deleted) {
             continue;
         }
-        if (row.values.size() <= std::max(nameIndex, dataIndex)) {
+        const std::size_t neededIndex =
+            nameIndex > dataIndex ? nameIndex : dataIndex;
+        if (row.values.size() <= neededIndex) {
             continue;
         }
         const std::u16string& name = row.values[nameIndex].text;
@@ -126,11 +127,23 @@ std::size_t invalidatePlatformCache(const std::filesystem::path& databaseFile,
     if (!uuid.has_value()) {
         return 0;
     }
+#ifdef _WIN32
+    char* localAppDataRaw = nullptr;
+    std::size_t localAppDataSize = 0;
+    if (_dupenv_s(&localAppDataRaw, &localAppDataSize, "LOCALAPPDATA") != 0 ||
+        localAppDataRaw == nullptr) {
+        return 0;
+    }
+    const std::filesystem::path root =
+        std::filesystem::path(localAppDataRaw) / "1C" / "1cv8";
+    free(localAppDataRaw);
+#else
     const char* localAppData = std::getenv("LOCALAPPDATA");
     if (localAppData == nullptr) {
         return 0;
     }
     const std::filesystem::path root = std::filesystem::path(localAppData) / "1C" / "1cv8";
+#endif
     std::error_code ec;
     if (!std::filesystem::is_directory(root, ec)) {
         return 0;
@@ -139,6 +152,10 @@ std::size_t invalidatePlatformCache(const std::filesystem::path& databaseFile,
     for (const std::filesystem::directory_entry& entry :
          std::filesystem::directory_iterator(root, ec)) {
         if (!entry.is_directory(ec)) {
+            continue;
+        }
+        // Резервные копии кэша не трогаем: иначе они множатся суффиксами.
+        if (entry.path().filename().u16string().find(u".bak") != std::u16string::npos) {
             continue;
         }
         const std::filesystem::path versions = entry.path() / "Config" / "ConfigCacheVersions";
