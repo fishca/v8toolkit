@@ -1848,20 +1848,20 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
             return;
         }
         const v8::metadata::cf::Section& section = object.sections[sectionIndex];
-        QString actionText;
-        if (section.kind == v8::metadata::cf::SectionKind::Forms) {
-            actionText = QStringLiteral("Открыть форму");
-        } else if (section.kind == v8::metadata::cf::SectionKind::Templates) {
-            actionText = QStringLiteral("Открыть макет");
-        } else {
+        if (section.kind == v8::metadata::cf::SectionKind::Forms ||
+            section.kind == v8::metadata::cf::SectionKind::Templates) {
+            QMenu menu(this);
+            QAction* action = menu.addAction(
+                section.kind == v8::metadata::cf::SectionKind::Forms
+                    ? QStringLiteral("Открыть форму")
+                    : QStringLiteral("Открыть макет"));
+            connect(action, &QAction::triggered, this, [this, item] { openCfEntry(item); });
+            menu.exec(tree_->viewport()->mapToGlobal(anchor));
             return;
         }
-
-        QMenu menu(this);
-        QAction* action = menu.addAction(actionText);
-        connect(action, &QAction::triggered, this, [this, item] { openCfEntry(item); });
-        menu.exec(tree_->viewport()->mapToGlobal(anchor));
-        return;
+        // Реквизиты справочника и табличных частей обрабатываются ниже, в
+        // общем разборе узла-реквизита; раньше здесь стоял return, из-за чего
+        // меню ТЧ не открывалось вовсе.
     }
 
     if (kind == static_cast<int>(TreeNodeKind::Category) && isCatalogBranch(item)) {
@@ -1874,7 +1874,8 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         return;
     }
 
-    if (kind != static_cast<int>(TreeNodeKind::Object)) {
+    if (kind != static_cast<int>(TreeNodeKind::Object) &&
+        kind != static_cast<int>(TreeNodeKind::Attribute)) {
         return;
     }
 
