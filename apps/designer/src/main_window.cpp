@@ -3714,7 +3714,7 @@ bool MainWindow::addTabularSection(int categoryIndex, int objectIndex, bool inte
     cfReader_.reset();
     v8::storage::WriteOptions options;
     std::u16string failure;
-    const std::unique_ptr<v8::storage::DatabaseEditor> database =
+    std::unique_ptr<v8::storage::DatabaseEditor> database =
         v8::storage::DatabaseEditor::open(
             CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String())), options,
             &failure);
@@ -3739,6 +3739,9 @@ bool MainWindow::addTabularSection(int categoryIndex, int objectIndex, bool inte
         }
         return false;
     }
+    // Редактор держит файл базы: отпускаем его до открытия нового, иначе
+    // «Обновить БД» не сможет заблокировать файл (Windows sharing violation).
+    database.reset();
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Табличная часть «%1» добавлена в справочник «%2»")
                     .arg(name, toQString(catalogName)));
@@ -3802,7 +3805,7 @@ bool MainWindow::removeTabularSection(int categoryIndex, int objectIndex, int se
     cfReader_.reset();
     v8::storage::WriteOptions options;
     std::u16string failure;
-    const std::unique_ptr<v8::storage::DatabaseEditor> database =
+    std::unique_ptr<v8::storage::DatabaseEditor> database =
         v8::storage::DatabaseEditor::open(
             CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String())), options,
             &failure);
@@ -3823,6 +3826,9 @@ bool MainWindow::removeTabularSection(int categoryIndex, int objectIndex, int se
         }
         return false;
     }
+    // Редактор держит файл базы: отпускаем его до открытия нового, иначе
+    // «Обновить БД» не сможет заблокировать файл (Windows sharing violation).
+    database.reset();
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Табличная часть «%1» удалена").arg(sectionName));
     if (interactive) {
@@ -3885,7 +3891,7 @@ bool MainWindow::addTabularSectionAttribute(int categoryIndex, int objectIndex, 
     cfReader_.reset();
     v8::storage::WriteOptions options;
     std::u16string failure;
-    const std::unique_ptr<v8::storage::DatabaseEditor> database =
+    std::unique_ptr<v8::storage::DatabaseEditor> database =
         v8::storage::DatabaseEditor::open(
             CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String())), options,
             &failure);
@@ -3904,6 +3910,9 @@ bool MainWindow::addTabularSectionAttribute(int categoryIndex, int objectIndex, 
         }
         return false;
     }
+    // Редактор держит файл базы: отпускаем его до открытия нового, иначе
+    // «Обновить БД» не сможет заблокировать файл (Windows sharing violation).
+    database.reset();
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Реквизит «%1» добавлен в табличную часть «%2»")
                     .arg(toQString(result.name), toQString(sectionName)));
