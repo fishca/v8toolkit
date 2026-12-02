@@ -2527,6 +2527,151 @@ bool parseAttributeType(const std::string& text, v8::metadata::CatalogAttributeD
     return false;
 }
 
+/// «1cd getblob <база> <таблица> <имя> [файл]»: BLOB-значение по FILENAME,
+/// распакованное.  Нужен для служебных таблиц (DBNames, DBSCHEMA), у которых
+/// нет отдельной команды вроде `1cd config`.
+int runOneCdGetBlob(const std::filesystem::path& path, const std::string& tableName,
+                    const std::string& fileName, const std::string& outPath) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(path, &error);
+    if (database == nullptr) {
+        printError(error);
+        return 1;
+    }
+    const std::u16string table16 = v8::base::fromUtf8(tableName);
+    const v8::storage::Table* table = database->findTable(table16);
+    if (table == nullptr) {
+        printError(u"Таблица не найдена: " + table16);
+        return 1;
+    }
+    std::size_t nameIndex = table->fields().size();
+    std::size_t dataIndex = table->fields().size();
+    for (std::size_t i = 0; i < table->fields().size(); ++i) {
+        if (v8::base::equalsIgnoreCase(table->fields()[i].name, u"FILENAME")) {
+            nameIndex = i;
+        }
+        if (v8::base::equalsIgnoreCase(table->fields()[i].name, u"BINARYDATA")) {
+            dataIndex = i;
+        }
+    }
+    if (nameIndex == table->fields().size() || dataIndex == table->fields().size()) {
+        printError(u"В таблице " + table16 + u" нет FILENAME и BINARYDATA");
+        return 1;
+    }
+    const std::u16string wanted = v8::base::fromUtf8(fileName);
+    for (std::uint32_t record = 0; record < table->recordCount(); ++record) {
+        v8::storage::Record row;
+        if (!table->readRecord(record, row, &error)) {
+            printError(error);
+            return 1;
+        }
+        if (row.deleted || row.values[nameIndex].text != wanted) {
+            continue;
+        }
+        const v8::storage::Value& value = row.values[dataIndex];
+        std::vector<std::uint8_t> stored;
+        if (value.kind == v8::storage::ValueKind::Image ||
+            value.kind == v8::storage::ValueKind::Text ||
+            value.kind == v8::storage::ValueKind::Memo) {
+            if (!table->readBlob(value.blob, stored, &error)) {
+                printError(error);
+                return 1;
+            }
+        } else if (value.kind == v8::storage::ValueKind::Binary) {
+            stored = value.bytes;
+        }
+        const std::optional<std::vector<std::uint8_t>> inflated =
+            v8::storage::inflateRaw(stored, v8::storage::kDefaultInflateLimit, &error);
+        const std::vector<std::uint8_t>& payload = inflated.has_value() ? *inflated : stored;
+        if (outPath.empty()) {
+            printLine(v8::base::fromUtf8(std::string(payload.begin(), payload.end())));
+            return 0;
+        }
+        std::ofstream stream(std::filesystem::path(v8::base::fromUtf8(outPath)),
+                             std::ios::binary | std::ios::trunc);
+        if (!stream) {
+            printError(u"Не удалось открыть файл: " + v8::base::fromUtf8(outPath));
+            return 1;
+        }
+        stream.write(reinterpret_cast<const char*>(payload.data()),
+                     static_cast<std::streamsize>(payload.size()));
+        printLine(u"Записано байт: " + u16Number(static_cast<std::uint32_t>(payload.size())));
+        return 0;
+    }
+    printError(u"Файл не найден: " + wanted);
+    return 1;
+}
+
+/// «1cd blobfield <база> <таблица> <запись> <поле> [файл]»: BLOB-значение
+/// конкретного поля конкретной записи, распакованное.  Служебные таблицы вроде
+/// `DBSCHEMA` не имеют FILENAME, поэтому `1cd getblob` им не подходит.
+int runOneCdBlobField(const std::filesystem::path& path, const std::string& tableName,
+                      std::uint32_t record, const std::string& fieldName,
+                      const std::string& outPath) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(path, &error);
+    if (database == nullptr) {
+        printError(error);
+        return 1;
+    }
+    const v8::storage::Table* table = database->findTable(v8::base::fromUtf8(tableName));
+    if (table == nullptr) {
+        printError(u"Таблица не найдена: " + v8::base::fromUtf8(tableName));
+        return 1;
+    }
+    if (record >= table->recordCount()) {
+        printError(u"Нет записи " + u16Number(record));
+        return 1;
+    }
+    v8::storage::Record row;
+    if (!table->readRecord(record, row, &error)) {
+        printError(error);
+        return 1;
+    }
+    const std::u16string field = v8::base::fromUtf8(fieldName);
+    std::size_t index = table->fields().size();
+    for (std::size_t i = 0; i < table->fields().size(); ++i) {
+        if (v8::base::equalsIgnoreCase(table->fields()[i].name, field)) {
+            index = i;
+        }
+    }
+    if (index == table->fields().size()) {
+        printError(u"Нет поля " + field);
+        return 1;
+    }
+    const v8::storage::Value& value = row.values[index];
+    std::vector<std::uint8_t> stored;
+    if (value.kind == v8::storage::ValueKind::Image ||
+        value.kind == v8::storage::ValueKind::Text ||
+        value.kind == v8::storage::ValueKind::Memo) {
+        if (!table->readBlob(value.blob, stored, &error)) {
+            printError(error);
+            return 1;
+        }
+    } else if (value.kind == v8::storage::ValueKind::Binary) {
+        stored = value.bytes;
+    }
+    const std::optional<std::vector<std::uint8_t>> inflated =
+        v8::storage::inflateRaw(stored, v8::storage::kDefaultInflateLimit, &error);
+    const std::vector<std::uint8_t>& payload = inflated.has_value() ? *inflated : stored;
+    if (outPath.empty()) {
+        printLine(v8::base::fromUtf8(std::string(payload.begin(), payload.end())));
+        return 0;
+    }
+    std::ofstream stream(std::filesystem::path(v8::base::fromUtf8(outPath)),
+                         std::ios::binary | std::ios::trunc);
+    if (!stream) {
+        printError(u"Не удалось открыть файл: " + v8::base::fromUtf8(outPath));
+        return 1;
+    }
+    stream.write(reinterpret_cast<const char*>(payload.data()),
+                 static_cast<std::streamsize>(payload.size()));
+    printLine(u"Записано байт: " + u16Number(static_cast<std::uint32_t>(payload.size())));
+    return 0;
+}
+
 int runOneCdAttributes(const std::filesystem::path& path, const std::string& objectUtf8) {
     std::u16string error;
     std::vector<v8::metadata::AttributeResult> attributes;
@@ -3254,6 +3399,22 @@ int runOneCd(const std::vector<std::string>& args,
         }
         return runOneCdSetModule(paths[3], args[4], args[5], file, options);
     }
+    if (subcommand == "getblob") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd getblob <база> <таблица> <имя> [файл]");
+            return 2;
+        }
+        return runOneCdGetBlob(paths[3], args[4], args[5], args.size() > 6 ? args[6] : std::string());
+    }
+    if (subcommand == "blobfield") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool 1cd blobfield <база> <таблица> <запись> <поле> [файл]");
+            return 2;
+        }
+        return runOneCdBlobField(paths[3], args[4],
+                                 static_cast<std::uint32_t>(std::strtoul(args[5].c_str(), nullptr, 10)),
+                                 args[6], args.size() > 7 ? args[7] : std::string());
+    }
     if (subcommand == "attributes") {
         if (args.size() < 5) {
             printError(u"Использование: v8tool 1cd attributes <база> <справочник>");
@@ -3365,7 +3526,7 @@ int runOneCd(const std::vector<std::string>& args,
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
                u". Доступны: info, tables, fields, index, record, dump, config, blobs, verify, "
                u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, initconfig, update, "
-               u"module, setmodule, attributes, addattribute, setattribute.");
+               u"module, setmodule, attributes, addattribute, setattribute, getblob, blobfield.");
     return 2;
 }
 
