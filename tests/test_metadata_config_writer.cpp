@@ -2563,3 +2563,72 @@ V8_TEST(metadata_root_modules_round_trip) {
         CHECK_EQ(suffix, std::u16string(1, static_cast<char16_t>(u'0' + expected)));
     }
 }
+
+V8_TEST(metadata_session_parameters_round_trip) {
+    TempFile file("session-parameters");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::SessionParameterDraft stringParam;
+        stringParam.name = u"Строковый";
+        stringParam.synonym = u"Строковый параметр";
+        v8::metadata::SessionParameterResult created;
+        CHECK(v8::metadata::addSessionParameter(*editor, stringParam, &created, &error));
+        v8::metadata::SessionParameterDraft numberParam;
+        numberParam.name = u"Числовой";
+        numberParam.kind = v8::metadata::AttributeKind::Number;
+        numberParam.digits = 12;
+        numberParam.fraction = 3;
+        CHECK(v8::metadata::addSessionParameter(*editor, numberParam, &created, &error));
+        v8::metadata::SessionParameterDraft dateParam;
+        dateParam.name = u"Датовый";
+        dateParam.kind = v8::metadata::AttributeKind::Date;
+        CHECK(v8::metadata::addSessionParameter(*editor, dateParam, &created, &error));
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::SessionParameterInfo> parameters;
+    CHECK(v8::metadata::listSessionParameters(file.path(), &parameters, &error));
+    CHECK_EQ(parameters.size(), 3u);
+    const auto byName = [&](std::u16string_view name) {
+        return std::find_if(parameters.begin(), parameters.end(), [&](const auto& item) {
+            return item.name == name;
+        });
+    };
+    const auto number = byName(u"Числовой");
+    CHECK(number != parameters.end());
+    CHECK(number->kind == v8::metadata::AttributeKind::Number);
+    CHECK_EQ(number->digits, 12u);
+    CHECK_EQ(number->fraction, 3u);
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::SessionParameterUpdate update;
+        update.uuid = number->uuid;
+        update.newName = u"ЧисловойНовый";
+        update.synonym = u"Новый синоним";
+        update.comment = u"Правка";
+        update.kind = v8::metadata::AttributeKind::Date;
+        v8::metadata::SessionParameterResult result;
+        CHECK(v8::metadata::updateSessionParameter(*editor, update, &result, &error));
+        CHECK(editor->save(&error));
+    }
+    parameters.clear();
+    CHECK(v8::metadata::listSessionParameters(file.path(), &parameters, &error));
+    CHECK_EQ(parameters.size(), 3u);
+    const auto renamed = byName(u"ЧисловойНовый");
+    CHECK(renamed != parameters.end());
+    CHECK(renamed->kind == v8::metadata::AttributeKind::Date);
+    CHECK(renamed->synonym == u"Новый синоним");
+    CHECK(renamed->comment == u"Правка");
+}

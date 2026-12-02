@@ -48,6 +48,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0047](0047-composite-reference-types.md) | Составные типы ссылок | implemented |
 | [0048](0048-common-modules.md) | Создание и правка общих модулей | implemented |
 | [0049](0049-root-modules.md) | Корневые модули конфигурации без платформы | implemented |
+| [0050](0050-session-parameters.md) | Создание и правка параметров сеанса | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

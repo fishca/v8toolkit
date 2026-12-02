@@ -415,6 +415,70 @@ bool updateRootModule(v8::storage::DatabaseEditor& editor, cf::RootModuleKind ki
                       std::u16string_view text, RootModuleWriteResult* result,
                       std::u16string* error);
 
+/// Параметр сеанса: коллекция `24c43748-c938-45d0-8d14-01424a72b11e`.
+/// Физической таблицы нет — объект живёт только в конфигурации.
+struct SessionParameterDraft {
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    AttributeKind kind = AttributeKind::String;
+    /// Для строки не используется: параметр сеанса хранит строку без предела.
+    std::uint32_t length = 0;
+    std::uint32_t digits = 10;
+    std::uint32_t fraction = 2;
+    /// Цель ссылки; допускается список через запятую, как у реквизита.
+    std::u16string referenceName;
+};
+
+struct SessionParameterInfo {
+    std::u16string uuid;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    AttributeKind kind = AttributeKind::String;
+    std::uint32_t length = 0;
+    std::uint32_t digits = 0;
+    std::uint32_t fraction = 0;
+    std::u16string typeText;
+    std::vector<std::u16string> referenceTypeUuids;
+    std::vector<std::u16string> referenceNames;
+};
+
+struct SessionParameterResult {
+    std::u16string uuid;
+    std::u16string name;
+};
+
+bool addSessionParameter(v8::storage::DatabaseEditor& editor,
+                         const SessionParameterDraft& draft,
+                         SessionParameterResult* result, std::u16string* error);
+
+/// Все параметры сеанса применённой конфигурации.
+bool listSessionParameters(const std::filesystem::path& databasePath,
+                           std::vector<SessionParameterInfo>* parameters,
+                           std::u16string* error);
+
+/// Правка параметра по uuid: имя, синоним, комментарий и тип.  Пустые
+/// newName/synonym/comment означают «оставить как есть»; type всегда
+/// перезаписывается значением из update.
+struct SessionParameterUpdate {
+    std::u16string uuid;
+    std::u16string newName;
+    std::u16string synonym;
+    std::u16string comment;
+    AttributeKind kind = AttributeKind::String;
+    std::uint32_t length = 0;
+    std::uint32_t digits = 10;
+    std::uint32_t fraction = 2;
+    std::u16string referenceName;
+    /// Готовые uuid типов: используются, когда имя цели неизвестно (правка
+    /// существующей ссылки без обратного поиска).
+    std::vector<std::u16string> referenceTypeUuids;
+};
+bool updateSessionParameter(v8::storage::DatabaseEditor& editor,
+                            const SessionParameterUpdate& update,
+                            SessionParameterResult* result, std::u16string* error);
+
 /// Читает свойства общего модуля (имя, синоним, комментарий, флаги).
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,
                                 std::u16string_view name, CommonModuleDraft* properties,

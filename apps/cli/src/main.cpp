@@ -161,6 +161,9 @@ void printUsage() {
     printLine(u"  v8tool 1cd removecommonmodule <файл.1CD> <имя>  удалить общий модуль");
     printLine(u"  v8tool 1cd rootmodule <файл.1CD> <managed|session|external|ordinary> [--out]");
     printLine(u"  v8tool 1cd setrootmodule <файл.1CD> <вид> --file <модуль.bsl>");
+    printLine(u"  v8tool 1cd sessionparams <файл.1CD>  параметры сеанса");
+    printLine(u"  v8tool 1cd addsessionparam <файл.1CD> <имя> [--type …] [--synonym]");
+    printLine(u"  v8tool 1cd setsessionparam <файл.1CD> <имя> [--new-name|--type|…]");
     printLine(u"  v8tool 1cd addcatalog <файл.1CD> <имя>   добавить справочник (--stage — только неприменённая)");
     printLine(u"                                                (--uuid, --dry-run, --no-backup)");
     printLine(u"                                                таблицы создаст платформа при "
@@ -4205,6 +4208,214 @@ int runOneCd(const std::vector<std::string>& args,
         }
         printLine(u"Корневой модуль " + result.elementName +
                   (result.created ? u" создан" : u" сохранён"));
+        return 0;
+    }
+
+    const auto parseSessionType = [](const std::string& spec,
+                                    v8::metadata::SessionParameterDraft* draft) {
+        const std::u16string type = v8::base::fromUtf8(spec);
+        if (type.rfind(u"ref:", 0) == 0) {
+            draft->kind = v8::metadata::AttributeKind::Reference;
+            draft->referenceName = type.substr(4);
+            return true;
+        }
+        if (type == u"date") {
+            draft->kind = v8::metadata::AttributeKind::Date;
+            return true;
+        }
+        if (type == u"bool") {
+            draft->kind = v8::metadata::AttributeKind::Boolean;
+            return true;
+        }
+        if (type.rfind(u"number", 0) == 0) {
+            draft->kind = v8::metadata::AttributeKind::Number;
+            draft->digits = 10;
+            draft->fraction = 2;
+            const std::size_t colon = type.find(u':');
+            if (colon != std::u16string::npos) {
+                const std::u16string qualifiers = type.substr(colon + 1);
+                const std::size_t dot = qualifiers.find(u'.');
+                draft->digits = static_cast<std::uint32_t>(
+                    std::stoul(v8::base::toUtf8(qualifiers.substr(0, dot))));
+                if (dot != std::u16string::npos) {
+                    draft->fraction = static_cast<std::uint32_t>(
+                        std::stoul(v8::base::toUtf8(qualifiers.substr(dot + 1))));
+                }
+            }
+            return true;
+        }
+        if (type.rfind(u"string", 0) == 0) {
+            draft->kind = v8::metadata::AttributeKind::String;
+            return true;
+        }
+        return false;
+    };
+
+    if (subcommand == "sessionparams") {
+        if (args.size() < 4) {
+            printError(u"Использование: v8tool 1cd sessionparams <база>");
+            return 2;
+        }
+        std::vector<v8::metadata::SessionParameterInfo> parameters;
+        std::u16string error;
+        if (!v8::metadata::listSessionParameters(paths[3], &parameters, &error)) {
+            printError(error);
+            return 1;
+        }
+        for (const auto& parameter : parameters) {
+            printLine(parameter.name + u"\t" + parameter.typeText + u"\t" +
+                      parameter.synonym);
+        }
+        return 0;
+    }
+
+    if (subcommand == "addsessionparam") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd addsessionparam <база> <имя> "
+                       u"[--type string|number[:D.F]|date|bool|ref:<Справочник>] "
+                       u"[--synonym <текст>] [--comment <текст>] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::metadata::SessionParameterDraft draft;
+        draft.name = v8::base::fromUtf8(args[4]);
+        std::string synonym;
+        std::string comment;
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string key(flag);
+                if (args[i] == key && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (args[i].rfind(key + "=", 0) == 0) {
+                    value = args[i].substr(key.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            std::string type;
+            if (takeValue("--type", type)) {
+                if (!parseSessionType(type, &draft)) {
+                    printError(u"Неизвестный тип: " + v8::base::fromUtf8(type));
+                    return 2;
+                }
+            } else if (takeValue("--synonym", synonym)) {
+            } else if (takeValue("--comment", comment)) {
+            } else if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        draft.synonym = v8::base::fromUtf8(synonym);
+        draft.comment = v8::base::fromUtf8(comment);
+        std::u16string error;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::SessionParameterResult result;
+        if (!v8::metadata::addSessionParameter(*editor, draft, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Параметр сеанса «" + result.name + u"» создан: " + result.uuid);
+        return 0;
+    }
+
+    if (subcommand == "setsessionparam") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd setsessionparam <база> <имя> "
+                       u"[--new-name <имя>] [--type …] [--synonym <текст>] "
+                       u"[--comment <текст>] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        const std::u16string target = v8::base::fromUtf8(args[4]);
+        std::vector<v8::metadata::SessionParameterInfo> parameters;
+        std::u16string error;
+        if (!v8::metadata::listSessionParameters(paths[3], &parameters, &error)) {
+            printError(error);
+            return 1;
+        }
+        const auto found = std::find_if(parameters.begin(), parameters.end(),
+                                        [&](const auto& item) {
+                                            return v8::base::equalsIgnoreCase(item.name, target);
+                                        });
+        if (found == parameters.end()) {
+            printError(u"Параметр сеанса «" + target + u"» не найден");
+            return 1;
+        }
+        v8::metadata::SessionParameterUpdate update;
+        update.uuid = found->uuid;
+        update.synonym = found->synonym;
+        update.comment = found->comment;
+        update.kind = found->kind;
+        update.digits = found->digits;
+        update.fraction = found->fraction;
+        update.referenceName = found->referenceNames.empty() ? u""
+                                                             : found->referenceNames.front();
+        update.referenceTypeUuids = found->referenceTypeUuids;
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string key(flag);
+                if (args[i] == key && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (args[i].rfind(key + "=", 0) == 0) {
+                    value = args[i].substr(key.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            std::string value;
+            if (takeValue("--new-name", value)) {
+                update.newName = v8::base::fromUtf8(value);
+            } else if (takeValue("--synonym", value)) {
+                update.synonym = v8::base::fromUtf8(value);
+            } else if (takeValue("--comment", value)) {
+                update.comment = v8::base::fromUtf8(value);
+            } else if (takeValue("--type", value)) {
+                v8::metadata::SessionParameterDraft typeDraft;
+                if (!parseSessionType(value, &typeDraft)) {
+                    printError(u"Неизвестный тип: " + v8::base::fromUtf8(value));
+                    return 2;
+                }
+                update.kind = typeDraft.kind;
+                update.digits = typeDraft.digits;
+                update.fraction = typeDraft.fraction;
+                update.referenceName = typeDraft.referenceName;
+                update.referenceTypeUuids.clear();
+            } else if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::SessionParameterResult result;
+        if (!v8::metadata::updateSessionParameter(*editor, update, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Параметр сеанса «" + result.name + u"» сохранён");
         return 0;
     }
 

@@ -6814,6 +6814,478 @@ bool updateRootModule(DatabaseEditor& editor, cf::RootModuleKind kind, std::u16s
     return true;
 }
 
+namespace {
+
+constexpr std::u16string_view kSessionParametersClass =
+    u"24c43748-c938-45d0-8d14-01424a72b11e";
+
+/// UUID из списка класса конфигурации `{classId,N,uuid,uuid,…}`.
+std::vector<std::u16string> classListUuids(std::u16string_view configText,
+                                           std::u16string_view classId,
+                                           std::u16string* error) {
+    std::vector<std::u16string> uuids;
+    const std::u16string marker = u"{" + std::u16string(classId) + u",";
+    const std::size_t start = configText.find(marker);
+    if (start == std::u16string_view::npos) {
+        return uuids;
+    }
+    std::size_t i = start + marker.size();
+    while (i < configText.size() && configText[i] >= u'0' && configText[i] <= u'9') {
+        ++i;
+    }
+    while (i < configText.size() && configText[i] != u'}') {
+        if (configText[i] == u',') {
+            ++i;
+            continue;
+        }
+        const std::size_t entryStart = i;
+        while (i < configText.size() && configText[i] != u',' && configText[i] != u'}') {
+            ++i;
+        }
+        std::u16string entry(configText.substr(entryStart, i - entryStart));
+        const std::size_t first = entry.find_first_not_of(u" \r\n");
+        const std::size_t last = entry.find_last_not_of(u" \r\n");
+        if (first != std::u16string::npos) {
+            uuids.push_back(entry.substr(first, last - first + 1));
+        }
+    }
+    if (i >= configText.size()) {
+        setError(error, u"Список параметров сеанса не закрыт");
+    }
+    return uuids;
+}
+
+bool loadConfigRowText(const std::vector<FileRow>& rows, std::u16string* configText,
+                       const FileRow** configRow, std::u16string* error) {
+    const FileRow* rootRow = findFile(rows, kRootFile);
+    if (rootRow == nullptr) {
+        setError(error, u"В базе нет применённой конфигурации (в CONFIG нет файла root)");
+        return false;
+    }
+    const std::optional<std::u16string> rootText = decodePayload(rootRow->stored, error);
+    if (!rootText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> configUuid = rootObjectUuid(*rootText);
+    if (!configUuid.has_value()) {
+        setError(error, u"Файл root не содержит идентификатор конфигурации");
+        return false;
+    }
+    const FileRow* row = findFile(rows, *configUuid);
+    if (row == nullptr) {
+        setError(error, u"В конфигурации нет файла " + *configUuid);
+        return false;
+    }
+    const std::optional<std::u16string> text = decodePayload(row->stored, error);
+    if (!text.has_value()) {
+        return false;
+    }
+    *configText = *text;
+    if (configRow != nullptr) {
+        *configRow = row;
+    }
+    return true;
+}
+
+/// Шаблон типа параметра сеанса: строка хранится без предела — `{"S"}`,
+/// остальные типы совпадают с реквизитами справочника.
+std::optional<std::u16string> sessionParameterPattern(const std::vector<FileRow>& rows,
+                                                      AttributeKind kind,
+                                                      const std::u16string& referenceName,
+                                                      const std::vector<std::u16string>& fallbackRefs,
+                                                      std::uint32_t digits, std::uint32_t fraction,
+                                                      std::u16string* error) {
+    if (kind == AttributeKind::String) {
+        return u"{\"S\"}";
+    }
+    if (kind == AttributeKind::Reference) {
+        std::vector<std::u16string> typeUuids = fallbackRefs;
+        if (!referenceName.empty()) {
+            std::vector<std::u16string> targets;
+            std::size_t start = 0;
+            while (start <= referenceName.size()) {
+                const std::size_t comma = referenceName.find(u',', start);
+                const std::u16string part =
+                    v8::base::trim(std::u16string_view(referenceName)
+                                       .substr(start, comma == std::u16string::npos
+                                                          ? std::u16string::npos
+                                                          : comma - start));
+                if (!part.empty()) {
+                    targets.push_back(part);
+                }
+                if (comma == std::u16string::npos) {
+                    break;
+                }
+                start = comma + 1;
+            }
+            AttributeResult resolved;
+            if (!resolveReferenceTargets(rows, targets, &resolved, error)) {
+                return std::nullopt;
+            }
+            typeUuids = resolved.referenceTypeUuids;
+        }
+        if (typeUuids.empty()) {
+            setError(error, u"Для параметра-ссылки укажите справочник");
+            return std::nullopt;
+        }
+        return attributePattern(AttributeKind::Reference, 0, 0, 0, typeUuids);
+    }
+    return attributePattern(kind, 0, digits, fraction);
+}
+
+std::u16string buildSessionParameterText(const std::u16string& uuid, const std::u16string& name,
+                                         const std::u16string& synonym,
+                                         const std::u16string& comment,
+                                         const std::u16string& pattern) {
+    std::u16string text = u"{1,\r\n{1,\r\n{2,\r\n{3,\r\n{1,0,";
+    text += uuid;
+    text += u"},";
+    text += quoteString(name);
+    text += u",\r\n";
+    text += localizedList(synonym);
+    text += u",";
+    text += quoteString(comment);
+    text += u",0,0,00000000-0000-0000-0000-000000000000,0},\r\n{\"Pattern\",\r\n";
+    text += pattern;
+    text += u"\r\n}\r\n}\r\n},0}";
+    return text;
+}
+
+bool parseSessionParameterText(std::u16string_view text, SessionParameterInfo* info,
+                               std::u16string* error) {
+    cf::TextNode root;
+    if (!cf::parseText(text, root, nullptr) || !root.isList() || root.children.size() < 2) {
+        setError(error, u"Не удалось разобрать описатель параметра сеанса");
+        return false;
+    }
+    const cf::TextNode& outer = root.children[1];
+    if (!outer.isList() || outer.children.size() < 2) {
+        setError(error, u"Неожиданная структура параметра сеанса");
+        return false;
+    }
+    const cf::TextNode& inner = outer.children[1];
+    if (!inner.isList() || inner.children.size() < 3) {
+        setError(error, u"Неожиданная структура свойств параметра сеанса");
+        return false;
+    }
+    const cf::TextNode& fields = inner.children[1];
+    if (!fields.isList() || fields.children.size() < 5) {
+        setError(error, u"Неожиданная структура полей параметра сеанса");
+        return false;
+    }
+    info->name = fields.children[2].scalar();
+    info->synonym.clear();
+    if (fields.children[3].isList()) {
+        for (const cf::TextNode& part : fields.children[3].children) {
+            if (part.isString() && part.value != u"ru") {
+                info->synonym = part.value;
+            }
+        }
+    }
+    info->comment = fields.children[4].scalar();
+    const cf::TextNode& pattern = inner.children[2];
+    if (!pattern.isList() || pattern.children.size() < 2 || !pattern.children[1].isList()) {
+        setError(error, u"В параметре сеанса нет шаблона типа");
+        return false;
+    }
+    const cf::TextNode& typeNode = pattern.children[1];
+    if (typeNode.children.empty()) {
+        setError(error, u"Пустой шаблон типа параметра сеанса");
+        return false;
+    }
+    const std::u16string kind = typeNode.children[0].scalar();
+    if (kind == u"S") {
+        info->kind = AttributeKind::String;
+        info->typeText = u"Строка";
+    } else if (kind == u"N") {
+        info->kind = AttributeKind::Number;
+        info->digits = static_cast<std::uint32_t>(typeNode.children.size() > 1
+                                                      ? typeNode.children[1].toInteger()
+                                                      : 10);
+        info->fraction = static_cast<std::uint32_t>(typeNode.children.size() > 2
+                                                        ? typeNode.children[2].toInteger()
+                                                        : 0);
+        info->typeText = u"Число(" + numberText(info->digits) + u"," +
+                         numberText(info->fraction) + u")";
+    } else if (kind == u"D") {
+        info->kind = AttributeKind::Date;
+        info->typeText = u"Дата";
+    } else if (kind == u"B") {
+        info->kind = AttributeKind::Boolean;
+        info->typeText = u"Булево";
+    } else if (kind == u"#") {
+        info->kind = AttributeKind::Reference;
+        for (std::size_t i = 1; i < typeNode.children.size(); ++i) {
+            const std::u16string value = typeNode.children[i].scalar();
+            if (!value.empty()) {
+                info->referenceTypeUuids.push_back(value);
+            }
+        }
+        info->typeText = u"СправочникСсылка";
+    } else {
+        setError(error, u"Неизвестный шаблон типа параметра сеанса: " + kind);
+        return false;
+    }
+    return true;
+}
+
+/// Имена справочников для типов ссылок — для показа и правки.
+void fillReferenceNames(const std::vector<FileRow>& rows, SessionParameterInfo* info) {
+    if (info->kind != AttributeKind::Reference || info->referenceTypeUuids.empty()) {
+        return;
+    }
+    std::u16string typeText;
+    for (const std::u16string& typeUuid : info->referenceTypeUuids) {
+        std::u16string name;
+        std::u16string objectUuid;
+        if (!catalogByReferenceType(rows, typeUuid, &name, &objectUuid)) {
+            continue;
+        }
+        info->referenceNames.push_back(name);
+        if (!typeText.empty()) {
+            typeText += u", ";
+        }
+        typeText += u"СправочникСсылка." + name;
+    }
+    if (!typeText.empty()) {
+        info->typeText = typeText;
+    }
+}
+
+}  // namespace
+
+bool addSessionParameter(DatabaseEditor& editor, const SessionParameterDraft& draft,
+                         SessionParameterResult* result, std::u16string* error) {
+    const std::u16string name = v8::base::trim(draft.name);
+    if (!isValidCatalogName(name, error)) {
+        return false;
+    }
+    const Table* table = editor.findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    if (const Table* staged = editor.findTable(kStagedTable)) {
+        std::vector<FileRow> stagedRows;
+        if (!readFileRows(*staged, stagedRows, error)) {
+            return false;
+        }
+        if (!stagedRows.empty()) {
+            setError(error, u"В базе есть неприменённая конфигурация (CONFIGSAVE): примените её "
+                            u"платформой (1cv8 DESIGNER /UpdateDBCfg) или уберите, затем повторите");
+            return false;
+        }
+    }
+    std::u16string configText;
+    const FileRow* configRow = nullptr;
+    if (!loadConfigRowText(rows, &configText, &configRow, error)) {
+        return false;
+    }
+    std::u16string listError;
+    const std::vector<std::u16string> existing =
+        classListUuids(configText, kSessionParametersClass, &listError);
+    if (!listError.empty()) {
+        setError(error, listError);
+        return false;
+    }
+    for (const std::u16string& uuid : existing) {
+        const FileRow* row = findFile(rows, uuid);
+        if (row == nullptr) {
+            continue;
+        }
+        const std::optional<std::u16string> text = decodePayload(row->stored, nullptr);
+        SessionParameterInfo info;
+        if (text.has_value() && parseSessionParameterText(*text, &info, nullptr) &&
+            v8::base::equalsIgnoreCase(info.name, name)) {
+            setError(error, u"Параметр сеанса «" + name + u"» уже есть в конфигурации");
+            return false;
+        }
+    }
+    const std::u16string uuid = v8::base::Guid::generate().toString();
+    const std::optional<std::u16string> pattern =
+        sessionParameterPattern(rows, draft.kind, draft.referenceName, {}, draft.digits,
+                                draft.fraction, error);
+    if (!pattern.has_value()) {
+        return false;
+    }
+    const std::u16string descriptor =
+        buildSessionParameterText(uuid, name, draft.synonym, draft.comment, *pattern);
+    const std::optional<std::u16string> updatedConfig =
+        addToClassList(configText, kSessionParametersClass, uuid, error);
+    if (!updatedConfig.has_value()) {
+        return false;
+    }
+    const FileRow* versionsRow = findFile(rows, kVersionsFile);
+    if (versionsRow == nullptr) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(versionsRow->stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedVersions =
+        addVersionEntry(*versionsText, uuid, v8::base::Guid::generate().toString(), error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> configPayload = encodePayload(*updatedConfig);
+    if (!replaceFileRow(editor, kConfigTable, *configRow,
+                        v8::storage::deflateStored(configPayload), configPayload.size(), error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    if (!replaceFileRow(editor, kConfigTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(), error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> descriptorPayload = encodePayload(descriptor);
+    if (!appendFileRow(editor, kConfigTable, uuid, u"0", numberText(descriptorPayload.size()),
+                       u"0", v8::storage::deflateStored(descriptorPayload), error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = uuid;
+        result->name = name;
+    }
+    return true;
+}
+
+bool listSessionParameters(const std::filesystem::path& databasePath,
+                           std::vector<SessionParameterInfo>* parameters,
+                           std::u16string* error) {
+    parameters->clear();
+    const std::unique_ptr<Database> database = Database::open(databasePath, error);
+    if (database == nullptr) {
+        return false;
+    }
+    const Table* table = database->findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    std::u16string configText;
+    if (!loadConfigRowText(rows, &configText, nullptr, error)) {
+        return false;
+    }
+    std::u16string listError;
+    const std::vector<std::u16string> uuids =
+        classListUuids(configText, kSessionParametersClass, &listError);
+    if (!listError.empty()) {
+        setError(error, listError);
+        return false;
+    }
+    for (const std::u16string& uuid : uuids) {
+        const FileRow* row = findFile(rows, uuid);
+        if (row == nullptr) {
+            continue;
+        }
+        const std::optional<std::u16string> text = decodePayload(row->stored, error);
+        if (!text.has_value()) {
+            return false;
+        }
+        SessionParameterInfo info;
+        info.uuid = uuid;
+        if (!parseSessionParameterText(*text, &info, error)) {
+            return false;
+        }
+        fillReferenceNames(rows, &info);
+        parameters->push_back(std::move(info));
+    }
+    return true;
+}
+
+bool updateSessionParameter(DatabaseEditor& editor, const SessionParameterUpdate& update,
+                            SessionParameterResult* result, std::u16string* error) {
+    if (update.uuid.empty()) {
+        setError(error, u"Не указан uuid параметра сеанса");
+        return false;
+    }
+    const Table* table = editor.findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    const FileRow* row = findFile(rows, update.uuid);
+    if (row == nullptr) {
+        setError(error, u"Параметр сеанса с uuid " + update.uuid + u" не найден");
+        return false;
+    }
+    const std::optional<std::u16string> text = decodePayload(row->stored, error);
+    if (!text.has_value()) {
+        return false;
+    }
+    SessionParameterInfo existing;
+    existing.uuid = update.uuid;
+    if (!parseSessionParameterText(*text, &existing, error)) {
+        return false;
+    }
+    const std::u16string name = update.newName.empty() ? existing.name
+                                                      : v8::base::trim(update.newName);
+    if (!isValidCatalogName(name, error)) {
+        return false;
+    }
+    const std::optional<std::u16string> pattern =
+        sessionParameterPattern(rows, update.kind, update.referenceName,
+                                update.referenceTypeUuids, update.digits, update.fraction, error);
+    if (!pattern.has_value()) {
+        return false;
+    }
+    const std::u16string descriptor =
+        buildSessionParameterText(update.uuid, name, update.synonym, update.comment, *pattern);
+    const FileRow* versionsRow = findFile(rows, kVersionsFile);
+    if (versionsRow == nullptr) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(versionsRow->stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    VersionsFile versions;
+    const bool haveVersion = readVersions(*versionsText, versions, nullptr) &&
+                             std::any_of(versions.files.begin(), versions.files.end(),
+                                         [&](const auto& entry) {
+                                             return v8::base::equalsIgnoreCase(entry.first,
+                                                                               update.uuid);
+                                         });
+    const std::optional<std::u16string> updatedVersions =
+        haveVersion ? bumpVersionEntry(*versionsText, update.uuid, error)
+                    : addVersionEntry(*versionsText, update.uuid,
+                                      v8::base::Guid::generate().toString(), error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> descriptorPayload = encodePayload(descriptor);
+    if (!replaceFileRow(editor, kConfigTable, *row,
+                        v8::storage::deflateStored(descriptorPayload), descriptorPayload.size(),
+                        error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    if (!replaceFileRow(editor, kConfigTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(), error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = update.uuid;
+        result->name = name;
+    }
+    return true;
+}
+
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,
                                 std::u16string_view name, CommonModuleDraft* properties,
                                 std::u16string* error) {
