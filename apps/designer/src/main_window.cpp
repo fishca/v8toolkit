@@ -1991,6 +1991,10 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         connect(properties, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             editCommonModule(categoryIndex, objectIndex, true);
         });
+        QAction* removeModule = menu.addAction(QStringLiteral("Удалить общий модуль…"));
+        connect(removeModule, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            removeCommonModule(categoryIndex, objectIndex, true);
+        });
         if (!modules.empty()) {
             menu.addSeparator();
         }
@@ -2098,6 +2102,66 @@ bool MainWindow::addCommonModuleByName(const QString& name) {
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Общий модуль «%1» создан").arg(toQString(result.name)));
+    return true;
+}
+
+bool MainWindow::removeCommonModule(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Общий модуль") {
+        return false;
+    }
+    const QString name = toQString(object.name);
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    if (interactive) {
+        QMessageBox box(QMessageBox::Question, QStringLiteral("Удалить общий модуль"),
+                        QStringLiteral("Удалить общий модуль «%1» вместе с его модулем?").arg(name),
+                        QMessageBox::Yes | QMessageBox::No, this);
+        box.button(QMessageBox::Yes)->setText(QStringLiteral("Удалить"));
+        box.button(QMessageBox::No)->setText(QStringLiteral("Отмена"));
+        if (box.exec() != QMessageBox::Yes) {
+            return false;
+        }
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Общий модуль"), toQString(failure));
+        }
+        return false;
+    }
+    if (!v8::metadata::removeCommonModule(*editor, object.name, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Общий модуль"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    closeModuleTabs();
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Общий модуль «%1» удалён").arg(name));
     return true;
 }
 

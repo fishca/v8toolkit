@@ -94,6 +94,8 @@ public:
     bool addCommonModuleByName(const QString& name);
     /// Свойства общего модуля: имя, синоним, комментарий, флаги.
     bool editCommonModule(int categoryIndex, int objectIndex, bool interactive);
+    /// Удаление общего модуля: файлы, список класса и версии.
+    bool removeCommonModule(int categoryIndex, int objectIndex, bool interactive);
     bool removeTabularSectionByName(const QString& catalog, const QString& section);
     bool addTabularSectionAttributeByName(const QString& catalog, const QString& section,
                                           const QString& name, const QString& typeText);
