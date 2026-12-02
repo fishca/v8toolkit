@@ -153,6 +153,10 @@ void printUsage() {
     printLine(u"                                                 прочитать модуль объекта или менеджера");
     printLine(u"  v8tool 1cd setmodule <файл.1CD> <справочник> <object|manager> --file <файл.bsl>");
     printLine(u"                                                 записать модуль (--dry-run, --no-backup)");
+    printLine(u"  v8tool 1cd addmodule <файл.1CD> <имя>    создать общий модуль "
+              u"(--synonym, --comment, --file, --dry-run, --no-backup)");
+    printLine(u"  v8tool 1cd commonmodule <файл.1CD> <имя>   прочитать модуль (--out <файл>)");
+    printLine(u"  v8tool 1cd setcommonmodule <файл.1CD> <имя> --file <модуль.bsl>  записать модуль");
     printLine(u"  v8tool 1cd addcatalog <файл.1CD> <имя>   добавить справочник (--stage — только неприменённая)");
     printLine(u"                                                (--uuid, --dry-run, --no-backup)");
     printLine(u"                                                таблицы создаст платформа при "
@@ -3751,6 +3755,140 @@ int runOneCd(const std::vector<std::string>& args,
             return 2;
         }
         return runOneCdRepack(paths[3], target);
+    }
+    if (subcommand == "addmodule" || subcommand == "commonmodule" || subcommand == "setcommonmodule") {
+        const bool add = subcommand == "addmodule";
+        const bool write = subcommand == "setcommonmodule";
+        if (args.size() < 5) {
+            printError(add ? u"Использование: v8tool 1cd addmodule <база> <имя> "
+                             u"[--synonym <текст>] [--comment <текст>] [--file <модуль.bsl>] "
+                             u"[--dry-run] [--no-backup]"
+                           : u"Использование: v8tool 1cd commonmodule <база> <имя> [--out <файл>]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        std::string synonym;
+        std::string comment;
+        std::string file;
+        std::string out;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--dry-run") {
+                options.dryRun = true;
+                continue;
+            }
+            if (arg == "--no-backup") {
+                options.backup = false;
+                continue;
+            }
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string name(flag);
+                if (arg == name && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (arg.rfind(name + "=", 0) == 0) {
+                    value = arg.substr(name.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            if (takeValue("--synonym", synonym)) {
+                continue;
+            }
+            if (takeValue("--comment", comment)) {
+                continue;
+            }
+            if (takeValue("--file", file)) {
+                continue;
+            }
+            if (takeValue("--out", out)) {
+                continue;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+            return 2;
+        }
+        std::u16string error;
+        if (!write && !add) {
+            std::u16string text;
+            if (!v8::metadata::readCommonModule(paths[3], v8::base::fromUtf8(args[4]), &text,
+                                                &error)) {
+                printError(error);
+                return 1;
+            }
+            if (out.empty()) {
+                printLine(text);
+            } else {
+                std::ofstream stream(out, std::ios::binary);
+                stream << v8::base::toUtf8(text);
+                if (!stream) {
+                    printError(u"Не удалось записать файл модуля");
+                    return 1;
+                }
+            }
+            return 0;
+        }
+        std::u16string moduleText;
+        if (write) {
+            if (file.empty()) {
+                printError(u"Укажите --file <модуль.bsl>");
+                return 2;
+            }
+            std::ifstream stream(file, std::ios::binary);
+            std::string raw((std::istreambuf_iterator<char>(stream)),
+                            std::istreambuf_iterator<char>());
+            if (!stream && raw.empty()) {
+                printError(u"Не удалось прочитать файл модуля");
+                return 1;
+            }
+            moduleText = v8::base::fromUtf8(raw);
+            if (!moduleText.empty() && moduleText.front() == u'\xFEFF') {
+                moduleText.erase(0, 1);
+            }
+        } else if (!file.empty()) {
+            std::ifstream stream(file, std::ios::binary);
+            std::string raw((std::istreambuf_iterator<char>(stream)),
+                            std::istreambuf_iterator<char>());
+            if (!stream && raw.empty()) {
+                printError(u"Не удалось прочитать файл модуля");
+                return 1;
+            }
+            moduleText = v8::base::fromUtf8(raw);
+            if (!moduleText.empty() && moduleText.front() == u'\xFEFF') {
+                moduleText.erase(0, 1);
+            }
+        }
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (write) {
+            v8::metadata::ModuleUpdateResult result;
+            if (!v8::metadata::updateCommonModule(*editor, v8::base::fromUtf8(args[4]), moduleText,
+                                                  &result, &error) ||
+                !editor->save(&error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(result.created ? u"Модуль создан: " + result.elementName
+                                     : u"Модуль сохранён: " + result.elementName);
+            return 0;
+        }
+        v8::metadata::CommonModuleDraft draft;
+        draft.name = v8::base::fromUtf8(args[4]);
+        draft.synonym = v8::base::fromUtf8(synonym);
+        draft.comment = v8::base::fromUtf8(comment);
+        draft.moduleText = moduleText;
+        v8::metadata::CommonModuleResult result;
+        if (!v8::metadata::addCommonModule(*editor, draft, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Общий модуль «" + result.name + u"» создан: " + result.moduleElement);
+        return 0;
     }
     if (subcommand == "addcatalog") {
         if (args.size() < 5) {

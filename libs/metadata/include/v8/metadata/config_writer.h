@@ -330,6 +330,35 @@ bool removeCatalogAttribute(v8::storage::DatabaseEditor& editor, std::u16string_
 /// `info` сохраняется байт в байт, остальные файлы `CONFIG` не меняются.
 /// Если модуля не было, создаётся элемент с `info` `{3,1,0,"",0}` — ровно
 /// такой платформа пишет для впервые сохранённого модуля (ADR-0040).
+/// Черновик общего модуля: имя, синоним, комментарий и начальный текст модуля.
+struct CommonModuleDraft {
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    std::u16string moduleText;
+};
+
+struct CommonModuleResult {
+    std::u16string uuid;
+    std::u16string name;
+    std::u16string moduleElement;  ///< `<uuid>.0`
+};
+
+/// Создаёт общий модуль в конфигурации: файл объекта, файл модуля `.0`,
+/// запись в списке класса `Общие модули` и версии обоих файлов.
+bool addCommonModule(v8::storage::DatabaseEditor& editor, const CommonModuleDraft& draft,
+                     CommonModuleResult* result, std::u16string* error);
+
+/// Записывает текст модуля общего модуля (тот же контейнер 1.5, что у
+/// модулей справочников).
+bool updateCommonModule(v8::storage::DatabaseEditor& editor, std::u16string_view name,
+                        std::u16string_view text, ModuleUpdateResult* result,
+                        std::u16string* error);
+
+/// Читает текст модуля общего модуля из текущей конфигурации.
+bool readCommonModule(const std::filesystem::path& databasePath, std::u16string_view name,
+                      std::u16string* text, std::u16string* error);
+
 bool updateCatalogModule(v8::storage::DatabaseEditor& editor, std::u16string_view catalog,
                          CatalogModuleKind kind, std::u16string_view text,
                          ModuleUpdateResult* result, std::u16string* error);
