@@ -2822,6 +2822,11 @@ int runOneCdApply(const std::filesystem::path& path, bool dryRun) {
               u16Number(static_cast<std::uint32_t>(result.attributesAdded)) + u", удалено: " +
               u16Number(static_cast<std::uint32_t>(result.attributesRemoved)) +
               u", справочников: " + u16Number(static_cast<std::uint32_t>(result.catalogsAdded)) +
+              u", табличных частей: " +
+              u16Number(static_cast<std::uint32_t>(result.tabularSectionsAdded)) +
+              u" (реквизитов +" +
+              u16Number(static_cast<std::uint32_t>(result.tabularAttributesAdded)) + u"/-" +
+              u16Number(static_cast<std::uint32_t>(result.tabularAttributesRemoved)) + u")" +
               (dryRun ? u" (пробный прогон)" : u""));
     return 0;
 }
@@ -3082,6 +3087,126 @@ int runOneCdAttributes(const std::filesystem::path& path, const std::string& obj
         }
         printLine(line);
     }
+    return 0;
+}
+
+int runOneCdTabularAttribute(const std::filesystem::path& path, const std::string& catalog,
+                             const std::string& section, const std::string& attribute,
+                             const std::string& mode, const std::string& newName,
+                             const std::string& type, const std::string& synonym,
+                             const std::string& comment, const v8::storage::WriteOptions& options) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    const std::u16string section16 = v8::base::fromUtf8(section);
+    const std::u16string attribute16 = v8::base::fromUtf8(attribute);
+    if (mode == "remove") {
+        if (!v8::metadata::removeTabularSectionAttribute(*editor,
+                                                         v8::base::fromUtf8(catalog), section16,
+                                                         attribute16, &error)) {
+            printError(error);
+            return 1;
+        }
+        if (!editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Реквизит «" + attribute16 + u"» удалён из табличной части «" + section16 +
+                  u"»");
+        return 0;
+    }
+    if (mode == "add") {
+        v8::metadata::CatalogAttributeDraft draft;
+        std::u16string typeError;
+        if (!parseAttributeType(type, &draft, &typeError)) {
+            printError(typeError);
+            return 2;
+        }
+        draft.name = attribute16;
+        draft.synonym = v8::base::fromUtf8(synonym);
+        draft.comment = v8::base::fromUtf8(comment);
+        v8::metadata::AttributeResult result;
+        if (!v8::metadata::addTabularSectionAttribute(
+                *editor, v8::base::fromUtf8(catalog), section16, draft, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        if (!editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Реквизит «" + result.name + u"» (" + result.typeText +
+                  u") добавлен в табличную часть «" + section16 + u"»");
+        return 0;
+    }
+    v8::metadata::CatalogAttributeUpdate update;
+    update.name = attribute16;
+    if (!newName.empty()) {
+        update.newName = v8::base::fromUtf8(newName);
+    }
+    if (!type.empty()) {
+        v8::metadata::CatalogAttributeDraft draft;
+        std::u16string typeError;
+        if (!parseAttributeType(type, &draft, &typeError)) {
+            printError(typeError);
+            return 2;
+        }
+        update.kind = draft.kind;
+        update.length = draft.length;
+        update.digits = draft.digits;
+        update.fraction = draft.fraction;
+    }
+    if (!synonym.empty()) {
+        update.synonym = v8::base::fromUtf8(synonym);
+    }
+    if (!comment.empty()) {
+        update.comment = v8::base::fromUtf8(comment);
+    }
+    v8::metadata::AttributeResult result;
+    if (!v8::metadata::updateTabularSectionAttribute(
+            *editor, v8::base::fromUtf8(catalog), section16, update, &result, &error)) {
+        printError(error);
+        return 1;
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Реквизит «" + result.name + u"» (" + result.typeText +
+              u") обновлён в табличной части «" + section16 + u"»");
+    return 0;
+}
+
+int runOneCdAddTabularSection(const std::filesystem::path& path,
+                              const v8::metadata::TabularSectionDraft& draft,
+                              const v8::storage::WriteOptions& options) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::TabularSectionResult result;
+    if (!v8::metadata::addTabularSection(*editor, draft, &result, &error)) {
+        printError(error);
+        return 1;
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    std::u16string line = u"Табличная часть «" + result.name + u"» добавлена";
+    if (!result.attributes.empty()) {
+        line += u", реквизитов: " +
+                u16Number(static_cast<std::uint32_t>(result.attributes.size()));
+    }
+    printLine(line);
+    printLine(u"Примените конфигурацию: v8tool 1cd apply <база>");
     return 0;
 }
 
@@ -3921,6 +4046,140 @@ int runOneCd(const std::vector<std::string>& args,
         }
         return runOneCdAttributes(paths[3], args[4]);
     }
+    if (subcommand == "addtabsection") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd addtabsection <база> <справочник> <имя> "
+                       u"[--synonym <текст>] [--comment <текст>] "
+                       u"[--attribute <имя:string[:N]|number[:D.F]|date|bool>]... "
+                       u"[--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        v8::metadata::TabularSectionDraft draft;
+        draft.catalog = v8::base::fromUtf8(args[4]);
+        draft.name = v8::base::fromUtf8(args[5]);
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--dry-run") {
+                options.dryRun = true;
+                continue;
+            }
+            if (arg == "--no-backup") {
+                options.backup = false;
+                continue;
+            }
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string name(flag);
+                if (arg == name && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (arg.rfind(name + "=", 0) == 0) {
+                    value = arg.substr(name.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            std::string value;
+            if (takeValue("--synonym", value)) {
+                draft.synonym = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (takeValue("--comment", value)) {
+                draft.comment = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (takeValue("--attribute", value)) {
+                const std::size_t colon = value.find(':');
+                if (colon == std::string::npos || colon == 0) {
+                    printError(u"Реквизит ТЧ задаётся как <имя:тип>, например "
+                               u"Количество:number:10.3");
+                    return 2;
+                }
+                v8::metadata::CatalogAttributeDraft attribute;
+                attribute.name = v8::base::fromUtf8(value.substr(0, colon));
+                std::u16string typeError;
+                if (!parseAttributeType(value.substr(colon + 1), &attribute, &typeError)) {
+                    printError(typeError);
+                    return 2;
+                }
+                draft.attributes.push_back(std::move(attribute));
+                continue;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+            return 2;
+        }
+        return runOneCdAddTabularSection(paths[3], draft, options);
+    }
+    if (subcommand == "addtsattribute" || subcommand == "removetsattribute" ||
+        subcommand == "settsattribute") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd addtsattribute|removetsattribute|settsattribute "
+                       u"<база> <справочник> <ТЧ> --name <имя> [--type <тип>] "
+                       u"[--new-name <имя>] [--synonym <текст>] [--comment <текст>] "
+                       u"[--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        std::string name;
+        std::string newName;
+        std::string type;
+        std::string synonym;
+        std::string comment;
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--dry-run") {
+                options.dryRun = true;
+                continue;
+            }
+            if (arg == "--no-backup") {
+                options.backup = false;
+                continue;
+            }
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string flagName(flag);
+                if (arg == flagName && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (arg.rfind(flagName + "=", 0) == 0) {
+                    value = arg.substr(flagName.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            if (takeValue("--name", name)) {
+                continue;
+            }
+            if (takeValue("--new-name", newName)) {
+                continue;
+            }
+            if (takeValue("--type", type)) {
+                continue;
+            }
+            if (takeValue("--synonym", synonym)) {
+                continue;
+            }
+            if (takeValue("--comment", comment)) {
+                continue;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+            return 2;
+        }
+        if (name.empty()) {
+            printError(u"Укажите имя реквизита: --name <имя>");
+            return 2;
+        }
+        const std::string mode = subcommand == "addtsattribute"
+                                     ? "add"
+                                     : (subcommand == "removetsattribute" ? "remove" : "set");
+        if (mode == "add" && type.empty()) {
+            printError(u"Укажите тип реквизита: --type <string[:N]|number[:D.F]|date|bool>");
+            return 2;
+        }
+        return runOneCdTabularAttribute(paths[3], args[4], args[5], name, mode, newName, type,
+                                        synonym, comment, options);
+    }
     if (subcommand == "tabulars") {
         if (args.size() < 5) {
             printError(u"Использование: v8tool 1cd tabulars <база> <справочник>");
@@ -4032,7 +4291,7 @@ int runOneCd(const std::vector<std::string>& args,
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
                u". Доступны: info, tables, fields, index, record, dump, config, blobs, verify, "
                u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, initconfig, update, "
-               u"module, setmodule, attributes, tabulars, addattribute, setattribute, getblob, blobfield, addfield, apply, removeattribute, clearcaches, putraw, syncschema, purgecache.");
+               u"module, setmodule, attributes, tabulars, addtabsection, addtsattribute, removetsattribute, settsattribute, addattribute, setattribute, getblob, blobfield, addfield, apply, removeattribute, clearcaches, putraw, syncschema, purgecache.");
     return 2;
 }
 

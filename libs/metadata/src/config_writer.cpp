@@ -949,6 +949,106 @@ std::u16string buildTableDescriptor(std::uint32_t number) {
     return text;
 }
 
+/// Поле реквизита табличной части в дескрипторе: числа и булево — `CS`,
+/// строки — `CI` (замер ADR-0044).
+std::u16string tabularFieldLine(const std::u16string& fieldName,
+                                const AttributeResult& attribute) {
+    switch (attribute.kind) {
+    case AttributeKind::Number:
+        return u"{\"" + fieldName + u"\",\"N\",0," + numberText(attribute.digits) + u"," +
+               numberText(attribute.fraction) + u",\"CS\"}";
+    case AttributeKind::Date:
+        return u"{\"" + fieldName + u"\",\"D\",0,0,0,\"CS\"}";
+    case AttributeKind::Boolean:
+        return u"{\"" + fieldName + u"\",\"L\",0,0,0,\"CS\"}";
+    case AttributeKind::String:
+    default:
+        return u"{\"" + fieldName + u"\",\"NVC\",0," + numberText(attribute.length) +
+               u",0,\"CI\"}";
+    }
+}
+
+/// Тип поля реквизита ТЧ в `DBSCHEMA`.
+std::u16string tabularSchemaType(const AttributeResult& attribute) {
+    switch (attribute.kind) {
+    case AttributeKind::Number:
+        return u"{\"N\"," + numberText(attribute.digits) + u"," +
+               numberText(attribute.fraction) + u",\"\",0}";
+    case AttributeKind::Date:
+        return u"{\"D\",0,0,\"\",0}";
+    case AttributeKind::Boolean:
+        return u"{\"L\",0,0,\"\",0}";
+    case AttributeKind::String:
+    default:
+        return u"{\"S\"," + numberText(0x80000000ull + attribute.length) + u",0,\"\",0}";
+    }
+}
+
+/// Дескриптор таблицы ТЧ: владелец, ключ строки, номер строки и реквизиты.
+/// Индекс — единственный `_SK` по владельцу и `_KEYFIELD`.
+std::u16string buildTabularDescriptor(
+    std::uint32_t catalogNumber, std::uint32_t tableNumber, std::uint32_t lineNumber,
+    const std::vector<std::pair<std::uint32_t, AttributeResult>>& attributes) {
+    const std::u16string crlf = u"\n";
+    const std::u16string table = u"_Reference" + numberText(catalogNumber) + u"_VT" +
+                                 numberText(tableNumber);
+    std::u16string text;
+    text += u"{\"" + table + u"\",0," + crlf;
+    text += u"{\"Fields\"," + crlf;
+    text += u"{\"_REFERENCE" + numberText(catalogNumber) + u"_IDRREF\",\"B\",0,16,0,\"CS\"}," +
+            crlf;
+    text += u"{\"_KEYFIELD\",\"B\",0,4,0,\"CS\"}," + crlf;
+    text += u"{\"_LINENO" + numberText(lineNumber) + u"\",\"N\",0,5,0,\"CS\"}";
+    for (const auto& [fieldNumber, attribute] : attributes) {
+        text += u"," + crlf + tabularFieldLine(u"_FLD" + numberText(fieldNumber), attribute);
+    }
+    text += crlf + u"}," + crlf;
+    text += u"{\"Indexes\"," + crlf;
+    std::u16string indexTable = table;
+    for (char16_t& ch : indexTable) {
+        if (ch >= u'a' && ch <= u'z') {
+            ch = static_cast<char16_t>(ch - u'a' + u'A');
+        }
+    }
+    text += u"{\"" + indexTable + u"_SK\",1," + crlf;
+    text += u"{\"_REFERENCE" + numberText(catalogNumber) + u"_IDRREF\",16}," + crlf;
+    text += u"{\"_KEYFIELD\",4}" + crlf;
+    text += u"}" + crlf;
+    text += u"}," + crlf;
+    text += u"{\"Recordlock\",\"0\"}," + crlf;
+    text += u"{\"Files\",0,0,0}" + crlf;
+    text += u"}";
+    return text;
+}
+
+/// Запись таблицы ТЧ в `DBSCHEMA`: `{"VT80","I",0,"Reference63",{…}}`.
+std::u16string buildTabularSchemaEntry(
+    std::uint32_t catalogNumber, std::uint32_t tableNumber, std::uint32_t lineNumber,
+    const std::vector<std::pair<std::uint32_t, AttributeResult>>& attributes) {
+    const std::u16string crlf = u"\r\n";
+    std::u16string text;
+    text += u"{\"VT" + numberText(tableNumber) + u"\",\"I\",0,\"Reference" +
+            numberText(catalogNumber) + u"\"," + crlf;
+    text += u"{" + numberText(static_cast<std::uint32_t>(attributes.size()) + 1) + u"," + crlf;
+    text += u"{\"LineNo" + numberText(lineNumber) + u"\",0," + crlf;
+    text += u"{1," + crlf;
+    text += u"{\"N\",5,0,\"\",0}" + crlf;
+    text += u"},\"\",0}";
+    for (const auto& [fieldNumber, attribute] : attributes) {
+        text += u"," + crlf;
+        text += u"{\"Fld" + numberText(fieldNumber) + u"\",0," + crlf;
+        text += u"{1," + crlf;
+        text += tabularSchemaType(attribute) + crlf;
+        text += u"},\"\",0}";
+    }
+    text += crlf + u"}," + crlf;
+    text += u"{0}," + crlf;
+    text += u"{0},1,\"S\"," + crlf;
+    text += u"{0}," + crlf;
+    text += u"{0},\"\",0,0}";
+    return text;
+}
+
 /// Key layout of the four indexes of a catalog table.
 std::vector<v8::storage::NewTableIndex> catalogIndexes() {
     return {
@@ -1013,6 +1113,41 @@ std::u16string buildSchemaEntry(std::uint32_t number) {
 /// One `DBNames` item: the metadata object, its table kind and table number.
 std::u16string buildDbNamesEntry(const std::u16string& objectUuid, std::uint32_t number) {
     return u"{" + objectUuid + u",\"Reference\"," + numberText(number) + u"}";
+}
+
+/// Добавляет произвольную запись в конец `DBNames`, не трогая счётчики.
+std::u16string appendDbNamesEntryText(std::u16string_view names, std::u16string_view entry) {
+    std::u16string result(names);
+    const std::size_t close = result.rfind(u"}\r\n}");
+    if (close == std::u16string::npos) {
+        return result;
+    }
+    result.insert(close, u",\r\n" + std::u16string(entry));
+    return result;
+}
+
+/// Ставит оба счётчика `DBNames`: внешний — максимальный занятый номер,
+/// внутренний — число записей.
+std::u16string setDbNamesCounters(std::u16string_view names, std::uint32_t outer,
+                                  std::uint32_t inner) {
+    std::u16string result(names);
+    std::size_t i = 1;
+    std::size_t start = i;
+    while (i < result.size() && result[i] >= u'0' && result[i] <= u'9') {
+        ++i;
+    }
+    result.replace(start, i - start, numberText(outer));
+    std::size_t second = result.find(u'{', 1);
+    if (second == std::u16string::npos) {
+        return result;
+    }
+    ++second;
+    start = second;
+    while (second < result.size() && result[second] >= u'0' && result[second] <= u'9') {
+        ++second;
+    }
+    result.replace(start, second - start, numberText(inner));
+    return result;
 }
 
 /// Reads the blob of the live row that holds 1C text; `inflated` selects
@@ -1114,7 +1249,8 @@ bool readDbNames(DatabaseEditor& editor, std::u16string& text, std::uint32_t& re
 /// Inserts the new table into `DBSCHEMA` and copies the result into the
 /// `CURRENTSCHEMA` cache of `SCHEMASTORAGE`: the platform keeps both files
 /// byte-identical.
-bool addTableToSchema(DatabaseEditor& editor, std::uint32_t number, std::u16string* error) {
+bool addSchemaEntryText(DatabaseEditor& editor, std::u16string_view entry,
+                        std::u16string* error) {
     const Table* schema = editor.findTable(kSchemaTable);
     if (schema == nullptr) {
         setError(error, u"В базе нет таблицы DBSCHEMA");
@@ -1132,7 +1268,7 @@ bool addTableToSchema(DatabaseEditor& editor, std::uint32_t number, std::u16stri
     const std::uint64_t count = counterAt(schemaText, bounds.innerStart);
     const std::u16string updated =
         appendListItem(schemaText, bounds, counterAt(schemaText, bounds.outerStart), count + 1,
-                       buildSchemaEntry(number));
+                       entry);
     const std::vector<std::uint8_t> bytes = encodePayload(updated);
     if (!editor.setBlob(kSchemaTable, schemaRecord, u"SERIALIZEDDATA", bytes, error)) {
         return false;
@@ -1149,6 +1285,10 @@ bool addTableToSchema(DatabaseEditor& editor, std::uint32_t number, std::u16stri
         return false;
     }
     return editor.setBlob(kSchemaStorageTable, cacheRecord, u"CURRENTSCHEMA", bytes, error);
+}
+
+bool addTableToSchema(DatabaseEditor& editor, std::uint32_t number, std::u16string* error) {
+    return addSchemaEntryText(editor, buildSchemaEntry(number), error);
 }
 
 /// Appends the catalog to `DBNames`: the inner counter grows by one, the outer
@@ -2855,6 +2995,32 @@ std::vector<std::uint8_t> encodeFileText(const std::u16string& text) {
     return bytes;
 }
 
+/// Черновик поля `DBSCHEMA` для реквизита с заданным номером.
+TableFieldDraft attributeTableDraft(const std::u16string& fieldName,
+                                    const AttributeResult& attribute) {
+    TableFieldDraft draft;
+    draft.name = fieldName;
+    switch (attribute.kind) {
+    case AttributeKind::Number:
+        draft.type = u'N';
+        draft.digits = attribute.digits;
+        draft.fraction = attribute.fraction;
+        break;
+    case AttributeKind::Date:
+        draft.type = u'D';
+        break;
+    case AttributeKind::Boolean:
+        draft.type = u'B';
+        break;
+    case AttributeKind::String:
+    default:
+        draft.type = u'S';
+        draft.length = attribute.length;
+        break;
+    }
+    return draft;
+}
+
 /// Строка описания поля физической таблицы для реквизита.
 std::u16string attributeFieldLine(const std::u16string& fieldName, const AttributeResult& attribute) {
     switch (attribute.kind) {
@@ -3710,10 +3876,283 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
         }
     }
 
+    // Табличные части (ADR-0044): новые получают таблицу и записи `VT`/
+    // `LineNo`, существующие — правку полей реквизитов.  Таблица ТЧ состоит
+    // из владельца, ключа строки, номера строки и реквизитов.
+    std::size_t tabularSectionsAdded = 0;
+    std::size_t tabularAttributesAdded = 0;
+    std::size_t tabularAttributesRemoved = 0;
+    {
+        ListBounds namesBounds;
+        if (!findTwoLevelList(dbNamesText, namesBounds, error)) {
+            return false;
+        }
+        std::uint32_t innerCount = static_cast<std::uint32_t>(
+            counterAt(dbNamesText, namesBounds.innerStart));
+        for (const FileRow& staged : stagedRows) {
+            if (staged.name == kVersionsFile || staged.name == kRootFile) {
+                continue;
+            }
+            const DbNameEntry* catalogEntry = nullptr;
+            for (const DbNameEntry& entry : names) {
+                if (entry.guid == staged.name && entry.kind == u"Reference") {
+                    catalogEntry = &entry;
+                    break;
+                }
+            }
+            if (catalogEntry == nullptr) {
+                continue;  // не справочник
+            }
+            const std::uint32_t catalogNumber = catalogEntry->number;
+            const std::optional<std::u16string> stagedText = decodePayload(staged.stored, error);
+            if (!stagedText.has_value()) {
+                return false;
+            }
+            std::vector<TabularSectionResult> sections;
+            if (!parseTabularSectionsText(*stagedText, staged.name, dbNamesText, &sections,
+                                          error)) {
+                return false;
+            }
+            std::vector<TabularSectionResult> appliedSections;
+            if (const FileRow* appliedRow = findFile(appliedRows, staged.name)) {
+                const std::optional<std::u16string> appliedText =
+                    decodePayload(appliedRow->stored, error);
+                if (!appliedText.has_value()) {
+                    return false;
+                }
+                if (!parseTabularSectionsText(*appliedText, staged.name, dbNamesText,
+                                              &appliedSections, error)) {
+                    return false;
+                }
+            }
+            for (const TabularSectionResult& section : sections) {
+                if (section.tableNumber == 0) {
+                    // Новая ТЧ: таблица, `DBSCHEMA`, `VT`/`LineNo` и поля.
+                    const std::uint32_t tableNumber = ++maxField;
+                    const std::uint32_t lineNumber = ++maxField;
+                    std::vector<std::pair<std::uint32_t, AttributeResult>> fields;
+                    for (const AttributeResult& attribute : section.attributes) {
+                        if (attribute.typeText == u"Ссылка") {
+                            setError(error, u"Реквизит ТЧ «" + attribute.name +
+                                                u"» ссылочного типа: создайте ТЧ платформой");
+                            return false;
+                        }
+                        fields.emplace_back(++maxField, attribute);
+                    }
+                    v8::storage::NewTableSpec spec;
+                    spec.descriptor = buildTabularDescriptor(catalogNumber, tableNumber,
+                                                             lineNumber, fields);
+                    spec.indexes = {{20, true}};
+                    v8::storage::TableLocations locations;
+                    if (!editor.createTable(spec, &locations, error)) {
+                        return false;
+                    }
+                    if (!addSchemaEntryText(
+                            editor,
+                            buildTabularSchemaEntry(catalogNumber, tableNumber, lineNumber,
+                                                    fields),
+                            error)) {
+                        return false;
+                    }
+                    if (!readServiceText(editor, u"DBSCHEMA", schemaRecord, u"SERIALIZEDDATA",
+                                         &schemaText, error)) {
+                        return false;
+                    }
+                    dbNamesText = appendDbNamesEntryText(
+                        dbNamesText, u"{" + section.uuid + u",\"VT\"," +
+                                         numberText(tableNumber) + u"}");
+                    dbNamesText = appendDbNamesEntryText(
+                        dbNamesText, u"{" + section.uuid + u",\"LineNo\"," +
+                                         numberText(lineNumber) + u"}");
+                    innerCount += 2;
+                    for (const auto& [fieldNumber, attribute] : fields) {
+                        dbNamesText = appendDbNamesEntryText(
+                            dbNamesText, u"{" + attribute.uuid + u",\"Fld\"," +
+                                             numberText(fieldNumber) + u"}");
+                        ++innerCount;
+                    }
+                    dbNamesText = setDbNamesCounters(dbNamesText, maxField, innerCount);
+                    names = parseDbNameEntries(dbNamesText);
+                    ++tabularSectionsAdded;
+                    continue;
+                }
+
+                // Существующая ТЧ: сравнение реквизитов по uuid.
+                const TabularSectionResult* old = nullptr;
+                for (const TabularSectionResult& candidate : appliedSections) {
+                    if (candidate.uuid == section.uuid) {
+                        old = &candidate;
+                        break;
+                    }
+                }
+                if (old == nullptr) {
+                    continue;
+                }
+                const std::u16string tableName = u"_Reference" + numberText(catalogNumber) +
+                                                 u"_VT" + numberText(section.tableNumber);
+                std::vector<std::u16string> removedFields;
+                std::vector<std::u16string> fieldLines;
+                std::vector<RetypePlan> plans;
+                for (const AttributeResult& previous : old->attributes) {
+                    const AttributeResult* next = nullptr;
+                    for (const AttributeResult& candidate : section.attributes) {
+                        if (candidate.uuid == previous.uuid) {
+                            next = &candidate;
+                            break;
+                        }
+                    }
+                    if (next == nullptr) {
+                        const DbNameEntry* fieldEntry = nullptr;
+                        for (const DbNameEntry& entry : names) {
+                            if (entry.kind == u"Fld" && entry.guid == previous.uuid) {
+                                fieldEntry = &entry;
+                                break;
+                            }
+                        }
+                        if (fieldEntry == nullptr) {
+                            setError(error, u"У реквизита ТЧ «" + previous.name +
+                                                u"» нет записи поля в DBNames: удалите "
+                                                u"его платформой");
+                            return false;
+                        }
+                        const std::uint32_t fieldNumber = fieldEntry->number;
+                        removedFields.push_back(u"_FLD" + numberText(fieldNumber));
+                        const std::optional<std::u16string> withoutSchema = removeSchemaFieldByName(
+                            schemaText, u"VT" + numberText(section.tableNumber),
+                            u"Fld" + numberText(fieldNumber), error);
+                        if (!withoutSchema.has_value()) {
+                            return false;
+                        }
+                        schemaText = *withoutSchema;
+                        continue;
+                    }
+                    if (previous.kind == next->kind && previous.length == next->length &&
+                        previous.digits == next->digits && previous.fraction == next->fraction) {
+                        continue;
+                    }
+                    const DbNameEntry* fieldEntry = nullptr;
+                    for (const DbNameEntry& entry : names) {
+                        if (entry.kind == u"Fld" && entry.guid == previous.uuid) {
+                            fieldEntry = &entry;
+                            break;
+                        }
+                    }
+                    if (fieldEntry == nullptr) {
+                        setError(error, u"У реквизита ТЧ «" + previous.name +
+                                            u"» нет записи поля в DBNames: смените тип "
+                                            u"платформой");
+                        return false;
+                    }
+                    const std::uint32_t fieldNumber = fieldEntry->number;
+                    RetypePlan plan;
+                    plan.field = u"_FLD" + numberText(fieldNumber);
+                    plan.from = previous;
+                    plan.to = *next;
+                    if (const Table* source = editor.findTable(tableName)) {
+                        const std::optional<std::size_t> index =
+                            fieldIndex(*source, plan.field);
+                        if (index.has_value()) {
+                            for (std::uint32_t record = 0; record < source->recordCount();
+                                 ++record) {
+                                v8::storage::Record row;
+                                if (!source->readRecord(record, row, error)) {
+                                    return false;
+                                }
+                                plan.values.emplace_back(
+                                    row.deleted, row.deleted ? std::u16string()
+                                                             : row.values[*index].text);
+                            }
+                        }
+                    }
+                    const std::optional<std::u16string> withoutSchema = removeSchemaFieldByName(
+                        schemaText, u"VT" + numberText(section.tableNumber),
+                        u"Fld" + numberText(fieldNumber), error);
+                    if (!withoutSchema.has_value()) {
+                        return false;
+                    }
+                    schemaText = *withoutSchema;
+                    const std::optional<std::u16string> withSchema = addSchemaFieldByName(
+                        schemaText, u"VT" + numberText(section.tableNumber),
+                        attributeTableDraft(u"Fld" + numberText(fieldNumber), *next), error);
+                    if (!withSchema.has_value()) {
+                        return false;
+                    }
+                    schemaText = *withSchema;
+                    fieldLines.push_back(
+                        tabularFieldLine(u"_FLD" + numberText(fieldNumber), *next));
+                    removedFields.push_back(u"_FLD" + numberText(fieldNumber));
+                    plans.push_back(std::move(plan));
+                }
+                for (const AttributeResult& attribute : section.attributes) {
+                    const bool existed =
+                        std::any_of(old->attributes.begin(), old->attributes.end(),
+                                    [&](const AttributeResult& candidate) {
+                                        return candidate.uuid == attribute.uuid;
+                                    });
+                    if (existed) {
+                        continue;
+                    }
+                    if (attribute.typeText == u"Ссылка") {
+                        setError(error, u"Реквизит ТЧ «" + attribute.name +
+                                            u"» ссылочного типа: добавьте его платформой");
+                        return false;
+                    }
+                    const std::uint32_t fieldNumber = ++maxField;
+                    fieldLines.push_back(tabularFieldLine(u"_FLD" + numberText(fieldNumber),
+                                                          attribute));
+                    const std::optional<std::u16string> withSchema = addSchemaFieldByName(
+                        schemaText, u"VT" + numberText(section.tableNumber),
+                        attributeTableDraft(u"Fld" + numberText(fieldNumber), attribute), error);
+                    if (!withSchema.has_value()) {
+                        return false;
+                    }
+                    schemaText = *withSchema;
+                    const std::optional<std::u16string> namesWithField = addDbNamesField(
+                        dbNamesText, attribute.uuid, fieldNumber, error);
+                    if (!namesWithField.has_value()) {
+                        return false;
+                    }
+                    dbNamesText = *namesWithField;
+                    names = parseDbNameEntries(dbNamesText);
+                }
+                if (!removedFields.empty()) {
+                    if (!editor.removeTableFields(tableName, removedFields, error)) {
+                        return false;
+                    }
+                    tabularAttributesRemoved += removedFields.size();
+                }
+                if (!fieldLines.empty()) {
+                    if (!editor.addTableFields(tableName, fieldLines, error)) {
+                        return false;
+                    }
+                    tabularAttributesAdded += fieldLines.size();
+                }
+                for (const RetypePlan& plan : plans) {
+                    for (std::size_t record = 0; record < plan.values.size(); ++record) {
+                        if (plan.values[record].first || plan.values[record].second.empty()) {
+                            continue;
+                        }
+                        const std::u16string converted = convertAttributeValue(
+                            plan.from.kind, plan.to, plan.values[record].second);
+                        if (converted.empty()) {
+                            continue;
+                        }
+                        if (!editor.setField(tableName, static_cast<std::uint32_t>(record),
+                                             plan.field, converted, error)) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Изменение структуры делает кэши `.si` в PARAMS неверными: платформа их
     // пересобирает, а база со старыми кэшами не открывается.  Удаляем их до
     // записи схемы, как это делает создание справочника (ADR-0031).
-    if (attributesAdded > 0 || attributesRemoved > 0 || catalogsAdded > 0) {
+    if (attributesAdded > 0 || attributesRemoved > 0 || catalogsAdded > 0 ||
+        tabularSectionsAdded > 0 || tabularAttributesAdded > 0 ||
+        tabularAttributesRemoved > 0) {
         std::size_t reset = 0;
         if (!resetDerivedCaches(editor, &reset, error)) {
             return false;
@@ -3804,6 +4243,9 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
         result->attributesAdded = attributesAdded;
         result->attributesRemoved = attributesRemoved;
         result->catalogsAdded = catalogsAdded;
+        result->tabularSectionsAdded = tabularSectionsAdded;
+        result->tabularAttributesAdded = tabularAttributesAdded;
+        result->tabularAttributesRemoved = tabularAttributesRemoved;
     }
     return true;
 }
@@ -3850,7 +4292,7 @@ constexpr std::u16string_view kTabularAttributesCollection =
 
 /// Список коллекции по её GUID: `{<guid>,<count>,<element>...}`.
 bool findCollectionByGuid(std::u16string_view text, std::u16string_view guid, ValueSpan* list,
-                          std::uint32_t* count) {
+                          std::uint32_t* count, ValueSpan* countSpan = nullptr) {
     const std::u16string needle = u"{" + std::u16string(guid);
     const std::size_t open = text.find(needle);
     if (open == std::u16string_view::npos) {
@@ -3882,6 +4324,9 @@ bool findCollectionByGuid(std::u16string_view text, std::u16string_view guid, Va
     list->start = open;
     list->end = end;
     *count = parsed;
+    if (countSpan != nullptr) {
+        *countSpan = *number;
+    }
     return true;
 }
 
@@ -4072,6 +4517,642 @@ bool readDbNamesFromDatabase(const Database& database, std::u16string& text,
 }
 
 }  // namespace
+
+namespace {
+
+/// Реквизит табличной части: раскладка `{8,{27,{2,…}}}` отличается от
+/// реквизита справочника (`{6,…}`) — взята из замера ADR-0044 байт в байт.
+std::u16string buildTabularAttributeItem(const AttributeResult& attribute) {
+    const std::u16string pattern = attributePattern(attribute.kind, attribute.length,
+                                                    attribute.digits, attribute.fraction);
+    std::u16string item;
+    item += u"{\r\n{8,\r\n{27,\r\n{2,\r\n{3,\r\n{1,0,";
+    item += attribute.uuid;
+    item += u"},";
+    item += quoteString(attribute.name);
+    item += u",\r\n";
+    item += localizedList(attribute.synonym);
+    item += u",";
+    item += quoteString(attribute.comment);
+    item += u",0,0,00000000-0000-0000-0000-000000000000,0},\r\n{\"Pattern\",\r\n";
+    item += pattern;
+    item += u"\r\n}\r\n},0,\r\n{0},\r\n{0},0,\"\",0,\r\n{\"U\"},\r\n{\"U\"},0,";
+    item += u"00000000-0000-0000-0000-000000000000,2,0,\r\n{5006,0},\r\n{3,0,0},\r\n";
+    item += u"{0,0},0,\r\n{0},\r\n{\"S\",\"\"},0,0,0},0,1,1},0}";
+    return item;
+}
+
+/// Элемент табличной части. Карта свойств — минимальная (`{0},{0}`), как у
+/// простых ТЧ платформы; четыре служебных uuid генерируются заново.
+std::u16string buildTabularSectionItem(const std::u16string& uuid, const std::u16string& name,
+                                       const std::u16string& synonym,
+                                       const std::u16string& comment,
+                                       const std::vector<std::u16string>& attributes) {
+    std::u16string item;
+    item += u"{\r\n{1,\r\n{11,";
+    for (int i = 0; i < 4; ++i) {
+        item += v8::base::Guid::generate().toString();
+        item += u",";
+    }
+    item += u"\r\n{0,\r\n{3,\r\n{1,0,";
+    item += uuid;
+    item += u"},";
+    item += quoteString(name);
+    item += u",\r\n";
+    item += localizedList(synonym);
+    item += u",";
+    item += quoteString(comment);
+    item += u",0,0,00000000-0000-0000-0000-000000000000,0}\r\n},0,\r\n{0},\r\n{0}\r\n},0},1,";
+    item += u"\r\n{" + std::u16string(kTabularAttributesCollection) + u"," +
+            numberText(static_cast<std::uint32_t>(attributes.size())) + u",\r\n";
+    for (std::size_t i = 0; i < attributes.size(); ++i) {
+        if (i != 0) {
+            item += u",\r\n";
+        }
+        item += attributes[i];
+    }
+    item += u"\r\n}\r\n}";
+    return item;
+}
+
+}  // namespace
+
+bool addTabularSection(DatabaseEditor& editor, const TabularSectionDraft& draft,
+                       TabularSectionResult* result, std::u16string* error) {
+    const std::u16string catalog = v8::base::trim(draft.catalog);
+    const std::u16string name = v8::base::trim(draft.name);
+    if (catalog.empty() || name.empty()) {
+        setError(error, u"Не указаны справочник и имя табличной части");
+        return false;
+    }
+    if (!isValidObjectName(name)) {
+        setError(error, u"Недопустимое имя табличной части: «" + name + u"»");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!ensureStagedRows(editor, &rows, error)) {
+        return false;
+    }
+    const FileRow* objectRow = nullptr;
+    std::u16string objectText;
+    DescriptorSpans spans;
+    if (!findCatalogFile(rows, catalog, &objectRow, &objectText, &spans, error)) {
+        return false;
+    }
+    ValueSpan list;
+    std::uint32_t count = 0;
+    ValueSpan countSpan;
+    if (!findCollectionByGuid(objectText, kTabularSectionsCollection, &list, &count,
+                              &countSpan)) {
+        setError(error, u"В тексте справочника «" + spans.name +
+                            u"» нет коллекции табличных частей");
+        return false;
+    }
+
+    // Имя ТЧ и имена реквизитов не должны повторяться.
+    std::vector<ValueSpan> sectionItems;
+    collectCollectionItems(objectText, kTabularSectionsCollection, &sectionItems);
+    for (const ValueSpan& item : sectionItems) {
+        TabularSectionResult existing;
+        cf::TextNode root;
+        if (!cf::parseText(std::u16string_view(objectText).substr(item.start,
+                                                                 item.end - item.start),
+                           root, nullptr)) {
+            continue;
+        }
+        const cf::TextNode* descriptor = findNamedDescriptor(root, 0);
+        if (descriptor == nullptr) {
+            continue;
+        }
+        std::u16string existingUuid;
+        std::u16string existingName;
+        std::u16string existingSynonym;
+        std::u16string existingComment;
+        readNameSynonymComment(*descriptor, &existingUuid, &existingName, &existingSynonym,
+                               &existingComment);
+        if (v8::base::equalsIgnoreCase(existingName, name)) {
+            setError(error, u"Табличная часть «" + name + u"» уже есть у справочника «" +
+                                spans.name + u"»");
+            return false;
+        }
+    }
+
+    std::vector<std::u16string> attributeItems;
+    std::vector<std::u16string> attributeNames;
+    std::vector<std::u16string> attributeUuids;
+    for (const CatalogAttributeDraft& attributeDraft : draft.attributes) {
+        const std::u16string attributeName = v8::base::trim(attributeDraft.name);
+        if (!isValidObjectName(attributeName)) {
+            setError(error, u"Недопустимое имя реквизита ТЧ: «" + attributeName + u"»");
+            return false;
+        }
+        for (const std::u16string& existing : attributeNames) {
+            if (v8::base::equalsIgnoreCase(existing, attributeName)) {
+                setError(error, u"Реквизит «" + attributeName + u"» указан дважды");
+                return false;
+            }
+        }
+        attributeNames.push_back(attributeName);
+        AttributeResult attribute;
+        attribute.uuid = v8::base::Guid::generate().toString();
+        attributeUuids.push_back(attribute.uuid);
+        attribute.name = attributeName;
+        attribute.synonym = v8::base::trim(attributeDraft.synonym);
+        if (attribute.synonym.empty()) {
+            attribute.synonym = attributeName;
+        }
+        attribute.comment = attributeDraft.comment;
+        attribute.kind = attributeDraft.kind;
+        attribute.length = attributeDraft.length;
+        attribute.digits = attributeDraft.digits;
+        attribute.fraction = attributeDraft.fraction;
+        attributeItems.push_back(buildTabularAttributeItem(attribute));
+    }
+
+    const std::u16string uuid = v8::base::Guid::generate().toString();
+    const std::u16string item =
+        buildTabularSectionItem(uuid, name, v8::base::trim(draft.synonym), draft.comment,
+                                attributeItems);
+
+    std::u16string updated = objectText;
+    if (count == 0) {
+        const std::u16string replacement = u"{" +
+                                           std::u16string(kTabularSectionsCollection) +
+                                           u",1,\r\n" + item + u"}";
+        updated.replace(list.start, list.end - list.start, replacement);
+    } else {
+        const std::u16string newCount = numberText(count + 1);
+        const std::ptrdiff_t delta =
+            static_cast<std::ptrdiff_t>(newCount.size()) -
+            static_cast<std::ptrdiff_t>(countSpan.end - countSpan.start);
+        updated.replace(countSpan.start, countSpan.end - countSpan.start, newCount);
+        const std::size_t close = static_cast<std::size_t>(
+            static_cast<std::ptrdiff_t>(list.end - 1) + delta);
+        updated.insert(close, u",\r\n" + item);
+    }
+
+    const std::vector<std::uint8_t> payload = encodePayload(updated);
+    if (!replaceFileRow(editor, kStagedTable, *objectRow, v8::storage::deflateStored(payload),
+                        payload.size(), error)) {
+        return false;
+    }
+    if (!bumpStagedVersions(editor, rows, objectRow->name, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        TabularSectionResult value;
+        value.uuid = uuid;
+        value.name = name;
+        value.synonym = v8::base::trim(draft.synonym);
+        value.comment = draft.comment;
+        for (std::size_t i = 0; i < attributeNames.size(); ++i) {
+            AttributeResult attribute;
+            attribute.uuid = attributeUuids[i];
+            attribute.name = attributeNames[i];
+            value.attributes.push_back(attribute);
+        }
+        *result = std::move(value);
+    }
+    return true;
+}
+
+namespace {
+
+/// Находит элемент табличной части по имени: возвращает его span в тексте
+/// справочника и uuid.
+bool findTabularSectionItem(const std::u16string& objectText, std::u16string_view sectionName,
+                            ValueSpan* itemSpan, std::u16string* uuid,
+                            std::u16string* error) {
+    std::vector<ValueSpan> items;
+    if (!collectCollectionItems(objectText, kTabularSectionsCollection, &items)) {
+        setError(error, u"Коллекция табличных частей не опознана");
+        return false;
+    }
+    for (const ValueSpan& item : items) {
+        cf::TextNode root;
+        if (!cf::parseText(std::u16string_view(objectText).substr(item.start,
+                                                                 item.end - item.start),
+                           root, nullptr)) {
+            continue;
+        }
+        const cf::TextNode* descriptor = findNamedDescriptor(root, 0);
+        if (descriptor == nullptr) {
+            continue;
+        }
+        std::u16string candidateUuid;
+        std::u16string candidateName;
+        std::u16string candidateSynonym;
+        std::u16string candidateComment;
+        readNameSynonymComment(*descriptor, &candidateUuid, &candidateName, &candidateSynonym,
+                               &candidateComment);
+        if (v8::base::equalsIgnoreCase(candidateName, sectionName)) {
+            *itemSpan = item;
+            *uuid = candidateUuid;
+            return true;
+        }
+    }
+    setError(error, u"Табличная часть «" + std::u16string(sectionName) + u"» не найдена");
+    return false;
+}
+
+/// Копия правила удаления из коллекции реквизитов справочника: элемент
+/// уходит вместе с одной парой «,\r\n».
+std::u16string eraseCollectionItem(std::u16string_view text, const ValueSpan& item,
+                                   const ValueSpan& countSpan, std::uint32_t itemCount,
+                                   std::size_t collectionEnd) {
+    std::size_t start = item.start;
+    std::size_t end = item.end;
+    std::size_t after = end;
+    while (after < text.size() &&
+           (text[after] == u' ' || text[after] == u'\t' || text[after] == u'\r' ||
+            text[after] == u'\n')) {
+        ++after;
+    }
+    if (after < text.size() && text[after] == u',') {
+        end = after + 1;
+        while (end < text.size() &&
+               (text[end] == u' ' || text[end] == u'\r' || text[end] == u'\n')) {
+            ++end;
+        }
+    } else {
+        std::size_t before = start;
+        while (before > 0 && (text[before - 1] == u' ' || text[before - 1] == u'\t' ||
+                              text[before - 1] == u'\r' || text[before - 1] == u'\n')) {
+            --before;
+        }
+        if (before > 0 && text[before - 1] == u',') {
+            start = before - 1;
+        }
+    }
+    std::u16string updated(text);
+    const std::size_t erased = end - start;
+    const std::size_t oldCountLength = countSpan.end - countSpan.start;
+    updated.erase(start, end - start);
+    const std::u16string newCount = numberText(itemCount > 0 ? itemCount - 1 : 0);
+    updated.replace(countSpan.start, oldCountLength, newCount);
+    if (itemCount <= 1) {
+        const std::size_t close =
+            collectionEnd - 1 - erased + (newCount.size() - oldCountLength);
+        std::size_t before = close;
+        while (before > 0 && (updated[before - 1] == u' ' || updated[before - 1] == u'\r' ||
+                              updated[before - 1] == u'\n')) {
+            --before;
+        }
+        if (before > 0 && updated[before - 1] == u',') {
+            updated.erase(before - 1, 1);
+        }
+    }
+    return updated;
+}
+
+/// Записывает обновлённый текст справочника в неприменённую конфигурацию.
+bool replaceCatalogText(DatabaseEditor& editor, const std::vector<FileRow>& rows,
+                        const FileRow& objectRow, const std::u16string& text,
+                        std::u16string* error) {
+    const std::vector<std::uint8_t> payload = encodePayload(text);
+    if (!replaceFileRow(editor, kStagedTable, objectRow, v8::storage::deflateStored(payload),
+                        payload.size(), error)) {
+        return false;
+    }
+    return bumpStagedVersions(editor, rows, objectRow.name, error);
+}
+
+}  // namespace
+
+bool addTabularSectionAttribute(DatabaseEditor& editor, std::u16string_view catalog,
+                                std::u16string_view section,
+                                const CatalogAttributeDraft& draft, AttributeResult* result,
+                                std::u16string* error) {
+    const std::u16string attributeName = v8::base::trim(draft.name);
+    if (!isValidObjectName(attributeName)) {
+        setError(error, u"Недопустимое имя реквизита ТЧ: «" + attributeName + u"»");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!ensureStagedRows(editor, &rows, error)) {
+        return false;
+    }
+    const FileRow* objectRow = nullptr;
+    std::u16string objectText;
+    DescriptorSpans spans;
+    if (!findCatalogFile(rows, v8::base::trim(catalog), &objectRow, &objectText, &spans,
+                         error)) {
+        return false;
+    }
+    ValueSpan sectionSpan;
+    std::u16string sectionUuid;
+    if (!findTabularSectionItem(objectText, v8::base::trim(section), &sectionSpan, &sectionUuid,
+                                error)) {
+        return false;
+    }
+    const std::u16string sectionText =
+        objectText.substr(sectionSpan.start, sectionSpan.end - sectionSpan.start);
+    ValueSpan list;
+    std::uint32_t count = 0;
+    ValueSpan countSpan;
+    if (!findCollectionByGuid(sectionText, kTabularAttributesCollection, &list, &count,
+                              &countSpan)) {
+        setError(error, u"В табличной части «" + std::u16string(section) +
+                            u"» нет коллекции реквизитов");
+        return false;
+    }
+    std::vector<ValueSpan> items;
+    collectCollectionItems(sectionText, kTabularAttributesCollection, &items);
+    for (const ValueSpan& item : items) {
+        AttributeResult candidate;
+        if (parseTabularAttribute(
+                std::u16string_view(sectionText).substr(item.start, item.end - item.start),
+                &candidate) &&
+            v8::base::equalsIgnoreCase(candidate.name, attributeName)) {
+            setError(error, u"Реквизит «" + attributeName + u"» уже есть в табличной части «" +
+                                std::u16string(section) + u"»");
+            return false;
+        }
+    }
+    AttributeResult attribute;
+    attribute.uuid = v8::base::Guid::generate().toString();
+    attribute.name = attributeName;
+    attribute.synonym = v8::base::trim(draft.synonym);
+    if (attribute.synonym.empty()) {
+        attribute.synonym = attributeName;
+    }
+    attribute.comment = draft.comment;
+    attribute.kind = draft.kind;
+    attribute.length = draft.length;
+    attribute.digits = draft.digits;
+    attribute.fraction = draft.fraction;
+    attribute.typeText = attributeTypeText(attribute.kind, attribute.length, attribute.digits,
+                                           attribute.fraction);
+    const std::u16string item = buildTabularAttributeItem(attribute);
+
+    std::u16string updated = sectionText;
+    if (count == 0) {
+        const std::u16string replacement = u"{" +
+                                           std::u16string(kTabularAttributesCollection) +
+                                           u",1,\r\n" + item + u"}";
+        updated.replace(list.start, list.end - list.start, replacement);
+    } else {
+        const std::u16string newCount = numberText(count + 1);
+        const std::ptrdiff_t delta =
+            static_cast<std::ptrdiff_t>(newCount.size()) -
+            static_cast<std::ptrdiff_t>(countSpan.end - countSpan.start);
+        updated.replace(countSpan.start, countSpan.end - countSpan.start, newCount);
+        const std::size_t close = static_cast<std::size_t>(
+            static_cast<std::ptrdiff_t>(list.end - 1) + delta);
+        updated.insert(close, u",\r\n" + item);
+    }
+    std::u16string object = objectText;
+    object.replace(sectionSpan.start, sectionSpan.end - sectionSpan.start, updated);
+    if (!replaceCatalogText(editor, rows, *objectRow, object, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        *result = std::move(attribute);
+    }
+    return true;
+}
+
+bool removeTabularSectionAttribute(DatabaseEditor& editor, std::u16string_view catalog,
+                                   std::u16string_view section,
+                                   std::u16string_view attributeName, std::u16string* error) {
+    std::vector<FileRow> rows;
+    if (!ensureStagedRows(editor, &rows, error)) {
+        return false;
+    }
+    const FileRow* objectRow = nullptr;
+    std::u16string objectText;
+    DescriptorSpans spans;
+    if (!findCatalogFile(rows, v8::base::trim(catalog), &objectRow, &objectText, &spans,
+                         error)) {
+        return false;
+    }
+    ValueSpan sectionSpan;
+    std::u16string sectionUuid;
+    if (!findTabularSectionItem(objectText, v8::base::trim(section), &sectionSpan, &sectionUuid,
+                                error)) {
+        return false;
+    }
+    const std::u16string sectionText =
+        objectText.substr(sectionSpan.start, sectionSpan.end - sectionSpan.start);
+    ValueSpan list;
+    std::uint32_t count = 0;
+    ValueSpan countSpan;
+    if (!findCollectionByGuid(sectionText, kTabularAttributesCollection, &list, &count,
+                              &countSpan)) {
+        setError(error, u"В табличной части «" + std::u16string(section) +
+                            u"» нет коллекции реквизитов");
+        return false;
+    }
+    std::vector<ValueSpan> items;
+    collectCollectionItems(sectionText, kTabularAttributesCollection, &items);
+    std::optional<ValueSpan> found;
+    for (const ValueSpan& item : items) {
+        AttributeResult candidate;
+        if (parseTabularAttribute(
+                std::u16string_view(sectionText).substr(item.start, item.end - item.start),
+                &candidate) &&
+            v8::base::equalsIgnoreCase(candidate.name, attributeName)) {
+            found = item;
+            break;
+        }
+    }
+    if (!found.has_value()) {
+        setError(error, u"В табличной части «" + std::u16string(section) + u"» нет реквизита «" +
+                            std::u16string(attributeName) + u"»");
+        return false;
+    }
+    std::u16string updated = eraseCollectionItem(sectionText, *found, countSpan, count, list.end);
+    std::u16string object = objectText;
+    object.replace(sectionSpan.start, sectionSpan.end - sectionSpan.start, updated);
+    return replaceCatalogText(editor, rows, *objectRow, object, error);
+}
+
+bool updateTabularSectionAttribute(DatabaseEditor& editor, std::u16string_view catalog,
+                                   std::u16string_view section,
+                                   const CatalogAttributeUpdate& update,
+                                   AttributeResult* result, std::u16string* error) {
+    std::vector<FileRow> rows;
+    if (!ensureStagedRows(editor, &rows, error)) {
+        return false;
+    }
+    const FileRow* objectRow = nullptr;
+    std::u16string objectText;
+    DescriptorSpans spans;
+    if (!findCatalogFile(rows, v8::base::trim(catalog), &objectRow, &objectText, &spans,
+                         error)) {
+        return false;
+    }
+    ValueSpan sectionSpan;
+    std::u16string sectionUuid;
+    if (!findTabularSectionItem(objectText, v8::base::trim(section), &sectionSpan, &sectionUuid,
+                                error)) {
+        return false;
+    }
+    const std::u16string sectionText =
+        objectText.substr(sectionSpan.start, sectionSpan.end - sectionSpan.start);
+    std::vector<ValueSpan> items;
+    if (!collectCollectionItems(sectionText, kTabularAttributesCollection, &items)) {
+        setError(error, u"В табличной части «" + std::u16string(section) +
+                            u"» нет коллекции реквизитов");
+        return false;
+    }
+    AttributeResult current;
+    ValueSpan itemSpan;
+    bool found = false;
+    for (const ValueSpan& item : items) {
+        AttributeResult candidate;
+        if (parseTabularAttribute(
+                std::u16string_view(sectionText).substr(item.start, item.end - item.start),
+                &candidate) &&
+            v8::base::equalsIgnoreCase(candidate.name, update.name)) {
+            current = candidate;
+            itemSpan = item;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        setError(error, u"В табличной части «" + std::u16string(section) + u"» нет реквизита «" +
+                            v8::base::trim(update.name) + u"»");
+        return false;
+    }
+    AttributeResult next = current;
+    if (update.newName.has_value()) {
+        const std::u16string newName = v8::base::trim(*update.newName);
+        if (!isValidObjectName(newName)) {
+            setError(error, u"Недопустимое имя реквизита: «" + newName + u"»");
+            return false;
+        }
+        for (const ValueSpan& other : items) {
+            if (other.start == itemSpan.start) {
+                continue;
+            }
+            AttributeResult candidate;
+            if (parseTabularAttribute(
+                    std::u16string_view(sectionText)
+                        .substr(other.start, other.end - other.start),
+                    &candidate) &&
+                v8::base::equalsIgnoreCase(candidate.name, newName)) {
+                setError(error, u"Реквизит «" + newName + u"» уже есть в табличной части «" +
+                                    std::u16string(section) + u"»");
+                return false;
+            }
+        }
+        next.name = newName;
+    }
+    if (update.synonym.has_value()) {
+        next.synonym = *update.synonym;
+    }
+    if (update.comment.has_value()) {
+        next.comment = *update.comment;
+    }
+    if (update.kind.has_value()) {
+        next.kind = *update.kind;
+    }
+    if (update.length.has_value()) {
+        next.length = *update.length;
+    }
+    if (update.digits.has_value()) {
+        next.digits = *update.digits;
+    }
+    if (update.fraction.has_value()) {
+        next.fraction = *update.fraction;
+    }
+
+    const std::u16string_view itemText = std::u16string_view(sectionText).substr(
+        itemSpan.start, itemSpan.end - itemSpan.start);
+    std::vector<std::pair<std::size_t, std::pair<std::size_t, std::u16string>>> replacements;
+    std::size_t i = itemText.find(u"{1,0,");
+    if (i != std::u16string_view::npos) {
+        if (!skipValue(itemText, i)) {
+            setError(error, u"Не удалось разобрать реквизит «" + current.name + u"»");
+            return false;
+        }
+        std::size_t cursor = i;
+        if (!skipComma(itemText, cursor)) {
+            setError(error, u"Не удалось разобрать имя реквизита «" + current.name + u"»");
+            return false;
+        }
+        const std::optional<ValueSpan> nameSpan = nextValueSpan(itemText, cursor);
+        if (!nameSpan.has_value()) {
+            setError(error, u"Не удалось разобрать имя реквизита «" + current.name + u"»");
+            return false;
+        }
+        std::size_t afterName = nameSpan->end;
+        if (!skipComma(itemText, afterName)) {
+            setError(error, u"Не удалось разобрать синоним реквизита «" + current.name + u"»");
+            return false;
+        }
+        const std::optional<ValueSpan> synonymSpan = nextValueSpan(itemText, afterName);
+        if (!synonymSpan.has_value()) {
+            setError(error, u"Не удалось разобрать синоним реквизита «" + current.name + u"»");
+            return false;
+        }
+        std::size_t afterSynonym = synonymSpan->end;
+        if (!skipComma(itemText, afterSynonym)) {
+            setError(error, u"Не удалось разобрать комментарий реквизита «" + current.name + u"»");
+            return false;
+        }
+        const std::optional<ValueSpan> commentSpan = nextValueSpan(itemText, afterSynonym);
+        if (!commentSpan.has_value()) {
+            setError(error, u"Не удалось разобрать комментарий реквизита «" + current.name + u"»");
+            return false;
+        }
+        if (update.newName.has_value()) {
+            replacements.push_back({nameSpan->start, {nameSpan->end - nameSpan->start,
+                                                      quoteString(next.name)}});
+        }
+        if (update.synonym.has_value()) {
+            replacements.push_back({synonymSpan->start, {synonymSpan->end - synonymSpan->start,
+                                                         localizedList(next.synonym)}});
+        }
+        if (update.comment.has_value()) {
+            replacements.push_back({commentSpan->start, {commentSpan->end - commentSpan->start,
+                                                         quoteString(next.comment)}});
+        }
+    }
+    if (update.kind.has_value() || update.length.has_value() || update.digits.has_value() ||
+        update.fraction.has_value()) {
+        const std::size_t pattern = itemText.find(u"{\"Pattern\",");
+        if (pattern == std::u16string_view::npos) {
+            setError(error, u"Не удалось разобрать тип реквизита «" + current.name + u"»");
+            return false;
+        }
+        std::size_t cursor = pattern + 1;
+        if (!skipValue(itemText, cursor) || !skipSpaces(itemText, cursor) ||
+            itemText[cursor] != u',') {
+            setError(error, u"Не удалось разобрать тип реквизита «" + current.name + u"»");
+            return false;
+        }
+        ++cursor;
+        const std::optional<ValueSpan> typeSpan = nextValueSpan(itemText, cursor);
+        if (!typeSpan.has_value()) {
+            setError(error, u"Не удалось разобрать тип реквизита «" + current.name + u"»");
+            return false;
+        }
+        replacements.push_back({typeSpan->start,
+                                {typeSpan->end - typeSpan->start,
+                                 attributePattern(next.kind, next.length, next.digits,
+                                                  next.fraction)}});
+    }
+    std::sort(replacements.begin(), replacements.end(),
+              [](const auto& lhs, const auto& rhs) { return lhs.first > rhs.first; });
+    std::u16string updatedItem(itemText);
+    for (const auto& [offset, change] : replacements) {
+        updatedItem.replace(offset, change.first, change.second);
+    }
+    std::u16string updated = sectionText;
+    updated.replace(itemSpan.start, itemSpan.end - itemSpan.start, updatedItem);
+    std::u16string object = objectText;
+    object.replace(sectionSpan.start, sectionSpan.end - sectionSpan.start, updated);
+    if (!replaceCatalogText(editor, rows, *objectRow, object, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        *result = std::move(next);
+    }
+    return true;
+}
 
 bool parseTabularSectionsText(std::u16string_view catalogText, std::u16string_view catalogUuid,
                              std::u16string_view dbNamesText,

@@ -127,8 +127,10 @@ std::optional<std::uint32_t> schemaFieldCount(std::u16string_view schema,
     return count;
 }
 
-std::optional<std::u16string> addSchemaField(std::u16string_view schema, std::uint32_t tableNumber,
-                                             const TableFieldDraft& field, std::u16string* error) {
+std::optional<std::u16string> addSchemaFieldByName(std::u16string_view schema,
+                                                   std::u16string_view tableName,
+                                                   const TableFieldDraft& field,
+                                                   std::u16string* error) {
     if (schema.empty()) {
         setError(error, u"Текст DBSCHEMA пуст");
         return std::nullopt;
@@ -137,17 +139,17 @@ std::optional<std::u16string> addSchemaField(std::u16string_view schema, std::ui
         setError(error, u"У поля нет имени");
         return std::nullopt;
     }
-    const std::u16string header = u"{\"Reference" + number(tableNumber) + u"\",";
+    const std::u16string header = u"{\"" + std::u16string(tableName) + u"\",";
     const std::size_t start = schema.find(header);
     if (start == std::u16string_view::npos) {
-        setError(error, u"В DBSCHEMA нет таблицы Reference" + number(tableNumber));
+        setError(error, u"В DBSCHEMA нет таблицы " + std::u16string(tableName));
         return std::nullopt;
     }
     std::size_t i = start + 1;
     for (int skip = 0; skip < 4; ++skip) {
         if (!skipValue(schema, i)) {
             setError(error, u"Не удалось разобрать заголовок таблицы Reference" +
-                                number(tableNumber));
+                                std::u16string(tableName));
             return std::nullopt;
         }
         while (i < schema.size() && (schema[i] == u',' || schema[i] == u'\r' ||
@@ -156,7 +158,7 @@ std::optional<std::u16string> addSchemaField(std::u16string_view schema, std::ui
         }
     }
     if (i >= schema.size() || schema[i] != u'{') {
-        setError(error, u"Не удалось найти список полей Reference" + number(tableNumber));
+        setError(error, u"Не удалось найти список полей Reference" + std::u16string(tableName));
         return std::nullopt;
     }
     const std::size_t listOpen = i;
@@ -166,7 +168,7 @@ std::optional<std::u16string> addSchemaField(std::u16string_view schema, std::ui
         ++i;
     }
     if (i == countStart) {
-        setError(error, u"Не удалось прочитать число полей Reference" + number(tableNumber));
+        setError(error, u"Не удалось прочитать число полей Reference" + std::u16string(tableName));
         return std::nullopt;
     }
     std::uint32_t count = 0;
@@ -175,7 +177,7 @@ std::optional<std::u16string> addSchemaField(std::u16string_view schema, std::ui
     }
     const std::size_t listEnd = matchingBrace(schema, listOpen);
     if (listEnd == std::u16string_view::npos) {
-        setError(error, u"Список полей Reference" + number(tableNumber) + u" не закрыт");
+        setError(error, u"Список полей Reference" + std::u16string(tableName) + u" не закрыт");
         return std::nullopt;
     }
 
@@ -216,21 +218,21 @@ std::optional<std::u16string> addSchemaField(std::u16string_view schema, std::ui
     return result;
 }
 
-std::optional<std::u16string> removeSchemaField(std::u16string_view schema,
-                                                std::uint32_t tableNumber,
-                                                const std::u16string& fieldName,
-                                                std::u16string* error) {
-    const std::u16string header = u"{\"Reference" + number(tableNumber) + u"\",";
+std::optional<std::u16string> removeSchemaFieldByName(std::u16string_view schema,
+                                                      std::u16string_view tableName,
+                                                      const std::u16string& fieldName,
+                                                      std::u16string* error) {
+    const std::u16string header = u"{\"" + std::u16string(tableName) + u"\",";
     const std::size_t start = schema.find(header);
     if (start == std::u16string_view::npos) {
-        setError(error, u"В DBSCHEMA нет таблицы Reference" + number(tableNumber));
+        setError(error, u"В DBSCHEMA нет таблицы " + std::u16string(tableName));
         return std::nullopt;
     }
     std::size_t i = start + 1;
     for (int skip = 0; skip < 4; ++skip) {
         if (!skipValue(schema, i)) {
             setError(error, u"Не удалось разобрать заголовок таблицы Reference" +
-                                number(tableNumber));
+                                std::u16string(tableName));
             return std::nullopt;
         }
         while (i < schema.size() && (schema[i] == u',' || schema[i] == u'\r' ||
@@ -239,7 +241,7 @@ std::optional<std::u16string> removeSchemaField(std::u16string_view schema,
         }
     }
     if (i >= schema.size() || schema[i] != u'{') {
-        setError(error, u"Не удалось найти список полей Reference" + number(tableNumber));
+        setError(error, u"Не удалось найти список полей Reference" + std::u16string(tableName));
         return std::nullopt;
     }
     const std::size_t countStart = i + 1;
@@ -250,7 +252,7 @@ std::optional<std::u16string> removeSchemaField(std::u16string_view schema,
         ++countEnd;
     }
     if (countEnd == countStart) {
-        setError(error, u"Не удалось прочитать число полей Reference" + number(tableNumber));
+        setError(error, u"Не удалось прочитать число полей Reference" + std::u16string(tableName));
         return std::nullopt;
     }
     std::size_t cursor = countEnd;
@@ -263,7 +265,7 @@ std::optional<std::u16string> removeSchemaField(std::u16string_view schema,
         }
         const std::size_t entryStart = cursor;
         if (!skipValue(schema, cursor)) {
-            setError(error, u"Список полей Reference" + number(tableNumber) + u" не разобран");
+            setError(error, u"Список полей Reference" + std::u16string(tableName) + u" не разобран");
             return std::nullopt;
         }
         const std::u16string prefix = u"{\"" + fieldName + u"\",";
@@ -276,7 +278,7 @@ std::optional<std::u16string> removeSchemaField(std::u16string_view schema,
     }
     if (foundStart == std::u16string_view::npos) {
         setError(error, u"В DBSCHEMA нет поля " + fieldName + u" у Reference" +
-                            number(tableNumber));
+                            std::u16string(tableName));
         return std::nullopt;
     }
 
@@ -392,6 +394,21 @@ std::optional<std::u16string> addDbNamesField(std::u16string_view names,
     const std::u16string entry = u",\r\n{" + fieldGuid + u",\"Fld\"," + number(fieldNumber) + u"}";
     result.insert(close, entry);
     return result;
+}
+
+std::optional<std::u16string> addSchemaField(std::u16string_view schema,
+                                             std::uint32_t tableNumber,
+                                             const TableFieldDraft& field,
+                                             std::u16string* error) {
+    return addSchemaFieldByName(schema, u"Reference" + number(tableNumber), field, error);
+}
+
+std::optional<std::u16string> removeSchemaField(std::u16string_view schema,
+                                                std::uint32_t tableNumber,
+                                                const std::u16string& fieldName,
+                                                std::u16string* error) {
+    return removeSchemaFieldByName(schema, u"Reference" + number(tableNumber), fieldName,
+                                   error);
 }
 
 } // namespace v8::metadata

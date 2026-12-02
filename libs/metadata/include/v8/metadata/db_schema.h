@@ -35,6 +35,16 @@ std::optional<std::uint32_t> schemaFieldCount(std::u16string_view schema,
 /// Убирает поле из описания таблицы `Reference<number>`: удаляет узел и
 /// уменьшает счётчик полей.  Запись в `DBNames` платформа при удалении
 /// реквизита оставляет на месте — так же поступаем и мы.
+/// То же, но таблица задаётся своим именем в схеме: `Reference53`, `VT80`.
+std::optional<std::u16string> addSchemaFieldByName(std::u16string_view schema,
+                                                   std::u16string_view tableName,
+                                                   const TableFieldDraft& field,
+                                                   std::u16string* error);
+std::optional<std::u16string> removeSchemaFieldByName(std::u16string_view schema,
+                                                      std::u16string_view tableName,
+                                                      const std::u16string& fieldName,
+                                                      std::u16string* error);
+
 std::optional<std::u16string> removeSchemaField(std::u16string_view schema,
                                                 std::uint32_t tableNumber,
                                                 const std::u16string& fieldName,

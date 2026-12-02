@@ -233,6 +233,36 @@ bool parseTabularSectionsText(std::u16string_view catalogText, std::u16string_vi
                              std::vector<TabularSectionResult>* sections,
                              std::u16string* error);
 
+/// Заготовка новой табличной части. Реквизиты — те же `CatalogAttributeDraft`,
+/// что и у справочника (поле `catalog` не используется).
+struct TabularSectionDraft {
+    std::u16string catalog;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    std::vector<CatalogAttributeDraft> attributes;
+};
+
+/// Добавляет табличную часть в неприменённую конфигурацию (`CONFIGSAVE`).
+/// Физическую таблицу, `DBSCHEMA`/`SCHEMASTORAGE` и `DBNames` создаёт
+/// применение конфигурации (своё — ADR-0044, иначе платформа).
+bool addTabularSection(v8::storage::DatabaseEditor& editor, const TabularSectionDraft& draft,
+                       TabularSectionResult* result, std::u16string* error);
+
+/// Добавляет, меняет и удаляет реквизит табличной части в неприменённой
+/// конфигурации.  Физические поля перестраивает применение (ADR-0044).
+bool addTabularSectionAttribute(v8::storage::DatabaseEditor& editor,
+                                std::u16string_view catalog, std::u16string_view section,
+                                const CatalogAttributeDraft& draft, AttributeResult* result,
+                                std::u16string* error);
+bool updateTabularSectionAttribute(v8::storage::DatabaseEditor& editor,
+                                   std::u16string_view catalog, std::u16string_view section,
+                                   const CatalogAttributeUpdate& update,
+                                   AttributeResult* result, std::u16string* error);
+bool removeTabularSectionAttribute(v8::storage::DatabaseEditor& editor,
+                                   std::u16string_view catalog, std::u16string_view section,
+                                   std::u16string_view attributeName, std::u16string* error);
+
 /// Табличные части справочника из текущей конфигурации (ADR-0044).
 bool readCatalogTabularSections(const std::filesystem::path& databasePath,
                                 std::u16string_view catalog,
@@ -314,6 +344,11 @@ struct ApplyResult {
     std::size_t attributesRemoved = 0;
     /// Сколько новых справочников получило физические таблицы.
     std::size_t catalogsAdded = 0;
+    /// Сколько новых табличных частей получило физические таблицы.
+    std::size_t tabularSectionsAdded = 0;
+    /// Сколько реквизитов табличных частей добавлено и удалено.
+    std::size_t tabularAttributesAdded = 0;
+    std::size_t tabularAttributesRemoved = 0;
 };
 
 /// Дописывает физические поля для реквизитов применённой конфигурации, у
