@@ -981,6 +981,14 @@ bool DatabaseEditor::addTableFields(std::u16string_view tableName,
         return false;
     }
     const std::uint32_t oldLength = table->recordLength();
+    std::vector<std::uint8_t> oldStream;
+    {
+        auto reader = ObjectReader::open(impl_->store, DatabaseFormat::Version8_3_8,
+                                         table->files().data, error);
+        if (!reader || !reader->readAll(oldStream, error)) {
+            return false;
+        }
+    }
     const std::u16string descriptor = withAddedFields(table->descriptor(), fieldLines);
     if (descriptor == table->descriptor()) {
         setError(error, tablePrefix(table->name()) + u"не удалось вставить поля в описание");
@@ -993,12 +1001,18 @@ bool DatabaseEditor::addTableFields(std::u16string_view tableName,
         return false;
     }
     impl_->dirty = true;
+    // Между старой раскладкой и новой файл данных не делится на новую длину
+    // записи, и читатель отбросил бы таблицу.  На время перестройки данных
+    // в рабочей копии не остаётся: строки уже прочитаны, ниже запишем новые.
+    if (!impl_->writer->writeAll(table->files().data, {}, error)) {
+        return false;
+    }
     if (!impl_->reload(error)) {
         return false;
     }
     const Table* updated = findTable(tableName);
     if (updated == nullptr) {
-        setError(error, u"Таблица пропала после правки описания: " +
+        setError(error, u"addTableFields: таблица пропала после правки описания: " +
                             std::u16string(tableName));
         return false;
     }
@@ -1008,15 +1022,6 @@ bool DatabaseEditor::addTableFields(std::u16string_view tableName,
         return false;
     }
 
-    auto reader = ObjectReader::open(impl_->store, DatabaseFormat::Version8_3_8,
-                                     updated->files().data, error);
-    if (!reader) {
-        return false;
-    }
-    std::vector<std::uint8_t> oldStream;
-    if (!reader->readAll(oldStream, error)) {
-        return false;
-    }
     if (oldStream.size() % oldLength != 0) {
         setError(error, tablePrefix(updated->name()) + u"длина записей не делит файл данных");
         return false;
@@ -1052,6 +1057,14 @@ bool DatabaseEditor::removeTableFields(std::u16string_view tableName,
     }
     const std::uint32_t oldLength = table->recordLength();
     const std::vector<Field> oldFields = table->fields();
+    std::vector<std::uint8_t> oldStream;
+    {
+        auto reader = ObjectReader::open(impl_->store, DatabaseFormat::Version8_3_8,
+                                         table->files().data, error);
+        if (!reader || !reader->readAll(oldStream, error)) {
+            return false;
+        }
+    }
     for (const std::u16string& name : fieldNames) {
         const Field* field = table->findField(name);
         if (field == nullptr) {
@@ -1078,12 +1091,17 @@ bool DatabaseEditor::removeTableFields(std::u16string_view tableName,
         return false;
     }
     impl_->dirty = true;
+    // Старый поток строк не делится на новую длину записи: на время
+    // перестройки рабочая копия остаётся без данных (целевой файл не тронут).
+    if (!impl_->writer->writeAll(table->files().data, {}, error)) {
+        return false;
+    }
     if (!impl_->reload(error)) {
         return false;
     }
     const Table* updated = findTable(tableName);
     if (updated == nullptr) {
-        setError(error, u"Таблица пропала после правки описания: " +
+        setError(error, u"removeTableFields: таблица пропала после правки описания: " +
                             std::u16string(tableName));
         return false;
     }
@@ -1093,15 +1111,6 @@ bool DatabaseEditor::removeTableFields(std::u16string_view tableName,
         return false;
     }
 
-    auto reader = ObjectReader::open(impl_->store, DatabaseFormat::Version8_3_8,
-                                     updated->files().data, error);
-    if (!reader) {
-        return false;
-    }
-    std::vector<std::uint8_t> oldStream;
-    if (!reader->readAll(oldStream, error)) {
-        return false;
-    }
     if (oldStream.size() % oldLength != 0) {
         setError(error, tablePrefix(updated->name()) + u"длина записей не делит файл данных");
         return false;
