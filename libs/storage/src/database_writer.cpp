@@ -285,12 +285,12 @@ bool compactTableBlobs(DatabaseEditor::Impl& impl, const Table& table, std::u16s
     return impl.writer->writeAll(table.files().blob, fresh, error);
 }
 
-/// Adds one descriptor to the table catalog of the root object and rewrites
-/// the root stream.  The catalog keeps the shape the platform writes: chunk 1
-/// holds the locale, the table counter and one chunk index per descriptor,
-/// the descriptors follow as chains of their own (1cd-format.md §5).
-bool appendTableDescriptor(DatabaseEditor::Impl& impl, std::u16string_view descriptor,
-                           std::u16string* error) {
+/// Reads the table catalog of the root object: the locale, and one descriptor
+/// per table in catalog order (1cd-format.md §5).
+bool readRootDescriptors(DatabaseEditor::Impl& impl,
+                         std::vector<std::vector<std::uint8_t>>* descriptors,
+                         std::array<std::uint8_t, kRootLocaleSize>* locale,
+                         std::u16string* error) {
     auto reader = ObjectReader::open(impl.store, DatabaseFormat::Version8_3_8, kRootObjectBlock,
                                      error);
     if (!reader) {
@@ -315,9 +315,8 @@ bool appendTableDescriptor(DatabaseEditor::Impl& impl, std::u16string_view descr
         setError(error, u"Некорректный каталог таблиц в корневом объекте");
         return false;
     }
-
-    std::vector<std::vector<std::uint8_t>> descriptors;
-    descriptors.reserve(static_cast<std::size_t>(tableCount) + 1);
+    descriptors->clear();
+    descriptors->reserve(static_cast<std::size_t>(tableCount));
     for (std::int32_t i = 0; i < tableCount; ++i) {
         const std::uint32_t chunk =
             ByteReader::u32At(catalog, kRootCatalogHeader + static_cast<std::size_t>(i) * 4);
@@ -325,13 +324,21 @@ bool appendTableDescriptor(DatabaseEditor::Impl& impl, std::u16string_view descr
         if (!readBlobChain(rootStream, chunk, bytes, error)) {
             return false;
         }
-        descriptors.push_back(std::move(bytes));
+        descriptors->push_back(std::move(bytes));
     }
-    const std::string added = v8::base::toUtf8(descriptor);
-    descriptors.emplace_back(added.begin(), added.end());
+    if (locale != nullptr) {
+        std::copy(catalog.begin(), catalog.begin() + kRootLocaleSize, locale->begin());
+    }
+    return true;
+}
 
-    // Chunk plan: chunk 0 is reserved, chunk 1 starts the catalog, then one
-    // chain per descriptor in catalog order.
+/// Rewrites the whole table catalog and the descriptor chains of the root
+/// object.  The layout is the one the platform writes: chunk 0 is reserved,
+/// chunk 1 starts the catalog, then one chain per descriptor.
+bool writeRootDescriptors(DatabaseEditor::Impl& impl,
+                          const std::vector<std::vector<std::uint8_t>>& descriptors,
+                          const std::array<std::uint8_t, kRootLocaleSize>& locale,
+                          std::u16string* error) {
     const std::size_t catalogLength = kRootCatalogHeader + descriptors.size() * 4;
     const std::size_t catalogChunks = chunkCount(catalogLength);
     std::vector<std::uint32_t> firstChunk(descriptors.size());
@@ -343,7 +350,7 @@ bool appendTableDescriptor(DatabaseEditor::Impl& impl, std::u16string_view descr
     std::vector<std::uint8_t> rebuilt(static_cast<std::size_t>(nextChunk) * kBlobChunkSize,
                                       std::uint8_t{0});
     std::vector<std::uint8_t> catalogBytes(catalogLength, std::uint8_t{0});
-    std::memcpy(catalogBytes.data(), catalog.data(), kRootLocaleSize);
+    std::copy(locale.begin(), locale.end(), catalogBytes.begin());
     ByteWriter::u32At(catalogBytes, kRootLocaleSize,
                       static_cast<std::uint32_t>(descriptors.size()));
     for (std::size_t i = 0; i < descriptors.size(); ++i) {
@@ -354,6 +361,64 @@ bool appendTableDescriptor(DatabaseEditor::Impl& impl, std::u16string_view descr
         writeBlobChain(rebuilt, firstChunk[i], descriptors[i]);
     }
     return impl.writer->writeAll(kRootObjectBlock, rebuilt, error);
+}
+
+/// Appends one descriptor to the table catalog of the root object.
+bool appendTableDescriptor(DatabaseEditor::Impl& impl, std::u16string_view descriptor,
+                           std::u16string* error) {
+    std::vector<std::vector<std::uint8_t>> descriptors;
+    std::array<std::uint8_t, kRootLocaleSize> locale{};
+    if (!readRootDescriptors(impl, &descriptors, &locale, error)) {
+        return false;
+    }
+    const std::string added = v8::base::toUtf8(descriptor);
+    descriptors.emplace_back(added.begin(), added.end());
+    return writeRootDescriptors(impl, descriptors, locale, error);
+}
+
+/// Replaces the descriptor of the table `tableName` in the root catalog; the
+/// other descriptors are kept byte for byte.
+bool replaceTableDescriptor(DatabaseEditor::Impl& impl, std::u16string_view tableName,
+                            std::u16string_view descriptor, std::u16string* error) {
+    std::vector<std::vector<std::uint8_t>> descriptors;
+    std::array<std::uint8_t, kRootLocaleSize> locale{};
+    if (!readRootDescriptors(impl, &descriptors, &locale, error)) {
+        return false;
+    }
+    const std::string prefix = v8::base::toUtf8(u"{\"" + std::u16string(tableName) + u"\"");
+    const std::string added = v8::base::toUtf8(descriptor);
+    bool replaced = false;
+    for (std::vector<std::uint8_t>& item : descriptors) {
+        if (item.size() >= prefix.size() &&
+            std::memcmp(item.data(), prefix.data(), prefix.size()) == 0) {
+            item.assign(added.begin(), added.end());
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced) {
+        setError(error, u"В каталоге таблиц нет описания " + std::u16string(tableName));
+        return false;
+    }
+    return writeRootDescriptors(impl, descriptors, locale, error);
+}
+
+/// Inserts new field nodes into the table descriptor before the `Indexes` node.
+/// Descriptors use plain LF line ends and a `},` separator between fields.
+std::u16string withAddedFields(std::u16string_view descriptor,
+                               const std::vector<std::u16string>& fieldLines) {
+    const std::u16string marker = u"\n},\n{\"Indexes\"";
+    const std::size_t pos = descriptor.find(marker);
+    if (pos == std::u16string_view::npos) {
+        return std::u16string(descriptor);
+    }
+    std::u16string inserted;
+    for (const std::u16string& line : fieldLines) {
+        inserted += u",\n" + line;
+    }
+    std::u16string result(descriptor);
+    result.insert(pos, inserted);
+    return result;
 }
 
 } // namespace
@@ -858,6 +923,76 @@ bool DatabaseEditor::createTable(const NewTableSpec& spec, TableLocations* locat
         *locations = created;
     }
     return true;
+}
+
+bool DatabaseEditor::addTableFields(std::u16string_view tableName,
+                                    const std::vector<std::u16string>& fieldLines,
+                                    std::u16string* error) {
+    if (fieldLines.empty()) {
+        return true;
+    }
+    const Table* table = findTable(tableName);
+    if (table == nullptr) {
+        setError(error, u"Таблица не найдена: " + std::u16string(tableName));
+        return false;
+    }
+    if (table->files().data == 0) {
+        setError(error, tablePrefix(table->name()) + u"нет файла данных");
+        return false;
+    }
+    const std::uint32_t oldLength = table->recordLength();
+    const std::u16string descriptor = withAddedFields(table->descriptor(), fieldLines);
+    if (descriptor == table->descriptor()) {
+        setError(error, tablePrefix(table->name()) + u"не удалось вставить поля в описание");
+        return false;
+    }
+
+    // Сначала описание: после него таблица уже знает новую раскладку записи,
+    // и остаётся дописать строки.  Пока строки старые, строки никто не читает.
+    if (!replaceTableDescriptor(*impl_, table->name(), descriptor, error)) {
+        return false;
+    }
+    impl_->dirty = true;
+    if (!impl_->reload(error)) {
+        return false;
+    }
+    const Table* updated = findTable(tableName);
+    if (updated == nullptr) {
+        setError(error, u"Таблица пропала после правки описания: " +
+                            std::u16string(tableName));
+        return false;
+    }
+    const std::uint32_t newLength = updated->recordLength();
+    if (newLength <= oldLength) {
+        setError(error, tablePrefix(updated->name()) + u"поля не увеличили длину записи");
+        return false;
+    }
+
+    auto reader = ObjectReader::open(impl_->store, DatabaseFormat::Version8_3_8,
+                                     updated->files().data, error);
+    if (!reader) {
+        return false;
+    }
+    std::vector<std::uint8_t> oldStream;
+    if (!reader->readAll(oldStream, error)) {
+        return false;
+    }
+    if (oldStream.size() % oldLength != 0) {
+        setError(error, tablePrefix(updated->name()) + u"длина записей не делит файл данных");
+        return false;
+    }
+    const std::size_t rows = oldStream.size() / oldLength;
+    std::vector<std::uint8_t> newStream(rows * newLength, std::uint8_t{0});
+    for (std::size_t row = 0; row < rows; ++row) {
+        std::memcpy(newStream.data() + row * newLength, oldStream.data() + row * oldLength,
+                    oldLength);
+    }
+    // Новые поля дописываются в конец записи и получают пустые значения.
+    if (!impl_->writer->writeAll(updated->files().data, newStream, error)) {
+        return false;
+    }
+    impl_->dirty = true;
+    return impl_->reload(error);
 }
 
 bool DatabaseEditor::writeRecordRaw(std::u16string_view tableName, std::uint32_t record,                                    std::span<const std::uint8_t> bytes,

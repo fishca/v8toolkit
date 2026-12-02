@@ -96,6 +96,15 @@ public:
     bool createTable(const NewTableSpec& spec, TableLocations* locations,
                      std::u16string* error);
 
+    /// Adds fields to an existing table (ADR-0043): writes the new field lines
+    /// into the table descriptor, keeps the catalog in the root object in sync
+    /// and extends every row with the default value of the added fields.  The
+    /// data object grows in place, indexes stay valid because record numbers
+    /// and keys do not change.
+    bool addTableFields(std::u16string_view table,
+                        const std::vector<std::u16string>& fieldLines,
+                        std::u16string* error);
+
     /// Diagnostic: replaces the bytes of a live row exactly as given and does
     /// **not** touch the table's indexes.  Needed to stage states that the
     /// platform itself repairs (`1C:Designer /IBCheckAndRepair -ReIndex`), for
