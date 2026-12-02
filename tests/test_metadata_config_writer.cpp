@@ -2491,3 +2491,33 @@ V8_TEST(metadata_common_module_flags_and_rename) {
         CHECK(properties.comment == u"правка");
     }
 }
+
+V8_TEST(metadata_remove_common_module) {
+    TempFile file("common-module-remove");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        v8::metadata::CommonModuleDraft draft;
+        draft.name = u"Удаляемый";
+        v8::metadata::CommonModuleResult created;
+        CHECK(v8::metadata::addCommonModule(*editor, draft, &created, &error));
+        CHECK(!created.uuid.empty());
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeCommonModule(*editor, u"Удаляемый", &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string text;
+    CHECK(!v8::metadata::readCommonModule(file.path(), u"Удаляемый", &text, &error));
+    v8::metadata::CommonModuleDraft properties;
+    CHECK(!v8::metadata::readCommonModuleProperties(file.path(), u"Удаляемый", &properties,
+                                                    &error));
+}
