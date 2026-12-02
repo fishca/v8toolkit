@@ -2219,3 +2219,63 @@ V8_TEST(metadata_add_reference_attribute_native_apply) {
     }
     CHECK(false);
 }
+
+V8_TEST(metadata_remove_tabular_section_keeps_table) {
+    TempFile file("tabular-remove");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::TabularSectionDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Товары";
+        v8::metadata::TabularSectionResult created;
+        CHECK(v8::metadata::addTabularSection(*editor, draft, &created, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ApplyResult applied;
+        CHECK(v8::metadata::applyStagedConfiguration(*editor, &applied, &error));
+        CHECK_EQ(applied.tabularSectionsAdded, std::size_t{1});
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::TabularSectionResult> sections;
+    CHECK(v8::metadata::readCatalogTabularSections(file.path(), u"Справочник1", &sections, &error));
+    CHECK_EQ(sections.size(), std::size_t{1});
+    if (sections.size() != 1) {
+        return;
+    }
+    const std::u16string tableName = sections[0].tableName;
+
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeTabularSection(*editor, u"Справочник1", u"Товары", &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ApplyResult applied;
+        CHECK(v8::metadata::applyStagedConfiguration(*editor, &applied, &error));
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::TabularSectionResult> after;
+    CHECK(v8::metadata::readCatalogTabularSections(file.path(), u"Справочник1", &after, &error));
+    CHECK(after.empty());
+
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database != nullptr) {
+        CHECK(database->findTable(tableName) != nullptr);  // платформа таблицу не удаляет
+    }
+}
