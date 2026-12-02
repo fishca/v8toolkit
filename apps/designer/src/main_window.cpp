@@ -51,6 +51,7 @@
 
 #include "bsl_highlighter.h"
 #include "catalog_create.h"
+#include "common_module_dialog.h"
 #include "catalog_edit.h"
 #include "catalog_attribute_dialog.h"
 #include "catalog_edit_dialog.h"
@@ -1984,6 +1985,16 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
     }
 
     QMenu menu(this);
+    const bool isCommonModule = object.typeTitle == u"Общий модуль";
+    if (isCommonModule) {
+        QAction* properties = menu.addAction(QStringLiteral("Свойства общего модуля…"));
+        connect(properties, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            editCommonModule(categoryIndex, objectIndex, true);
+        });
+        if (!modules.empty()) {
+            menu.addSeparator();
+        }
+    }
     if (isCatalog) {
         // Правка свойств — как «Свойства» у 1С; писатель тот же, что у
         // `v8tool 1cd update` (ADR-0038).
@@ -2087,6 +2098,90 @@ bool MainWindow::addCommonModuleByName(const QString& name) {
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Общий модуль «%1» создан").arg(toQString(result.name)));
+    return true;
+}
+
+bool MainWindow::editCommonModule(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Общий модуль") {
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    v8::metadata::CommonModuleDraft properties;
+    std::u16string failure;
+    if (!v8::metadata::readCommonModuleProperties(database, object.name, &properties, &failure)) {
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Общий модуль"), toQString(failure));
+        }
+        return false;
+    }
+    CommonModuleDialog dialog(this);
+    dialog.setValues(toQString(properties.name), toQString(properties.synonym),
+                     toQString(properties.comment), properties.flags.global,
+                     properties.flags.clientManaged, properties.flags.server,
+                     properties.flags.externalConnection, properties.flags.clientOrdinary,
+                     properties.flags.serverCall, properties.flags.privileged,
+                     static_cast<int>(properties.flags.returnValuesReuse));
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::CommonModuleUpdate update;
+    update.name = object.name;
+    update.newName = dialog.name().toStdU16String();
+    update.synonym = dialog.synonym().toStdU16String();
+    update.comment = dialog.comment().toStdU16String();
+    v8::metadata::CommonModuleFlags flags;
+    flags.clientOrdinary = dialog.clientOrdinary();
+    flags.server = dialog.server();
+    flags.externalConnection = dialog.external();
+    flags.privileged = dialog.privileged();
+    flags.global = dialog.global();
+    flags.clientManaged = dialog.clientManaged();
+    flags.returnValuesReuse = static_cast<std::uint32_t>(dialog.returnValuesReuse());
+    flags.serverCall = dialog.serverCall();
+    update.flags = flags;
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Общий модуль"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::CommonModuleDraft updated;
+    if (!v8::metadata::updateCommonModuleProperties(*editor, update, &updated, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Общий модуль"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    if (toQString(properties.name) != toQString(updated.name)) {
+        closeModuleTabs();
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Свойства общего модуля «%1» сохранены").arg(toQString(updated.name)));
     return true;
 }
 

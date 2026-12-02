@@ -92,6 +92,8 @@ public:
     bool addTabularSectionByName(const QString& catalog, const QString& section);
     /// Создание общего модуля без диалога: smoke-флаг `--add-module`.
     bool addCommonModuleByName(const QString& name);
+    /// Свойства общего модуля: имя, синоним, комментарий, флаги.
+    bool editCommonModule(int categoryIndex, int objectIndex, bool interactive);
     bool removeTabularSectionByName(const QString& catalog, const QString& section);
     bool addTabularSectionAttributeByName(const QString& catalog, const QString& section,
                                           const QString& name, const QString& typeText);
