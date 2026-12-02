@@ -1910,7 +1910,8 @@ V8_TEST(metadata_tabular_sections_real_catalog) {
     CHECK_EQ(sections[0].attributes.size(), std::size_t{1});
     if (!sections[0].attributes.empty()) {
         CHECK_EQ(sections[0].attributes[0].name, std::u16string(u"Тип"));
-        CHECK_EQ(sections[0].attributes[0].typeText, std::u16string(u"Ссылка"));
+        CHECK_EQ(sections[0].attributes[0].typeText, std::u16string(u"СправочникСсылка"));
+        CHECK(sections[0].attributes[0].kind == v8::metadata::AttributeKind::Reference);
     }
     CHECK_EQ(sections[1].name, std::u16string(u"Доступность"));
     CHECK_EQ(sections[1].tableNumber, 106u);
@@ -2155,4 +2156,66 @@ V8_TEST(metadata_tabular_section_attribute_add_remove_native_apply) {
             }
         }
     }
+}
+
+V8_TEST(metadata_add_reference_attribute_native_apply) {
+    TempFile file("ref-attr");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogAttributeDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"СсылкаНаСебя";
+        draft.kind = v8::metadata::AttributeKind::Reference;
+        draft.referenceName = u"Справочник1";
+        v8::metadata::AttributeResult added;
+        if (!v8::metadata::addCatalogAttribute(*editor, draft, &added, &error)) {
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        }
+        CHECK_EQ(added.typeText, u"СправочникСсылка.Справочник1");
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        }
+        CHECK_EQ(applied.attributesAdded, std::size_t{1});
+        CHECK(editor->save(&error));
+    }
+
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database == nullptr) {
+        return;
+    }
+    for (const std::unique_ptr<v8::storage::Table>& table : database->tables()) {
+        if (table->name().rfind(u"_Reference", 0) != 0 ||
+            table->name().find(u"_VT") != std::u16string::npos) {
+            continue;
+        }
+        bool found = false;
+        for (const v8::storage::Field& field : table->fields()) {
+            if (field.name.find(u"RREF") != std::u16string::npos) {
+                found = true;
+                CHECK(field.type == v8::storage::FieldType::Binary);
+            }
+        }
+        if (found) {
+            CHECK(true);
+            return;
+        }
+    }
+    CHECK(false);
 }

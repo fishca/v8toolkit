@@ -43,6 +43,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0036](0036-lossless-xml-tree.md) | Собственное lossless-дерево XML | accepted, развивает [0004](0004-edt-xml-lossless.md) |
 | [0043](0043-native-restructure.md) | Собственное перестроение таблиц при применении конфигурации | implemented |
 | [0044](0044-tabular-sections.md) | Табличные части справочника: чтение, создание и правка | implemented |
+| [0045](0045-reference-attributes.md) | Ссылочные реквизиты справочника и ТЧ | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
