@@ -26,6 +26,7 @@
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/edt_project.h"
 #include "v8/metadata/config_writer.h"
+#include "v8/metadata/platform_cache.h"
 #include "v8/metadata/db_schema.h"
 #include "v8/mxl/mxl_reader.h"
 #include "v8/storage/bytes.h"
@@ -3829,6 +3830,13 @@ int runOneCd(const std::vector<std::string>& args,
         }
         return runOneCdRemoveAttribute(paths[3], positional[0], positional[1], dryRun);
     }
+    if (subcommand == "purgecache") {
+        std::u16string cacheError;
+        const std::size_t purged =
+            v8::metadata::invalidatePlatformCache(paths[3], &cacheError);
+        printLine(u"Сброшено кэшей 1С: " + u16Number(static_cast<std::uint32_t>(purged)));
+        return 0;
+    }
     if (subcommand == "syncschema") {
         bool dryRun = false;
         for (std::size_t i = 4; i < args.size(); ++i) {
@@ -3984,7 +3992,7 @@ int runOneCd(const std::vector<std::string>& args,
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
                u". Доступны: info, tables, fields, index, record, dump, config, blobs, verify, "
                u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, initconfig, update, "
-               u"module, setmodule, attributes, addattribute, setattribute, getblob, blobfield, addfield, apply, removeattribute, clearcaches, putraw, syncschema.");
+               u"module, setmodule, attributes, addattribute, setattribute, getblob, blobfield, addfield, apply, removeattribute, clearcaches, putraw, syncschema, purgecache.");
     return 2;
 }
 

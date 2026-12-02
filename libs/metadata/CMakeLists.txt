@@ -5,6 +5,7 @@ add_library(v8_metadata STATIC
     src/cf_text.cpp
     src/config_writer.cpp
     src/db_schema.cpp
+    src/platform_cache.cpp
     src/configuration.cpp
     src/edt_project.cpp
     src/configuration_template.cpp

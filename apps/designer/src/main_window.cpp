@@ -70,6 +70,7 @@
 #include "v8/bsl/parser.h"
 #include "v8/form/form.h"
 #include "v8/metadata/config_writer.h"
+#include "v8/metadata/platform_cache.h"
 #include "v8/metadata/object_view.h"
 #include "v8/mxl/mxl_reader.h"
 #include "v8/storage/database_writer.h"
@@ -3707,6 +3708,9 @@ bool MainWindow::applyDatabaseNatively(QString* error) {
         *error = QString::fromStdU16String(error16);
         return false;
     }
+    // 1С кэширует разобранную конфигурацию по пути базы и иначе покажет
+    // старое состояние: сбрасываем кэш, пока платформа не запущена.
+    v8::metadata::invalidatePlatformCache(databasePath, &error16);
     return true;
 }
 
