@@ -377,6 +377,90 @@ std::optional<std::u16string> addToClassList(std::u16string_view configText,
     return result;
 }
 
+std::optional<std::u16string> removeFromClassList(std::u16string_view configText,
+                                                   std::u16string_view classId,
+                                                   const std::u16string& uuid,
+                                                   std::u16string* error) {
+    const std::u16string marker = u"{" + std::u16string(classId) + u",";
+    const std::size_t start = configText.find(marker);
+    if (start == std::u16string_view::npos) {
+        setError(error, u"В тексте конфигурации нет списка класса " + std::u16string(classId));
+        return std::nullopt;
+    }
+    std::size_t i = start + marker.size();
+    const std::size_t countStart = i;
+    while (i < configText.size() && configText[i] >= u'0' && configText[i] <= u'9') {
+        ++i;
+    }
+    if (i == countStart) {
+        setError(error, u"Не удалось прочитать число элементов списка класса");
+        return std::nullopt;
+    }
+    std::uint64_t count = 0;
+    for (std::size_t k = countStart; k < i; ++k) {
+        count = count * 10 + static_cast<std::uint64_t>(configText[k] - u'0');
+    }
+    std::vector<std::u16string> entries;
+    if (i < configText.size() && configText[i] == u'}') {
+        // пустой список
+    } else {
+        if (i >= configText.size() || configText[i] != u',') {
+            setError(error, u"Не удалось прочитать список класса");
+            return std::nullopt;
+        }
+        ++i;
+        while (i < configText.size() && configText[i] != u'}') {
+            const std::size_t entryStart = i;
+            while (i < configText.size() && configText[i] != u',' && configText[i] != u'}') {
+                ++i;
+            }
+            std::u16string entry(configText.substr(entryStart, i - entryStart));
+            while (!entry.empty() &&
+                   (entry.back() == u'\r' || entry.back() == u'\n' || entry.back() == u' ')) {
+                entry.pop_back();
+            }
+            const std::size_t first = entry.find_first_not_of(u" \r\n");
+            if (first != std::u16string::npos) {
+                entry.erase(0, first);
+            }
+            if (!entry.empty()) {
+                entries.push_back(std::move(entry));
+            }
+            if (i < configText.size() && configText[i] == u',') {
+                ++i;
+            }
+        }
+        if (i >= configText.size() || configText[i] != u'}') {
+            setError(error, u"Список класса не закрыт");
+            return std::nullopt;
+        }
+    }
+    const std::size_t end = i + 1;
+    if (entries.size() != count) {
+        setError(error, u"Число элементов списка класса не совпадает с заголовком");
+        return std::nullopt;
+    }
+    const auto removed = std::remove_if(entries.begin(), entries.end(),
+                                        [&](const std::u16string& entry) {
+                                            return v8::base::equalsIgnoreCase(entry, uuid);
+                                        });
+    if (removed == entries.end()) {
+        setError(error, u"Объект " + uuid + u" не найден в списке класса");
+        return std::nullopt;
+    }
+    entries.erase(removed, entries.end());
+    std::u16string list = u"{" + std::u16string(classId) + u"," +
+                          numberText(entries.size());
+    for (const std::u16string& entry : entries) {
+        list += u",";
+        list += entry;
+    }
+    list += u"}";
+    std::u16string result(configText);
+    result.replace(start, end - start, list);
+    return result;
+}
+
 /// Файл `versions` конфигурации: версии файлов конфигурации и версия самой
 /// конфигурации.  Платформа пишет его так (1cd-format.md §10.4):
 ///
@@ -6449,6 +6533,88 @@ std::vector<std::uint8_t> buildModuleContainer(std::span<const std::uint8_t> inf
 }
 
 }  // namespace
+
+bool removeCommonModule(DatabaseEditor& editor, std::u16string_view name,
+                        std::u16string* error) {
+    const Table* table = editor.findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    const FileRow* objectRow = findCommonModuleFile(rows, v8::base::trim(name), error);
+    if (objectRow == nullptr) {
+        return false;
+    }
+    const FileRow objectCopy = *objectRow;
+    const std::u16string moduleElement = objectCopy.name + u".0";
+    const FileRow* moduleRow = findFile(rows, moduleElement);
+    std::optional<FileRow> moduleCopy;
+    if (moduleRow != nullptr) {
+        moduleCopy = *moduleRow;
+    }
+    const FileRow* rootRow = findFile(rows, kRootFile);
+    const FileRow* versionsRow = findFile(rows, kVersionsFile);
+    if (rootRow == nullptr || versionsRow == nullptr) {
+        setError(error, u"В конфигурации нет файла root или versions");
+        return false;
+    }
+    const std::optional<std::u16string> rootText = decodePayload(rootRow->stored, error);
+    const std::optional<std::u16string> versionsText = decodePayload(versionsRow->stored, error);
+    if (!rootText.has_value() || !versionsText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> configUuid = rootObjectUuid(*rootText);
+    if (!configUuid.has_value()) {
+        setError(error, u"Файл root не содержит идентификатор конфигурации");
+        return false;
+    }
+    const FileRow* configRow = findFile(rows, *configUuid);
+    if (configRow == nullptr) {
+        setError(error, u"В конфигурации нет файла " + *configUuid);
+        return false;
+    }
+    const std::optional<std::u16string> configText = decodePayload(configRow->stored, error);
+    if (!configText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedConfig =
+        removeFromClassList(*configText, kCommonModulesClassId, objectCopy.name, error);
+    if (!updatedConfig.has_value()) {
+        return false;
+    }
+    VersionsFile versions;
+    if (!readVersions(*versionsText, versions, error)) {
+        return false;
+    }
+    versions.files.erase(
+        std::remove_if(versions.files.begin(), versions.files.end(),
+                       [&](const std::pair<std::u16string, std::u16string>& entry) {
+                           return v8::base::equalsIgnoreCase(entry.first, objectCopy.name) ||
+                                  v8::base::equalsIgnoreCase(entry.first, moduleElement);
+                       }),
+        versions.files.end());
+    const std::u16string newVersions = writeVersions(versions);
+    const std::vector<std::uint8_t> configPayload = encodePayload(*updatedConfig);
+    if (!replaceFileRow(editor, kConfigTable, *configRow,
+                        v8::storage::deflateStored(configPayload), configPayload.size(), error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(newVersions);
+    if (!replaceFileRow(editor, kConfigTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(), error)) {
+        return false;
+    }
+    if (moduleCopy.has_value()) {
+        if (!editor.deleteRecord(kConfigTable, moduleCopy->record, error)) {
+            return false;
+        }
+    }
+    return editor.deleteRecord(kConfigTable, objectCopy.record, error);
+}
 
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,
                                 std::u16string_view name, CommonModuleDraft* properties,

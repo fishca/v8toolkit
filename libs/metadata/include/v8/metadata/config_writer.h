@@ -386,6 +386,11 @@ bool updateCommonModule(v8::storage::DatabaseEditor& editor, std::u16string_view
 bool readCommonModule(const std::filesystem::path& databasePath, std::u16string_view name,
                       std::u16string* text, std::u16string* error);
 
+/// Удаляет общий модуль: файлы `<uuid>` и `<uuid>.0`, запись в списке класса
+/// и версии обоих файлов.
+bool removeCommonModule(v8::storage::DatabaseEditor& editor, std::u16string_view name,
+                        std::u16string* error);
+
 /// Читает свойства общего модуля (имя, синоним, комментарий, флаги).
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,
                                 std::u16string_view name, CommonModuleDraft* properties,

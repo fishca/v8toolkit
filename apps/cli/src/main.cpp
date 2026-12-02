@@ -157,6 +157,8 @@ void printUsage() {
               u"(--synonym, --comment, --file, --dry-run, --no-backup)");
     printLine(u"  v8tool 1cd commonmodule <файл.1CD> <имя>   прочитать модуль (--out <файл>)");
     printLine(u"  v8tool 1cd setcommonmodule <файл.1CD> <имя> --file <модуль.bsl>  записать модуль");
+    printLine(u"  v8tool 1cd setcommonprops <файл.1CD> <имя> [--new-name ...] [флаги]  свойства модуля");
+    printLine(u"  v8tool 1cd removecommonmodule <файл.1CD> <имя>  удалить общий модуль");
     printLine(u"  v8tool 1cd addcatalog <файл.1CD> <имя>   добавить справочник (--stage — только неприменённая)");
     printLine(u"                                                (--uuid, --dry-run, --no-backup)");
     printLine(u"                                                таблицы создаст платформа при "
@@ -4051,6 +4053,35 @@ int runOneCd(const std::vector<std::string>& args,
             return 1;
         }
         printLine(u"Свойства общего модуля «" + updated.name + u"» сохранены");
+        return 0;
+    }
+    if (subcommand == "removecommonmodule") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd removecommonmodule <база> <имя> "
+                       u"[--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            }
+        }
+        std::u16string error;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (!v8::metadata::removeCommonModule(*editor, v8::base::fromUtf8(args[4]), &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Общий модуль «" + v8::base::fromUtf8(args[4]) + u"» удалён");
         return 0;
     }
     if (subcommand == "addcatalog") {
