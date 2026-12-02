@@ -194,6 +194,9 @@ std::optional<std::u16string> addSchemaFieldByName(std::u16string_view schema,
     case u'B':
         typeText = u"{\"B\",0,0,\"\",0}";
         break;
+    case u'R':
+        typeText = u"{\"R\",0,0,\"" + field.referenceTable + u"\",3}";
+        break;
     case u'S':
     default:
         typeText = u"{\"S\"," + number(0x80000000ull + field.length) + u",0,\"\",0}";

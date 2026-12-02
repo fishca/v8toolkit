@@ -12,8 +12,10 @@ namespace v8::metadata {
 struct TableFieldDraft {
     /// Имя поля без префикса: `Fld63` (в таблице — `_FLD63`).
     std::u16string name;
-    /// `S` — строка, `N` — число, `D` — дата, `B` — булево.
+    /// `S` — строка, `N` — число, `D` — дата, `B` — булево, `R` — ссылка.
     char16_t type = u'S';
+    /// Для `R`: имя таблицы-цели в схеме, например `Reference53`.
+    std::u16string referenceTable;
     std::uint32_t length = 20;
     std::uint32_t digits = 10;
     std::uint32_t fraction = 2;

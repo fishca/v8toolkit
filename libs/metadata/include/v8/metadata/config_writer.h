@@ -161,10 +161,11 @@ bool readCatalogModule(const std::filesystem::path& databasePath, std::u16string
 /// Тип реквизита справочника.  Пока только скалярные типы, которые проект
 /// умеет и читать, и создавать (ADR-0041).
 enum class AttributeKind {
-    String,  ///< Строка(N)
-    Number,  ///< Число(D,F)
-    Date,    ///< Дата
-    Boolean, ///< Булево
+    String,    ///< Строка(N)
+    Number,    ///< Число(D,F)
+    Date,      ///< Дата
+    Boolean,   ///< Булево
+    Reference, ///< СправочникСсылка.<Имя> (ADR-0045)
 };
 
 /// Тип реквизита словами, как в палитре 1С: «Строка(20)», «Число(10,2)».
@@ -181,6 +182,8 @@ struct CatalogAttributeDraft {
     std::uint32_t length = 20;
     std::uint32_t digits = 10;
     std::uint32_t fraction = 2;
+    /// Для `Reference`: имя справочника-цели.
+    std::u16string referenceName;
 };
 
 struct CatalogAttributeUpdate {
@@ -194,6 +197,8 @@ struct CatalogAttributeUpdate {
     std::optional<std::uint32_t> length;
     std::optional<std::uint32_t> digits;
     std::optional<std::uint32_t> fraction;
+    /// Для `Reference`: имя справочника-цели.
+    std::optional<std::u16string> referenceName;
 };
 
 struct AttributeResult {
@@ -205,7 +210,14 @@ struct AttributeResult {
     std::uint32_t length = 0;
     std::uint32_t digits = 0;
     std::uint32_t fraction = 0;
-    std::u16string typeText;  ///< «Строка(20)» и т.п.
+    std::u16string typeText;  ///< «Строка(20)», «СправочникСсылка.Типы»
+    /// Для `Reference`: uuid объекта-цели и uuid типа (`CatalogRef`) из
+    /// заголовка его текста — второй идёт в `{"#",uuid}`.
+    std::u16string referenceUuid;
+    std::u16string referenceTypeUuid;
+    /// Имя таблицы-цели в `DBSCHEMA` (`Reference53`); заполняется при
+    /// применении по `DBNames`.
+    std::u16string referenceTable;
 };
 
 /// Реквизиты справочника из текущей конфигурации (применённой или
