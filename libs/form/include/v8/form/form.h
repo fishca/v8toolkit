@@ -112,6 +112,14 @@ struct Item {
     bool enabled = true;
     bool readOnly = false;
     bool defaultButton = false;
+    /// Кнопка с подменю (Popup): в командной панели 1С рисуется иконкой.
+    bool popup = false;
+    /// Число колонок горизонтальной группы (`ColumnsCount` в XML); 0 — не
+    /// задано, элементы идут одной строкой.
+    int columnsCount = 0;
+    /// Страницы с `PagesRepresentation=None` показываются содержимым без
+    /// полосы закладок — так 1С прячет служебные страницы совместимости.
+    bool pagesAsTabs = true;
     /// Orientation of a page from its {18,...} block; -1 when not a page.
     int pageMode = -1;
     /// Width and height in form units (tenths of a pixel), -1 — auto.

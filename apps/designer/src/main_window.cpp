@@ -3647,7 +3647,7 @@ void MainWindow::showContentMessage(const QString& key, const QString& title, co
     addContentTab(key, title, page);
 }
 
-bool MainWindow::openFormXmlFile(const QString& path) {
+bool MainWindow::openFormXmlFile(const QString& path, int pageIndex) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         appendOutput(QStringLiteral("Не удалось открыть XML формы: %1").arg(path));
@@ -3669,6 +3669,7 @@ bool MainWindow::openFormXmlFile(const QString& path) {
     auto* view = new FormView(tabs_);
     view->setForm(form, title, path);
     addContentTab(path, title, view);
+    view->selectFormPage(pageIndex);
     return true;
 }
 

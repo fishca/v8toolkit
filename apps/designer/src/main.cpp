@@ -161,6 +161,10 @@ int main(int argc, char** argv) {
             ++i;
             continue;
         }
+        if (argument == QStringLiteral("--form-page")) {
+            ++i;
+            continue;
+        }
         if (argument == QStringLiteral("--add-attribute")) {
             i += 3;
             continue;
@@ -417,7 +421,11 @@ int main(int argc, char** argv) {
     // только там, двоичная форма их именами не хранит.
     const int formXmlIndex = arguments.indexOf(QStringLiteral("--open-form-xml"));
     if (formXmlIndex >= 0 && formXmlIndex + 1 < arguments.size()) {
-        window.openFormXmlFile(arguments.at(formXmlIndex + 1));
+        const int pageIdx = arguments.indexOf(QStringLiteral("--form-page"));
+        const int page = pageIdx >= 0 && pageIdx + 1 < arguments.size()
+                             ? arguments.at(pageIdx + 1).toInt()
+                             : -1;
+        window.openFormXmlFile(arguments.at(formXmlIndex + 1), page);
     }
 
     // `--open-template <объект> <макет>` — то же для табличного документа MXL.

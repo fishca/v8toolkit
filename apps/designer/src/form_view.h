@@ -26,6 +26,10 @@ public:
     /// `elementName` — элемент базы, из которого прочитаны данные.
     void setForm(const v8::form::Form& form, const QString& title, const QString& elementName);
 
+    /// Открывает страницу формы по индексу — для снимков и проверки
+    /// отрисовки конкретной вкладки без кликов мышью.
+    void selectFormPage(int index);
+
     /// Пересобирает превью после смены светлой/тёмной темы: контролы формы
     /// читают палитру при создании.
     void refreshAppearance();
@@ -57,5 +61,6 @@ private:
     QVBoxLayout* previewLayout_ = nullptr;
     QTableWidget* attributes_ = nullptr;
     QTableWidget* commands_ = nullptr;
+    QTabWidget* formPages_ = nullptr;
     QPlainTextEdit* module_ = nullptr;
 };

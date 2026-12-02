@@ -209,6 +209,7 @@ Item parseItem(const Node* node) {
     item.titleLocation = titleLocationOf(node);
     item.widthUnits = intOf(node, u"Width", -1);
     item.heightUnits = intOf(node, u"Height", -1);
+    item.columnsCount = intOf(node, u"ColumnsCount", intOf(node, u"ColumnCount", 0));
     if (const Node* picture = elementChild(node, u"Picture")) {
         item.picture = picture->textContent();
         if (const Node* ref = elementChild(picture, u"Ref")) {
@@ -237,6 +238,8 @@ Item parseItem(const Node* node) {
     if (local == u"Pages") {
         item.type = ItemType::Group;
         item.groupKind = 3;
+        const std::u16string representation = elementText(node, u"PagesRepresentation");
+        item.pagesAsTabs = representation != u"None";
         parseChildItems(node, &item.children);
         return item;
     }
@@ -263,6 +266,7 @@ Item parseItem(const Node* node) {
     }
     if (local == u"Popup") {
         item.type = ItemType::Button;
+        item.popup = true;
         item.title = titleOf(node);
         if (item.title.empty()) {
             item.title = item.name;
@@ -347,9 +351,6 @@ Item parseItem(const Node* node) {
     if (local == u"LabelDecoration" || local == u"PictureDecoration" ||
         local == u"Decoration") {
         item.type = ItemType::Decoration;
-        if (item.title.empty()) {
-            item.title = item.name;
-        }
         return item;
     }
     return item;
