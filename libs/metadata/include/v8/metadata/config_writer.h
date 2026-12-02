@@ -261,6 +261,12 @@ struct TabularSectionDraft {
 bool addTabularSection(v8::storage::DatabaseEditor& editor, const TabularSectionDraft& draft,
                        TabularSectionResult* result, std::u16string* error);
 
+/// Удаляет табличную часть из неприменённой конфигурации.  Физическую
+/// таблицу платформа не удаляет (замер ADR-0044): остаются `VT`/`LineNo` в
+/// `DBNames` и запись в `DBSCHEMA`, поэтому своё применение ничего не дропает.
+bool removeTabularSection(v8::storage::DatabaseEditor& editor, std::u16string_view catalog,
+                          std::u16string_view section, std::u16string* error);
+
 /// Добавляет, меняет и удаляет реквизит табличной части в неприменённой
 /// конфигурации.  Физические поля перестраивает применение (ADR-0044).
 bool addTabularSectionAttribute(v8::storage::DatabaseEditor& editor,

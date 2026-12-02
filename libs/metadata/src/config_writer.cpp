@@ -5033,6 +5033,38 @@ bool replaceCatalogText(DatabaseEditor& editor, const std::vector<FileRow>& rows
 
 }  // namespace
 
+bool removeTabularSection(DatabaseEditor& editor, std::u16string_view catalog,
+                          std::u16string_view section, std::u16string* error) {
+    std::vector<FileRow> rows;
+    if (!ensureStagedRows(editor, &rows, error)) {
+        return false;
+    }
+    const FileRow* objectRow = nullptr;
+    std::u16string objectText;
+    DescriptorSpans spans;
+    if (!findCatalogFile(rows, v8::base::trim(catalog), &objectRow, &objectText, &spans,
+                         error)) {
+        return false;
+    }
+    ValueSpan sectionSpan;
+    std::u16string sectionUuid;
+    if (!findTabularSectionItem(objectText, v8::base::trim(section), &sectionSpan, &sectionUuid,
+                                error)) {
+        return false;
+    }
+    ValueSpan list;
+    std::uint32_t count = 0;
+    ValueSpan countSpan;
+    if (!findCollectionByGuid(objectText, kTabularSectionsCollection, &list, &count,
+                              &countSpan)) {
+        setError(error, u"Коллекция табличных частей не опознана");
+        return false;
+    }
+    const std::u16string updated =
+        eraseCollectionItem(objectText, sectionSpan, countSpan, count, list.end);
+    return replaceCatalogText(editor, rows, *objectRow, updated, error);
+}
+
 bool addTabularSectionAttribute(DatabaseEditor& editor, std::u16string_view catalog,
                                 std::u16string_view section,
                                 const CatalogAttributeDraft& draft, AttributeResult* result,

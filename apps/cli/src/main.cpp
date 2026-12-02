@@ -4055,6 +4055,40 @@ int runOneCd(const std::vector<std::string>& args,
         }
         return runOneCdAttributes(paths[3], args[4]);
     }
+    if (subcommand == "removetabsection") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd removetabsection <база> <справочник> <ТЧ> "
+                       u"[--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            }
+        }
+        std::u16string error;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (!v8::metadata::removeTabularSection(*editor, v8::base::fromUtf8(args[4]),
+                                                v8::base::fromUtf8(args[5]), &error)) {
+            printError(error);
+            return 1;
+        }
+        if (!editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Табличная часть «" + v8::base::fromUtf8(args[5]) +
+                  u"» удалена из справочника «" + v8::base::fromUtf8(args[4]) + u"»");
+        return 0;
+    }
     if (subcommand == "addtabsection") {
         if (args.size() < 6) {
             printError(u"Использование: v8tool 1cd addtabsection <база> <справочник> <имя> "
@@ -4300,7 +4334,7 @@ int runOneCd(const std::vector<std::string>& args,
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
                u". Доступны: info, tables, fields, index, record, dump, config, blobs, verify, "
                u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, initconfig, update, "
-               u"module, setmodule, attributes, tabulars, addtabsection, addtsattribute, removetsattribute, settsattribute, addattribute, setattribute, getblob, blobfield, addfield, apply, removeattribute, clearcaches, putraw, syncschema, purgecache.");
+               u"module, setmodule, attributes, tabulars, addtabsection, removetabsection, addtsattribute, removetsattribute, settsattribute, addattribute, setattribute, getblob, blobfield, addfield, apply, removeattribute, clearcaches, putraw, syncschema, purgecache.");
     return 2;
 }
 
