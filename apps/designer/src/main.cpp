@@ -125,6 +125,10 @@ int main(int argc, char** argv) {
             i += 2;
             continue;
         }
+        if (argument == QStringLiteral("--remove-tabsection")) {
+            i += 2;
+            continue;
+        }
         if (argument == QStringLiteral("--add-ts-attribute")) {
             i += 4;
             continue;
@@ -171,6 +175,13 @@ int main(int argc, char** argv) {
     if (addTsIndex >= 0 && addTsIndex + 2 < arguments.size()) {
         if (!window.addTabularSectionByName(arguments.at(addTsIndex + 1),
                                             arguments.at(addTsIndex + 2))) {
+            catalogFailed = true;
+        }
+    }
+    const int removeTsIndex = arguments.indexOf(QStringLiteral("--remove-tabsection"));
+    if (removeTsIndex >= 0 && removeTsIndex + 2 < arguments.size()) {
+        if (!window.removeTabularSectionByName(arguments.at(removeTsIndex + 1),
+                                               arguments.at(removeTsIndex + 2))) {
             catalogFailed = true;
         }
     }

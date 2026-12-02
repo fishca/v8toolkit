@@ -76,6 +76,8 @@ public:
     /// конфигурацию и перечитывание дерева (ADR-0041).
     bool addCatalogAttribute(int categoryIndex, int objectIndex, bool interactive);
     bool addTabularSection(int categoryIndex, int objectIndex, bool interactive);
+    bool removeTabularSection(int categoryIndex, int objectIndex, int sectionIndex,
+                              bool interactive);
     bool addTabularSectionAttribute(int categoryIndex, int objectIndex, int sectionIndex,
                                     bool interactive);
     bool editTabularSectionAttribute(int categoryIndex, int objectIndex, int sectionIndex,
@@ -88,6 +90,7 @@ public:
     /// (`string:20`, `number:10.2`, `date`, `bool`).
     bool addAttributeByName(const QString& catalog, const QString& name, const QString& typeText);
     bool addTabularSectionByName(const QString& catalog, const QString& section);
+    bool removeTabularSectionByName(const QString& catalog, const QString& section);
     bool addTabularSectionAttributeByName(const QString& catalog, const QString& section,
                                           const QString& name, const QString& typeText);
 

@@ -1920,6 +1920,14 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                                         addTabularSectionAttribute(categoryIndex, objectIndex,
                                                                    sectionIndex, true);
                                     });
+                            tabularMenu.addSeparator();
+                            QAction* removeSection = tabularMenu.addAction(
+                                QStringLiteral("Удалить табличную часть…"));
+                            connect(removeSection, &QAction::triggered, this,
+                                    [this, categoryIndex, objectIndex, sectionIndex] {
+                                        removeTabularSection(categoryIndex, objectIndex,
+                                                             sectionIndex, true);
+                                    });
                         }
                         tabularMenu.exec(tree_->viewport()->mapToGlobal(anchor));
                         return;
@@ -3749,6 +3757,85 @@ bool MainWindow::addTabularSection(int categoryIndex, int objectIndex, bool inte
     return true;
 }
 
+bool MainWindow::removeTabularSection(int categoryIndex, int objectIndex, int sectionIndex,
+                                      bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (sectionIndex < 0 || sectionIndex >= static_cast<int>(object.sections.size())) {
+        return false;
+    }
+    v8::metadata::cf::Section& section = object.sections[sectionIndex];
+    if (section.kind != v8::metadata::cf::SectionKind::TabularSections ||
+        static_cast<int>(section.entries.size()) != 1) {
+        return false;
+    }
+    const QString sectionName = toQString(section.entries.front().name);
+    if (interactive) {
+        QMessageBox box(QMessageBox::Question, QStringLiteral("Удалить табличную часть"),
+                        QStringLiteral("Удалить табличную часть «%1»?\n\n"
+                                       "Из конфигурации она исчезнет; физическая таблица "
+                                       "останется в базе, как и у платформы.")
+                            .arg(sectionName),
+                        QMessageBox::Yes | QMessageBox::No, this);
+        box.button(QMessageBox::Yes)->setText(QStringLiteral("Удалить"));
+        box.button(QMessageBox::No)->setText(QStringLiteral("Отмена"));
+        if (box.exec() != QMessageBox::Yes) {
+            return false;
+        }
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> database =
+        v8::storage::DatabaseEditor::open(
+            CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String())), options,
+            &failure);
+    if (database == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Табличная часть"), toQString(failure));
+        }
+        return false;
+    }
+    if (!v8::metadata::removeTabularSection(*database, object.name,
+                                            section.entries.front().name, &failure) ||
+        !database->save(&failure)) {
+        database->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Табличная часть"), toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Табличная часть «%1» удалена").arg(sectionName));
+    if (interactive) {
+        QMessageBox box(QMessageBox::Question, QStringLiteral("Табличная часть удалена"),
+                        QStringLiteral("Обновить конфигурацию базы данных сейчас?"),
+                        QMessageBox::Yes | QMessageBox::No, this);
+        box.button(QMessageBox::Yes)->setText(QStringLiteral("Обновить сейчас"));
+        box.button(QMessageBox::No)->setText(QStringLiteral("Позже"));
+        if (box.exec() == QMessageBox::Yes) {
+            QString updateError;
+            if (!updateDatabaseConfiguration(&updateError)) {
+                QMessageBox::warning(this, QStringLiteral("Обновление конфигурации"),
+                                     updateError);
+            }
+        }
+    }
+    return true;
+}
+
 bool MainWindow::addTabularSectionAttribute(int categoryIndex, int objectIndex, int sectionIndex,
                                             bool interactive) {
     if (cfReader_ == nullptr) {
@@ -3947,6 +4034,32 @@ bool MainWindow::addTabularSectionByName(const QString& catalog, const QString& 
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Табличная часть «%1» добавлена в справочник «%2»")
                     .arg(section, catalog));
+    return true;
+}
+
+bool MainWindow::removeTabularSectionByName(const QString& catalog, const QString& section) {
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> database =
+        v8::storage::DatabaseEditor::open(
+            CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String())), options,
+            &failure);
+    if (database == nullptr) {
+        reloadConfigurationSilently();
+        appendOutput(toQString(failure));
+        return false;
+    }
+    if (!v8::metadata::removeTabularSection(*database, catalog.toStdU16String(),
+                                            section.toStdU16String(), &failure) ||
+        !database->save(&failure)) {
+        database->discard();
+        reloadConfigurationSilently();
+        appendOutput(toQString(failure));
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Табличная часть «%1» удалена").arg(section));
     return true;
 }
 
