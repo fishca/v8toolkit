@@ -2417,3 +2417,77 @@ V8_TEST(metadata_add_and_edit_common_module) {
         CHECK(text.find(u"Процедура Тест()") != std::u16string::npos);
     }
 }
+
+V8_TEST(metadata_common_module_flags_and_rename) {
+    TempFile file("common-module-flags");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CommonModuleDraft draft;
+        draft.name = u"Серверный";
+        draft.flags.clientOrdinary = false;
+        draft.flags.server = true;
+        draft.flags.privileged = true;
+        draft.flags.global = true;
+        draft.flags.returnValuesReuse = 2;
+        v8::metadata::CommonModuleResult created;
+        CHECK(v8::metadata::addCommonModule(*editor, draft, &created, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        v8::metadata::CommonModuleDraft properties;
+        const bool readOk =
+            v8::metadata::readCommonModuleProperties(file.path(), u"Серверный", &properties,
+                                                     &error);
+        if (!readOk) {
+            std::cerr << "  readCommonModuleProperties: " << v8::base::toUtf8(error) << '\n';
+        }
+        CHECK(readOk);
+        CHECK(properties.name == u"Серверный");
+        CHECK(properties.flags.server);
+        CHECK(properties.flags.privileged);
+        CHECK(properties.flags.global);
+        CHECK(!properties.flags.clientOrdinary);
+        CHECK_EQ(properties.flags.returnValuesReuse, 2u);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CommonModuleUpdate update;
+        update.name = u"Серверный";
+        update.newName = u"Серверный2";
+        update.synonym = u"Серверный модуль";
+        update.comment = u"правка";
+        v8::metadata::CommonModuleFlags flags;
+        flags.server = true;
+        flags.serverCall = true;
+        update.flags = flags;
+        v8::metadata::CommonModuleDraft updated;
+        CHECK(v8::metadata::updateCommonModuleProperties(*editor, update, &updated, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        std::vector<v8::metadata::AttributeResult> ignored;  // просто проверка чтения свойств
+        v8::metadata::CommonModuleDraft properties;
+        CHECK(v8::metadata::readCommonModuleProperties(file.path(), u"Серверный2", &properties,
+                                                       &error));
+        CHECK(properties.name == u"Серверный2");
+        CHECK(properties.flags.server);
+        CHECK(properties.flags.serverCall);
+        CHECK(!properties.flags.global);
+        CHECK(!properties.flags.privileged);
+        CHECK(properties.synonym == u"Серверный модуль");
+        CHECK(properties.comment == u"правка");
+    }
+}
