@@ -290,6 +290,11 @@ struct ApplyResult {
     std::size_t catalogsAdded = 0;
 };
 
+/// Дописывает физические поля для реквизитов применённой конфигурации, у
+/// которых нет записи в `DBNames` (правка записана, структура не перестроена).
+bool syncConfigurationSchema(v8::storage::DatabaseEditor& editor, ApplyResult* result,
+                             std::u16string* error);
+
 /// Применяет неприменённую конфигурацию без платформы (ADR-0043): для каждого
 /// нового реквизита справочника перестраивает физическую таблицу (добавляет
 /// поле), дописывает `DBSCHEMA` и `DBNames` (GUID поля — UUID реквизита), затем

@@ -2769,6 +2769,32 @@ int runOneCdRemoveAttribute(const std::filesystem::path& path, const std::string
     return 0;
 }
 
+/// «1cd syncschema <база> [--dry-run]»: дописывает физические поля реквизитам,
+/// которые записаны в применённую конфигурацию, но ещё не перестроены.
+int runOneCdSyncSchema(const std::filesystem::path& path, bool dryRun) {
+    std::u16string error;
+    v8::storage::WriteOptions options;
+    options.dryRun = dryRun;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (!editor) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::ApplyResult result;
+    if (!v8::metadata::syncConfigurationSchema(*editor, &result, &error)) {
+        printError(error);
+        return 1;
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Дописано полей: " + u16Number(static_cast<std::uint32_t>(result.attributesAdded)) +
+              (dryRun ? u" (пробный прогон)" : u""));
+    return 0;
+}
+
 /// «1cd apply <база> [--dry-run]»: применяет неприменённую конфигурацию сами,
 /// без платформы (ADR-0043).
 int runOneCdApply(const std::filesystem::path& path, bool dryRun) {
@@ -3803,6 +3829,15 @@ int runOneCd(const std::vector<std::string>& args,
         }
         return runOneCdRemoveAttribute(paths[3], positional[0], positional[1], dryRun);
     }
+    if (subcommand == "syncschema") {
+        bool dryRun = false;
+        for (std::size_t i = 4; i < args.size(); ++i) {
+            if (args[i] == "--dry-run") {
+                dryRun = true;
+            }
+        }
+        return runOneCdSyncSchema(paths[3], dryRun);
+    }
     if (subcommand == "apply") {
         bool dryRun = false;
         for (std::size_t i = 4; i < args.size(); ++i) {
@@ -3949,7 +3984,7 @@ int runOneCd(const std::vector<std::string>& args,
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
                u". Доступны: info, tables, fields, index, record, dump, config, blobs, verify, "
                u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, initconfig, update, "
-               u"module, setmodule, attributes, addattribute, setattribute, getblob, blobfield, addfield, apply, removeattribute, clearcaches, putraw.");
+               u"module, setmodule, attributes, addattribute, setattribute, getblob, blobfield, addfield, apply, removeattribute, clearcaches, putraw, syncschema.");
     return 2;
 }
 

@@ -3024,6 +3024,188 @@ std::u16string insertDescriptorField(std::u16string_view descriptor,
     return result;
 }
 
+/// Дописывает физические поля для реквизитов применённой конфигурации, у
+/// которых нет записи в `DBNames`: так база выглядит после того, как правку
+/// конфигурации записали, а структуру не перестроили.  Обратная операция —
+/// `applyStagedConfiguration`; здесь источник — сам `CONFIG`.
+bool syncConfigurationSchema(DatabaseEditor& editor, ApplyResult* result,
+                             std::u16string* error) {
+    if (result != nullptr) {
+        *result = ApplyResult{};
+    }
+    const Table* config = editor.findTable(kConfigTable);
+    if (config == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*config, rows, error)) {
+        return false;
+    }
+    std::u16string dbNamesText;
+    std::uint32_t dbNamesRecord = 0;
+    if (!readDbNames(editor, dbNamesText, dbNamesRecord, error)) {
+        return false;
+    }
+    std::vector<DbNameEntry> names = parseDbNameEntries(dbNamesText);
+    std::uint32_t maxNumber = 0;
+    for (const DbNameEntry& entry : names) {
+        if (entry.number > maxNumber) {
+            maxNumber = entry.number;
+        }
+    }
+    std::u16string schemaText;
+    std::uint32_t schemaRecord = 0;
+    {
+        const Table* schemaTable = editor.findTable(u"DBSCHEMA");
+        if (schemaTable == nullptr) {
+            setError(error, u"В базе нет таблицы DBSCHEMA");
+            return false;
+        }
+        bool found = false;
+        for (std::uint32_t record = 0; record < schemaTable->recordCount() && !found; ++record) {
+            std::u16string text;
+            if (!readServiceText(editor, u"DBSCHEMA", record, u"SERIALIZEDDATA", &text, error)) {
+                return false;
+            }
+            if (text.find(u'{') != std::u16string::npos) {
+                schemaText = std::move(text);
+                schemaRecord = record;
+                found = true;
+            }
+        }
+        if (!found) {
+            setError(error, u"В DBSCHEMA нет текста схемы");
+            return false;
+        }
+    }
+
+    std::size_t attributesAdded = 0;
+    for (const FileRow& row : rows) {
+        const DbNameEntry* tableEntry = nullptr;
+        for (const DbNameEntry& entry : names) {
+            if (entry.guid == row.name && entry.kind == u"Reference") {
+                tableEntry = &entry;
+                break;
+            }
+        }
+        if (tableEntry == nullptr) {
+            continue;
+        }
+        const std::uint32_t tableNumber = tableEntry->number;
+        const std::optional<std::u16string> text = decodePayload(row.stored, error);
+        if (!text.has_value()) {
+            return false;
+        }
+        std::vector<ValueSpan> items;
+        if (!collectAttributeItems(*text, &items)) {
+            continue;
+        }
+        // Сопоставление реквизитов с полями: порядок реквизитов совпадает с
+        // порядком созданных полей `_FLDnn`, а номер поля виден в его имени.
+        const std::u16string tableName = u"_Reference" + numberText(tableNumber);
+        std::vector<std::uint32_t> fieldNumbers;
+        if (const Table* table = editor.findTable(tableName)) {
+            for (const Field& field : table->fields()) {
+                if (field.name.rfind(u"_FLD", 0) != 0) {
+                    continue;
+                }
+                std::uint32_t number = 0;
+                for (const char16_t ch : field.name.substr(4)) {
+                    if (ch >= u'0' && ch <= u'9') {
+                        number = number * 10 + static_cast<std::uint32_t>(ch - u'0');
+                    }
+                }
+                fieldNumbers.push_back(number);
+            }
+        }
+        std::vector<std::u16string> fieldLines;
+        for (std::size_t index = 0; index < items.size(); ++index) {
+            AttributeResult attribute;
+            if (!parseAttributeItem(
+                    std::u16string_view(*text).substr(items[index].start,
+                                                     items[index].end - items[index].start),
+                    &attribute)) {
+                continue;
+            }
+            const bool hasField = index < fieldNumbers.size();
+            const std::uint32_t fieldNumber =
+                hasField ? fieldNumbers[index] : ++maxNumber;
+            bool known = false;
+            for (const DbNameEntry& entry : names) {
+                if (entry.kind == u"Fld" && entry.guid == attribute.uuid) {
+                    known = true;
+                    break;
+                }
+            }
+            if (!known) {
+                const std::optional<std::u16string> updatedNames =
+                    addDbNamesField(dbNamesText, attribute.uuid, fieldNumber, error);
+                if (!updatedNames.has_value()) {
+                    return false;
+                }
+                dbNamesText = *updatedNames;
+                names = parseDbNameEntries(dbNamesText);
+            }
+            if (hasField) {
+                continue;  // поле уже есть в таблице
+            }
+            const std::u16string fieldName = u"_FLD" + numberText(fieldNumber);
+            fieldLines.push_back(attributeFieldLine(fieldName, attribute));
+            TableFieldDraft draft;
+            draft.name = u"Fld" + numberText(fieldNumber);
+            switch (attribute.kind) {
+            case AttributeKind::Number:
+                draft.type = u'N';
+                draft.digits = attribute.digits;
+                draft.fraction = attribute.fraction;
+                break;
+            case AttributeKind::Date:
+                draft.type = u'D';
+                break;
+            case AttributeKind::Boolean:
+                draft.type = u'B';
+                break;
+            case AttributeKind::String:
+            default:
+                draft.type = u'S';
+                draft.length = attribute.length;
+                break;
+            }
+            const std::optional<std::u16string> updatedSchema =
+                addSchemaField(schemaText, tableNumber, draft, error);
+            if (!updatedSchema.has_value()) {
+                return false;
+            }
+            schemaText = *updatedSchema;
+        }
+        if (!fieldLines.empty()) {
+            const std::u16string tableToRebuild = u"_Reference" + numberText(tableNumber);
+            if (!editor.addTableFields(tableToRebuild, fieldLines, error)) {
+                return false;
+            }
+            attributesAdded += fieldLines.size();
+        }
+    }
+    if (attributesAdded == 0) {
+        return true;
+    }
+    std::size_t reset = 0;
+    if (!resetDerivedCaches(editor, &reset, error)) {
+        return false;
+    }
+    if (!editor.setBlob(u"DBSCHEMA", schemaRecord, u"SERIALIZEDDATA", encodeFileText(schemaText),
+                        error) ||
+        !editor.setBlob(u"PARAMS", dbNamesRecord, u"BINARYDATA", encodeFileText(dbNamesText),
+                        error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->attributesAdded = attributesAdded;
+    }
+    return true;
+}
+
 bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::u16string* error) {
     if (result != nullptr) {
         *result = ApplyResult{};
