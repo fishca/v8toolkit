@@ -19,6 +19,18 @@
 
 namespace {
 
+std::u16string readFixtureText(const std::string& relativePath) {
+    const std::filesystem::path path = std::filesystem::path(V8_TEST_FIXTURES) / relativePath;
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        return std::u16string();
+    }
+    const std::string bytes((std::istreambuf_iterator<char>(stream)),
+                            std::istreambuf_iterator<char>());
+    return v8::base::fromUtf8(bytes);
+}
+
+
 class TempFile {
 public:
     explicit TempFile(const char* name) {
@@ -1877,4 +1889,52 @@ V8_TEST(metadata_native_apply_creates_catalog_with_attributes) {
     CHECK(v8::metadata::readCatalogAttributes(file.path(), u"НовыйСправочник", &attributes,
                                               &error));
     CHECK(attributes.size() == 1);
+}
+
+V8_TEST(metadata_tabular_sections_real_catalog) {
+    const std::u16string catalog = readFixtureText("tabulars/catalog-tipy.txt");
+    const std::u16string dbNames = readFixtureText("tabulars/dbn-tipy.txt");
+    CHECK(!catalog.empty());
+    CHECK(!dbNames.empty());
+    std::vector<v8::metadata::TabularSectionResult> sections;
+    std::u16string error;
+    CHECK(v8::metadata::parseTabularSectionsText(
+        catalog, u"739f0e19-0dd3-4975-8492-6d8cc40b592e", dbNames, &sections, &error));
+    CHECK_EQ(sections.size(), std::size_t{4});
+    if (sections.size() != 4) {
+        return;
+    }
+    CHECK_EQ(sections[0].name, std::u16string(u"ЭлементыКоллекции"));
+    CHECK_EQ(sections[0].tableNumber, 103u);
+    CHECK_EQ(sections[0].tableName, std::u16string(u"_Reference53_VT103"));
+    CHECK_EQ(sections[0].attributes.size(), std::size_t{1});
+    if (!sections[0].attributes.empty()) {
+        CHECK_EQ(sections[0].attributes[0].name, std::u16string(u"Тип"));
+        CHECK_EQ(sections[0].attributes[0].typeText, std::u16string(u"Ссылка"));
+    }
+    CHECK_EQ(sections[1].name, std::u16string(u"Доступность"));
+    CHECK_EQ(sections[1].tableNumber, 106u);
+    CHECK_EQ(sections[2].name, std::u16string(u"ГенерируемыеТипы"));
+    CHECK_EQ(sections[2].tableNumber, 109u);
+    CHECK_EQ(sections[2].attributes.size(), std::size_t{3});
+    if (sections[2].attributes.size() == 3) {
+        CHECK_EQ(sections[2].attributes[0].typeText, std::u16string(u"Строка(150)"));
+        CHECK_EQ(sections[2].attributes[1].synonym, std::u16string(u"Английское имя"));
+        CHECK_EQ(sections[2].attributes[2].typeText, std::u16string(u"Булево"));
+    }
+    CHECK_EQ(sections[3].name, std::u16string(u"СтандартныеРеквизиты"));
+    CHECK_EQ(sections[3].tableNumber, 114u);
+    CHECK_EQ(sections[3].attributes.size(), std::size_t{6});
+    if (sections[3].attributes.size() == 6) {
+        CHECK_EQ(sections[3].attributes[2].typeText, std::u16string(u"Число(5.0)"));
+    }
+}
+
+V8_TEST(metadata_tabular_sections_absent_is_not_error) {
+    std::vector<v8::metadata::TabularSectionResult> sections;
+    std::u16string error;
+    CHECK(v8::metadata::parseTabularSectionsText(u"{0}", u"739f0e19-0dd3-4975-8492-6d8cc40b592e",
+                                                 readFixtureText("tabulars/dbn-tipy.txt"),
+                                                 &sections, &error));
+    CHECK(sections.empty());
 }
