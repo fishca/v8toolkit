@@ -1938,3 +1938,221 @@ V8_TEST(metadata_tabular_sections_absent_is_not_error) {
                                                  &sections, &error));
     CHECK(sections.empty());
 }
+
+V8_TEST(metadata_add_tabular_section_native_apply) {
+    TempFile file("tabular-add");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+
+    v8::metadata::TabularSectionResult added;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::TabularSectionDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Товары";
+        draft.synonym = u"Товары";
+        v8::metadata::CatalogAttributeDraft quantity;
+        quantity.name = u"Количество";
+        quantity.kind = v8::metadata::AttributeKind::Number;
+        quantity.digits = 10;
+        quantity.fraction = 3;
+        draft.attributes.push_back(quantity);
+        v8::metadata::CatalogAttributeDraft comment;
+        comment.name = u"Комментарий";
+        comment.kind = v8::metadata::AttributeKind::String;
+        comment.length = 50;
+        draft.attributes.push_back(comment);
+        if (!v8::metadata::addTabularSection(*editor, draft, &added, &error)) {
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        }
+        CHECK(!added.uuid.empty());
+        CHECK(editor->save(&error));
+    }
+
+    std::vector<v8::metadata::TabularSectionResult> staged;
+    CHECK(v8::metadata::readCatalogTabularSections(file.path(), u"Справочник1", &staged, &error));
+    CHECK_EQ(staged.size(), std::size_t{1});
+    if (staged.size() == 1) {
+        CHECK_EQ(staged[0].name, u"Товары");
+        CHECK_EQ(staged[0].attributes.size(), std::size_t{2});
+        if (staged[0].attributes.size() == 2) {
+            CHECK_EQ(staged[0].attributes[0].typeText, u"Число(10.3)");
+            CHECK_EQ(staged[0].attributes[1].typeText, u"Строка(50)");
+        }
+    }
+
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        }
+        CHECK_EQ(applied.tabularSectionsAdded, std::size_t{1});
+        CHECK(editor->save(&error));
+    }
+
+    std::vector<v8::metadata::TabularSectionResult> applied;
+    CHECK(v8::metadata::readCatalogTabularSections(file.path(), u"Справочник1", &applied, &error));
+    CHECK_EQ(applied.size(), std::size_t{1});
+    if (applied.size() != 1) {
+        return;
+    }
+    CHECK_EQ(applied[0].name, u"Товары");
+    CHECK(applied[0].tableNumber != 0);
+    CHECK(applied[0].tableName.find(u"_VT") != std::u16string::npos);
+
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database == nullptr) {
+        return;
+    }
+    const v8::storage::Table* table = database->findTable(applied[0].tableName);
+    CHECK(table != nullptr);
+    if (table != nullptr) {
+        CHECK_EQ(table->fields().size(), std::size_t{5});
+        CHECK_EQ(table->fields()[0].name,
+                 u"_REFERENCE" + [&] {
+                     std::u16string text;
+                     for (char16_t ch : applied[0].tableName) {
+                         if (ch >= u'0' && ch <= u'9') {
+                             text += ch;
+                         } else if (!text.empty()) {
+                             break;
+                         }
+                     }
+                     return text;
+                 }() +
+                     u"_IDRREF");
+    }
+}
+
+V8_TEST(metadata_tabular_section_attribute_add_remove_native_apply) {
+    TempFile file("tabular-attr");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+
+    // Табличная часть с одним реквизитом, чтобы было куда добавлять.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::TabularSectionDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Товары";
+        v8::metadata::CatalogAttributeDraft quantity;
+        quantity.name = u"Количество";
+        quantity.kind = v8::metadata::AttributeKind::Number;
+        quantity.digits = 10;
+        quantity.fraction = 3;
+        draft.attributes.push_back(quantity);
+        v8::metadata::TabularSectionResult created;
+        CHECK(v8::metadata::addTabularSection(*editor, draft, &created, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ApplyResult applied;
+        CHECK(v8::metadata::applyStagedConfiguration(*editor, &applied, &error));
+        CHECK_EQ(applied.tabularSectionsAdded, std::size_t{1});
+        CHECK(editor->save(&error));
+    }
+
+    std::vector<v8::metadata::TabularSectionResult> sections;
+    CHECK(v8::metadata::readCatalogTabularSections(file.path(), u"Справочник1", &sections, &error));
+    CHECK_EQ(sections.size(), std::size_t{1});
+    if (sections.size() != 1) {
+        return;
+    }
+    const std::u16string tableName = sections[0].tableName;
+
+    // Добавление реквизита ТЧ.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CatalogAttributeDraft draft;
+        draft.name = u"Скидка";
+        draft.kind = v8::metadata::AttributeKind::Number;
+        draft.digits = 5;
+        draft.fraction = 2;
+        v8::metadata::AttributeResult added;
+        if (!v8::metadata::addTabularSectionAttribute(*editor, u"Справочник1", u"Товары", draft,
+                                                      &added, &error)) {
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        }
+        CHECK_EQ(added.name, u"Скидка");
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ApplyResult applied;
+        CHECK(v8::metadata::applyStagedConfiguration(*editor, &applied, &error));
+        CHECK_EQ(applied.tabularAttributesAdded, std::size_t{1});
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* table = database->findTable(tableName);
+            CHECK(table != nullptr);
+            if (table != nullptr) {
+                CHECK_EQ(table->fields().size(), std::size_t{5});
+            }
+        }
+    }
+
+    // Удаление реквизита ТЧ.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (!v8::metadata::removeTabularSectionAttribute(*editor, u"Справочник1", u"Товары",
+                                                         u"Скидка", &error)) {
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        }
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        }
+        CHECK_EQ(applied.tabularAttributesRemoved, std::size_t{1});
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* table = database->findTable(tableName);
+            CHECK(table != nullptr);
+            if (table != nullptr) {
+                CHECK_EQ(table->fields().size(), std::size_t{4});
+            }
+        }
+    }
+}
