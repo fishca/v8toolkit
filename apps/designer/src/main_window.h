@@ -83,11 +83,25 @@ public:
     /// (`string:20`, `number:10.2`, `date`, `bool`).
     bool addAttributeByName(const QString& catalog, const QString& name, const QString& typeText);
 
+    /// Smoke-путь обновления конфигурации: применить неприменённое без диалогов.
+    bool applyStagedConfiguration(QString* error);
+
     /// Общий путь записи реквизита: база, писатель, перечитывание дерева.
     bool writeAttributeChange(bool add, const QString& catalog,
                               const v8::metadata::CatalogAttributeDraft& draft,
                               const v8::metadata::CatalogAttributeUpdate& update, QString* message,
                               QString* error);
+
+    /// Применяет неприменённую конфигурацию штатным обновлением 1С
+    /// (`DESIGNER /UpdateDBCfg`): только платформа умеет перестраивать таблицы
+    /// (ADR-0042).  Возвращает false, если 1С не найдена или обновление упало.
+    bool updateDatabaseConfiguration(QString* error);
+
+    /// Есть ли в базе сохранённая, но не применённая конфигурация.
+    bool hasStagedConfiguration() const;
+
+    /// Включает или выключает «Обновить БД» по состоянию CONFIGSAVE.
+    void refreshUpdateAvailability();
 
     /// Открывает вкладку модуля справочника по имени объекта; путь для
     /// smoke-прогонов и снимков: вкладка та же, что открывает меню.
@@ -266,6 +280,8 @@ private:
     QAction* openFormAction_ = nullptr;
     QAction* saveFormAction_ = nullptr;
     QAction* saveModuleAction_ = nullptr;
+    QAction* updateDbAction_ = nullptr;
+    QPushButton* updateDbButton_ = nullptr;
     QAction* saveFormAsAction_ = nullptr;
     QAction* closeFormAction_ = nullptr;
     QAction* undoFormAction_ = nullptr;

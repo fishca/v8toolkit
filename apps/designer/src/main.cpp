@@ -147,11 +147,20 @@ int main(int argc, char** argv) {
     // `--add-catalog <имя>` writes a catalog through the same code path as the
     // context menu item, but without dialogs: smoke runs check the real write
     // and the tree refresh, not a separate branch of code (ADR-0032).
+    const bool applyDb = arguments.contains(QStringLiteral("--apply-db"));
     const int addAttributeIndex = arguments.indexOf(QStringLiteral("--add-attribute"));
     if (addAttributeIndex >= 0 && addAttributeIndex + 3 < arguments.size()) {
         if (!window.addAttributeByName(arguments.at(addAttributeIndex + 1),
                                        arguments.at(addAttributeIndex + 2),
                                        arguments.at(addAttributeIndex + 3))) {
+            catalogFailed = true;
+        }
+    }
+
+    if (applyDb) {
+        QString updateError;
+        if (!window.applyStagedConfiguration(&updateError)) {
+            qWarning("v8designer: обновление не выполнено: %s", qUtf8Printable(updateError));
             catalogFailed = true;
         }
     }

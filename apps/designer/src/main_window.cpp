@@ -27,6 +27,10 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QTemporaryDir>
+#include <QDir>
+#include <QVersionNumber>
+#include <QProcess>
 #include <QPushButton>
 #include <QSet>
 #include <QSize>
@@ -417,6 +421,16 @@ void MainWindow::buildMenu() {
     connect(galleryAction, &QAction::triggered, this, [this] { openControlGallery(); });
 
     QMenu* configurationMenu = menuBar()->addMenu(QStringLiteral("&Конфигурация"));
+    updateDbAction_ = configurationMenu->addAction(
+        QStringLiteral("Обновить конфигурацию базы данных"));
+    updateDbAction_->setEnabled(false);
+    connect(updateDbAction_, &QAction::triggered, this, [this] {
+        QString error;
+        if (!updateDatabaseConfiguration(&error)) {
+            QMessageBox::warning(this, QStringLiteral("Обновление конфигурации"), error);
+        }
+    });
+    configurationMenu->addSeparator();
     QAction* runAction = configurationMenu->addAction(QStringLiteral("Выполнить модуль"));
     runAction->setShortcut(QKeySequence(Qt::Key_F5));
     connect(runAction, &QAction::triggered, this, [this] { runModule(); });
@@ -492,6 +506,17 @@ void MainWindow::buildCentralWidget() {
     runButton->setCursor(Qt::PointingHandCursor);
     connect(runButton, &QPushButton::clicked, this, [this] { runModule(); });
 
+    updateDbButton_ = new QPushButton(QStringLiteral("Обновить БД"), normalCommands_);
+    updateDbButton_->setToolTip(
+        QStringLiteral("Применить неприменённую конфигурацию: перестроит таблицы так же, "
+                       "как «Обновить конфигурацию базы данных» в 1С"));
+    updateDbButton_->setEnabled(false);
+    connect(updateDbButton_, &QPushButton::clicked, this, [this] {
+        QString error;
+        if (!updateDatabaseConfiguration(&error)) {
+            QMessageBox::warning(this, QStringLiteral("Обновление конфигурации"), error);
+        }
+    });
     auto* checkButton = new QPushButton(QStringLiteral("Проверить (F7)"), normalCommands_);
     checkButton->setObjectName(QStringLiteral("secondaryButton"));
     checkButton->setShortcut(QKeySequence(Qt::Key_F7));
@@ -508,6 +533,9 @@ void MainWindow::buildCentralWidget() {
 
     normalLayout->addWidget(runButton);
     normalLayout->addWidget(checkButton);
+    updateDbButton_->setObjectName(QStringLiteral("secondaryButton"));
+    updateDbButton_->setCursor(Qt::PointingHandCursor);
+    normalLayout->addWidget(updateDbButton_);
     normalLayout->addSpacing(8);
     normalLayout->addWidget(galleryButton);
     normalLayout->addStretch(1);
@@ -957,6 +985,7 @@ bool MainWindow::openPath(const QString& path, FailureReport report) {
         pageSubtitle_->setText(databaseSubtitle_);
     }
     tabs_->setCurrentWidget(properties_);
+    refreshUpdateAvailability();
     statusBar()->showMessage(
         QStringLiteral("Открыто: %1 — %2, объектов: %3")
             .arg(QFileInfo(path).fileName(), toQString(configuration.formatLabel))
@@ -3267,6 +3296,7 @@ bool MainWindow::reloadConfigurationSilently() {
     rootModules_.clear();
     rootModulesLoaded_ = false;
     populateCfTree();
+    refreshUpdateAvailability();
     return true;
 }
 
@@ -3420,7 +3450,17 @@ bool MainWindow::addCatalogAttribute(int categoryIndex, int objectIndex, bool in
     appendOutput(message);
     statusBar()->showMessage(QStringLiteral("Реквизит записан в неприменённую конфигурацию"));
     if (interactive) {
-        QMessageBox::information(this, QStringLiteral("Реквизит добавлен"), message);
+        QMessageBox box(QMessageBox::Question, QStringLiteral("Реквизит добавлен"),
+                        message + QStringLiteral("\n\nОбновить конфигурацию базы данных сейчас?"),
+                        QMessageBox::Yes | QMessageBox::No, this);
+        box.button(QMessageBox::Yes)->setText(QStringLiteral("Обновить сейчас"));
+        box.button(QMessageBox::No)->setText(QStringLiteral("Позже"));
+        if (box.exec() == QMessageBox::Yes) {
+            QString updateError;
+            if (!updateDatabaseConfiguration(&updateError)) {
+                QMessageBox::warning(this, QStringLiteral("Обновление конфигурации"), updateError);
+            }
+        }
     }
     return true;
 }
@@ -3498,7 +3538,17 @@ bool MainWindow::editCatalogAttribute(int categoryIndex, int objectIndex, int en
     appendOutput(message);
     statusBar()->showMessage(QStringLiteral("Реквизит записан в неприменённую конфигурацию"));
     if (interactive) {
-        QMessageBox::information(this, QStringLiteral("Реквизит изменён"), message);
+        QMessageBox box(QMessageBox::Question, QStringLiteral("Реквизит изменён"),
+                        message + QStringLiteral("\n\nОбновить конфигурацию базы данных сейчас?"),
+                        QMessageBox::Yes | QMessageBox::No, this);
+        box.button(QMessageBox::Yes)->setText(QStringLiteral("Обновить сейчас"));
+        box.button(QMessageBox::No)->setText(QStringLiteral("Позже"));
+        if (box.exec() == QMessageBox::Yes) {
+            QString updateError;
+            if (!updateDatabaseConfiguration(&updateError)) {
+                QMessageBox::warning(this, QStringLiteral("Обновление конфигурации"), updateError);
+            }
+        }
     }
     return true;
 }
@@ -3518,20 +3568,20 @@ bool MainWindow::addAttributeByName(const QString& catalog, const QString& name,
     if (brief.startsWith(QStringLiteral("string")) || brief.startsWith(QStringLiteral("number")) ||
         brief == QStringLiteral("date") || brief == QStringLiteral("bool") ||
         brief == QStringLiteral("boolean")) {
-        const QString name = brief.section(QLatin1Char(':'), 0, 0);
+        const QString kindName = brief.section(QLatin1Char(':'), 0, 0);
         const QString tail = brief.section(QLatin1Char(':'), 1, 1);
-        if (name == QStringLiteral("string")) {
+        if (kindName == QStringLiteral("string")) {
             kind = v8::metadata::AttributeKind::String;
             if (!tail.isEmpty()) {
                 length = tail.toInt();
             }
-        } else if (name == QStringLiteral("number")) {
+        } else if (kindName == QStringLiteral("number")) {
             kind = v8::metadata::AttributeKind::Number;
             if (!tail.isEmpty()) {
                 digits = tail.section(QLatin1Char('.'), 0, 0).toInt();
                 fraction = tail.section(QLatin1Char('.'), 1, 1).toInt();
             }
-        } else if (name == QStringLiteral("date")) {
+        } else if (kindName == QStringLiteral("date")) {
             kind = v8::metadata::AttributeKind::Date;
         } else {
             kind = v8::metadata::AttributeKind::Boolean;
@@ -3553,6 +3603,151 @@ bool MainWindow::addAttributeByName(const QString& catalog, const QString& name,
         return false;
     }
     appendOutput(message);
+    return true;
+}
+
+namespace {
+
+/// Путь к 1cv8.exe: переменная V8_1CV8_EXE, иначе самая свежая из обычных
+/// установок.  Платформа нужна только для применения конфигурации: таблицы
+/// перестраивает она (ADR-0042).
+QString findPlatformExecutable() {
+    const QString override = qEnvironmentVariable("V8_1CV8_EXE");
+    if (!override.isEmpty() && QFileInfo::exists(override)) {
+        return override;
+    }
+    const QStringList roots = {QStringLiteral("C:/Program Files/1cv8"),
+                               QStringLiteral("C:/Program Files (x86)/1cv8")};
+    QString best;
+    QVersionNumber bestVersion;
+    for (const QString& root : roots) {
+        QDir dir(root);
+        if (!dir.exists()) {
+            continue;
+        }
+        for (const QString& entry : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            const QVersionNumber version = QVersionNumber::fromString(entry);
+            const QString candidate = dir.filePath(entry + QStringLiteral("/bin/1cv8.exe"));
+            if (version.isNull() || !QFileInfo::exists(candidate)) {
+                continue;
+            }
+            if (best.isEmpty() || version > bestVersion) {
+                best = candidate;
+                bestVersion = version;
+            }
+        }
+    }
+    return best;
+}
+
+} // namespace
+
+void MainWindow::refreshUpdateAvailability() {
+    const bool staged = hasStagedConfiguration();
+    if (updateDbAction_ != nullptr) {
+        updateDbAction_->setEnabled(staged);
+    }
+    if (updateDbButton_ != nullptr) {
+        updateDbButton_->setEnabled(staged);
+    }
+}
+
+bool MainWindow::applyStagedConfiguration(QString* error) {
+    return updateDatabaseConfiguration(error);
+}
+
+bool MainWindow::hasStagedConfiguration() const {
+    if (cfPath_.isEmpty()) {
+        return false;
+    }
+    std::u16string error;
+    const std::unique_ptr<v8::storage::Database> database = v8::storage::Database::open(
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String())), &error);
+    if (database == nullptr) {
+        return false;
+    }
+    const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+    if (staged == nullptr) {
+        return false;
+    }
+    for (std::uint32_t record = 0; record < staged->recordCount(); ++record) {
+        v8::storage::Record row;
+        if (staged->readRecord(record, row, &error) && !row.deleted) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool MainWindow::updateDatabaseConfiguration(QString* error) {
+    if (cfPath_.isEmpty()) {
+        *error = QStringLiteral("База не открыта.");
+        return false;
+    }
+    if (!hasStagedConfiguration()) {
+        *error = QStringLiteral("Нет неприменённой конфигурации: применять нечего.");
+        return false;
+    }
+    // 1С не сможет заменить файл, пока его держит наша читалка.
+    cfReader_.reset();
+    const QString executable = findPlatformExecutable();
+    if (executable.isEmpty()) {
+        reloadConfigurationSilently();
+        *error = QStringLiteral(
+            "Не найден 1cv8.exe. Укажите путь в переменной V8_1CV8_EXE — перестроить "
+            "таблицы может только платформа (ADR-0042).");
+        return false;
+    }
+    QTemporaryDir temporary;
+    const QString logPath = temporary.filePath(QStringLiteral("update.log"));
+    QProcess process;
+    process.setProgram(executable);
+    process.setArguments({QStringLiteral("DESIGNER"),
+                          QStringLiteral("/F"),
+                          QDir(cfPath_).exists() ? cfPath_
+                                                 : QFileInfo(cfPath_).absolutePath(),
+                          QStringLiteral("/UpdateDBCfg"), QStringLiteral("/Out"), logPath});
+    process.start();
+    if (!process.waitForStarted(15000)) {
+        reloadConfigurationSilently();
+        *error = QStringLiteral("Не удалось запустить 1cv8.exe: %1").arg(process.errorString());
+        return false;
+    }
+    if (!process.waitForFinished(300000)) {
+        process.kill();
+        process.waitForFinished(5000);
+        reloadConfigurationSilently();
+        *error = QStringLiteral("1cv8.exe не завершил обновление за 5 минут.");
+        return false;
+    }
+    const int code = process.exitCode();
+    QString log;
+    QFile logFile(logPath);
+    if (logFile.open(QIODevice::ReadOnly)) {
+        const QByteArray bytes = logFile.readAll();
+        if (bytes.size() >= 2) {
+            log = QString::fromUtf16(reinterpret_cast<const char16_t*>(bytes.constData() + 2),
+                                     static_cast<qsizetype>((bytes.size() - 2) / 2))
+                      .trimmed();
+        } else {
+            log = QString::fromLocal8Bit(bytes).trimmed();
+        }
+    }
+    reloadConfigurationSilently();
+    if (code != 0) {
+        *error = QStringLiteral("1cv8.exe вернул код %1.%2")
+                     .arg(code)
+                     .arg(log.isEmpty() ? QString() : QStringLiteral("\n") + log);
+        return false;
+    }
+    appendOutput(QStringLiteral("Конфигурация базы данных обновлена (1cv8.exe, код %1).").arg(code));
+    statusBar()->showMessage(QStringLiteral("Конфигурация базы данных обновлена"));
+    if (updateDbAction_ != nullptr) {
+        updateDbAction_->setEnabled(false);
+    }
+    if (updateDbButton_ != nullptr) {
+        updateDbButton_->setEnabled(false);
+    }
     return true;
 }
 
