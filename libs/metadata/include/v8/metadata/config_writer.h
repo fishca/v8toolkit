@@ -330,12 +330,39 @@ bool removeCatalogAttribute(v8::storage::DatabaseEditor& editor, std::u16string_
 /// `info` сохраняется байт в байт, остальные файлы `CONFIG` не меняются.
 /// Если модуля не было, создаётся элемент с `info` `{3,1,0,"",0}` — ровно
 /// такой платформа пишет для впервые сохранённого модуля (ADR-0040).
-/// Черновик общего модуля: имя, синоним, комментарий и начальный текст модуля.
+/// Флаги общего модуля (порядок чисел в дескрипторе измерен на 8.3.27):
+/// `1` ClientOrdinaryApplication, `2` Server, `3` ExternalConnection,
+/// `4` Privileged, `5` Global, `6` ClientManagedApplication,
+/// `7` ReturnValuesReuse (0/1/2), `8` ServerCall.
+struct CommonModuleFlags {
+    bool clientOrdinary = true;
+    bool server = false;
+    bool externalConnection = false;
+    bool privileged = false;
+    bool global = false;
+    bool clientManaged = false;
+    /// 0 — не использовать, 1 — в рамках вызова, 2 — в рамках сеанса.
+    std::uint32_t returnValuesReuse = 0;
+    bool serverCall = false;
+};
+
+/// Черновик общего модуля: имя, синоним, комментарий, текст и флаги.
 struct CommonModuleDraft {
     std::u16string name;
     std::u16string synonym;
     std::u16string comment;
     std::u16string moduleText;
+    CommonModuleFlags flags;
+};
+
+/// Свойства существующего общего модуля для правки: не заданные поля не
+/// меняются.
+struct CommonModuleUpdate {
+    std::u16string name;
+    std::optional<std::u16string> newName;
+    std::optional<std::u16string> synonym;
+    std::optional<std::u16string> comment;
+    std::optional<CommonModuleFlags> flags;
 };
 
 struct CommonModuleResult {
@@ -358,6 +385,17 @@ bool updateCommonModule(v8::storage::DatabaseEditor& editor, std::u16string_view
 /// Читает текст модуля общего модуля из текущей конфигурации.
 bool readCommonModule(const std::filesystem::path& databasePath, std::u16string_view name,
                       std::u16string* text, std::u16string* error);
+
+/// Читает свойства общего модуля (имя, синоним, комментарий, флаги).
+bool readCommonModuleProperties(const std::filesystem::path& databasePath,
+                                std::u16string_view name, CommonModuleDraft* properties,
+                                std::u16string* error);
+
+/// Меняет свойства общего модуля: имя, синоним, комментарий и флаги.  Текст
+/// модуля не трогает.
+bool updateCommonModuleProperties(v8::storage::DatabaseEditor& editor,
+                                  const CommonModuleUpdate& update, CommonModuleDraft* result,
+                                  std::u16string* error);
 
 bool updateCatalogModule(v8::storage::DatabaseEditor& editor, std::u16string_view catalog,
                          CatalogModuleKind kind, std::u16string_view text,

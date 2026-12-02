@@ -3771,6 +3771,9 @@ int runOneCd(const std::vector<std::string>& args,
         std::string comment;
         std::string file;
         std::string out;
+        std::string reuse;
+        bool flagSpecified = false;
+        v8::metadata::CommonModuleFlags flags;
         for (std::size_t i = 5; i < args.size(); ++i) {
             const std::string& arg = args[i];
             if (arg == "--dry-run") {
@@ -3793,6 +3796,42 @@ int runOneCd(const std::vector<std::string>& args,
                 }
                 return false;
             };
+            const auto setFlag = [&](bool& target) {
+                if (!flagSpecified) {
+                    flags = v8::metadata::CommonModuleFlags{};
+                    flags.clientOrdinary = false;
+                    flagSpecified = true;
+                }
+                target = true;
+            };
+            if (arg == "--global") {
+                setFlag(flags.global);
+                continue;
+            }
+            if (arg == "--server") {
+                setFlag(flags.server);
+                continue;
+            }
+            if (arg == "--client-managed") {
+                setFlag(flags.clientManaged);
+                continue;
+            }
+            if (arg == "--client-ordinary") {
+                setFlag(flags.clientOrdinary);
+                continue;
+            }
+            if (arg == "--external") {
+                setFlag(flags.externalConnection);
+                continue;
+            }
+            if (arg == "--server-call") {
+                setFlag(flags.serverCall);
+                continue;
+            }
+            if (arg == "--privileged") {
+                setFlag(flags.privileged);
+                continue;
+            }
             if (takeValue("--synonym", synonym)) {
                 continue;
             }
@@ -3803,6 +3842,17 @@ int runOneCd(const std::vector<std::string>& args,
                 continue;
             }
             if (takeValue("--out", out)) {
+                continue;
+            }
+            if (takeValue("--reuse", reuse)) {
+                flagSpecified = true;
+                if (reuse == "request") {
+                    flags.returnValuesReuse = 1;
+                } else if (reuse == "session") {
+                    flags.returnValuesReuse = 2;
+                } else {
+                    flags.returnValuesReuse = 0;
+                }
                 continue;
             }
             printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
@@ -3881,6 +3931,7 @@ int runOneCd(const std::vector<std::string>& args,
         draft.synonym = v8::base::fromUtf8(synonym);
         draft.comment = v8::base::fromUtf8(comment);
         draft.moduleText = moduleText;
+        draft.flags = flags;
         v8::metadata::CommonModuleResult result;
         if (!v8::metadata::addCommonModule(*editor, draft, &result, &error) ||
             !editor->save(&error)) {
@@ -3888,6 +3939,118 @@ int runOneCd(const std::vector<std::string>& args,
             return 1;
         }
         printLine(u"Общий модуль «" + result.name + u"» создан: " + result.moduleElement);
+        return 0;
+    }
+    if (subcommand == "setcommonprops") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd setcommonprops <база> <имя> "
+                       u"[--new-name <имя>] [--synonym <текст>] [--comment <текст>] "
+                       u"[--global] [--server] [--client-managed] [--client-ordinary] "
+                       u"[--external] [--server-call] [--privileged] "
+                       u"[--reuse dont|request|session] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::metadata::CommonModuleUpdate update;
+        update.name = v8::base::fromUtf8(args[4]);
+        std::string newName;
+        std::string synonym;
+        std::string comment;
+        std::string reuse;
+        bool flagsGiven = false;
+        v8::metadata::CommonModuleFlags flags;
+        flags.clientOrdinary = false;
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--dry-run") {
+                options.dryRun = true;
+                continue;
+            }
+            if (arg == "--no-backup") {
+                options.backup = false;
+                continue;
+            }
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string name(flag);
+                if (arg == name && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (arg.rfind(name + "=", 0) == 0) {
+                    value = arg.substr(name.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            const auto setFlag = [&](bool& target) {
+                flagsGiven = true;
+                target = true;
+            };
+            if (arg == "--global") {
+                setFlag(flags.global);
+                continue;
+            }
+            if (arg == "--server") {
+                setFlag(flags.server);
+                continue;
+            }
+            if (arg == "--client-managed") {
+                setFlag(flags.clientManaged);
+                continue;
+            }
+            if (arg == "--client-ordinary") {
+                setFlag(flags.clientOrdinary);
+                continue;
+            }
+            if (arg == "--external") {
+                setFlag(flags.externalConnection);
+                continue;
+            }
+            if (arg == "--server-call") {
+                setFlag(flags.serverCall);
+                continue;
+            }
+            if (arg == "--privileged") {
+                setFlag(flags.privileged);
+                continue;
+            }
+            if (takeValue("--new-name", newName)) {
+                update.newName = v8::base::fromUtf8(newName);
+                continue;
+            }
+            if (takeValue("--synonym", synonym)) {
+                update.synonym = v8::base::fromUtf8(synonym);
+                continue;
+            }
+            if (takeValue("--comment", comment)) {
+                update.comment = v8::base::fromUtf8(comment);
+                continue;
+            }
+            if (takeValue("--reuse", reuse)) {
+                flagsGiven = true;
+                flags.returnValuesReuse = reuse == "session" ? 2 : (reuse == "request" ? 1 : 0);
+                continue;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+            return 2;
+        }
+        if (flagsGiven) {
+            update.flags = flags;
+        }
+        std::u16string error;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::CommonModuleDraft updated;
+        if (!v8::metadata::updateCommonModuleProperties(*editor, update, &updated, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Свойства общего модуля «" + updated.name + u"» сохранены");
         return 0;
     }
     if (subcommand == "addcatalog") {
