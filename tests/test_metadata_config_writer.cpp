@@ -2305,3 +2305,65 @@ V8_TEST(metadata_reserved_attribute_names_rejected) {
     CHECK(!v8::metadata::addCatalogAttribute(*editor, draft, &ignored, &error));
     CHECK(error.find(u"зарезервировано") != std::u16string::npos);
 }
+
+V8_TEST(metadata_add_composite_reference_attribute) {
+    TempFile file("composite-ref");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CatalogDraft second;
+        second.name = u"Справочник2";
+        second.uuid = u"7b0f3c2e-2d51-4f6a-9a3e-2f5c1d8e4a10";
+        v8::metadata::CatalogWriteResult created;
+        CHECK(v8::metadata::applyEmptyCatalog(*editor, second, &created, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CatalogAttributeDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        draft.kind = v8::metadata::AttributeKind::Reference;
+        draft.referenceNames = {u"Справочник1", u"Справочник2"};
+        v8::metadata::AttributeResult added;
+        CHECK(v8::metadata::addCatalogAttribute(*editor, draft, &added, &error));
+        CHECK_EQ(added.referenceTypeUuids.size(), std::size_t{2});
+        v8::metadata::ApplyResult applied;
+        CHECK(v8::metadata::applyStagedConfiguration(*editor, &applied, &error));
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::AttributeResult> attributes;
+    CHECK(v8::metadata::readCatalogAttributes(file.path(), u"Справочник1", &attributes, &error));
+    bool found = false;
+    for (const v8::metadata::AttributeResult& attribute : attributes) {
+        if (attribute.name != u"Цель") {
+            continue;
+        }
+        found = true;
+        CHECK(attribute.kind == v8::metadata::AttributeKind::Reference);
+        CHECK_EQ(attribute.referenceTypeUuids.size(), std::size_t{2});
+        CHECK(attribute.typeText.find(u"СправочникСсылка.Справочник1") != std::u16string::npos);
+        CHECK(attribute.typeText.find(u"СправочникСсылка.Справочник2") != std::u16string::npos);
+    }
+    CHECK(found);
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database != nullptr) {
+        bool hasTypeField = false;
+        for (const std::unique_ptr<v8::storage::Table>& table : database->tables()) {
+            for (const v8::storage::Field& field : table->fields()) {
+                if (field.name.size() >= 5 &&
+                    field.name.compare(field.name.size() - 5, 5, u"_TYPE") == 0) {
+                    hasTypeField = true;
+                }
+            }
+        }
+        CHECK(hasTypeField);
+    }
+}

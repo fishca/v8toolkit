@@ -45,6 +45,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0044](0044-tabular-sections.md) | Табличные части справочника: чтение, создание и правка | implemented |
 | [0045](0045-reference-attributes.md) | Ссылочные реквизиты справочника и ТЧ | implemented |
 | [0046](0046-reserved-attribute-names.md) | Зарезервированные имена реквизитов | implemented |
+| [0047](0047-composite-reference-types.md) | Составные типы ссылок | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
