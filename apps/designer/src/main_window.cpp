@@ -3403,7 +3403,7 @@ bool MainWindow::writeAttributeChange(bool add, const QString& catalog,
     reloadConfigurationSilently();
     *message = QStringLiteral(
                    "Реквизит «%1» (%2) записан в неприменённую конфигурацию. "
-                   "Примените её в 1С: «Обновить конфигурацию базы данных» или DESIGNER /UpdateDBCfg.")
+                   "Нажмите «Обновить БД» — конфигуратор применит её сам, без 1С.")
                    .arg(toQString(result.name), toQString(result.typeText));
     Q_UNUSED(catalog);
     return true;
@@ -3688,9 +3688,12 @@ bool MainWindow::applyDatabaseNatively(QString* error) {
     }
     std::u16string error16;
     v8::storage::WriteOptions options;
+    // `cfPath_` может быть как файлом .1CD, так и каталогом базы: редактор
+    // открывает только файл, поэтому путь разрешается так же, как везде.
+    const std::filesystem::path databasePath =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
     const std::unique_ptr<v8::storage::DatabaseEditor> editor =
-        v8::storage::DatabaseEditor::open(std::filesystem::path(cfPath_.toStdU16String()),
-                                          options, &error16);
+        v8::storage::DatabaseEditor::open(databasePath, options, &error16);
     if (!editor) {
         *error = QString::fromStdU16String(error16);
         return false;
@@ -3727,6 +3730,31 @@ bool MainWindow::updateDatabaseConfiguration(QString* error) {
         statusBar()->showMessage(
             QStringLiteral("Конфигурация базы данных обновлена без платформы 1С."), 8000);
         return true;
+    }
+    // Причину неудачи видно и без отладчика: путь к файлу задаёт переменная,
+    // а `V8TOOL_NO_PLATFORM` запрещает запускать 1С (диагностика и тесты).
+    if (const QByteArray errorPath = qgetenv("V8TOOL_ERROR_FILE"); !errorPath.isEmpty()) {
+        QFile log(QString::fromLocal8Bit(errorPath));
+        if (log.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            log.write(nativeError.toUtf8());
+        }
+    }
+    if (qEnvironmentVariableIsSet("V8TOOL_NO_PLATFORM")) {
+        reloadConfigurationSilently();
+        *error = nativeError;
+        return false;
+    }
+    // Молча запускать 1С нельзя: показываем причину и спрашиваем.
+    if (!quietUpdates_ && !nativeError.isEmpty()) {
+        const auto answer = QMessageBox::question(
+            this, QStringLiteral("Применить без 1С не удалось"),
+            QStringLiteral("%1\n\nЗапустить обновление платформой 1С?").arg(nativeError),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+        if (answer != QMessageBox::Yes) {
+            reloadConfigurationSilently();
+            *error = nativeError;
+            return false;
+        }
     }
 
     const QString executable = findPlatformExecutable();

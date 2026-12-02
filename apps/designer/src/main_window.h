@@ -96,8 +96,11 @@ public:
     /// (`DESIGNER /UpdateDBCfg`): только платформа умеет перестраивать таблицы
     /// (ADR-0042).  Возвращает false, если 1С не найдена или обновление упало.
     bool updateDatabaseConfiguration(QString* error);
+    bool quietUpdates_ = false;
     /// Пробует применить неприменённую конфигурацию сами, без 1С (ADR-0043).
     bool applyDatabaseNatively(QString* error);
+    /// Smoke-прогонам диалоги не нужны: они не должны ждать ответа.
+    void setQuietUpdates(bool quiet) { quietUpdates_ = quiet; }
 
     /// Есть ли в базе сохранённая, но не применённая конфигурация.
     bool hasStagedConfiguration() const;

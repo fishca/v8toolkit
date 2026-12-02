@@ -147,6 +147,8 @@ int main(int argc, char** argv) {
     // `--add-catalog <имя>` writes a catalog through the same code path as the
     // context menu item, but without dialogs: smoke runs check the real write
     // and the tree refresh, not a separate branch of code (ADR-0032).
+    const bool smokeTest = arguments.contains(QStringLiteral("--smoke-test"));
+    window.setQuietUpdates(smokeTest);
     const bool applyDb = arguments.contains(QStringLiteral("--apply-db"));
     const int addAttributeIndex = arguments.indexOf(QStringLiteral("--add-attribute"));
     if (addAttributeIndex >= 0 && addAttributeIndex + 3 < arguments.size()) {
