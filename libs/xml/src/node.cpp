@@ -275,6 +275,27 @@ Node* Node::appendChild(std::unique_ptr<Node> child) {
     return raw;
 }
 
+Node* Node::insertChild(std::size_t index, std::unique_ptr<Node> child) {
+    if (!child) {
+        return nullptr;
+    }
+    if (index > children_.size()) {
+        index = children_.size();
+    }
+    child->parent_ = this;
+    Node* raw = child.get();
+    children_.insert(children_.begin() + static_cast<std::ptrdiff_t>(index),
+                     std::move(child));
+    touch();
+    return raw;
+}
+
+Node& Node::insertElement(std::size_t index, std::u16string name) {
+    auto element = std::make_unique<Node>(NodeKind::Element);
+    element->name_ = std::move(name);
+    return *insertChild(index, std::move(element));
+}
+
 Node& Node::appendElement(std::u16string name) {
     auto element = std::make_unique<Node>(NodeKind::Element);
     element->name_ = std::move(name);

@@ -106,9 +106,8 @@
 
 ## Следующие шаги
 
-1. Сохранение правок инспектора обратно в `Form.xml` через lossless
-   `XmlDocument` (Title/Visible/Width/Height), затем `/LoadConfigFromFiles`
-   и сверка выгрузки.
+1. Применение сохранённого `Form.xml` к базе через `/LoadConfigFromFiles` и
+   `/UpdateDBCfg` (writer уже пишет Title/Visible/Width/Height — ADR-0052).
 2. Перенос/изменение размеров элементов прямо в превью, отмена правок.
 3. Полный рендер MXL-карточки (сейчас шаблон пуст без модуля формы).
 4. Сравнение снимков с формой 1С на базе `utdemo11.5.22`.

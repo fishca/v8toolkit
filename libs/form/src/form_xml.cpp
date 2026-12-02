@@ -222,6 +222,7 @@ Item parseItem(const Node* node) {
     const std::u16string local = node->localName();
     Item item;
     item.name = node->attributeValue(u"name");
+    item.id = node->attributeValue(u"id");
     item.title = titleOf(node);
     item.dataPath = elementText(node, u"DataPath");
     item.commandName = elementText(node, u"CommandName");

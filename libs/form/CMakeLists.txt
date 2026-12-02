@@ -1,6 +1,7 @@
 add_library(v8_form STATIC
     src/form.cpp
-    src/form_xml.cpp)
+    src/form_xml.cpp
+    src/form_xml_writer.cpp)
 
 add_library(v8::form ALIAS v8_form)
 

@@ -10,6 +10,7 @@ class QCheckBox;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
+class QPushButton;
 class QSpinBox;
 class QScrollArea;
 class QTabWidget;
@@ -44,6 +45,9 @@ public:
     /// Меняет заголовок элемента в модели формы (без записи в XML).
     bool setFormItemTitle(const QString& name, const QString& title);
 
+    /// Сохраняет свойства выбранного элемента в исходный Form.xml.
+    bool saveSelectedFormItem();
+
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -58,6 +62,7 @@ private:
     void selectItem(const v8::form::Item* item);
     void updateInspector(const v8::form::Item* item);
     void applyInspector();
+    bool saveInspectorToXml();
     void highlightWidget(QWidget* widget);
     void clearHighlight();
     void addItemsToLayout(QVBoxLayout* layout, const std::vector<v8::form::Item>& items);
@@ -87,6 +92,7 @@ private:
     QSpinBox* widthSpin_ = nullptr;
     QSpinBox* heightSpin_ = nullptr;
     QWidget* inspector_ = nullptr;
+    QPushButton* saveXmlButton_ = nullptr;
     QScrollArea* previewArea_ = nullptr;
     QWidget* previewContent_ = nullptr;
     QVBoxLayout* previewLayout_ = nullptr;

@@ -161,6 +161,9 @@ int main(int argc, char** argv) {
             ++i;
             continue;
         }
+        if (argument == QStringLiteral("--form-save")) {
+            continue;
+        }
         if (argument == QStringLiteral("--form-page") ||
             argument == QStringLiteral("--form-item") ||
             argument == QStringLiteral("--form-title")) {
@@ -436,7 +439,8 @@ int main(int argc, char** argv) {
                                       ? arguments.at(titleIdx + 1)
                                       : QString();
         window.openFormXmlFile(arguments.at(formXmlIndex + 1), page, itemName,
-                               titleEdit);
+                               titleEdit,
+                               arguments.contains(QStringLiteral("--form-save")));
     }
 
     // `--open-template <объект> <макет>` — то же для табличного документа MXL.

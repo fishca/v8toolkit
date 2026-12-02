@@ -1,5 +1,7 @@
 #include "form_view.h"
 
+#include "v8/form/form_xml_writer.h"
+
 #include <algorithm>
 #include <functional>
 
@@ -13,15 +15,15 @@
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QDateEdit>
+#include <QFileInfo>
 #include <QFont>
+#include <QMessageBox>
 #include <QFontDatabase>
 #include <QFrame>
 #include <QGridLayout>
-#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
-#include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRadioButton>
@@ -33,6 +35,8 @@
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
+
+#include <filesystem>
 
 #include "bsl_highlighter.h"
 #include "v8/base/string_utils.h"
@@ -307,13 +311,21 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     heightSpin_->setRange(0, 200);
     heightSpin_->setSpecialValueText(QStringLiteral("Авто"));
     auto* applyButton = new QPushButton(QStringLiteral("Применить"), inspectorBox);
+    saveXmlButton_ = new QPushButton(QStringLiteral("Сохранить XML"), inspectorBox);
+    auto* inspectorButtons = new QWidget(inspectorBox);
+    auto* inspectorButtonLayout = new QHBoxLayout(inspectorButtons);
+    inspectorButtonLayout->setContentsMargins(0, 0, 0, 0);
+    inspectorButtonLayout->setSpacing(6);
+    inspectorButtonLayout->addWidget(applyButton);
+    inspectorButtonLayout->addWidget(saveXmlButton_);
+    inspectorButtonLayout->addStretch(1);
     inspectorForm->addRow(QStringLiteral("Элемент"), inspectorName_);
     inspectorForm->addRow(QStringLiteral("Тип"), inspectorKind_);
     inspectorForm->addRow(QStringLiteral("Заголовок"), titleEdit_);
     inspectorForm->addRow(QString(), visibleCheck_);
     inspectorForm->addRow(QStringLiteral("Ширина"), widthSpin_);
     inspectorForm->addRow(QStringLiteral("Высота"), heightSpin_);
-    inspectorForm->addRow(QString(), applyButton);
+    inspectorForm->addRow(QString(), inspectorButtons);
     inspector_ = inspectorBox;
     inspectorBox->setEnabled(false);
     leftLayout->addWidget(tree_, 1);
@@ -347,6 +359,8 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
         }
     });
     connect(applyButton, &QPushButton::clicked, this, [this] { applyInspector(); });
+    connect(saveXmlButton_, &QPushButton::clicked, this,
+            [this] { saveInspectorToXml(); });
     connect(previewArea_->verticalScrollBar(), &QScrollBar::valueChanged, this,
             [this](int) {
                 if (selectedItem_ != nullptr) {
@@ -542,6 +556,11 @@ void FormView::selectItem(const v8::form::Item* item) {
 void FormView::updateInspector(const v8::form::Item* item) {
     const bool hasItem = item != nullptr && inspector_ != nullptr;
     inspector_->setEnabled(hasItem);
+    if (saveXmlButton_ != nullptr) {
+        saveXmlButton_->setEnabled(hasItem &&
+                                  elementName_.endsWith(QStringLiteral(".xml"),
+                                                        Qt::CaseInsensitive));
+    }
     if (!hasItem) {
         inspectorName_->setText(QStringLiteral("—"));
         inspectorKind_->clear();
@@ -575,6 +594,54 @@ void FormView::applyInspector() {
     hint_->setText(hint_->text() + QStringLiteral(" · изменено: ") +
                    (keep->name.empty() ? QStringLiteral("элемент")
                                        : toQString(keep->name)));
+}
+
+bool FormView::saveInspectorToXml() {
+    if (selectedItem_ == nullptr || elementName_.isEmpty()) {
+        return false;
+    }
+    v8::form::FormItemEdit edit;
+    edit.id = selectedItem_->id;
+    edit.name = selectedItem_->name;
+    edit.title = titleEdit_->text().toStdU16String();
+    edit.visible = visibleCheck_->isChecked();
+    edit.width = widthSpin_->value() > 0 ? widthSpin_->value() : -1;
+    edit.height = heightSpin_->value() > 0 ? heightSpin_->value() : -1;
+
+#if defined(_WIN32)
+    const std::filesystem::path path(elementName_.toStdWString());
+#else
+    const std::filesystem::path path = std::filesystem::u8path(elementName_.toStdString());
+#endif
+    v8::form::FormSaveResult result;
+    if (!v8::form::saveFormItemProperties(path, edit, &result)) {
+        QMessageBox::warning(
+            this, QStringLiteral("Сохранение XML"),
+            QStringLiteral("Не удалось сохранить Form.xml:\n%1")
+                .arg(QString::fromStdString(result.error)));
+        return false;
+    }
+
+    selectedItem_->title = edit.title;
+    selectedItem_->visible = edit.visible;
+    selectedItem_->widthUnits = edit.width;
+    selectedItem_->heightUnits = edit.height;
+    const v8::form::Item* keep = selectedItem_;
+    fillTree();
+    fillPreview();
+    selectItem(keep);
+
+    const QString backup = result.backup.empty()
+                               ? QString()
+                               : QFileInfo(QString::fromStdString(result.backup)).fileName();
+    hint_->setText(QStringLiteral("Сохранено в Form.xml") +
+                   (backup.isEmpty() ? QString()
+                                     : QStringLiteral(" · резервная копия ") + backup));
+    return true;
+}
+
+bool FormView::saveSelectedFormItem() {
+    return saveInspectorToXml();
 }
 
 void FormView::highlightWidget(QWidget* widget) {

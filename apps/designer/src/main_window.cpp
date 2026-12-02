@@ -3649,7 +3649,8 @@ void MainWindow::showContentMessage(const QString& key, const QString& title, co
 
 bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
                                  const QString& itemName,
-                                 const QString& titleEdit) {
+                                 const QString& titleEdit,
+                                 bool saveAfter) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         appendOutput(QStringLiteral("Не удалось открыть XML формы: %1").arg(path));
@@ -3681,6 +3682,9 @@ bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
             view->setFormItemTitle(titleEdit.left(separator),
                                    titleEdit.mid(separator + 1));
         }
+    }
+    if (saveAfter) {
+        view->saveSelectedFormItem();
     }
     return true;
 }

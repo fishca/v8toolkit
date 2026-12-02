@@ -329,10 +329,10 @@
   разработчика нет, на пустой конфигурации остальное не проверить.
 
 - **CLI `v8tool`:** `version`, `check`, `lex`, `run`; `inspect`;
-  `xml check`; `1cd
+  `xml check`; `form set`; `1cd
   info/tables/fields/index/record/dump/config/verify/set/putblob/addrow/delrow/repack/addcatalog/initconfig/update`;
   `cf info/list/extract/config/tree/object/modules/form/mxl`.
-- **Тесты:** 185 unit-тестов (GUID, Decimal, UTF-16/UTF-8, лексер, парсер,
+- **Тесты:** 206 unit-тестов (GUID, Decimal, UTF-16/UTF-8, лексер, парсер,
   интерпретатор, метаданные, текст 1С и категории `.cf`, DEFLATE, страницы,
   синтетические базы 1CD двух раскладок и конфигурация в таблице `CONFIG`,
   контейнеры 1.5/1.6, вложенность и цепочки блоков, управляемые формы, MXL,
@@ -341,7 +341,8 @@
   423 ключа символов, измеренных на платформе, применение справочника и
   первая конфигурация на синтетических базах, lossless XML: round-trip
   реального `Configuration.mdo`, правка атрибута, ошибки с позициями, чтение
-  проекта EDT); ещё 9 тестов конфигуратора —
+  проекта EDT, сохранение свойств элемента формы в XML); ещё 9 тестов
+  конфигуратора —
   JSON-формат `.v8form` и создание справочника на синтетической базе.
 
 Демо-модуль из `examples/demo-module.bsl` выглядит так:

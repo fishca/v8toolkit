@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -121,6 +122,10 @@ public:
     std::u16string textContent() const;
 
     Node* appendChild(std::unique_ptr<Node> child);
+    /// Вставка в произвольную позицию: нужна для элементов формы, у которых
+    /// порядок свойств задан схемой (`Title`, `Width`, `Visible`, …).
+    Node* insertChild(std::size_t index, std::unique_ptr<Node> child);
+    Node& insertElement(std::size_t index, std::u16string name);
     Node& appendElement(std::u16string name);
     Node& appendText(std::u16string text);
     Node& appendComment(std::u16string text);

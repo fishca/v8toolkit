@@ -6,6 +6,12 @@
 
 #include "v8/base/string_utils.h"
 #include "v8/form/form.h"
+#include "v8/form/form_xml_writer.h"
+#include "v8/xml/document.h"
+
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 
 #include "test_framework.h"
 
@@ -574,4 +580,90 @@ V8_TEST(form_xml_parses_titles_data_paths_and_tables) {
     CHECK_EQ(form.items[3].children[0].title, u"Ссылка");
     CHECK_EQ(form.attributes.size(), 1u);
     CHECK_EQ(form.attributes[0].columns.size(), 1u);
+}
+
+
+V8_TEST(form_xml_writer_updates_item_without_losing_other_xml) {
+    const auto directory = std::filesystem::temp_directory_path();
+    const auto path = directory / "v8_form_writer_test.xml";
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+        if (entry.path().filename().string().find("v8_form_writer_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+
+    const std::string xml =
+        "\xEF\xBB\xBF" +
+        std::string("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\" "
+                    "xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+                    "  <ChildItems>\n"
+                    "    <UsualGroup name=\"Группа\" id=\"3\">\n"
+                    "      <Title><v8:item><v8:lang>ru</v8:lang>"
+                    "<v8:content>Старый</v8:content></v8:item></Title>\n"
+                    "      <Group>Horizontal</Group>\n"
+                    "      <ChildItems>\n"
+                    "        <InputField name=\"Поле\" id=\"4\">\n"
+                    "          <DataPath>Объект.Имя</DataPath>\n"
+                    "        </InputField>\n"
+                    "      </ChildItems>\n"
+                    "    </UsualGroup>\n"
+                    "  </ChildItems>\n"
+                    "</Form>\n");
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    }
+
+    v8::form::FormItemEdit edit;
+    edit.id = u"3";
+    edit.name = u"Группа";
+    edit.title = u"Новый заголовок";
+    edit.visible = false;
+    edit.width = 25;
+    edit.height = 4;
+    v8::form::FormSaveResult result;
+    CHECK(v8::form::saveFormItemProperties(path, edit, &result));
+    CHECK(result.ok);
+    CHECK(!result.backup.empty());
+
+    std::ifstream input(path, std::ios::binary);
+    const std::string saved((std::istreambuf_iterator<char>(input)),
+                            std::istreambuf_iterator<char>());
+    input.close();
+    // BOM сохраняется, чужие узлы не теряются.
+    CHECK(saved.size() > 3);
+    CHECK_EQ(static_cast<unsigned char>(saved[0]), 0xEFu);
+    CHECK_EQ(static_cast<unsigned char>(saved[3]), static_cast<unsigned char>('<'));
+    CHECK(saved.find("<DataPath>Объект.Имя</DataPath>") != std::string::npos);
+    CHECK(saved.find("<v8:content>Новый заголовок</v8:content>") != std::string::npos);
+    CHECK(saved.find("<Visible>false</Visible>") != std::string::npos);
+    CHECK(saved.find("<Width>25</Width>") != std::string::npos);
+    CHECK(saved.find("<Height>4</Height>") != std::string::npos);
+    CHECK(saved.find("Старый") == std::string::npos);
+
+    auto parsed = v8::xml::XmlDocument::parseUtf8(saved);
+    CHECK(parsed.has_value());
+    CHECK(std::filesystem::exists(result.backup));
+
+    // «Показывать» обратно в true удаляет узел, как это делает платформа.
+    edit.visible = true;
+    edit.width = -1;
+    edit.height = -1;
+    CHECK(v8::form::saveFormItemProperties(path, edit, &result));
+    std::ifstream input2(path, std::ios::binary);
+    const std::string saved2((std::istreambuf_iterator<char>(input2)),
+                             std::istreambuf_iterator<char>());
+    input2.close();
+    CHECK(saved2.find("<Visible>") == std::string::npos);
+    CHECK(saved2.find("<Width>") == std::string::npos);
+    CHECK(saved2.find("<Height>") == std::string::npos);
+
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+        if (entry.path().filename().string().find("v8_form_writer_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
 }

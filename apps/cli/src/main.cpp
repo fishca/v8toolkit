@@ -22,6 +22,7 @@
 #include "v8/bsl/lexer.h"
 #include "v8/bsl/parser.h"
 #include "v8/form/form.h"
+#include "v8/form/form_xml_writer.h"
 #include "v8/metadata/cf_catalog.h"
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/edt_project.h"
@@ -192,6 +193,8 @@ void printUsage() {
     printLine(u"  v8tool inspect <проект>     проект 1C:EDT: конфигурация, объекты, состав");
     printLine(u"                                                 (--all — реквизиты и формы каждого объекта)");
     printLine(u"  v8tool xml check <файл.xml> проверить XML и байтовый round-trip");
+    printLine(u"  v8tool form set <Form.xml> <id> [--name имя] [--title текст] "
+              u"[--visible true|false] [--width N] [--height N]");
     printLine(u"");
     printLine(u"  v8tool help                 эта справка");
 }
@@ -5168,6 +5171,77 @@ int runXmlCheck(const std::filesystem::path& path) {
     return 1;
 }
 
+/// «v8tool form set»: правка свойств элемента Form.xml без платформы.
+int runFormSet(const std::vector<std::string>& args,
+               const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 5 || paths.size() < 5) {
+        printError(u"Использование: v8tool form set <Form.xml> <id> "
+                   u"[--name имя] [--title текст] [--visible true|false] "
+                   u"[--width N] [--height N]");
+        return 2;
+    }
+
+    v8::form::FormItemEdit edit;
+    edit.id = v8::base::fromUtf8(args[4]);
+    edit.updateTitle = false;
+    edit.updateVisible = false;
+    edit.updateWidth = false;
+    edit.updateHeight = false;
+
+    for (std::size_t i = 5; i < args.size(); ++i) {
+        const std::string& option = args[i];
+        if (option == "--name" && i + 1 < args.size()) {
+            edit.name = v8::base::fromUtf8(args[++i]);
+            continue;
+        }
+        if (option == "--title" && i + 1 < args.size()) {
+            edit.title = v8::base::fromUtf8(args[++i]);
+            edit.updateTitle = true;
+            continue;
+        }
+        if (option == "--visible" && i + 1 < args.size()) {
+            const std::string value = args[++i];
+            edit.visible = value == "true" || value == "1";
+            edit.updateVisible = true;
+            continue;
+        }
+        if (option == "--width" && i + 1 < args.size()) {
+            try {
+                edit.width = std::stoi(args[++i]);
+            } catch (...) {
+                printError(u"Ширина должна быть числом");
+                return 2;
+            }
+            edit.updateWidth = true;
+            continue;
+        }
+        if (option == "--height" && i + 1 < args.size()) {
+            try {
+                edit.height = std::stoi(args[++i]);
+            } catch (...) {
+                printError(u"Высота должна быть числом");
+                return 2;
+            }
+            edit.updateHeight = true;
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(option));
+        return 2;
+    }
+
+    v8::form::FormSaveResult result;
+    if (!v8::form::saveFormItemProperties(paths[3], edit, &result)) {
+        printError(u"Не удалось сохранить Form.xml: " +
+                   v8::base::fromUtf8(result.error));
+        return 1;
+    }
+    printField(u"Сохранено:", paths[3].u16string());
+    if (!result.backup.empty()) {
+        printField(u"Резервная копия:", v8::base::fromUtf8(result.backup));
+    }
+    return 0;
+}
+
 int runCli(const std::vector<std::string>& args, const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 2) {
         printUsage();
@@ -5206,6 +5280,15 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
             return 2;
         }
         return runInspect(paths[2], full);
+    }
+    if (command == "form") {
+        if (args.size() < 4 || args[2] != "set") {
+            printError(u"Использование: v8tool form set <Form.xml> <id> "
+                       u"[--name имя] [--title текст] [--visible true|false] "
+                       u"[--width N] [--height N]");
+            return 2;
+        }
+        return runFormSet(args, paths);
     }
     if (command == "xml") {
         if (args.size() < 4 || paths.size() < 4 || args[2] != "check") {

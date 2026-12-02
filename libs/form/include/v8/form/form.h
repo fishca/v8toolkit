@@ -93,6 +93,8 @@ struct Item {
     /// horizontal; -1 when the element is not a group or the field is absent.
     int groupMode = -1;
     std::u16string name;
+    /// Атрибут `id` из XML-выгрузки — стабильный ключ для правки элемента.
+    std::u16string id;
     std::u16string title;
     std::u16string tooltip;
     /// Text of the data path when the form stores it as text; the binary form
