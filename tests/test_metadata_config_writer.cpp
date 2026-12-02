@@ -1665,3 +1665,216 @@ V8_TEST(metadata_native_apply_removes_attribute_field) {
     const v8::storage::Table* params = database != nullptr ? database->findTable(u"PARAMS") : nullptr;
     CHECK(params != nullptr);
 }
+
+V8_TEST(metadata_native_apply_converts_values_on_retype) {
+    TempFile file("native-convert");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+
+    // Реквизит-строка + применение.
+    v8::metadata::AttributeResult attribute;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CatalogAttributeDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цвет";
+        draft.length = 20;
+        CHECK(v8::metadata::addCatalogAttribute(*editor, draft, &attribute, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ApplyResult applied;
+        CHECK(v8::metadata::applyStagedConfiguration(*editor, &applied, &error));
+        CHECK(editor->save(&error));
+    }
+
+    // Имя физического поля задаёт DBNames базовой базы — узнаём его.
+    std::u16string fieldName;
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            for (const std::unique_ptr<v8::storage::Table>& candidate : database->tables()) {
+                if (candidate->name().rfind(u"_Reference", 0) != 0) {
+                    continue;
+                }
+                for (const v8::storage::Field& field : candidate->fields()) {
+                    if (field.name.rfind(u"_FLD", 0) == 0) {
+                        fieldName = field.name;
+                    }
+                }
+            }
+        }
+    }
+    CHECK(!fieldName.empty());
+
+    // Строка со значением «123» в новом реквизите.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        const v8::storage::Table* table = nullptr;
+        for (const std::unique_ptr<v8::storage::Table>& candidate :
+             editor->database().tables()) {
+            if (candidate->name().rfind(u"_Reference", 0) != 0) {
+                continue;
+            }
+            for (const v8::storage::Field& field : candidate->fields()) {
+                if (field.name.rfind(u"_FLD", 0) == 0) {
+                    table = candidate.get();
+                }
+            }
+        }
+        CHECK(table != nullptr);
+        if (table != nullptr) {
+            v8::storage::FieldValues values;
+            values.emplace_back(u"_IDRREF", u"0x11111111222233334444555555555555");
+            values.emplace_back(u"_CODE", u"001");
+            values.emplace_back(u"_DESCRIPTION", u"Тест");
+            values.emplace_back(fieldName, u"123");
+            std::uint32_t record = 0;
+            CHECK(editor->appendRecord(table->name(), values, &record, &error));
+        }
+        CHECK(editor->save(&error));
+    }
+
+    // Смена типа на число и применение: значение должно переехать.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CatalogAttributeUpdate update;
+        update.catalog = u"Справочник1";
+        update.name = u"Цвет";
+        update.kind = v8::metadata::AttributeKind::Number;
+        update.digits = 10;
+        update.fraction = 2;
+        v8::metadata::AttributeResult changed;
+        CHECK(v8::metadata::updateCatalogAttribute(*editor, update, &changed, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ApplyResult applied;
+        CHECK(v8::metadata::applyStagedConfiguration(*editor, &applied, &error));
+        CHECK(applied.attributesRemoved == 1);
+        CHECK(applied.attributesAdded == 1);
+        CHECK(editor->save(&error));
+    }
+
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database == nullptr) {
+        return;
+    }
+    bool checked = false;
+    for (const std::unique_ptr<v8::storage::Table>& table : database->tables()) {
+        if (table->name().rfind(u"_Reference", 0) != 0) {
+            continue;
+        }
+        for (const v8::storage::Field& field : table->fields()) {
+            if (field.name != fieldName) {
+                continue;
+            }
+            CHECK(field.type == v8::storage::FieldType::Number);
+            bool foundLive = false;
+            v8::storage::Record row;
+            for (std::uint32_t r = 0; r < table->recordCount() && !foundLive; ++r) {
+                CHECK(table->readRecord(r, row, &error));
+                foundLive = !row.deleted;
+            }
+            CHECK(foundLive);
+            if (!foundLive) {
+                continue;
+            }
+            const std::u16string valueText = row.values[&field - table->fields().data()].text;
+            CHECK_EQ(valueText, std::u16string(u"123"));
+            checked = true;
+        }
+    }
+    CHECK(checked);
+}
+
+V8_TEST(metadata_native_apply_creates_catalog_with_attributes) {
+    TempFile file("native-new-catalog");
+    std::u16string error;
+    CHECK(prepareCatalogBase(file, &error));
+
+    std::vector<std::u16string> before;
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            for (const std::unique_ptr<v8::storage::Table>& table : database->tables()) {
+                if (table->name().rfind(u"_Reference", 0) == 0) {
+                    before.push_back(table->name());
+                }
+            }
+        }
+    }
+
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CatalogDraft draft;
+        draft.name = u"НовыйСправочник";
+        draft.uuid = kSecondCatalogUuid;
+        v8::metadata::CatalogWriteResult created;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, draft, &created, &error));
+        v8::metadata::CatalogAttributeDraft attribute;
+        attribute.catalog = u"НовыйСправочник";
+        attribute.name = u"Цвет";
+        attribute.length = 25;
+        v8::metadata::AttributeResult added;
+        CHECK(v8::metadata::addCatalogAttribute(*editor, attribute, &added, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        }
+        CHECK(applied.catalogsAdded == 1);
+        CHECK(editor->save(&error));
+    }
+
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database == nullptr) {
+        return;
+    }
+    bool newTableWithField = false;
+    for (const std::unique_ptr<v8::storage::Table>& table : database->tables()) {
+        if (table->name().rfind(u"_Reference", 0) != 0 ||
+            std::find(before.begin(), before.end(), table->name()) != before.end()) {
+            continue;
+        }
+        for (const v8::storage::Field& field : table->fields()) {
+            if (field.name.rfind(u"_FLD", 0) == 0) {
+                newTableWithField = field.type == v8::storage::FieldType::VariableString &&
+                                    field.length == 25;
+            }
+        }
+    }
+    CHECK(newTableWithField);
+
+    std::vector<v8::metadata::AttributeResult> attributes;
+    CHECK(v8::metadata::readCatalogAttributes(file.path(), u"НовыйСправочник", &attributes,
+                                              &error));
+    CHECK(attributes.size() == 1);
+}
