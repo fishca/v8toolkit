@@ -56,6 +56,56 @@ QString itemLabel(const v8::form::Item& item) {
 
 /// Подпись поля: Title из формы, затем синоним реквизита формы по DataPath,
 /// затем известные стандартные реквизиты объекта, затем имя.
+/// Иконка кнопки по подписи, картинке и имени команды: 1С рисует
+/// командные кнопки пиктограммами, а текст оставляет во всплывающей подсказке.
+v8::formui::Glyph buttonGlyph(const v8::form::Item& item) {
+    const QString key = (toQString(item.title) + QLatin1Char(' ') +
+                         toQString(item.picture) + QLatin1Char(' ') +
+                         toQString(item.commandName))
+                            .toLower();
+    const auto has = [&key](const char* text) {
+        return key.contains(QString::fromUtf8(text));
+    };
+    if (has("на основан") || has("createbasedon")) {
+        return v8::formui::Glyph::CreateBasedOn;
+    }
+    if (has("запис") || has("save")) {
+        return v8::formui::Glyph::Save;
+    }
+    if (has("печат") || has("print")) {
+        return v8::formui::Glyph::Print;
+    }
+    if (has("удал") || has("delete")) {
+        return v8::formui::Glyph::Delete;
+    }
+    if (has("измен") || has("change") || has("pencil")) {
+        return v8::formui::Glyph::Pencil;
+    }
+    if (has("просмотр") || has("view") || has("поиск") || has("search")) {
+        return v8::formui::Glyph::Search;
+    }
+    if (has("обнов") || has("refresh")) {
+        return v8::formui::Glyph::Refresh;
+    }
+    if (has("справ") || has("help")) {
+        return v8::formui::Glyph::Help;
+    }
+    if (has("список") || has("list") || has("отчёт") || has("отчет")) {
+        return v8::formui::Glyph::List;
+    }
+    if (has("вверх") || has("moveup") || has("перемест") || has("up")) {
+        return v8::formui::Glyph::Up;
+    }
+    if (has("вниз") || has("down")) {
+        return v8::formui::Glyph::Down;
+    }
+    if (has("добав") || has("создат") || has("заполн") || has("add") ||
+        has("create") || has("fill")) {
+        return v8::formui::Glyph::Create;
+    }
+    return v8::formui::Glyph::More;
+}
+
 QString humanizeName(const std::u16string& name) {
     QString text = toQString(name);
     QString result;
@@ -106,9 +156,24 @@ QString itemKindLabel(const v8::form::Item& item) {
 }
 
 bool isCommandBar(const v8::form::Item& item) {
-    return item.type == v8::form::ItemType::AutoCommandBar ||
-           (item.type == v8::form::ItemType::Group &&
-            (item.groupKind == 9 || item.groupKind == 6));
+    if (item.type == v8::form::ItemType::AutoCommandBar) {
+        return true;
+    }
+    if (item.type != v8::form::ItemType::Group) {
+        return false;
+    }
+    if (item.groupKind == 9 || item.groupKind == 6) {
+        return true;
+    }
+    // Обычная горизонтальная группа из одних кнопок — та же командная
+    // панель (в XML такие группы встречаются без Group=CommandBar).
+    if (item.groupKind == 5 && item.orientation == 1 && !item.children.empty()) {
+        return std::all_of(item.children.begin(), item.children.end(),
+                           [](const v8::form::Item& child) {
+                               return child.type == v8::form::ItemType::Button;
+                           });
+    }
+    return false;
 }
 
 bool isPages(const v8::form::Item& item) {
@@ -462,37 +527,26 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
             auto* button = new v8::formui::Button(toQString(child.title), bar);
             button->setKind(v8::formui::Button::Kind::Flat);
             button->setToolTip(toQString(child.title));
-            // Подменю 1С рисует иконкой без текста: иначе «Создать на
-            // основании», «Печать», «Отчёты» и «Перейти» растягивают панель
-            // шире формы и ломают центрирование содержимого страниц.
-            if (child.popup) {
-                v8::formui::Glyph glyph = v8::formui::Glyph::More;
-                const QString title = toQString(child.title);
-                if (title.contains(QStringLiteral("Создать"))) {
-                    glyph = v8::formui::Glyph::CreateBasedOn;
-                } else if (title.contains(QStringLiteral("Печать"))) {
-                    glyph = v8::formui::Glyph::Print;
-                } else if (title.contains(QStringLiteral("Отчёт")) ||
-                           title.contains(QStringLiteral("Отчет"))) {
-                    glyph = v8::formui::Glyph::List;
-                } else if (title.contains(QStringLiteral("Перейти"))) {
-                    glyph = v8::formui::Glyph::Up;
-                } else if (title.contains(QStringLiteral("Заполн"))) {
-                    glyph = v8::formui::Glyph::Create;
-                } else if (title.contains(QStringLiteral("Справк")) ||
-                           title.contains(QStringLiteral("Help"))) {
-                    glyph = v8::formui::Glyph::Help;
-                } else if (title.contains(QStringLiteral("Изменить"))) {
-                    glyph = v8::formui::Glyph::Pencil;
-                }
-                button->setGlyph(glyph);
+            // Подменю и кнопки с картинкой 1С рисует иконками без текста:
+            // иначе «Создать на основании», «Печать», «Отчёты» и кнопки
+            // изображения растягивают панель шире формы и обрезаются.
+            const bool nestedBar = item.type != v8::form::ItemType::AutoCommandBar;
+            const bool iconOnly =
+                child.popup ||
+                (nestedBar && child.commandBarButton) ||
+                (child.buttonRepresentation == u"Picture" && !child.picture.empty());
+            if (iconOnly) {
+                button->setGlyph(buttonGlyph(child));
                 button->setIconOnly(true);
+                button->setMinimumWidth(30);
             } else {
                 button->setMinimumWidth(button->fontMetrics().horizontalAdvance(
                                             toQString(child.title)) +
                                         24);
             }
-            bar->addButton(button);
+            // Вложенные панели внутри групп рисуем обычными кнопками:
+            // плоские подписи без рамок сливаются в нечитаемую строку.
+            bar->addButton(button, false);
             ++buttons;
         }
         bar->addStretch();
@@ -651,7 +705,10 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     if (item.titleLocation == v8::form::TitleLocation::Auto ||
         item.titleLocation == v8::form::TitleLocation::Left) {
         auto* row = new v8::formui::FieldRow(caption, editor, previewContent_);
-        row->setCaptionWidth(180);
+        const int captionWidth =
+        qBound(110, row->fontMetrics().horizontalAdvance(caption) + 12, 260);
+    row->setCaptionWidth(captionWidth);
+    row->setMinimumWidth(captionWidth + 150);
         return row;
     }
 
@@ -689,8 +746,18 @@ QWidget* FormView::buildButtonWidget(const v8::form::Item& item) {
     auto* button = new v8::formui::Button(itemLabel(item), previewContent_);
     button->setKind(item.defaultButton ? v8::formui::Button::Kind::Primary
                                        : v8::formui::Button::Kind::Normal);
-    button->setMinimumWidth(96);
-    button->setMaximumWidth(280);
+    if (item.buttonRepresentation == u"Picture" && !item.picture.empty()) {
+        button->setGlyph(buttonGlyph(item));
+        button->setIconOnly(true);
+        button->setMinimumWidth(30);
+        button->setMaximumWidth(40);
+    } else {
+        button->setMinimumWidth(qMax(96, button->fontMetrics().horizontalAdvance(
+                                             itemLabel(item)) +
+                                         24));
+        button->setMaximumWidth(320);
+    }
+    button->setToolTip(itemLabel(item));
     button->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     return button;
 }

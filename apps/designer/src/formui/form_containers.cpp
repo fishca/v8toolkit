@@ -144,12 +144,15 @@ CommandBar::CommandBar(QWidget* parent) : QWidget(parent) {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     setFont(style::font());
     layout_ = new QHBoxLayout(this);
-    layout_->setContentsMargins(2, 1, 2, 1);
-    layout_->setSpacing(1);
+    layout_->setContentsMargins(3, 1, 3, 1);
+    // Плоские командные кнопки без зазора сливаются в одну строку.
+    layout_->setSpacing(3);
 }
 
-void CommandBar::addButton(Button* button) {
-    button->setKind(Button::Kind::Flat);
+void CommandBar::addButton(Button* button, bool flat) {
+    if (flat) {
+        button->setKind(Button::Kind::Flat);
+    }
     layout_->addWidget(button);
 }
 

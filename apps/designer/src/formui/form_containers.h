@@ -60,7 +60,7 @@ class CommandBar : public QWidget {
 public:
     explicit CommandBar(QWidget* parent = nullptr);
 
-    void addButton(Button* button);
+    void addButton(Button* button, bool flat = true);
     void addSeparator();
     void addStretch();
 

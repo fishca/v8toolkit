@@ -141,6 +141,29 @@ std::u16string standardCommandTitle(std::u16string_view command) {
     if (command == u"Form.StandardCommand.Delete") {
         return u"Удалить";
     }
+    if (command == u"Form.StandardCommand.CustomizeForm" ||
+        command == u"CustomizeForm") {
+        return u"Изменить форму";
+    }
+    if (command == u"Form.StandardCommand.Help" || command == u"Help") {
+        return u"Справка";
+    }
+    if (command == u"Form.StandardCommand.Print" || command == u"Print") {
+        return u"Печать";
+    }
+    if (command == u"Form.StandardCommand.CreateBasedOn" ||
+        command == u"CreateBasedOn") {
+        return u"Создать на основании";
+    }
+    if (command == u"Form.StandardCommand.GoTo" || command == u"GoTo") {
+        return u"Перейти";
+    }
+    if (command == u"Form.StandardCommand.Close" || command == u"Close") {
+        return u"Закрыть";
+    }
+    if (command == u"Form.StandardCommand.Refresh" || command == u"Refresh") {
+        return u"Обновить";
+    }
     return {};
 }
 
@@ -202,6 +225,8 @@ Item parseItem(const Node* node) {
     item.title = titleOf(node);
     item.dataPath = elementText(node, u"DataPath");
     item.commandName = elementText(node, u"CommandName");
+    item.buttonRepresentation = elementText(node, u"Representation");
+    item.commandBarButton = elementText(node, u"Type") == u"CommandBarButton";
     item.visible = boolOf(node, u"Visible", true);
     item.enabled = boolOf(node, u"Enabled", true);
     item.readOnly = boolOf(node, u"ReadOnly", false);

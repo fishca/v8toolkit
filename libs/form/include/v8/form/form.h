@@ -102,6 +102,11 @@ struct Item {
     /// картинку из XML-выгрузки.
     std::u16string commandName;
     std::u16string picture;
+    /// `<Representation>` кнопки: Picture, PictureAndText, Text, …
+    std::u16string buttonRepresentation;
+    /// `<Type>CommandBarButton</Type>` — кнопка командной панели; вложенные
+    /// панели 1С рисует пиктограммами, а не текстом.
+    bool commandBarButton = false;
     bool showTitle = true;
     bool visible = true;
     TitleLocation titleLocation = TitleLocation::Auto;
