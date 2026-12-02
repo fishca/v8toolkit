@@ -2367,3 +2367,53 @@ V8_TEST(metadata_add_composite_reference_attribute) {
         CHECK(hasTypeField);
     }
 }
+
+V8_TEST(metadata_add_and_edit_common_module) {
+    TempFile file("common-module");
+    std::u16string error;
+    // Пустая база без конфигурации: createInitialConfiguration пишет шаблон,
+    // в котором есть список класса «Общие модули».
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string uuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CommonModuleDraft draft;
+        draft.name = u"Модуль1";
+        draft.synonym = u"Модуль1";
+        draft.moduleText = u"// начальный\n";
+        v8::metadata::CommonModuleResult created;
+        CHECK(v8::metadata::addCommonModule(*editor, draft, &created, &error));
+        uuid = created.uuid;
+        CHECK_EQ(created.moduleElement, uuid + u".0");
+        CHECK(editor->save(&error));
+    }
+    {
+        std::u16string text;
+        CHECK(v8::metadata::readCommonModule(file.path(), u"Модуль1", &text, &error));
+        CHECK(text.find(u"// начальный") != std::u16string::npos);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ModuleUpdateResult result;
+        CHECK(v8::metadata::updateCommonModule(*editor, u"Модуль1",
+                                               u"Процедура Тест() Экспорт\nКонецПроцедуры\n",
+                                               &result, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        std::u16string text;
+        CHECK(v8::metadata::readCommonModule(file.path(), u"Модуль1", &text, &error));
+        CHECK(text.find(u"Процедура Тест()") != std::u16string::npos);
+    }
+}
