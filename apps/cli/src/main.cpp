@@ -2649,6 +2649,126 @@ std::optional<std::size_t> fieldIndexByName(const v8::storage::Table& table,
 /// «1cd addfield <база> <таблица> <имя> <тип> [--dry-run]»: добавляет поле в
 /// физическую таблицу и приводит описания `DBSCHEMA`/`DBNames` к тому виду,
 /// который оставляет платформа.  Пока — служебный шаг перестроения (ADR-0043).
+/// «1cd putraw <база> <таблица> <запись> <поле> <файл>»: пишет BLOB ровно теми
+/// байтами, что в файле (без сжатия). Для диагностики формата.
+int runOneCdPutRaw(const std::filesystem::path& path, const std::string& tableName,
+                   std::uint32_t record, const std::string& fieldName, const std::string& file) {
+    std::u16string error;
+    v8::storage::WriteOptions options;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (!editor) {
+        printError(error);
+        return 1;
+    }
+    std::ifstream stream(std::filesystem::path(file), std::ios::binary);
+    if (!stream) {
+        printError(u"Не удалось открыть файл: " + v8::base::fromUtf8(file));
+        return 1;
+    }
+    const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(stream)),
+                                          std::istreambuf_iterator<char>());
+    if (!editor->setBlob(v8::base::fromUtf8(tableName), record, v8::base::fromUtf8(fieldName),
+                         bytes, &error)) {
+        printError(error);
+        return 1;
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Записано байт: " + u16Number(static_cast<std::uint32_t>(bytes.size())));
+    return 0;
+}
+
+/// «1cd clearcaches <база> [--dry-run]»: удаляет кэши `.si` из PARAMS —
+/// диагностический шаг, чтобы понять, переживает ли база их отсутствие.
+int runOneCdClearCaches(const std::filesystem::path& path, bool dryRun, bool all) {
+    std::u16string error;
+    v8::storage::WriteOptions options;
+    options.dryRun = dryRun;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (!editor) {
+        printError(error);
+        return 1;
+    }
+    const v8::storage::Table* params = editor->findTable(u"PARAMS");
+    if (params == nullptr) {
+        printError(u"В базе нет таблицы PARAMS");
+        return 1;
+    }
+    std::size_t nameIndex = params->fields().size();
+    for (std::size_t i = 0; i < params->fields().size(); ++i) {
+        if (v8::base::equalsIgnoreCase(params->fields()[i].name, u"FILENAME")) {
+            nameIndex = i;
+        }
+    }
+    if (nameIndex == params->fields().size()) {
+        printError(u"У PARAMS нет поля FILENAME");
+        return 1;
+    }
+    std::vector<std::uint32_t> doomed;
+    for (std::uint32_t record = 0; record < params->recordCount(); ++record) {
+        v8::storage::Record row;
+        if (!params->readRecord(record, row, &error)) {
+            printError(error);
+            return 1;
+        }
+        if (row.deleted) {
+            continue;
+        }
+        const std::u16string& name = row.values[nameIndex].text;
+        const bool si = name.size() > 3 && name.compare(name.size() - 3, 3, u".si") == 0;
+        const bool ui = name.size() > 3 && name.compare(name.size() - 3, 3, u".ui") == 0;
+        const bool versions = name == u"siVersions" || name == u"MobileVersions.dat";
+        if (si || (all && (ui || versions))) {
+            doomed.push_back(record);
+        }
+    }
+    for (const std::uint32_t record : doomed) {
+        if (!editor->deleteRecord(u"PARAMS", record, &error)) {
+            printError(error);
+            return 1;
+        }
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Удалено кэшей .si: " + u16Number(static_cast<std::uint32_t>(doomed.size())) +
+              (dryRun ? u" (пробный прогон)" : u""));
+    return 0;
+}
+
+/// «1cd removeattribute <база> <справочник> <имя> [--dry-run]»: удаляет
+/// реквизит из неприменённой конфигурации.
+int runOneCdRemoveAttribute(const std::filesystem::path& path, const std::string& catalog,
+                            const std::string& name, bool dryRun) {
+    std::u16string error;
+    v8::storage::WriteOptions options;
+    options.dryRun = dryRun;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (!editor) {
+        printError(error);
+        return 1;
+    }
+    if (!v8::metadata::removeCatalogAttribute(*editor, v8::base::fromUtf8(catalog),
+                                              v8::base::fromUtf8(name), &error)) {
+        printError(error);
+        return 1;
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Реквизит «" + v8::base::fromUtf8(name) + u"» удалён из " +
+              v8::base::fromUtf8(catalog) +
+              (dryRun ? u" (пробный прогон)" : u" (неприменённая конфигурация)"));
+    return 0;
+}
+
 /// «1cd apply <база> [--dry-run]»: применяет неприменённую конфигурацию сами,
 /// без платформы (ADR-0043).
 int runOneCdApply(const std::filesystem::path& path, bool dryRun) {
@@ -2671,8 +2791,10 @@ int runOneCdApply(const std::filesystem::path& path, bool dryRun) {
         return 1;
     }
     printLine(u"Применено файлов: " + u16Number(static_cast<std::uint32_t>(result.filesApplied)) +
-              u", перестроено таблиц под новые реквизиты: " +
-              u16Number(static_cast<std::uint32_t>(result.attributesAdded)) +
+              u", реквизитов добавлено: " +
+              u16Number(static_cast<std::uint32_t>(result.attributesAdded)) + u", удалено: " +
+              u16Number(static_cast<std::uint32_t>(result.attributesRemoved)) +
+              u", справочников: " + u16Number(static_cast<std::uint32_t>(result.catalogsAdded)) +
               (dryRun ? u" (пробный прогон)" : u""));
     return 0;
 }
@@ -2827,9 +2949,10 @@ int runOneCdAddField(const std::filesystem::path& path, const std::string& table
         bytes.insert(bytes.end(), utf8.begin(), utf8.end());
         return bytes;
     };
-    if (!editor->setBlob(u"DBSCHEMA", 1, u"SERIALIZEDDATA", rawBytes(*schemaAfter), &error) ||
-        !editor->setBlob(u"PARAMS", dbNamesRecord, u"BINARYDATA", rawBytes(*dbNamesAfter),
-                         &error)) {
+    if (!editor->setBlob(u"DBSCHEMA", 1, u"SERIALIZEDDATA",
+                        v8::storage::deflateStored(rawBytes(*schemaAfter)), &error) ||
+        !editor->setBlob(u"PARAMS", dbNamesRecord, u"BINARYDATA",
+                         v8::storage::deflateStored(rawBytes(*dbNamesAfter)), &error)) {
         printError(error);
         return 1;
     }
@@ -3642,6 +3765,44 @@ int runOneCd(const std::vector<std::string>& args,
         }
         return runOneCdGetBlob(paths[3], args[4], args[5], args.size() > 6 ? args[6] : std::string());
     }
+    if (subcommand == "putraw") {
+        if (args.size() < 8) {
+            printError(u"Использование: v8tool 1cd putraw <база> <таблица> <запись> <поле> <файл>");
+            return 2;
+        }
+        return runOneCdPutRaw(paths[3], args[4],
+                              static_cast<std::uint32_t>(std::strtoul(args[5].c_str(), nullptr, 10)),
+                              args[6], args[7]);
+    }
+    if (subcommand == "clearcaches") {
+        bool dryRun = false;
+        bool all = false;
+        for (std::size_t i = 4; i < args.size(); ++i) {
+            if (args[i] == "--dry-run") {
+                dryRun = true;
+            } else if (args[i] == "--all") {
+                all = true;
+            }
+        }
+        return runOneCdClearCaches(paths[3], dryRun, all);
+    }
+    if (subcommand == "removeattribute") {
+        bool dryRun = false;
+        std::vector<std::string> positional;
+        for (std::size_t i = 4; i < args.size(); ++i) {
+            if (args[i] == "--dry-run") {
+                dryRun = true;
+            } else {
+                positional.push_back(args[i]);
+            }
+        }
+        if (positional.size() < 2) {
+            printError(u"Использование: v8tool 1cd removeattribute <база> <справочник> <имя> "
+                       u"[--dry-run]");
+            return 2;
+        }
+        return runOneCdRemoveAttribute(paths[3], positional[0], positional[1], dryRun);
+    }
     if (subcommand == "apply") {
         bool dryRun = false;
         for (std::size_t i = 4; i < args.size(); ++i) {
@@ -3788,7 +3949,7 @@ int runOneCd(const std::vector<std::string>& args,
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
                u". Доступны: info, tables, fields, index, record, dump, config, blobs, verify, "
                u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, initconfig, update, "
-               u"module, setmodule, attributes, addattribute, setattribute, getblob, blobfield, addfield, apply.");
+               u"module, setmodule, attributes, addattribute, setattribute, getblob, blobfield, addfield, apply, removeattribute, clearcaches, putraw.");
     return 2;
 }
 

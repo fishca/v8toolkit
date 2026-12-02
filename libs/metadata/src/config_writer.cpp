@@ -1096,10 +1096,10 @@ bool readDbNames(DatabaseEditor& editor, std::u16string& text, std::uint32_t& re
         }
         const std::optional<std::vector<std::uint8_t>> unpacked =
             v8::storage::inflateRaw(stored, v8::storage::kDefaultInflateLimit, nullptr);
-        if (!unpacked.has_value()) {
-            continue;
-        }
-        std::optional<std::u16string> decoded = cf::decodeText(*unpacked);
+        // Наша запись схемы и DBNames хранит текст без сжатия, и платформа
+        // такое читает; поэтому некорректный deflate — это просто «без сжатия».
+        const std::vector<std::uint8_t>& payload = unpacked.has_value() ? *unpacked : stored;
+        std::optional<std::u16string> decoded = cf::decodeText(payload);
         if (!decoded.has_value() || decoded->find(u"\"STTSettings\"") == std::u16string::npos) {
             continue;
         }
@@ -2946,6 +2946,14 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
     }
 
     std::size_t attributesAdded = 0;
+    std::size_t attributesRemoved = 0;
+    std::size_t catalogsAdded = 0;
+    std::uint32_t maxTableNumber = 0;
+    for (const DbNameEntry& entry : names) {
+        if (entry.number > maxTableNumber) {
+            maxTableNumber = entry.number;
+        }
+    }
     for (const FileRow& staged : stagedRows) {
         if (staged.name == kVersionsFile || staged.name == kRootFile) {
             continue;
@@ -2966,9 +2974,44 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
         const std::uint32_t tableNumber = tableEntry->number;
         const FileRow* appliedRow = findFile(appliedRows, staged.name);
         if (appliedRow == nullptr) {
-            setError(error, u"Добавление справочника своим применением пока не поддерживается: "
-                            u"нужна платформа");
-            return false;
+            // Новый справочник: текст уже в неприменённой конфигурации, нужно
+            // создать физическую таблицу и записи DBSCHEMA/DBNames (ADR-0031).
+            const std::optional<std::u16string> stagedText = decodePayload(staged.stored, error);
+            if (!stagedText.has_value()) {
+                return false;
+            }
+            DescriptorSpans spans;
+            if (!locateDescriptor(*stagedText, staged.name, spans, nullptr)) {
+                continue;  // не справочник — просто файл
+            }
+            std::vector<ValueSpan> newItems;
+            if (collectAttributeItems(*stagedText, &newItems) && !newItems.empty()) {
+                setError(error, u"Новый справочник «" + spans.name +
+                                    u"» с реквизитами требует платформы: своё создание "
+                                    u"поддерживает пока только пустой справочник");
+                return false;
+            }
+            const std::uint32_t newTableNumber = ++maxTableNumber;
+            const std::u16string newTableName = u"_Reference" + numberText(newTableNumber);
+            v8::storage::NewTableSpec spec;
+            spec.descriptor = buildTableDescriptor(newTableNumber);
+            spec.indexes = catalogIndexes();
+            v8::storage::TableLocations locations;
+            if (!editor.createTable(spec, &locations, error)) {
+                return false;
+            }
+            if (!addTableToSchema(editor, newTableNumber, error)) {
+                return false;
+            }
+            if (!addTableToDbNames(editor, dbNamesText, dbNamesRecord, staged.name,
+                                   newTableNumber, error)) {
+                return false;
+            }
+            names = parseDbNameEntries(dbNamesText);
+            ++catalogsAdded;
+            // Реквизиты нового справочника уже в его тексте; строка файла
+            // добавится на этапе переноса.
+            continue;
         }
         if (appliedRow->stored == staged.stored) {
             continue;
@@ -2987,12 +3030,14 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
         }
         std::vector<std::u16string> appliedUuids;
         appliedUuids.reserve(appliedItems.size());
+        std::vector<AttributeResult> appliedAttributes;
         for (const ValueSpan& item : appliedItems) {
             AttributeResult attribute;
             if (parseAttributeItem(
                     std::u16string_view(*appliedText).substr(item.start, item.end - item.start),
                     &attribute)) {
                 appliedUuids.push_back(attribute.uuid);
+                appliedAttributes.push_back(std::move(attribute));
             }
         }
         std::vector<std::u16string> fieldLines;
@@ -3048,6 +3093,130 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
             names = parseDbNameEntries(dbNamesText);
             added.push_back(std::move(attribute));
         }
+        // Реквизиты, которых в неприменённой конфигурации больше нет: поля
+        // убираются из таблицы, описание схемы уменьшается, а запись DBNames
+        // остаётся — так же поступает платформа.
+        std::vector<std::u16string> stagedUuids;
+        stagedUuids.reserve(stagedItems.size());
+        for (const ValueSpan& item : stagedItems) {
+            AttributeResult attribute;
+            if (parseAttributeItem(
+                    std::u16string_view(*stagedText).substr(item.start, item.end - item.start),
+                    &attribute)) {
+                stagedUuids.push_back(attribute.uuid);
+            }
+        }
+        std::vector<std::u16string> removedFields;
+        for (const ValueSpan& item : appliedItems) {
+            AttributeResult attribute;
+            if (!parseAttributeItem(
+                    std::u16string_view(*appliedText).substr(item.start, item.end - item.start),
+                    &attribute)) {
+                continue;
+            }
+            if (std::find(stagedUuids.begin(), stagedUuids.end(), attribute.uuid) !=
+                stagedUuids.end()) {
+                continue;
+            }
+            const DbNameEntry* fieldEntry = nullptr;
+            for (const DbNameEntry& entry : names) {
+                if (entry.kind == u"Fld" && entry.guid == attribute.uuid) {
+                    fieldEntry = &entry;
+                    break;
+                }
+            }
+            if (fieldEntry == nullptr) {
+                setError(error, u"У реквизита «" + attribute.name +
+                                    u"» нет записи поля в DBNames: удалите его платформой");
+                return false;
+            }
+            const std::uint32_t fieldNumber = fieldEntry->number;
+            removedFields.push_back(u"_FLD" + numberText(fieldNumber));
+            const std::optional<std::u16string> updatedSchema = removeSchemaField(
+                schemaText, tableNumber, u"Fld" + numberText(fieldNumber), error);
+            if (!updatedSchema.has_value()) {
+                return false;
+            }
+            schemaText = *updatedSchema;
+        }
+        // Смена типа или длины: поле пересоздаётся с новым описанием; данные
+        // реквизита при этом теряются — конвертацию значений делает платформа.
+        for (const ValueSpan& item : stagedItems) {
+            AttributeResult attribute;
+            if (!parseAttributeItem(
+                    std::u16string_view(*stagedText).substr(item.start, item.end - item.start),
+                    &attribute)) {
+                continue;
+            }
+            const auto old = std::find_if(appliedAttributes.begin(), appliedAttributes.end(),
+                                          [&](const AttributeResult& candidate) {
+                                              return candidate.uuid == attribute.uuid;
+                                          });
+            if (old == appliedAttributes.end()) {
+                continue;  // новый реквизит — обработан выше
+            }
+            if (old->kind == attribute.kind && old->length == attribute.length &&
+                old->digits == attribute.digits && old->fraction == attribute.fraction) {
+                continue;
+            }
+            const DbNameEntry* fieldEntry = nullptr;
+            for (const DbNameEntry& entry : names) {
+                if (entry.kind == u"Fld" && entry.guid == attribute.uuid) {
+                    fieldEntry = &entry;
+                    break;
+                }
+            }
+            if (fieldEntry == nullptr) {
+                setError(error, u"У реквизита «" + attribute.name +
+                                    u"» нет записи поля в DBNames: смените тип платформой");
+                return false;
+            }
+            const std::uint32_t fieldNumber = fieldEntry->number;
+            const std::u16string schemaName = u"Fld" + numberText(fieldNumber);
+            const std::optional<std::u16string> withoutSchema =
+                removeSchemaField(schemaText, tableNumber, schemaName, error);
+            if (!withoutSchema.has_value()) {
+                return false;
+            }
+            schemaText = *withoutSchema;
+            TableFieldDraft draft;
+            draft.name = schemaName;
+            switch (attribute.kind) {
+            case AttributeKind::Number:
+                draft.type = u'N';
+                draft.digits = attribute.digits;
+                draft.fraction = attribute.fraction;
+                break;
+            case AttributeKind::Date:
+                draft.type = u'D';
+                break;
+            case AttributeKind::Boolean:
+                draft.type = u'B';
+                break;
+            case AttributeKind::String:
+            default:
+                draft.type = u'S';
+                draft.length = attribute.length;
+                break;
+            }
+            const std::optional<std::u16string> withSchema =
+                addSchemaField(schemaText, tableNumber, draft, error);
+            if (!withSchema.has_value()) {
+                return false;
+            }
+            schemaText = *withSchema;
+            fieldLines.push_back(attributeFieldLine(u"_FLD" + numberText(fieldNumber), attribute));
+            removedFields.push_back(u"_FLD" + numberText(fieldNumber));
+        }
+        // Сначала убираем поля (у смены типа имя совпадает с новым), потом
+        // добавляем: порядок важен для addTableFields.
+        if (!removedFields.empty()) {
+            const std::u16string tableName = u"_Reference" + numberText(tableNumber);
+            if (!editor.removeTableFields(tableName, removedFields, error)) {
+                return false;
+            }
+            attributesRemoved += removedFields.size();
+        }
         if (!fieldLines.empty()) {
             const std::u16string tableName = u"_Reference" + numberText(tableNumber);
             if (!editor.addTableFields(tableName, fieldLines, error)) {
@@ -3057,6 +3226,15 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
         }
     }
 
+    // Изменение структуры делает кэши `.si` в PARAMS неверными: платформа их
+    // пересобирает, а база со старыми кэшами не открывается.  Удаляем их до
+    // записи схемы, как это делает создание справочника (ADR-0031).
+    if (attributesAdded > 0 || attributesRemoved > 0 || catalogsAdded > 0) {
+        std::size_t reset = 0;
+        if (!resetDerivedCaches(editor, &reset, error)) {
+            return false;
+        }
+    }
     if (!editor.setBlob(u"DBSCHEMA", schemaRecord, u"SERIALIZEDDATA", encodeFileText(schemaText),
                         error) ||
         !editor.setBlob(u"PARAMS", dbNamesRecord, u"BINARYDATA", encodeFileText(dbNamesText),
@@ -3079,12 +3257,35 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
         return false;
     }
     std::size_t filesApplied = 0;
-    for (const FileRow& staged : stagedNow) {
+    // Копия обязательна: ниже рабочая копия перечитывается, и итерация по
+    // самому `stagedNow` стала бы обращением к освобождённой памяти.
+    const std::vector<FileRow> stagedForLoop = stagedNow;
+    for (const FileRow& staged : stagedForLoop) {
         const FileRow* existing = findFile(appliedNow, staged.name);
-        const std::u16string dataSize = numberText(staged.stored.size());
+        // `DATASIZE` — длина несжатого файла; если записать туда размер
+        // deflate-потока, платформа не откроет конфигурацию.
+        std::size_t payloadSize = 0;
+        if (!staged.dataSize.empty()) {
+            payloadSize = static_cast<std::size_t>(
+                std::strtoull(v8::base::toUtf8(staged.dataSize).c_str(), nullptr, 10));
+        }
+        if (payloadSize == 0) {
+            const std::optional<std::u16string> text = decodePayload(staged.stored, error);
+            if (!text.has_value()) {
+                return false;
+            }
+            payloadSize = v8::base::toUtf8(*text).size();
+        }
+        const std::size_t writeSize = staged.stored.size();
+        const std::u16string dataSize = numberText(writeSize);
+        if (existing != nullptr && existing->stored == staged.stored &&
+            existing->dataSize == staged.dataSize) {
+            ++filesApplied;
+            continue;  // файл не менялся: трогать строку незачем
+        }
         if (existing != nullptr) {
-            if (!replaceFileRow(editor, kConfigTable, *existing, staged.stored,
-                                staged.stored.size(), error)) {
+            if (!replaceFileRow(editor, kConfigTable, *existing, staged.stored, writeSize,
+                                error)) {
                 return false;
             }
             // replaceFileRow обновляет рабочую копию: указатели перечитываем.
@@ -3117,6 +3318,8 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
     if (result != nullptr) {
         result->filesApplied = filesApplied;
         result->attributesAdded = attributesAdded;
+        result->attributesRemoved = attributesRemoved;
+        result->catalogsAdded = catalogsAdded;
     }
     return true;
 }
@@ -3429,6 +3632,113 @@ bool updateCatalogAttribute(DatabaseEditor& editor, const CatalogAttributeUpdate
     }
     if (result != nullptr) {
         *result = std::move(next);
+    }
+    return true;
+}
+
+bool removeCatalogAttribute(DatabaseEditor& editor, std::u16string_view catalogName,
+                            std::u16string_view attributeName, std::u16string* error) {
+    const std::u16string catalog = v8::base::trim(catalogName);
+    const std::u16string name = v8::base::trim(attributeName);
+    if (catalog.empty() || name.empty()) {
+        setError(error, u"Не указаны справочник и имя реквизита");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!ensureStagedRows(editor, &rows, error)) {
+        return false;
+    }
+    const FileRow* objectRow = nullptr;
+    std::u16string objectText;
+    DescriptorSpans spans;
+    if (!findCatalogFile(rows, catalog, &objectRow, &objectText, &spans, error)) {
+        return false;
+    }
+    std::vector<ValueSpan> items;
+    if (!collectAttributeItems(objectText, &items)) {
+        setError(error, u"Коллекция реквизитов справочника «" + spans.name + u"» не опознана");
+        return false;
+    }
+    ValueSpan collection;
+    std::uint32_t itemCount = 0;
+    ValueSpan countSpan;
+    if (!findAttributeCollection(objectText, &collection, &itemCount, &countSpan)) {
+        setError(error, u"Коллекция реквизитов справочника «" + spans.name + u"» не опознана");
+        return false;
+    }
+    std::optional<ValueSpan> found;
+    for (const ValueSpan& item : items) {
+        AttributeResult candidate;
+        if (!parseAttributeItem(std::u16string_view(objectText).substr(item.start,
+                                                                      item.end - item.start),
+                                &candidate)) {
+            continue;
+        }
+        if (v8::base::equalsIgnoreCase(candidate.name, name)) {
+            found = item;
+            break;
+        }
+    }
+    if (!found.has_value()) {
+        setError(error, u"У справочника «" + spans.name + u"» нет реквизита «" + name + u"»");
+        return false;
+    }
+
+    // Элемент коллекции удаляется вместе с одним разделителем: платформа
+    // оставляет между оставшимися реквизитами ту же пару «,\r\n».
+    std::size_t start = found->start;
+    std::size_t end = found->end;
+    std::size_t after = end;
+    while (after < objectText.size() &&
+           (objectText[after] == u' ' || objectText[after] == u'\t' || objectText[after] == u'\r' ||
+            objectText[after] == u'\n')) {
+        ++after;
+    }
+    if (after < objectText.size() && objectText[after] == u',') {
+        end = after + 1;
+        while (end < objectText.size() &&
+               (objectText[end] == u' ' || objectText[end] == u'\r' || objectText[end] == u'\n')) {
+            ++end;
+        }
+    } else {
+        std::size_t before = start;
+        while (before > 0 && (objectText[before - 1] == u' ' || objectText[before - 1] == u'\t' ||
+                              objectText[before - 1] == u'\r' || objectText[before - 1] == u'\n')) {
+            --before;
+        }
+        if (before > 0 && objectText[before - 1] == u',') {
+            start = before - 1;
+        }
+    }
+    std::u16string updated = objectText;
+    const std::size_t erased = end - start;
+    const std::size_t oldCountLength = countSpan.end - countSpan.start;
+    updated.erase(start, end - start);
+    // Счётчик коллекции уменьшается, иначе парсер платформы увидит лишний
+    // разделитель и не откроет конфигурацию.
+    const std::u16string newCount = numberText(itemCount > 0 ? itemCount - 1 : 0);
+    updated.replace(countSpan.start, oldCountLength, newCount);
+    if (itemCount <= 1) {
+        // Последний элемент: между счётчиком и закрывающей скобкой не должно
+        // остаться запятой.
+        const std::size_t close = collection.end - 1 - erased + (newCount.size() - oldCountLength);
+        std::size_t before = close;
+        while (before > 0 && (updated[before - 1] == u' ' || updated[before - 1] == u'\r' ||
+                              updated[before - 1] == u'\n')) {
+            --before;
+        }
+        if (before > 0 && updated[before - 1] == u',') {
+            updated.erase(before - 1, 1);
+        }
+    }
+
+    const std::vector<std::uint8_t> payload = encodePayload(updated);
+    if (!replaceFileRow(editor, kStagedTable, *objectRow, v8::storage::deflateStored(payload),
+                        payload.size(), error)) {
+        return false;
+    }
+    if (!bumpStagedVersions(editor, rows, objectRow->name, error)) {
+        return false;
     }
     return true;
 }

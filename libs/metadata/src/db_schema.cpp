@@ -216,6 +216,100 @@ std::optional<std::u16string> addSchemaField(std::u16string_view schema, std::ui
     return result;
 }
 
+std::optional<std::u16string> removeSchemaField(std::u16string_view schema,
+                                                std::uint32_t tableNumber,
+                                                const std::u16string& fieldName,
+                                                std::u16string* error) {
+    const std::u16string header = u"{\"Reference" + number(tableNumber) + u"\",";
+    const std::size_t start = schema.find(header);
+    if (start == std::u16string_view::npos) {
+        setError(error, u"В DBSCHEMA нет таблицы Reference" + number(tableNumber));
+        return std::nullopt;
+    }
+    std::size_t i = start + 1;
+    for (int skip = 0; skip < 4; ++skip) {
+        if (!skipValue(schema, i)) {
+            setError(error, u"Не удалось разобрать заголовок таблицы Reference" +
+                                number(tableNumber));
+            return std::nullopt;
+        }
+        while (i < schema.size() && (schema[i] == u',' || schema[i] == u'\r' ||
+                                     schema[i] == u'\n' || schema[i] == u' ')) {
+            ++i;
+        }
+    }
+    if (i >= schema.size() || schema[i] != u'{') {
+        setError(error, u"Не удалось найти список полей Reference" + number(tableNumber));
+        return std::nullopt;
+    }
+    const std::size_t countStart = i + 1;
+    std::size_t countEnd = countStart;
+    std::uint32_t count = 0;
+    while (countEnd < schema.size() && schema[countEnd] >= u'0' && schema[countEnd] <= u'9') {
+        count = count * 10 + static_cast<std::uint32_t>(schema[countEnd] - u'0');
+        ++countEnd;
+    }
+    if (countEnd == countStart) {
+        setError(error, u"Не удалось прочитать число полей Reference" + number(tableNumber));
+        return std::nullopt;
+    }
+    std::size_t cursor = countEnd;
+    std::size_t foundStart = std::u16string_view::npos;
+    std::size_t foundEnd = std::u16string_view::npos;
+    for (std::uint32_t k = 0; k < count; ++k) {
+        while (cursor < schema.size() && (schema[cursor] == u',' || schema[cursor] == u'\r' ||
+                                          schema[cursor] == u'\n' || schema[cursor] == u' ')) {
+            ++cursor;
+        }
+        const std::size_t entryStart = cursor;
+        if (!skipValue(schema, cursor)) {
+            setError(error, u"Список полей Reference" + number(tableNumber) + u" не разобран");
+            return std::nullopt;
+        }
+        const std::u16string prefix = u"{\"" + fieldName + u"\",";
+        if (std::u16string_view(schema).substr(entryStart, cursor - entryStart).rfind(prefix, 0) ==
+            0) {
+            foundStart = entryStart;
+            foundEnd = cursor;
+            break;
+        }
+    }
+    if (foundStart == std::u16string_view::npos) {
+        setError(error, u"В DBSCHEMA нет поля " + fieldName + u" у Reference" +
+                            number(tableNumber));
+        return std::nullopt;
+    }
+
+    std::u16string result(schema);
+    std::size_t eraseEnd = foundEnd;
+    // Разделитель: запятая после элемента, иначе — перед ним.
+    std::size_t after = eraseEnd;
+    while (after < result.size() &&
+           (result[after] == u' ' || result[after] == u'\r' || result[after] == u'\n')) {
+        ++after;
+    }
+    std::size_t eraseStart = foundStart;
+    if (after < result.size() && result[after] == u',') {
+        eraseEnd = after + 1;
+        while (eraseEnd < result.size() &&
+               (result[eraseEnd] == u'\r' || result[eraseEnd] == u'\n')) {
+            ++eraseEnd;
+        }
+    } else {
+        std::size_t before = eraseStart;
+        while (before > 0 && (result[before - 1] == u' ' || result[before - 1] == u'\r' ||
+                              result[before - 1] == u'\n')) {
+            --before;
+        }
+        if (before > 0 && result[before - 1] == u',') {
+            eraseStart = before - 1;
+        }
+    }
+    result.erase(eraseStart, eraseEnd - eraseStart);
+    result.replace(countStart, countEnd - countStart, number(count > 0 ? count - 1 : 0));
+    return result;
+}
+
 std::optional<std::uint32_t> maxDbNamesField(std::u16string_view names) {
     std::uint32_t max = 0;
     bool found = false;

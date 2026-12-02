@@ -229,6 +229,12 @@ bool updateCatalogAttribute(v8::storage::DatabaseEditor& editor,
                             const CatalogAttributeUpdate& update, AttributeResult* result,
                             std::u16string* error);
 
+/// Удаляет реквизит из справочника в неприменённой конфигурации.  Как и
+/// добавление, меняет только метаданные: физическое поле таблицы убирает
+/// применение конфигурации (своё — ADR-0043, иначе платформа).
+bool removeCatalogAttribute(v8::storage::DatabaseEditor& editor, std::u16string_view catalog,
+                            std::u16string_view attributeName, std::u16string* error);
+
 /// Записывает текст модуля объекта или менеджера справочника.
 ///
 /// Модуль хранится элементом `<uuid>.0` / `<uuid>.3`: вложенный контейнер
@@ -278,6 +284,10 @@ struct ApplyResult {
     std::size_t filesApplied = 0;
     /// Сколько реквизитов потребовало перестроения таблиц.
     std::size_t attributesAdded = 0;
+    /// Сколько реквизитов удалено вместе с их физическими полями.
+    std::size_t attributesRemoved = 0;
+    /// Сколько новых справочников получило физические таблицы.
+    std::size_t catalogsAdded = 0;
 };
 
 /// Применяет неприменённую конфигурацию без платформы (ADR-0043): для каждого
