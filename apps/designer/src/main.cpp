@@ -136,6 +136,10 @@ int main(int argc, char** argv) {
         if (argument == QStringLiteral("--smoke-test")) {
             continue;
         }
+        if (argument == QStringLiteral("--add-module")) {
+            i += 1;
+            continue;
+        }
         if (!argument.startsWith(QLatin1Char('-'))) {
             startupFile = argument;
             break;
@@ -191,6 +195,13 @@ int main(int argc, char** argv) {
                 arguments.at(addTsAttributeIndex + 1), arguments.at(addTsAttributeIndex + 2),
                 arguments.at(addTsAttributeIndex + 3),
                 arguments.at(addTsAttributeIndex + 4))) {
+            catalogFailed = true;
+        }
+    }
+
+    const int addModuleIndex = arguments.indexOf(QStringLiteral("--add-module"));
+    if (addModuleIndex >= 0 && addModuleIndex + 1 < arguments.size()) {
+        if (!window.addCommonModuleByName(arguments.at(addModuleIndex + 1))) {
             catalogFailed = true;
         }
     }

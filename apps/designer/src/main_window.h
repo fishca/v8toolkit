@@ -90,6 +90,8 @@ public:
     /// (`string:20`, `number:10.2`, `date`, `bool`).
     bool addAttributeByName(const QString& catalog, const QString& name, const QString& typeText);
     bool addTabularSectionByName(const QString& catalog, const QString& section);
+    /// Создание общего модуля без диалога: smoke-флаг `--add-module`.
+    bool addCommonModuleByName(const QString& name);
     bool removeTabularSectionByName(const QString& catalog, const QString& section);
     bool addTabularSectionAttributeByName(const QString& catalog, const QString& section,
                                           const QString& name, const QString& typeText);
@@ -232,6 +234,8 @@ private:
     /// Пункт «Добавить справочник…» контекстного меню ветки «Справочники»:
     /// имя, подтверждение, запись.  Составная часть `createCatalog`.
     void addCatalogFromTree();
+    /// Создаёт общий модуль тем же писателем, что и `1cd addmodule`.
+    void addCommonModuleFromTree();
     /// Ветка коллекции — «Справочники» по каталогу 1С, а не по подписи: у
     /// пустой конфигурации ветка есть, а коллекции в файле нет.
     bool isCatalogBranch(const QTreeWidgetItem* item) const;
@@ -251,6 +255,9 @@ private:
     struct CatalogModuleBinding {
         std::u16string objectName;
         v8::metadata::CatalogModuleKind kind;
+        /// Модуль общего модуля: пишется updateCommonModule, а не модуль
+        /// справочника.
+        bool commonModule = false;
     };
     void openModuleTab(const QString& title, const QString& elementName, const QString& text,
                        bool present, const CatalogModuleBinding* binding = nullptr);

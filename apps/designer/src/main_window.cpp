@@ -1866,10 +1866,19 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
 
     if (kind == static_cast<int>(TreeNodeKind::Category) && isCatalogBranch(item)) {
         // 1С создаёт объекты тем же пунктом меню ветки коллекции; пока из
-        // всех коллекций запись есть только у справочников (ADR-0032).
+        // всех коллекций запись есть у справочников (ADR-0032).
         QMenu menu(this);
         QAction* action = menu.addAction(QStringLiteral("Добавить справочник…"));
         connect(action, &QAction::triggered, this, [this] { addCatalogFromTree(); });
+        menu.exec(tree_->viewport()->mapToGlobal(anchor));
+        return;
+    }
+
+    if (kind == static_cast<int>(TreeNodeKind::Category) &&
+        item->data(0, ItemGuidRole).toString() == QStringLiteral("0fe48980-252d-11d6-a3c7-0050bae0a776")) {
+        QMenu menu(this);
+        QAction* action = menu.addAction(QStringLiteral("Добавить общий модуль…"));
+        connect(action, &QAction::triggered, this, [this] { addCommonModuleFromTree(); });
         menu.exec(tree_->viewport()->mapToGlobal(anchor));
         return;
     }
@@ -2046,6 +2055,117 @@ bool MainWindow::catalogNameTaken(const QString& name) const {
         }
     }
     return false;
+}
+
+bool MainWindow::addCommonModuleByName(const QString& name) {
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        appendOutput(toQString(failure));
+        return false;
+    }
+    v8::metadata::CommonModuleDraft draft;
+    draft.name = name.toStdU16String();
+    draft.synonym = draft.name;
+    v8::metadata::CommonModuleResult result;
+    if (!v8::metadata::addCommonModule(*editor, draft, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        appendOutput(toQString(failure));
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Общий модуль «%1» создан").arg(toQString(result.name)));
+    return true;
+}
+
+void MainWindow::addCommonModuleFromTree() {
+    if (cfReader_ == nullptr) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("Добавить общий модуль"),
+            QStringLiteral("Запись поддерживается только для файловой базы 1CD."));
+        return;
+    }
+    QString name = QStringLiteral("ОбщийМодуль1");
+    for (int number = 2;; ++number) {
+        bool taken = false;
+        for (const v8::metadata::cf::Category& category : cfReader_->configuration().categories) {
+            for (const v8::metadata::cf::Object& object : category.objects) {
+                if (toQString(object.name).compare(name, Qt::CaseInsensitive) == 0) {
+                    taken = true;
+                    break;
+                }
+            }
+        }
+        if (!taken) {
+            break;
+        }
+        name = QStringLiteral("ОбщийМодуль%1").arg(number);
+    }
+    bool accepted = false;
+    const QString typed = QInputDialog::getText(
+                              this, QStringLiteral("Новый общий модуль"),
+                              QStringLiteral("Имя общего модуля:"), QLineEdit::Normal, name,
+                              &accepted)
+                              .trimmed();
+    if (!accepted || typed.isEmpty()) {
+        return;
+    }
+    std::u16string nameError;
+    if (!v8::metadata::isValidCatalogName(typed.toStdU16String(), &nameError)) {
+        QMessageBox::warning(this, QStringLiteral("Недопустимое имя"), toQString(nameError));
+        return;
+    }
+    if (QMessageBox::question(
+            this, QStringLiteral("Добавить общий модуль «%1»?").arg(typed),
+            QStringLiteral("В конфигурации появятся объект «%1» и файл его модуля.\n\n"
+                           "Перед заменой файла базы рядом сохранится копия .bak-<дата>.\n"
+                           "База должна быть закрыта в 1С:Предприятии.")
+                .arg(typed)) != QMessageBox::Yes) {
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Общий модуль"), toQString(failure));
+        return;
+    }
+    v8::metadata::CommonModuleDraft draft;
+    draft.name = typed.toStdU16String();
+    draft.synonym = draft.name;
+    v8::metadata::CommonModuleResult result;
+    if (!v8::metadata::addCommonModule(*editor, draft, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Общий модуль"), toQString(failure));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Общий модуль «%1» создан").arg(toQString(result.name)));
+    statusBar()->showMessage(
+        QStringLiteral("Общий модуль создан; текст модуля — правый клик → «Модуль»"));
 }
 
 void MainWindow::addCatalogFromTree() {
@@ -3153,6 +3273,11 @@ void MainWindow::openObjectModule(int categoryIndex, int objectIndex, int module
             editable = true;
         }
         binding.objectName = object.name;
+    } else if (object.typeTitle == u"Общий модуль") {
+        // У общего модуля единственный модуль; пишется updateCommonModule.
+        binding.commonModule = true;
+        binding.objectName = object.name;
+        editable = true;
     }
     openModuleTab(title, toQString(module.elementName), toQString(module.text), module.present,
                   editable ? &binding : nullptr);
@@ -3262,6 +3387,7 @@ bool MainWindow::saveModuleFile(const QString& object, const QString& kindName,
                               const QString& filePath) {
     CatalogModuleBinding binding;
     binding.objectName = object.toStdU16String();
+    binding.commonModule = kindName == QStringLiteral("common");
     binding.kind = kindName == QStringLiteral("manager")
                        ? v8::metadata::CatalogModuleKind::Manager
                        : v8::metadata::CatalogModuleKind::Object;
@@ -3302,8 +3428,13 @@ bool MainWindow::writeCatalogModule(const CatalogModuleBinding& binding, const Q
         return false;
     }
     v8::metadata::ModuleUpdateResult result;
-    if (!v8::metadata::updateCatalogModule(*database, binding.objectName, binding.kind,
-                                           text.toStdU16String(), &result, &failure)) {
+    const bool written =
+        binding.commonModule
+            ? v8::metadata::updateCommonModule(*database, binding.objectName,
+                                               text.toStdU16String(), &result, &failure)
+            : v8::metadata::updateCatalogModule(*database, binding.objectName, binding.kind,
+                                                text.toStdU16String(), &result, &failure);
+    if (!written) {
         database->discard();
         reloadConfigurationSilently();
         if (error != nullptr) {
