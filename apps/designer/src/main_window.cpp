@@ -2096,9 +2096,13 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         connect(addTabular, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             addTabularSection(categoryIndex, objectIndex, true);
         });
+        const QString catalogName = toQString(object.name);
+        QAction* createFormDb =
+            menu.addAction(QStringLiteral("Создать форму в базе…"));
+        connect(createFormDb, &QAction::triggered, this,
+                [this, catalogName] { createFormInDatabase(catalogName); });
         QAction* createForm =
             menu.addAction(QStringLiteral("Создать форму в выгрузке…"));
-        const QString catalogName = toQString(object.name);
         connect(createForm, &QAction::triggered, this,
                 [this, catalogName] { createFormFromDump(catalogName); });
         if (opensBody || !modules.empty()) {
@@ -3654,8 +3658,76 @@ void MainWindow::showContentMessage(const QString& key, const QString& title, co
     addContentTab(key, title, page);
 }
 
+void MainWindow::createFormInDatabase(const QString& catalogName) {
+    if (cfPath_.isEmpty()) {
+        return;
+    }
+    FormCreateDialog dialog(catalogName, true, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        QMessageBox::warning(this, QStringLiteral("Создать форму в базе"),
+                             QStringLiteral("Не удалось определить файл базы."));
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Создать форму в базе"),
+                             toQString(failure));
+        return;
+    }
+    v8::metadata::FormDraft draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.name = dialog.formName().toStdU16String();
+    draft.synonym = dialog.synonym().toStdU16String();
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::addEmptyForm(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Создать форму в базе"),
+                             toQString(failure));
+        return;
+    }
+    if (dialog.applyImmediately()) {
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure)) {
+            editor->discard();
+            reloadConfigurationSilently();
+            QMessageBox::warning(this, QStringLiteral("Создать форму в базе"),
+                                 QStringLiteral("Форма записана в CONFIGSAVE, но "
+                                                "применить не удалось:\n%1")
+                                     .arg(toQString(failure)));
+            return;
+        }
+    }
+    if (!editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Создать форму в базе"),
+                             toQString(failure));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Форма «%1» справочника «%2» создана%3")
+                     .arg(dialog.formName(), catalogName,
+                          dialog.applyImmediately()
+                              ? QStringLiteral(" и применена в базе")
+                              : QStringLiteral(" в CONFIGSAVE")));
+    statusBar()->showMessage(QStringLiteral("Форма создана: %1").arg(dialog.formName()),
+                             8000);
+}
+
 void MainWindow::createFormFromDump(const QString& catalogName) {
-    FormCreateDialog dialog(catalogName, this);
+    FormCreateDialog dialog(catalogName, false, this);
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }

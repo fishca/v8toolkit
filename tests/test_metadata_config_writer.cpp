@@ -190,6 +190,79 @@ V8_TEST(metadata_add_catalog_writes_staged_configuration) {
     CHECK(versionsFound);
 }
 
+V8_TEST(metadata_add_form_to_catalog_without_platform) {
+    TempFile file("add-form");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Форма1";
+        draft.synonym = u"Форма один";
+        if (!v8::metadata::addEmptyForm(*editor, draft, &form, &error)) {
+            CHECK(false);
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+            return;
+        }
+        CHECK(editor->save(&error));
+    }
+    CHECK(!form.uuid.empty());
+
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database == nullptr) {
+        return;
+    }
+    const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+    CHECK(staged != nullptr);
+    if (staged == nullptr) {
+        return;
+    }
+    std::vector<FileRecord> rows;
+    CHECK(readFiles(*staged, rows, &error));
+    bool descriptor = false;
+    bool payload = false;
+    bool formList = false;
+    bool versions = false;
+    for (const FileRecord& row : rows) {
+        if (row.name == form.uuid) {
+            descriptor = true;
+            const std::string text = textOf(row);
+            CHECK(text.find("\"Форма1\"") != std::string::npos);
+            CHECK(text.find("{13,") != std::string::npos);
+        } else if (row.name == form.uuid + u".0") {
+            payload = true;
+            CHECK_EQ(row.payload.size(), 2101u);
+        } else if (row.name == u"versions") {
+            versions = true;
+            const std::string text = textOf(row);
+            CHECK(text.find(v8::base::toUtf8(form.uuid)) != std::string::npos);
+        } else if (row.name == kCatalogUuid) {
+            const std::string text = textOf(row);
+            formList = text.find("fdf816d2-1ead-11d5-b975-0050bae0a95d,1," +
+                                 v8::base::toUtf8(form.uuid)) != std::string::npos;
+            CHECK(formList);
+        }
+    }
+    CHECK(descriptor);
+    CHECK(payload);
+    CHECK(versions);
+    CHECK(formList);
+}
+
 V8_TEST(metadata_add_catalog_accumulates_in_staged_configuration) {
     TempFile file("staged");
     CHECK(file.write(v8test::buildConfigDatabase()));

@@ -1,5 +1,6 @@
 #include "form_create_dialog.h"
 
+#include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFormLayout>
@@ -10,9 +11,10 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 
-FormCreateDialog::FormCreateDialog(const QString& catalogName, QWidget* parent)
-    : QDialog(parent) {
-    setWindowTitle(QStringLiteral("Создать форму"));
+FormCreateDialog::FormCreateDialog(const QString& catalogName, bool databaseMode, QWidget* parent)
+    : QDialog(parent), databaseMode_(databaseMode) {
+    setWindowTitle(databaseMode ? QStringLiteral("Создать форму в базе")
+                                : QStringLiteral("Создать форму"));
     setModal(true);
     resize(560, 230);
 
@@ -21,33 +23,39 @@ FormCreateDialog::FormCreateDialog(const QString& catalogName, QWidget* parent)
     layout->setSpacing(8);
 
     auto* hint = new QLabel(
-        QStringLiteral("Форма создаётся в платформенной выгрузке конфигурации "
-                       "(«Конфигурация → Выгрузить конфигурацию в файлы»), "
-                       "затем её можно загрузить в базу. Справочник: %1.")
-            .arg(catalogName),
+        databaseMode
+            ? QStringLiteral("Пустая управляемая форма создаётся прямо в базе, "
+                             "без Конфигуратора и без выгрузки. Справочник: %1.")
+                  .arg(catalogName)
+            : QStringLiteral("Форма создаётся в платформенной выгрузке конфигурации "
+                             "(«Конфигурация → Выгрузить конфигурацию в файлы»), "
+                             "затем её можно загрузить в базу. Справочник: %1.")
+                  .arg(catalogName),
         this);
     hint->setWordWrap(true);
     layout->addWidget(hint);
 
     auto* form = new QFormLayout();
     form->setSpacing(6);
-    dump_ = new QLineEdit(this);
-    dump_->setPlaceholderText(QStringLiteral("Каталог с Configuration.xml и Catalogs/"));
-    auto* dumpRow = new QWidget(this);
-    auto* dumpLayout = new QHBoxLayout(dumpRow);
-    dumpLayout->setContentsMargins(0, 0, 0, 0);
-    dumpLayout->setSpacing(6);
-    dumpLayout->addWidget(dump_, 1);
-    auto* browse = new QPushButton(QStringLiteral("Обзор…"), dumpRow);
-    connect(browse, &QPushButton::clicked, this, [this] {
-        const QString path = QFileDialog::getExistingDirectory(
-            this, QStringLiteral("Каталог выгрузки конфигурации"), dump_->text());
-        if (!path.isEmpty()) {
-            dump_->setText(path);
-        }
-    });
-    dumpLayout->addWidget(browse);
-    form->addRow(QStringLiteral("Выгрузка"), dumpRow);
+    if (!databaseMode_) {
+        dump_ = new QLineEdit(this);
+        dump_->setPlaceholderText(QStringLiteral("Каталог с Configuration.xml и Catalogs/"));
+        auto* dumpRow = new QWidget(this);
+        auto* dumpLayout = new QHBoxLayout(dumpRow);
+        dumpLayout->setContentsMargins(0, 0, 0, 0);
+        dumpLayout->setSpacing(6);
+        dumpLayout->addWidget(dump_, 1);
+        auto* browse = new QPushButton(QStringLiteral("Обзор…"), dumpRow);
+        connect(browse, &QPushButton::clicked, this, [this] {
+            const QString path = QFileDialog::getExistingDirectory(
+                this, QStringLiteral("Каталог выгрузки конфигурации"), dump_->text());
+            if (!path.isEmpty()) {
+                dump_->setText(path);
+            }
+        });
+        dumpLayout->addWidget(browse);
+        form->addRow(QStringLiteral("Выгрузка"), dumpRow);
+    }
 
     name_ = new QLineEdit(this);
     name_->setPlaceholderText(QStringLiteral("НоваяФорма"));
@@ -56,13 +64,20 @@ FormCreateDialog::FormCreateDialog(const QString& catalogName, QWidget* parent)
     synonym_ = new QLineEdit(this);
     synonym_->setPlaceholderText(QStringLiteral("Новая форма"));
     form->addRow(QStringLiteral("Синоним"), synonym_);
+    if (databaseMode_) {
+        apply_ = new QCheckBox(QStringLiteral("Применить сразу без Конфигуратора"), this);
+        apply_->setChecked(true);
+        form->addRow(QString(), apply_);
+    }
     layout->addLayout(form);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, [this] {
-        if (dumpPath().isEmpty() || formName().isEmpty()) {
+        if ((!databaseMode_ && dumpPath().isEmpty()) || formName().isEmpty()) {
             QMessageBox::warning(this, QStringLiteral("Создать форму"),
-                                 QStringLiteral("Укажите каталог выгрузки и имя формы."));
+                                 databaseMode_
+                                     ? QStringLiteral("Укажите имя формы.")
+                                     : QStringLiteral("Укажите каталог выгрузки и имя формы."));
             return;
         }
         accept();
@@ -74,7 +89,7 @@ FormCreateDialog::FormCreateDialog(const QString& catalogName, QWidget* parent)
 }
 
 QString FormCreateDialog::dumpPath() const {
-    return dump_->text().trimmed();
+    return dump_ != nullptr ? dump_->text().trimmed() : QString();
 }
 
 QString FormCreateDialog::formName() const {
@@ -83,4 +98,8 @@ QString FormCreateDialog::formName() const {
 
 QString FormCreateDialog::synonym() const {
     return synonym_->text().trimmed();
+}
+
+bool FormCreateDialog::applyImmediately() const {
+    return apply_ == nullptr || apply_->isChecked();
 }

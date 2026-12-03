@@ -255,6 +255,9 @@ private:
     /// Создаёт управляемую форму в выбранной выгрузке конфигурации и
     /// открывает её XML; в `.1CD` форма попадает последующей загрузкой.
     void createFormFromDump(const QString& catalogName);
+    /// Создаёт пустую форму прямо в `.1CD` и при необходимости применяет
+    /// CONFIGSAVE собственным применением, без Конфигуратора.
+    void createFormInDatabase(const QString& catalogName);
     /// Ветка коллекции — «Справочники» по каталогу 1С, а не по подписи: у
     /// пустой конфигурации ветка есть, а коллекции в файле нет.
     bool isCatalogBranch(const QTreeWidgetItem* item) const;

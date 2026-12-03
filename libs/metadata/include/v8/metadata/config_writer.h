@@ -572,4 +572,32 @@ bool applyStagedConfiguration(v8::storage::DatabaseEditor& editor, ApplyResult* 
 bool applyEmptyCatalog(v8::storage::DatabaseEditor& editor, const CatalogDraft& draft,
                        CatalogWriteResult* result, std::u16string* error);
 
+
+/// Metadata-only description of a new managed form of an existing catalog.
+struct FormDraft {
+    /// Current catalog name, e.g. `Организации`.
+    std::u16string catalog;
+    /// Form name, e.g. `НоваяФорма`; must be free in the catalog.
+    std::u16string name;
+    /// Synonym in the default language (`ru`); empty means the name.
+    std::u16string synonym;
+};
+
+struct FormWriteResult {
+    /// UUID of the new form (the name of its descriptor file in `CONFIG`).
+    std::u16string uuid;
+};
+
+/// Creates an empty managed form of an existing catalog in the staged
+/// configuration (`CONFIGSAVE`), without the platform and without a dump
+/// (ADR-0061).  The catalog gets the form in its form list, and two files are
+/// added: the form descriptor and its binary form payload.  `CONFIGSAVE` is
+/// rewritten from the current applied/staged files, so a pending edit is kept.
+///
+/// The payload is a platform 8.3.27 template of an empty form; only the UUID
+/// of the catalog object type is substituted.  Apply the staged configuration
+/// with `applyStagedConfiguration` (or the platform) to make the form visible.
+bool addEmptyForm(v8::storage::DatabaseEditor& editor, const FormDraft& draft,
+                  FormWriteResult* result, std::u16string* error);
+
 } // namespace v8::metadata
