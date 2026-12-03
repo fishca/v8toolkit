@@ -35,6 +35,7 @@
 #include <QPushButton>
 #include <QSet>
 #include <QSize>
+#include <QSizePolicy>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStatusBar>
@@ -45,6 +46,7 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QToolBar>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
@@ -569,47 +571,20 @@ void MainWindow::buildCentralWidget() {
     rootLayout->setContentsMargins(0, 0, 0, 0);
     rootLayout->setSpacing(0);
 
-    // Заголовок страницы в духе WinUI: крупный заголовок, подпись и одно
-    // действие справа.  Высота шапки задаётся содержимым, а не тулбаром.
-    auto* header = new QWidget(root);
-    header->setObjectName(QStringLiteral("pageHeader"));
-    auto* headerLayout = new QHBoxLayout(header);
-    headerLayout->setContentsMargins(16, 8, 16, 4);
-    headerLayout->setSpacing(12);
-
-    auto* titleBlock = new QVBoxLayout();
-    titleBlock->setSpacing(2);
-    pageTitle_ = new QLabel(QStringLiteral("Конфигуратор"), header);
-    pageTitle_->setObjectName(QStringLiteral("pageTitle"));
-    pageTitle_->setFont(v8::shell::font(24, true));
-    pageSubtitle_ = new QLabel(databaseSubtitle_, header);
-    pageSubtitle_->setObjectName(QStringLiteral("pageSubtitle"));
-    titleBlock->addWidget(pageTitle_);
-    titleBlock->addWidget(pageSubtitle_);
-    headerLayout->addLayout(titleBlock);
-    headerLayout->addStretch(1);
-
-    themeButton_ = new QPushButton(header);
-    themeButton_->setObjectName(QStringLiteral("themeButton"));
-    themeButton_->setCursor(Qt::PointingHandCursor);
-    connect(themeButton_, &QPushButton::clicked, this, [this] { toggleAppearance(); });
-    headerLayout->addWidget(themeButton_);
-    rootLayout->addWidget(header);
-
     // Командная панель переключается между обычными действиями и действиями
     // конструктора форм: две страницы QStackedWidget, чтобы не плодить вторую
     // панель над вкладкой.
-    commandStack_ = new QStackedWidget(root);
+    commandStack_ = new QStackedWidget(this);
     commandStack_->setObjectName(QStringLiteral("commandBar"));
 
     normalCommands_ = new QWidget(commandStack_);
     auto* normalLayout = new QHBoxLayout(normalCommands_);
-    normalLayout->setContentsMargins(16, 0, 16, 6);
-    normalLayout->setSpacing(8);
+    normalLayout->setContentsMargins(0, 0, 0, 0);
+    normalLayout->setSpacing(4);
 
     auto* runButton = new QPushButton(QStringLiteral("Выполнить (F5)"), normalCommands_);
     runButton->setObjectName(QStringLiteral("primaryButton"));
-    runButton->setFont(v8::shell::font(14, true));
+    runButton->setFont(v8::shell::font(12, true));
     runButton->setShortcut(QKeySequence(Qt::Key_F5));
     runButton->setCursor(Qt::PointingHandCursor);
     connect(runButton, &QPushButton::clicked, this, [this] { runModule(); });
@@ -636,7 +611,7 @@ void MainWindow::buildCentralWidget() {
     galleryButton->setCursor(Qt::PointingHandCursor);
     connect(galleryButton, &QPushButton::clicked, this, [this] { openControlGallery(); });
 
-    commandHint_ = new QLabel(QStringLiteral("BSL · модуль"), normalCommands_);
+    commandHint_ = new QLabel(QStringLiteral("BSL · модуль"), this);
     commandHint_->setObjectName(QStringLiteral("commandHint"));
 
     normalLayout->addWidget(runButton);
@@ -644,19 +619,17 @@ void MainWindow::buildCentralWidget() {
     updateDbButton_->setObjectName(QStringLiteral("secondaryButton"));
     updateDbButton_->setCursor(Qt::PointingHandCursor);
     normalLayout->addWidget(updateDbButton_);
-    normalLayout->addSpacing(8);
+    normalLayout->addSpacing(4);
     normalLayout->addWidget(galleryButton);
-    normalLayout->addStretch(1);
-    normalLayout->addWidget(commandHint_);
 
     designerCommands_ = new QWidget(commandStack_);
     auto* designerLayout = new QHBoxLayout(designerCommands_);
-    designerLayout->setContentsMargins(16, 0, 16, 6);
-    designerLayout->setSpacing(8);
+    designerLayout->setContentsMargins(0, 0, 0, 0);
+    designerLayout->setSpacing(4);
 
     auto* saveButton = new QPushButton(QStringLiteral("Сохранить"), designerCommands_);
     saveButton->setObjectName(QStringLiteral("primaryButton"));
-    saveButton->setFont(v8::shell::font(14, true));
+    saveButton->setFont(v8::shell::font(12, true));
     saveButton->setCursor(Qt::PointingHandCursor);
     connect(saveButton, &QPushButton::clicked, this, [this] { saveCurrentForm(); });
     designerSaveButton_ = saveButton;
@@ -707,16 +680,33 @@ void MainWindow::buildCentralWidget() {
     designerLayout->addWidget(saveButton);
     designerLayout->addWidget(undoButton);
     designerLayout->addWidget(redoButton);
-    designerLayout->addSpacing(8);
+    designerLayout->addSpacing(4);
     designerLayout->addWidget(deleteButton);
     designerLayout->addWidget(duplicateButton);
-    designerLayout->addStretch(1);
+    designerLayout->addSpacing(6);
     designerLayout->addWidget(designerHint_);
 
     commandStack_->addWidget(normalCommands_);
     commandStack_->addWidget(designerCommands_);
     commandStack_->setCurrentWidget(normalCommands_);
-    rootLayout->addWidget(commandStack_);
+
+    commandToolBar_ = new QToolBar(QStringLiteral("Команды"), this);
+    commandToolBar_->setObjectName(QStringLiteral("mainCommandBar"));
+    commandToolBar_->setMovable(false);
+    commandToolBar_->setFloatable(false);
+    commandToolBar_->setIconSize(QSize(16, 16));
+    commandToolBar_->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    commandToolBar_->addWidget(commandStack_);
+    auto* toolbarSpacer = new QWidget(commandToolBar_);
+    toolbarSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    commandToolBar_->addWidget(toolbarSpacer);
+    commandToolBar_->addWidget(commandHint_);
+    themeButton_ = new QPushButton(commandToolBar_);
+    themeButton_->setObjectName(QStringLiteral("themeButton"));
+    themeButton_->setCursor(Qt::PointingHandCursor);
+    connect(themeButton_, &QPushButton::clicked, this, [this] { toggleAppearance(); });
+    commandToolBar_->addWidget(themeButton_);
+    addToolBar(Qt::TopToolBarArea, commandToolBar_);
 
     auto* content = new QWidget(root);
     auto* contentLayout = new QVBoxLayout(content);
@@ -1222,11 +1212,6 @@ bool MainWindow::openPath(const QString& path, FailureReport report) {
     }
 
     setWindowTitle(QStringLiteral("v8toolkit — Конфигуратор — %1").arg(QFileInfo(path).fileName()));
-    databaseSubtitle_ = QStringLiteral("Файловая база · ") + QFileInfo(path).fileName();
-    if (pageSubtitle_ != nullptr) {
-        pageSubtitle_->setText(databaseSubtitle_);
-    }
-    tabs_->setCurrentWidget(properties_);
     refreshUpdateAvailability();
     statusBar()->showMessage(
         QStringLiteral("Открыто: %1 — %2, объектов: %3")
@@ -3834,26 +3819,18 @@ bool MainWindow::openFormDesignFile(const QString& path, FailureReport report) {
 }
 
 void MainWindow::updatePageChrome() {
-    if (pageTitle_ == nullptr || pageSubtitle_ == nullptr || commandStack_ == nullptr) {
+    if (commandStack_ == nullptr) {
         return;
     }
     if (FormDesigner* designer = currentDesigner()) {
-        pageTitle_->setText(QStringLiteral("Конструктор форм"));
-        pageSubtitle_->setText(designer->filePath().isEmpty()
-                                   ? QStringLiteral("Новая форма")
-                                   : QFileInfo(designer->filePath()).fileName());
         // Дерево метаданных живёт в отдельном доке; не скрываем его при
         // переключении на конструктор, чтобы панель оставалась управляемой.
-
         commandStack_->setCurrentWidget(designerCommands_);
         if (designerHint_ != nullptr) {
             designerHint_->setText(designer->isDirty() ? QStringLiteral("Форма · не сохранена")
                                                        : QStringLiteral("Форма · сохранена"));
         }
     } else {
-        pageTitle_->setText(QStringLiteral("Конфигуратор"));
-        pageSubtitle_->setText(databaseSubtitle_);
-
         commandStack_->setCurrentWidget(normalCommands_);
     }
 }

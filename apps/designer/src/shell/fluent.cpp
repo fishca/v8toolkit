@@ -264,6 +264,22 @@ QToolButton#designerTabClose {
     border-radius: 3px; padding: 0 3px; margin-right: 2px;
 }
 QToolButton#designerTabClose:hover { background: @controlHover; color: @text; }
+QToolBar#mainCommandBar {
+    background: @layer; border: none; border-bottom: 1px solid @stroke;
+    spacing: 4px; padding: 3px 8px;
+}
+QToolBar#mainCommandBar QPushButton {
+    min-height: 22px; padding: 0 7px; font-size: 12px; border-radius: 4px;
+}
+QToolBar#mainCommandBar QPushButton#primaryButton {
+    min-height: 22px; padding: 0 9px; font-size: 12px;
+}
+QToolBar#mainCommandBar QLabel#commandHint {
+    color: @secondary; font-size: 12px; padding: 0 8px;
+}
+QToolBar#mainCommandBar QPushButton#themeButton {
+    min-height: 22px; padding: 0 8px; font-size: 12px;
+}
 QLabel#pageTitle { font-size: 24px; font-weight: 600; color: @text; }
 QLabel#pageSubtitle { font-size: 12px; color: @secondary; }
 QLabel#navTitle { font-size: 14px; font-weight: 600; color: @text; }

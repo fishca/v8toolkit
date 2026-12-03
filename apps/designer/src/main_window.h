@@ -24,6 +24,7 @@ class QPoint;
 class QPushButton;
 class QStackedWidget;
 class QTabWidget;
+class QToolBar;
 class QTableWidget;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -348,7 +349,6 @@ private:
     QTreeWidget* tree_ = nullptr;
     QLineEdit* treeFilter_ = nullptr;
     QLabel* treeHint_ = nullptr;
-    QLabel* pageSubtitle_ = nullptr;
     QLabel* commandHint_ = nullptr;
     QWidget* navPanel_ = nullptr;
     QDockWidget* metadataDock_ = nullptr;
@@ -358,8 +358,7 @@ private:
     QAction* inspectorDockAction_ = nullptr;
     QAction* metadataDockAction_ = nullptr;
     QAction* outputDockAction_ = nullptr;
-    QLabel* pageTitle_ = nullptr;
-    QString databaseSubtitle_ = QStringLiteral("Демонстрационная конфигурация · M0");
+    QToolBar* commandToolBar_ = nullptr;
     QStackedWidget* commandStack_ = nullptr;
     QWidget* normalCommands_ = nullptr;
     QWidget* designerCommands_ = nullptr;
