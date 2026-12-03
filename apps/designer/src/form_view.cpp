@@ -317,6 +317,8 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     saveXmlButton_ = new QPushButton(QStringLiteral("Сохранить XML"), inspectorBox);
     addFieldButton_ = new QPushButton(QStringLiteral("Добавить поле…"), inspectorBox);
     removeButton_ = new QPushButton(QStringLiteral("Удалить"), inspectorBox);
+    upButton_ = new QPushButton(QStringLiteral("Вверх"), inspectorBox);
+    downButton_ = new QPushButton(QStringLiteral("Вниз"), inspectorBox);
     auto* inspectorButtons = new QWidget(inspectorBox);
     auto* inspectorButtonLayout = new QHBoxLayout(inspectorButtons);
     inspectorButtonLayout->setContentsMargins(0, 0, 0, 0);
@@ -331,6 +333,13 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     inspectorButtonLayout2->addWidget(addFieldButton_);
     inspectorButtonLayout2->addWidget(removeButton_);
     inspectorButtonLayout2->addStretch(1);
+    auto* inspectorButtons3 = new QWidget(inspectorBox);
+    auto* inspectorButtonLayout3 = new QHBoxLayout(inspectorButtons3);
+    inspectorButtonLayout3->setContentsMargins(0, 0, 0, 0);
+    inspectorButtonLayout3->setSpacing(6);
+    inspectorButtonLayout3->addWidget(upButton_);
+    inspectorButtonLayout3->addWidget(downButton_);
+    inspectorButtonLayout3->addStretch(1);
     inspectorForm->addRow(QStringLiteral("Элемент"), inspectorName_);
     inspectorForm->addRow(QStringLiteral("Тип"), inspectorKind_);
     inspectorForm->addRow(QStringLiteral("Заголовок"), titleEdit_);
@@ -339,6 +348,7 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     inspectorForm->addRow(QStringLiteral("Высота"), heightSpin_);
     inspectorForm->addRow(QString(), inspectorButtons);
     inspectorForm->addRow(QString(), inspectorButtons2);
+    inspectorForm->addRow(QString(), inspectorButtons3);
     inspector_ = inspectorBox;
     inspectorBox->setEnabled(false);
     leftLayout->addWidget(tree_, 1);
@@ -378,6 +388,10 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
             [this] { addFieldToForm(); });
     connect(removeButton_, &QPushButton::clicked, this,
             [this] { removeSelectedItem(); });
+    connect(upButton_, &QPushButton::clicked, this,
+            [this] { moveSelectedItem(-1); });
+    connect(downButton_, &QPushButton::clicked, this,
+            [this] { moveSelectedItem(1); });
     connect(previewArea_->verticalScrollBar(), &QScrollBar::valueChanged, this,
             [this](int) {
                 if (selectedItem_ != nullptr) {
@@ -585,6 +599,12 @@ void FormView::updateInspector(const v8::form::Item* item) {
     if (removeButton_ != nullptr) {
         removeButton_->setEnabled(hasItem && xmlSource);
     }
+    if (upButton_ != nullptr) {
+        upButton_->setEnabled(hasItem && xmlSource);
+    }
+    if (downButton_ != nullptr) {
+        downButton_->setEnabled(hasItem && xmlSource);
+    }
     if (!hasItem) {
         inspectorName_->setText(QStringLiteral("—"));
         inspectorKind_->clear();
@@ -771,6 +791,30 @@ void FormView::removeSelectedItem() {
     }
     reloadFromXml();
     hint_->setText(QStringLiteral("Элемент удалён из Form.xml") +
+                   (result.backup.empty()
+                        ? QString()
+                        : QStringLiteral(" · резервная копия ") +
+                              QFileInfo(QString::fromStdString(result.backup)).fileName()));
+}
+
+void FormView::moveSelectedItem(int offset) {
+    if (selectedItem_ == nullptr || selectedItem_->id.empty()) {
+        return;
+    }
+    const QString name = toQString(selectedItem_->name);
+    v8::form::FormSaveResult result;
+#if defined(_WIN32)
+    const std::filesystem::path path(elementName_.toStdWString());
+#else
+    const std::filesystem::path path = std::filesystem::u8path(elementName_.toStdString());
+#endif
+    if (!v8::form::moveFormItem(path, selectedItem_->id, selectedItem_->name,
+                                offset, &result)) {
+        hint_->setText(QString::fromStdString(result.error));
+        return;
+    }
+    reloadFromXml(name);
+    hint_->setText(QStringLiteral("Порядок элемента изменён") +
                    (result.backup.empty()
                         ? QString()
                         : QStringLiteral(" · резервная копия ") +

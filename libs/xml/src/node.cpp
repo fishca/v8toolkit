@@ -296,6 +296,35 @@ Node& Node::insertElement(std::size_t index, std::u16string name) {
     return *insertChild(index, std::move(element));
 }
 
+bool Node::moveChild(Node* child, int offset) {
+    if (child == nullptr || offset == 0) {
+        return false;
+    }
+    std::size_t index = children_.size();
+    for (std::size_t i = 0; i < children_.size(); ++i) {
+        if (children_[i].get() == child) {
+            index = i;
+            break;
+        }
+    }
+    if (index == children_.size()) {
+        return false;
+    }
+    const int direction = offset > 0 ? 1 : -1;
+    int target = static_cast<int>(index) + direction;
+    while (target >= 0 && target < static_cast<int>(children_.size()) &&
+           children_[static_cast<std::size_t>(target)]->kind() != NodeKind::Element) {
+        target += direction;
+    }
+    if (target < 0 || target >= static_cast<int>(children_.size()) ||
+        children_[static_cast<std::size_t>(target)]->kind() != NodeKind::Element) {
+        return false;
+    }
+    std::swap(children_[index], children_[static_cast<std::size_t>(target)]);
+    touch();
+    return true;
+}
+
 Node& Node::appendElement(std::u16string name) {
     auto element = std::make_unique<Node>(NodeKind::Element);
     element->name_ = std::move(name);

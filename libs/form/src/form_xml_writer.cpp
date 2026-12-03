@@ -417,4 +417,34 @@ bool removeFormItem(const std::filesystem::path& path,
     return saveDocument(path, document, out);
 }
 
+bool moveFormItem(const std::filesystem::path& path,
+                  std::u16string_view id,
+                  std::u16string_view name,
+                  int offset,
+                  FormSaveResult* result) {
+    FormSaveResult local;
+    FormSaveResult* out = result != nullptr ? result : &local;
+    *out = FormSaveResult();
+
+    v8::xml::XmlDocument document;
+    if (!readDocument(path, &document, out)) {
+        return false;
+    }
+    Node* root = document.documentElement();
+    Node* item = findById(root, id);
+    if (item == nullptr) {
+        item = findByName(root, name);
+    }
+    if (item == nullptr || item == root || item->parent() == nullptr) {
+        out->error = "элемент формы не найден";
+        return false;
+    }
+    if (!item->parent()->moveChild(item, offset)) {
+        out->error = offset < 0 ? "элемент уже первый в группе"
+                                : "элемент уже последний в группе";
+        return false;
+    }
+    return saveDocument(path, document, out);
+}
+
 } // namespace v8::form

@@ -126,6 +126,9 @@ public:
     /// порядок свойств задан схемой (`Title`, `Width`, `Visible`, …).
     Node* insertChild(std::size_t index, std::unique_ptr<Node> child);
     Node& insertElement(std::size_t index, std::u16string name);
+    /// Переставляет элемент относительно соседних элементов (текстовые узлы
+    /// между ними пропускаются).  Нужна для изменения порядка элементов формы.
+    bool moveChild(Node* child, int offset);
     Node& appendElement(std::u16string name);
     Node& appendText(std::u16string text);
     Node& appendComment(std::u16string text);

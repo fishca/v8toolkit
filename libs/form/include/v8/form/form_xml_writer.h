@@ -59,4 +59,12 @@ bool removeFormItem(const std::filesystem::path& path,
                     std::u16string_view name,
                     FormSaveResult* result = nullptr);
 
+/// Переставляет элемент в родительском `<ChildItems>` на `offset` позиций
+/// (обычно -1 — вверх, +1 — вниз).
+bool moveFormItem(const std::filesystem::path& path,
+                  std::u16string_view id,
+                  std::u16string_view name,
+                  int offset,
+                  FormSaveResult* result = nullptr);
+
 } // namespace v8::form

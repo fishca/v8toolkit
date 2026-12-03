@@ -65,6 +65,7 @@ private:
     bool saveInspectorToXml();
     void addFieldToForm();
     void removeSelectedItem();
+    void moveSelectedItem(int offset);
     bool reloadFromXml(const QString& selectName = QString());
     void highlightWidget(QWidget* widget);
     void clearHighlight();
@@ -98,6 +99,8 @@ private:
     QPushButton* saveXmlButton_ = nullptr;
     QPushButton* addFieldButton_ = nullptr;
     QPushButton* removeButton_ = nullptr;
+    QPushButton* upButton_ = nullptr;
+    QPushButton* downButton_ = nullptr;
     QScrollArea* previewArea_ = nullptr;
     QWidget* previewContent_ = nullptr;
     QVBoxLayout* previewLayout_ = nullptr;

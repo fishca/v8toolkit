@@ -722,3 +722,61 @@ V8_TEST(form_xml_writer_add_and_remove_input_field) {
         }
     }
 }
+
+
+V8_TEST(form_xml_writer_moves_item_within_group) {
+    const auto path = std::filesystem::temp_directory_path() / "v8_form_writer_move_test.xml";
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find("v8_form_writer_move_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+    const std::string xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\" "
+        "xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+        "  <ChildItems>\n"
+        "    <UsualGroup name=\"Группа\" id=\"3\">\n"
+        "      <ChildItems>\n"
+        "        <InputField name=\"Первое\" id=\"1\"><DataPath>Объект.А</DataPath></InputField>\n"
+        "        <InputField name=\"Второе\" id=\"2\"><DataPath>Объект.Б</DataPath></InputField>\n"
+        "      </ChildItems>\n"
+        "    </UsualGroup>\n"
+        "  </ChildItems>\n"
+        "</Form>\n";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    }
+
+    v8::form::FormSaveResult result;
+    CHECK(v8::form::moveFormItem(path, u"2", u"Второе", -1, &result));
+    {
+        std::ifstream input(path, std::ios::binary);
+        const std::string saved((std::istreambuf_iterator<char>(input)),
+                                std::istreambuf_iterator<char>());
+        const std::size_t second = saved.find("<InputField name=\"Второе\"");
+        const std::size_t first = saved.find("<InputField name=\"Первое\"");
+        CHECK(second != std::string::npos && first != std::string::npos);
+        CHECK(second < first);
+    }
+    CHECK(v8::form::moveFormItem(path, u"1", u"Первое", -1, &result));
+    {
+        std::ifstream input(path, std::ios::binary);
+        const std::string saved((std::istreambuf_iterator<char>(input)),
+                                std::istreambuf_iterator<char>());
+        const std::size_t second = saved.find("<InputField name=\"Второе\"");
+        const std::size_t first = saved.find("<InputField name=\"Первое\"");
+        CHECK(first < second);
+    }
+    CHECK(!v8::form::moveFormItem(path, u"1", u"Первое", -1, &result));
+    CHECK(!result.ok);
+
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find("v8_form_writer_move_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+}
