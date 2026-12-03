@@ -2074,6 +2074,43 @@ std::optional<std::u16string> addFormToList(std::u16string_view catalogText,
     return result;
 }
 
+/// UUIDs listed in the form collection of a catalog (without the marker and
+/// count).  The source form of a copy must belong to the same catalog: its
+/// binary payload embeds the catalog object type.
+std::vector<std::u16string> formUuidsOf(std::u16string_view catalogText) {
+    constexpr std::u16string_view marker = u"fdf816d2-1ead-11d5-b975-0050bae0a95d";
+    const std::size_t markerPos = catalogText.find(marker);
+    if (markerPos == std::u16string_view::npos) {
+        return {};
+    }
+    std::size_t i = markerPos + marker.size();
+    if (i >= catalogText.size() || catalogText[i] != u',') {
+        return {};
+    }
+    ++i;
+    while (i < catalogText.size() && catalogText[i] >= u'0' && catalogText[i] <= u'9') {
+        ++i;
+    }
+    const std::size_t end = catalogText.find(u'}', i);
+    if (end == std::u16string_view::npos) {
+        return {};
+    }
+    std::vector<std::u16string> result;
+    while (i < end) {
+        if (catalogText[i] == u',') {
+            ++i;
+        }
+        const std::size_t start = i;
+        while (i < end && catalogText[i] != u',') {
+            ++i;
+        }
+        if (i > start) {
+            result.emplace_back(catalogText.substr(start, i - start));
+        }
+    }
+    return result;
+}
+
 /// Sets a file version in `versions`, adding a new entry when needed.
 std::optional<std::u16string> upsertVersion(std::u16string_view versionsText,
                                             const std::u16string& name,
@@ -2315,6 +2352,31 @@ bool addEmptyForm(DatabaseEditor& editor, const FormDraft& draft, FormWriteResul
         return false;
     }
 
+    std::optional<std::u16string> sourceUuid;
+    if (!draft.sourceForm.empty()) {
+        for (const FileRow& row : sourceRows) {
+            const std::optional<std::u16string> text = decodePayload(row.stored, nullptr);
+            if (!text.has_value()) {
+                continue;
+            }
+            const std::optional<std::u16string> name = formDescriptorName(*text);
+            if (name.has_value() && v8::base::equalsIgnoreCase(*name, draft.sourceForm)) {
+                sourceUuid = row.name;
+                break;
+            }
+        }
+        if (!sourceUuid.has_value()) {
+            setError(error, u"Форма-образец «" + draft.sourceForm + u"» не найдена в базе");
+            return false;
+        }
+        const std::vector<std::u16string> catalogForms = formUuidsOf(catalogText);
+        if (std::find(catalogForms.begin(), catalogForms.end(), *sourceUuid) == catalogForms.end()) {
+            setError(error, u"Форма-образец «" + draft.sourceForm +
+                                u"» принадлежит другому справочнику");
+            return false;
+        }
+    }
+
     const std::u16string formUuid = v8::base::Guid::generate().toString();
     if (findFile(sourceRows, formUuid) != nullptr || findFile(sourceRows, formUuid + u".0") != nullptr) {
         setError(error, u"Сгенерированный UUID формы уже занят");
@@ -2349,19 +2411,36 @@ bool addEmptyForm(DatabaseEditor& editor, const FormDraft& draft, FormWriteResul
         return false;
     }
 
-    // Пустая форма берётся из платформенного шаблона; в нём меняется только
-    // UUID типа объекта, от которого зависит реквизит «Объект».
-    std::vector<std::uint8_t> formPayload(
-        std::begin(detail::kEmptyFormPayload), std::end(detail::kEmptyFormPayload));
-    const std::string placeholder = detail::kCatalogObjectTypePlaceholder;
-    const std::string typeUtf8 = v8::base::toUtf8(*typeUuid);
-    const auto found = std::search(formPayload.begin(), formPayload.end(), placeholder.begin(),
-                                   placeholder.end());
-    if (found == formPayload.end()) {
-        setError(error, u"В шаблоне пустой формы нет UUID типа справочника");
-        return false;
+    // Без образца берётся платформенный шаблон пустой формы; в нём меняется
+    // только UUID типа объекта, от которого зависит реквизит «Объект».
+    // С образцом payload копируется целиком: форма-образец принадлежит тому же
+    // справочнику, поэтому её ссылки на реквизиты остаются корректными.
+    std::vector<std::uint8_t> formPayload;
+    if (sourceUuid.has_value()) {
+        const FileRow* source = findFile(sourceRows, *sourceUuid + u".0");
+        if (source == nullptr) {
+            setError(error, u"У формы-образца нет payload");
+            return false;
+        }
+        const std::optional<std::vector<std::uint8_t>> inflated =
+            v8::storage::inflateRaw(source->stored, 64 * 1024 * 1024, error);
+        if (!inflated.has_value()) {
+            return false;
+        }
+        formPayload = *inflated;
+    } else {
+        formPayload.assign(std::begin(detail::kEmptyFormPayload),
+                           std::end(detail::kEmptyFormPayload));
+        const std::string placeholder = detail::kCatalogObjectTypePlaceholder;
+        const std::string typeUtf8 = v8::base::toUtf8(*typeUuid);
+        const auto found = std::search(formPayload.begin(), formPayload.end(), placeholder.begin(),
+                                       placeholder.end());
+        if (found == formPayload.end()) {
+            setError(error, u"В шаблоне пустой формы нет UUID типа справочника");
+            return false;
+        }
+        std::copy(typeUtf8.begin(), typeUtf8.end(), found);
     }
-    std::copy(typeUtf8.begin(), typeUtf8.end(), found);
 
     const std::u16string descriptorText = buildFormDescriptor(
         formUuid, formName, draft.synonym.empty() ? formName : draft.synonym);

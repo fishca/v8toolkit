@@ -65,6 +65,10 @@ FormCreateDialog::FormCreateDialog(const QString& catalogName, bool databaseMode
     synonym_->setPlaceholderText(QStringLiteral("Новая форма"));
     form->addRow(QStringLiteral("Синоним"), synonym_);
     if (databaseMode_) {
+        source_ = new QLineEdit(this);
+        source_->setPlaceholderText(
+            QStringLiteral("Необязательно: имя существующей формы для копирования"));
+        form->addRow(QStringLiteral("Образец"), source_);
         apply_ = new QCheckBox(QStringLiteral("Применить сразу без Конфигуратора"), this);
         apply_->setChecked(true);
         form->addRow(QString(), apply_);
@@ -98,6 +102,10 @@ QString FormCreateDialog::formName() const {
 
 QString FormCreateDialog::synonym() const {
     return synonym_->text().trimmed();
+}
+
+QString FormCreateDialog::sourceForm() const {
+    return source_ != nullptr ? source_->text().trimmed() : QString();
 }
 
 bool FormCreateDialog::applyImmediately() const {

@@ -3688,6 +3688,7 @@ void MainWindow::createFormInDatabase(const QString& catalogName) {
     draft.catalog = catalogName.toStdU16String();
     draft.name = dialog.formName().toStdU16String();
     draft.synonym = dialog.synonym().toStdU16String();
+    draft.sourceForm = dialog.sourceForm().toStdU16String();
     v8::metadata::FormWriteResult result;
     if (!v8::metadata::addEmptyForm(*editor, draft, &result, &failure)) {
         editor->discard();

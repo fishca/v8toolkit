@@ -581,6 +581,9 @@ struct FormDraft {
     std::u16string name;
     /// Synonym in the default language (`ru`); empty means the name.
     std::u16string synonym;
+    /// Optional form of the same catalog whose layout is copied; empty means
+    /// the platform's empty-form template.
+    std::u16string sourceForm;
 };
 
 struct FormWriteResult {

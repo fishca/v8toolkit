@@ -199,7 +199,7 @@ void printUsage() {
     printLine(u"  v8tool form add-button <Form.xml> <id-родителя> <имя> "
               u"[--title текст] [--command команда] [--default]");
     printLine(u"  v8tool form create <выгрузка> <справочник> <имя> [--synonym текст]");
-    printLine(u"  v8tool form create-db <база> <справочник> <имя> [--synonym текст] [--apply]");
+    printLine(u"  v8tool form create-db <база> <справочник> <имя> [--synonym текст] [--from форма] [--apply]");
     printLine(u"                                                без выгрузки и Конфигуратора: "
               u"форма в CONFIGSAVE");
     printLine(u"");
@@ -5211,7 +5211,7 @@ int runFormCreateDb(const std::vector<std::string>& args,
                     const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 6 || paths.size() < 6) {
         printError(u"Использование: v8tool form create-db <база> <справочник> "
-                   u"<имя> [--synonym текст] [--apply]");
+                   u"<имя> [--synonym текст] [--from форма] [--apply]");
         return 2;
     }
     v8::metadata::FormDraft draft;
@@ -5221,6 +5221,10 @@ int runFormCreateDb(const std::vector<std::string>& args,
     for (std::size_t i = 6; i < args.size(); ++i) {
         if (args[i] == "--synonym" && i + 1 < args.size()) {
             draft.synonym = v8::base::fromUtf8(args[++i]);
+            continue;
+        }
+        if (args[i] == "--from" && i + 1 < args.size()) {
+            draft.sourceForm = v8::base::fromUtf8(args[++i]);
             continue;
         }
         if (args[i] == "--apply") {
