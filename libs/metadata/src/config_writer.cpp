@@ -2632,6 +2632,418 @@ bool rewriteStagedRows(DatabaseEditor& editor, const std::vector<FileRow>& stage
     return true;
 }
 
+using v8::metadata::cf::TextError;
+using v8::metadata::cf::TextNode;
+
+/// Serializes a parsed 1C text compactly.  The platform accepts this form:
+/// whitespace is not significant, only list structure and quoting are.
+std::u16string serializeTextNode(const TextNode& node) {
+    if (node.isList()) {
+        std::u16string text = u"{";
+        for (std::size_t i = 0; i < node.children.size(); ++i) {
+            if (i != 0) {
+                text += u",";
+            }
+            text += serializeTextNode(node.children[i]);
+        }
+        text += u"}";
+        return text;
+    }
+    if (node.isString()) {
+        std::u16string text = u"\"";
+        for (char16_t ch : node.value) {
+            if (ch == u'"') {
+                text += u"\"\"";
+            } else {
+                text.push_back(ch);
+            }
+        }
+        text += u"\"";
+        return text;
+    }
+    return node.value;
+}
+
+bool isItemList(const TextNode& node) {
+    if (!node.isList() || node.children.size() < 2) {
+        return false;
+    }
+    const TextNode& code = node.children[0];
+    const TextNode& ref = node.children[1];
+    return code.isInteger() && ref.isList() && ref.children.size() >= 2 &&
+           ref.children[0].isInteger() && ref.children[1].isGuid();
+}
+
+const TextNode* findInputField(const TextNode& node) {
+    if (isItemList(node) && node.children.size() > 6 &&
+        node.children[0].scalar() == u"37" && node.children[5].scalar() == u"2") {
+        return &node;
+    }
+    for (const TextNode& child : node.children) {
+        const TextNode* found = findInputField(child);
+        if (found != nullptr) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+void collectElementIds(const TextNode& node, std::int64_t* maximum) {
+    if (isItemList(node)) {
+        const std::int64_t id = node.children[1].children[0].toInteger();
+        if (id > *maximum) {
+            *maximum = id;
+        }
+    }
+    for (const TextNode& child : node.children) {
+        collectElementIds(child, maximum);
+    }
+}
+
+std::optional<std::size_t> groupIndex(const TextNode& header, std::u16string_view name) {
+    for (std::size_t i = 0; i < header.children.size(); ++i) {
+        const TextNode& child = header.children[i];
+        if (!isItemList(child) || child.children.size() < 7) {
+            continue;
+        }
+        if (child.children[0].scalar() == u"22" && child.children[6].scalar() == name) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::u16string> catalogAttributeUuid(std::u16string_view catalogText,
+                                                   std::u16string_view name) {
+    const std::u16string marker = u"{1,0,";
+    std::size_t pos = 0;
+    while ((pos = catalogText.find(marker, pos)) != std::u16string_view::npos) {
+        std::size_t i = pos + marker.size();
+        const std::size_t uuidStart = i;
+        while (i < catalogText.size() && catalogText[i] != u'}') {
+            ++i;
+        }
+        if (i >= catalogText.size() || i + 2 >= catalogText.size() ||
+            catalogText[i + 1] != u',' || catalogText[i + 2] != u'"') {
+            pos += marker.size();
+            continue;
+        }
+        const std::u16string uuid(catalogText.substr(uuidStart, i - uuidStart));
+        std::size_t p = i + 3;
+        std::u16string value;
+        while (p < catalogText.size()) {
+            if (catalogText[p] == u'"') {
+                if (p + 1 < catalogText.size() && catalogText[p + 1] == u'"') {
+                    value.push_back(u'"');
+                    p += 2;
+                    continue;
+                }
+                break;
+            }
+            value.push_back(catalogText[p]);
+            ++p;
+        }
+        if (p < catalogText.size() && value == name) {
+            return uuid;
+        }
+        pos += marker.size();
+    }
+    return std::nullopt;
+}
+
+bool decodeStoredText(const FileRow& row, std::u16string* text, std::u16string* error) {
+    if (v8::metadata::cf::isGuidText(row.name)) {
+        const std::optional<std::u16string> decoded = decodePayload(row.stored, error);
+        if (decoded.has_value()) {
+            *text = *decoded;
+            return true;
+        }
+        return false;
+    }
+    const std::optional<std::vector<std::uint8_t>> bytes =
+        v8::storage::inflateRaw(row.stored, 64 * 1024 * 1024, error);
+    if (!bytes.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> decoded = v8::metadata::cf::decodeText(*bytes);
+    if (!decoded.has_value()) {
+        setError(error, u"Не удалось декодировать текст файла " + row.name);
+        return false;
+    }
+    *text = *decoded;
+    return true;
+}
+
+bool addFormField(DatabaseEditor& editor, const FormFieldDraft& draft, FormWriteResult* result,
+                  std::u16string* error) {
+    if (result != nullptr) {
+        *result = FormWriteResult{};
+    }
+    const Table* appliedTable = editor.findTable(kConfigTable);
+    const Table* stagedTable = editor.findTable(kStagedTable);
+    if (appliedTable == nullptr || stagedTable == nullptr) {
+        setError(error, u"В базе нет таблиц CONFIG/CONFIGSAVE — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> appliedRows;
+    std::vector<FileRow> stagedRows;
+    if (!readFileRows(*appliedTable, appliedRows, error) ||
+        !readFileRows(*stagedTable, stagedRows, error)) {
+        return false;
+    }
+    std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
+    const std::u16string catalogWanted = v8::base::trim(draft.catalog);
+    const std::u16string formWanted = v8::base::trim(draft.form);
+    const std::u16string fieldName = v8::base::trim(draft.name);
+    if (fieldName.empty() || !isValidCatalogName(fieldName, error)) {
+        if (error != nullptr && !error->empty()) {
+            *error = u"Недопустимое имя поля: «" + fieldName + u"»";
+        }
+        return false;
+    }
+
+    std::size_t catalogIndex = rows.size();
+    std::size_t formIndex = rows.size();
+    std::u16string formUuid;
+    std::u16string catalogText;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const std::optional<std::u16string> text = decodePayload(rows[i].stored, nullptr);
+        if (!text.has_value()) {
+            continue;
+        }
+        const std::optional<std::u16string> value = catalogName(*text);
+        if (catalogIndex == rows.size() && value.has_value() &&
+            v8::base::equalsIgnoreCase(*value, catalogWanted)) {
+            catalogIndex = i;
+            catalogText = *text;
+        }
+        const std::optional<std::u16string> formName = formDescriptorName(*text);
+        if (formIndex == rows.size() && formName.has_value() &&
+            v8::base::equalsIgnoreCase(*formName, formWanted)) {
+            formIndex = i;
+            formUuid = rows[i].name;
+        }
+    }
+    if (catalogIndex == rows.size()) {
+        setError(error, u"Справочник «" + catalogWanted + u"» не найден");
+        return false;
+    }
+    if (formIndex == rows.size()) {
+        setError(error, u"Форма «" + formWanted + u"» не найдена");
+        return false;
+    }
+    std::size_t payloadIndex = rows.size();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].name == formUuid + u".0") {
+            payloadIndex = i;
+            break;
+        }
+    }
+    if (payloadIndex == rows.size()) {
+        setError(error, u"У формы «" + formWanted + u"» нет payload");
+        return false;
+    }
+    std::u16string targetText;
+    if (!decodeStoredText(rows[payloadIndex], &targetText, error)) {
+        return false;
+    }
+    TextNode targetRoot;
+    TextError parseError;
+    if (!v8::metadata::cf::parseText(targetText, targetRoot, &parseError)) {
+        setError(error, u"Форма «" + formWanted + u"» не разобрана: " + parseError.toString());
+        return false;
+    }
+    TextNode* header = targetRoot.child(1);
+    if (header == nullptr || !header->isList()) {
+        setError(error, u"В форме нет заголовка");
+        return false;
+    }
+    const std::optional<std::size_t> targetGroup = groupIndex(*header, u"Основная");
+    if (!targetGroup.has_value() || *targetGroup < 2) {
+        setError(error, u"В форме нет группы «Основная»");
+        return false;
+    }
+    // Образец поля и UUID коллекции: своя форма, если в ней уже есть поле,
+    // иначе первая форма базы с полем ввода.
+    std::optional<TextNode> sourceField;
+    std::u16string sourceCollection;
+    for (const FileRow& row : rows) {
+        if (!isBareGuidName(row.name) || row.name == formUuid) {
+            continue;
+        }
+        const FileRow* sourcePayload = findFile(rows, row.name + u".0");
+        if (sourcePayload == nullptr) {
+            continue;
+        }
+        std::u16string sourceText;
+        if (!decodeStoredText(*sourcePayload, &sourceText, nullptr)) {
+            continue;
+        }
+        TextNode sourceRoot;
+        if (!v8::metadata::cf::parseText(sourceText, sourceRoot, nullptr)) {
+            continue;
+        }
+        const TextNode* field = findInputField(sourceRoot);
+        if (field == nullptr || field->children.size() <= 52) {
+            continue;
+        }
+        const TextNode* sourceHeader = sourceRoot.child(1);
+        if (sourceHeader == nullptr) {
+            continue;
+        }
+        // UUID после поля — идентификатор коллекции, к которой платформа
+        // относит элементы заголовка.
+        for (std::size_t i = 0; i + 1 < sourceHeader->children.size(); ++i) {
+            if (&sourceHeader->children[i] == field) {
+                const TextNode& next = sourceHeader->children[i + 1];
+                if (next.isScalar() && next.isGuid()) {
+                    sourceCollection = next.scalar();
+                }
+                break;
+            }
+        }
+        if (sourceCollection.empty()) {
+            continue;
+        }
+        sourceField = *field;
+        break;
+    }
+    if (!sourceField.has_value()) {
+        setError(error, u"В базе нет формы с полем ввода для образца");
+        return false;
+    }
+
+    TextNode field = *sourceField;  // copy before modifying the target tree
+    std::int64_t maximumId = 0;
+    collectElementIds(targetRoot, &maximumId);
+    const std::u16string fieldId = numberText(static_cast<std::uint64_t>(maximumId + 1));
+    const std::u16string menuId = numberText(static_cast<std::uint64_t>(maximumId + 2));
+    const std::u16string tooltipId = numberText(static_cast<std::uint64_t>(maximumId + 3));
+    if (field.children.size() <= 52) {
+        setError(error, u"Шаблон поля не содержит контекстного меню и подсказки");
+        return false;
+    }
+    field.children[1].children[0] = TextNode{TextNode::Kind::Value, fieldId, {}};
+    field.children[6] = TextNode{TextNode::Kind::String, fieldName, {}};
+    field.children[42].children[1].children[0] =
+        TextNode{TextNode::Kind::Value, menuId, {}};
+    field.children[42].children[6] =
+        TextNode{TextNode::Kind::String, fieldName + u"КонтекстноеМеню", {}};
+    field.children[52].children[1].children[0] =
+        TextNode{TextNode::Kind::Value, tooltipId, {}};
+    field.children[52].children[6] =
+        TextNode{TextNode::Kind::String, fieldName + u"РасширеннаяПодсказка", {}};
+
+    const std::u16string attribute = draft.attribute.empty() ? fieldName : draft.attribute;
+    std::u16string pathCode;
+    if (attribute == u"Код" || attribute == u"Code") {
+        pathCode = u"-2";
+    } else if (attribute == u"Наименование" || attribute == u"Description") {
+        pathCode = u"-3";
+    } else {
+        const std::optional<std::u16string> uuid = catalogAttributeUuid(catalogText, attribute);
+        if (!uuid.has_value()) {
+            setError(error, u"Реквизит «" + attribute + u"» не найден у справочника");
+            return false;
+        }
+        pathCode = u"0," + *uuid;
+    }
+    TextNode path{TextNode::Kind::List, {}, {}};
+    path.children.push_back(TextNode{TextNode::Kind::Value, u"2", {}});
+    TextNode sourcePath{TextNode::Kind::List, {}, {}};
+    sourcePath.children.push_back(TextNode{TextNode::Kind::Value, u"1", {}});
+    path.children.push_back(sourcePath);
+    TextNode leaf{TextNode::Kind::List, {}, {}};
+    std::size_t start = 0;
+    while (start <= pathCode.size()) {
+        const std::size_t comma = pathCode.find(u',', start);
+        const std::u16string part =
+            pathCode.substr(start, comma == std::u16string::npos ? std::u16string::npos
+                                                                 : comma - start);
+        leaf.children.push_back(TextNode{TextNode::Kind::Value, part, {}});
+        if (comma == std::u16string::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    path.children.push_back(leaf);
+    field.children[11] = path;
+
+    const std::u16string groupUuid = header->children[*targetGroup - 1].scalar();
+    if (groupUuid.empty()) {
+        setError(error, u"У группы «Основная» нет идентификатора");
+        return false;
+    }
+    // У первой формы полей ещё нет: счётчик и UUID коллекции стоят прямо
+    // перед группой.  После первого поля они остаются перед ним, а поля
+    // идут между ними и группой.
+    std::size_t scalarIndex = *targetGroup - 2;
+    std::size_t collectionIndex = *targetGroup - 1;
+    for (std::size_t i = 0; i < *targetGroup; ++i) {
+        if (isItemList(header->children[i]) && header->children[i].children[0].scalar() == u"37") {
+            scalarIndex = i - 2;
+            collectionIndex = i - 1;
+            break;
+        }
+    }
+    if (scalarIndex < 1 || collectionIndex >= header->children.size()) {
+        setError(error, u"Не найдено место для счётчика полей");
+        return false;
+    }
+    std::int64_t count = header->children[scalarIndex].toInteger();
+    header->children[scalarIndex] =
+        TextNode{TextNode::Kind::Value, numberText(static_cast<std::uint64_t>(count + 1)), {}};
+    header->children[collectionIndex] =
+        TextNode{TextNode::Kind::Value, sourceCollection, {}};
+    // У последнего существующего поля UUID коллекции — тот же, что у группы;
+    // у промежуточных полей платформа пишет UUID коллекции заголовка.  Перед
+    // вставкой нового поля переводим хвост последнего на collection uuid.
+    header->children[*targetGroup - 1] =
+        TextNode{TextNode::Kind::Value, sourceCollection, {}};
+    TextNode trailing{TextNode::Kind::Value, groupUuid, {}};
+    header->children.insert(header->children.begin() + static_cast<std::ptrdiff_t>(*targetGroup),
+                            field);
+    header->children.insert(header->children.begin() +
+                                static_cast<std::ptrdiff_t>(*targetGroup + 1),
+                            trailing);
+
+    const std::vector<std::uint8_t> payload = encodePayload(serializeTextNode(targetRoot));
+    FileRow& target = rows[payloadIndex];
+    target.stored = v8::storage::deflateStored(payload);
+    target.dataSize = numberText(payload.size());
+    std::size_t versionsIndex = rows.size();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].name == kVersionsFile) {
+            versionsIndex = i;
+            break;
+        }
+    }
+    if (versionsIndex == rows.size()) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(rows[versionsIndex].stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedVersions =
+        upsertVersion(*versionsText, formUuid + u".0", error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    rows[versionsIndex].stored = v8::storage::deflateStored(versionsPayload);
+    rows[versionsIndex].dataSize = numberText(versionsPayload.size());
+
+    if (!rewriteStagedRows(editor, stagedRows, rows, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = formUuid;
+    }
+    return true;
+}
+
 bool updateForm(DatabaseEditor& editor, const FormUpdate& update, FormWriteResult* result,
                 std::u16string* error) {
     if (result != nullptr) {

@@ -1991,6 +1991,13 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                         const QString formName =
                             toQString(object.sections[sectionIndex].entries[formIndex].name);
                         QMenu formMenu(this);
+                        QAction* addField =
+                            formMenu.addAction(QStringLiteral("Добавить поле…"));
+                        connect(addField, &QAction::triggered, this,
+                                [this, catalogName, formName] {
+                                    addFieldToFormInDatabase(catalogName, formName);
+                                });
+                        formMenu.addSeparator();
                         QAction* rename = formMenu.addAction(QStringLiteral("Переименовать форму…"));
                         connect(rename, &QAction::triggered, this,
                                 [this, catalogName, formName] {
@@ -3684,6 +3691,67 @@ void MainWindow::showContentMessage(const QString& key, const QString& title, co
     layout->addWidget(label);
     layout->addStretch(1);
     addContentTab(key, title, page);
+}
+
+void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
+                                          const QString& formName) {
+    if (cfPath_.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const QString fieldName = QInputDialog::getText(
+        this, QStringLiteral("Добавить поле формы"), QStringLiteral("Имя поля:"),
+        QLineEdit::Normal, QStringLiteral("Поле1"), &ok);
+    if (!ok || fieldName.trimmed().isEmpty()) {
+        return;
+    }
+    const QString attribute = QInputDialog::getText(
+        this, QStringLiteral("Добавить поле формы"), QStringLiteral("Реквизит справочника:"),
+        QLineEdit::Normal, fieldName.trimmed(), &ok);
+    if (!ok) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Добавить поле формы"), toQString(failure));
+        return;
+    }
+    v8::metadata::FormFieldDraft draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.name = fieldName.trimmed().toStdU16String();
+    draft.attribute = attribute.trimmed().toStdU16String();
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::addFormField(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Добавить поле формы"), toQString(failure));
+        return;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Добавить поле формы"),
+                             QStringLiteral("Не удалось применить изменение:\n%1")
+                                 .arg(toQString(failure)));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("В форму «%1» добавлено поле «%2»")
+                     .arg(formName, fieldName.trimmed()));
 }
 
 void MainWindow::renameFormInDatabase(const QString& catalogName, const QString& formName) {

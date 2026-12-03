@@ -628,4 +628,20 @@ bool updateForm(v8::storage::DatabaseEditor& editor, const FormUpdate& update,
 bool removeForm(v8::storage::DatabaseEditor& editor, std::u16string_view catalog,
                 std::u16string_view name, FormDeleteResult* result, std::u16string* error);
 
+
+/// Добавление поля ввода в форму без Конфигуратора.
+struct FormFieldDraft {
+    std::u16string catalog;
+    std::u16string form;
+    std::u16string name;
+    /// Реквизит справочника; пусто — стандартный `Код`/`Наименование`.
+    std::u16string attribute;
+};
+
+/// Добавляет поле ввода в конец формы (перед группой «Основная») и обновляет
+/// payload в staged-конфигурации.  Шаблон поля берётся из другой формы базы;
+/// путь к данным — из реквизита справочника.
+bool addFormField(v8::storage::DatabaseEditor& editor, const FormFieldDraft& draft,
+                  FormWriteResult* result, std::u16string* error);
+
 } // namespace v8::metadata

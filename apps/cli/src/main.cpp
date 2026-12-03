@@ -204,6 +204,8 @@ void printUsage() {
               u"форма в CONFIGSAVE");
     printLine(u"  v8tool form rename-db <база> <справочник> <форма> <новое имя> [--synonym текст] [--apply]");
     printLine(u"  v8tool form delete-db <база> <справочник> <форма> [--apply]");
+    printLine(u"  v8tool form add-field-db <база> <справочник> <форма> <поле> "
+              u"[--attribute реквизит] [--apply]");
     printLine(u"");
     printLine(u"  v8tool help                 эта справка");
 }
@@ -5376,6 +5378,63 @@ int runFormDeleteDb(const std::vector<std::string>& args,
     return 0;
 }
 
+/// «v8tool form add-field-db»: добавление поля ввода прямо в форму базы.
+int runFormAddFieldDb(const std::vector<std::string>& args,
+                      const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 7 || paths.size() < 7) {
+        printError(u"Использование: v8tool form add-field-db <база> <справочник> "
+                   u"<форма> <поле> [--attribute реквизит] [--apply]");
+        return 2;
+    }
+    v8::metadata::FormFieldDraft draft;
+    draft.catalog = v8::base::fromUtf8(args[4]);
+    draft.form = v8::base::fromUtf8(args[5]);
+    draft.name = v8::base::fromUtf8(args[6]);
+    bool apply = false;
+    for (std::size_t i = 7; i < args.size(); ++i) {
+        if (args[i] == "--attribute" && i + 1 < args.size()) {
+            draft.attribute = v8::base::fromUtf8(args[++i]);
+            continue;
+        }
+        if (args[i] == "--apply") {
+            apply = true;
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+        return 2;
+    }
+    v8::storage::WriteOptions options;
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(paths[3], options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::addFormField(*editor, draft, &result, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    if (apply) {
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
+            printError(u"Поле записано в CONFIGSAVE, но применить не удалось: " + error);
+            editor->discard();
+            return 1;
+        }
+        printField(u"Применено файлов:", u16Number(static_cast<std::uint32_t>(applied.filesApplied)));
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printField(u"UUID формы:", result.uuid);
+    printField(u"Состояние:", apply ? u"применена в CONFIG" : u"ожидает применения (CONFIGSAVE)");
+    return 0;
+}
+
 /// «v8tool form add-button»: добавление кнопки в группу или AutoCommandBar.
 int runFormAddButton(const std::vector<std::string>& args,
                      const std::vector<std::filesystem::path>& paths) {
@@ -5541,6 +5600,9 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
         }
         if (args.size() >= 3 && args[2] == "delete-db") {
             return runFormDeleteDb(args, paths);
+        }
+        if (args.size() >= 3 && args[2] == "add-field-db") {
+            return runFormAddFieldDb(args, paths);
         }
         if (args.size() >= 3 && args[2] == "add-button") {
             return runFormAddButton(args, paths);

@@ -360,6 +360,127 @@ V8_TEST(metadata_rename_and_delete_form_without_platform) {
     }
 }
 
+V8_TEST(metadata_add_field_to_form_without_platform) {
+    TempFile file("add-field");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult target;
+    v8::metadata::FormWriteResult source;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft targetDraft;
+        targetDraft.catalog = u"Справочник1";
+        targetDraft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, targetDraft, &target, &error));
+        v8::metadata::FormDraft sourceDraft;
+        sourceDraft.catalog = u"Справочник1";
+        sourceDraft.name = u"Источник";
+        CHECK(v8::metadata::addEmptyForm(*editor, sourceDraft, &source, &error));
+        CHECK(editor->save(&error));
+    }
+    // Подменяем payload формы-образца платформенной формой с полем «Код».
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        const v8::storage::Table* staged = editor->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        if (staged == nullptr) {
+            return;
+        }
+        std::size_t nameIndex = staged->fields().size();
+        for (std::size_t i = 0; i < staged->fields().size(); ++i) {
+            if (v8::base::equalsIgnoreCase(staged->fields()[i].name, u"FILENAME")) {
+                nameIndex = i;
+            }
+        }
+        CHECK(nameIndex != staged->fields().size());
+        std::uint32_t record = 0;
+        bool found = false;
+        for (std::uint32_t i = 0; i < staged->recordCount(); ++i) {
+            v8::storage::Record row;
+            CHECK(staged->readRecord(i, row, &error));
+            if (row.deleted) {
+                continue;
+            }
+            if (row.values[nameIndex].text == source.uuid + u".0") {
+                record = i;
+                found = true;
+                break;
+            }
+        }
+        CHECK(found);
+        if (!found) {
+            editor->discard();
+            return;
+        }
+        std::ifstream fixture(std::filesystem::path(V8_TEST_FIXTURES) / "form_template_field.bin",
+                              std::ios::binary);
+        const std::string fixtureBytes((std::istreambuf_iterator<char>(fixture)),
+                                       std::istreambuf_iterator<char>());
+        CHECK(!fixtureBytes.empty());
+        const std::vector<std::uint8_t> raw(fixtureBytes.begin(), fixtureBytes.end());
+        CHECK(editor->setBlob(u"CONFIGSAVE", record, u"BINARYDATA",
+                              v8::storage::deflateStored(raw), &error));
+        CHECK(editor->setField(u"CONFIGSAVE", record, u"DATASIZE",
+                               std::u16string(v8::base::fromUtf8(
+                                   std::to_string(raw.size()))), &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormFieldDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.form = u"Цель";
+        draft.name = u"Код";
+        CHECK(v8::metadata::addFormField(*editor, draft, &target, &error));
+        v8::metadata::FormFieldDraft second;
+        second.catalog = u"Справочник1";
+        second.form = u"Цель";
+        second.name = u"Наименование";
+        CHECK(v8::metadata::addFormField(*editor, second, &target, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        bool field = false;
+        for (const FileRecord& row : rows) {
+            if (row.name != target.uuid + u".0") {
+                continue;
+            }
+            const std::string text = textOf(row);
+            field = text.find("\"Код\"") != std::string::npos &&
+                    text.find("{-2}") != std::string::npos &&
+                    text.find("\"Наименование\"") != std::string::npos &&
+                    text.find("{-3}") != std::string::npos;
+        }
+        CHECK(field);
+    }
+}
+
 V8_TEST(metadata_add_catalog_accumulates_in_staged_configuration) {
     TempFile file("staged");
     CHECK(file.write(v8test::buildConfigDatabase()));
