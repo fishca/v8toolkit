@@ -585,6 +585,111 @@ V8_TEST(form_xml_parses_titles_data_paths_and_tables) {
 }
 
 
+V8_TEST(form_xml_writer_updates_extended_properties) {
+    const auto path = std::filesystem::temp_directory_path() / "v8_form_writer_props_test.xml";
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find("v8_form_writer_props_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+    const std::string xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\" "
+        "xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+        "  <ChildItems>\n"
+        "    <UsualGroup name=\"Группа\" id=\"3\"><ChildItems>\n"
+        "      <InputField name=\"Поле\" id=\"4\"><DataPath>Объект.Поле</DataPath></InputField>\n"
+        "    </ChildItems></UsualGroup>\n"
+        "  </ChildItems>\n"
+        "</Form>\n";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    }
+
+    v8::form::FormItemEdit field;
+    field.id = u"4";
+    field.title = u"Поле";
+    field.tooltip = u"Подсказка";
+    field.updateTooltip = true;
+    field.visible = false;
+    field.enabled = false;
+    field.updateEnabled = true;
+    field.readOnly = true;
+    field.updateReadOnly = true;
+    field.multiLine = true;
+    field.updateMultiLine = true;
+    field.titleLocation = 3;
+    field.updateTitleLocation = true;
+    field.width = 20;
+    field.height = 5;
+    v8::form::FormSaveResult result;
+    CHECK(v8::form::saveFormItemProperties(path, field, &result));
+    CHECK(result.ok);
+
+    v8::form::FormItemEdit group;
+    group.id = u"3";
+    group.title = u"Группа";
+    group.tooltip = u"Подсказка группы";
+    group.updateTooltip = true;
+    group.showTitle = false;
+    group.updateShowTitle = true;
+    group.orientation = u"Horizontal";
+    group.updateOrientation = true;
+    group.representation = u"StrongSeparation";
+    group.updateRepresentation = true;
+    group.behavior = u"Collapsible";
+    group.updateBehavior = true;
+    group.collapsed = true;
+    group.updateCollapsed = true;
+    group.updateWidth = false;
+    group.updateHeight = false;
+    CHECK(v8::form::saveFormItemProperties(path, group, &result));
+    CHECK(result.ok);
+
+    std::ifstream input(path, std::ios::binary);
+    const std::string saved((std::istreambuf_iterator<char>(input)),
+                            std::istreambuf_iterator<char>());
+    input.close();
+    CHECK(saved.find("<ToolTip>") != std::string::npos);
+    CHECK(saved.find("<Enabled>false</Enabled>") != std::string::npos);
+    CHECK(saved.find("<ReadOnly>true</ReadOnly>") != std::string::npos);
+    CHECK(saved.find("<MultiLine>true</MultiLine>") != std::string::npos);
+    CHECK(saved.find("<TitleLocation>Top</TitleLocation>") != std::string::npos);
+    CHECK(saved.find("<Group>Horizontal</Group>") != std::string::npos);
+    CHECK(saved.find("<ShowTitle>false</ShowTitle>") != std::string::npos);
+    CHECK(saved.find("<Representation>StrongSeparation</Representation>") != std::string::npos);
+    CHECK(saved.find("<Behavior>Collapsible</Behavior>") != std::string::npos);
+    CHECK(saved.find("<Collapsed>true</Collapsed>") != std::string::npos);
+
+    v8::form::Form parsed;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(v8::base::fromUtf8(saved), &parsed, &error));
+    CHECK_EQ(parsed.items.size(), 1u);
+    CHECK_EQ(parsed.items[0].children.size(), 1u);
+    CHECK(parsed.items[0].orientation == 1);
+    CHECK(!parsed.items[0].showTitle);
+    CHECK(parsed.items[0].behavior == v8::form::GroupBehavior::Collapsible);
+    CHECK(parsed.items[0].collapsed);
+    CHECK(parsed.items[0].representation == v8::form::GroupRepresentation::Strong);
+    CHECK(!parsed.items[0].children[0].visible);
+    CHECK(!parsed.items[0].children[0].enabled);
+    CHECK(parsed.items[0].children[0].readOnly);
+    CHECK(parsed.items[0].children[0].multiLine);
+    CHECK_EQ(parsed.items[0].children[0].widthUnits, 20);
+    CHECK_EQ(parsed.items[0].children[0].heightUnits, 5);
+    CHECK_EQ(parsed.items[0].children[0].titleLocation, v8::form::TitleLocation::Top);
+
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find("v8_form_writer_props_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+}
+
+
 V8_TEST(form_xml_writer_updates_item_without_losing_other_xml) {
     const auto directory = std::filesystem::temp_directory_path();
     const auto path = directory / "v8_form_writer_test.xml";

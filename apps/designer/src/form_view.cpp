@@ -5,6 +5,7 @@
 #include "form_field_dialog.h"
 #include "form_group_dialog.h"
 #include "form_button_dialog.h"
+#include "object_inspector.h"
 
 #include <algorithm>
 #include <functional>
@@ -295,72 +296,35 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     tree_->setRootIsDecorated(true);
     tree_->setUniformRowHeights(true);
     tree_->setAlternatingRowColors(true);
+    tree_->setMinimumHeight(170);
 
-    // Инспектор выбранного элемента. Правки идут в модель формы и сразу
-    // пересобирают превью; запись обратно в Form.xml — следующий шаг.
-    auto* inspectorBox = new QGroupBox(QStringLiteral("Свойства элемента"), leftPanel);
-    auto* inspectorForm = new QFormLayout(inspectorBox);
-    inspectorForm->setContentsMargins(8, 8, 8, 8);
-    inspectorForm->setSpacing(4);
-    inspectorName_ = new QLabel(QStringLiteral("—"), inspectorBox);
-    inspectorName_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    inspectorKind_ = new QLabel(QString(), inspectorBox);
-    inspectorKind_->setStyleSheet(QStringLiteral("color: ") +
-                                  v8::formui::style::kMuted.name());
-    titleEdit_ = new QLineEdit(inspectorBox);
-    visibleCheck_ = new QCheckBox(QStringLiteral("Показывать"), inspectorBox);
-    widthSpin_ = new QSpinBox(inspectorBox);
-    widthSpin_->setRange(0, 200);
-    widthSpin_->setSpecialValueText(QStringLiteral("Авто"));
-    heightSpin_ = new QSpinBox(inspectorBox);
-    heightSpin_->setRange(0, 200);
-    heightSpin_->setSpecialValueText(QStringLiteral("Авто"));
-    auto* applyButton = new QPushButton(QStringLiteral("Применить"), inspectorBox);
-    saveXmlButton_ = new QPushButton(QStringLiteral("Сохранить XML"), inspectorBox);
-    addFieldButton_ = new QPushButton(QStringLiteral("Добавить поле…"), inspectorBox);
-    addGroupButton_ = new QPushButton(QStringLiteral("Группа…"), inspectorBox);
-    addGroupButton_->setToolTip(QStringLiteral("Добавить обычную группу"));
-    addFormButton_ = new QPushButton(QStringLiteral("Кнопка…"), inspectorBox);
-    addFormButton_->setToolTip(QStringLiteral("Добавить кнопку со стандартной командой"));
-    removeButton_ = new QPushButton(QStringLiteral("Удалить"), inspectorBox);
-    upButton_ = new QPushButton(QStringLiteral("Вверх"), inspectorBox);
-    downButton_ = new QPushButton(QStringLiteral("Вниз"), inspectorBox);
-    auto* inspectorButtons = new QWidget(inspectorBox);
-    auto* inspectorButtonLayout = new QHBoxLayout(inspectorButtons);
-    inspectorButtonLayout->setContentsMargins(0, 0, 0, 0);
-    inspectorButtonLayout->setSpacing(6);
-    inspectorButtonLayout->addWidget(applyButton);
-    inspectorButtonLayout->addWidget(saveXmlButton_);
-    inspectorButtonLayout->addStretch(1);
-    auto* inspectorButtons2 = new QWidget(inspectorBox);
-    auto* inspectorButtonLayout2 = new QHBoxLayout(inspectorButtons2);
-    inspectorButtonLayout2->setContentsMargins(0, 0, 0, 0);
-    inspectorButtonLayout2->setSpacing(6);
-    inspectorButtonLayout2->addWidget(addFieldButton_);
-    inspectorButtonLayout2->addWidget(addGroupButton_);
-    inspectorButtonLayout2->addWidget(addFormButton_);
-    inspectorButtonLayout2->addStretch(1);
-    auto* inspectorButtons3 = new QWidget(inspectorBox);
-    auto* inspectorButtonLayout3 = new QHBoxLayout(inspectorButtons3);
-    inspectorButtonLayout3->setContentsMargins(0, 0, 0, 0);
-    inspectorButtonLayout3->setSpacing(6);
-    inspectorButtonLayout3->addWidget(removeButton_);
-    inspectorButtonLayout3->addWidget(upButton_);
-    inspectorButtonLayout3->addWidget(downButton_);
-    inspectorButtonLayout3->addStretch(1);
-    inspectorForm->addRow(QStringLiteral("Элемент"), inspectorName_);
-    inspectorForm->addRow(QStringLiteral("Тип"), inspectorKind_);
-    inspectorForm->addRow(QStringLiteral("Заголовок"), titleEdit_);
-    inspectorForm->addRow(QString(), visibleCheck_);
-    inspectorForm->addRow(QStringLiteral("Ширина"), widthSpin_);
-    inspectorForm->addRow(QStringLiteral("Высота"), heightSpin_);
-    inspectorForm->addRow(QString(), inspectorButtons);
-    inspectorForm->addRow(QString(), inspectorButtons2);
-    inspectorForm->addRow(QString(), inspectorButtons3);
-    inspector_ = inspectorBox;
-    inspectorBox->setEnabled(false);
+    // Инспектор объектов в духе Delphi/Visual Studio: отдельный виджет,
+    // чтобы свойства элемента не смешивались с деревом и действиями формы.
+    objectInspector_ = new ObjectInspector(leftPanel);
+    objectInspector_->setObjectName(QStringLiteral("objectInspector"));
     leftLayout->addWidget(tree_, 1);
-    leftLayout->addWidget(inspectorBox);
+    leftLayout->addWidget(objectInspector_, 2);
+
+    auto* actions = new QGroupBox(QStringLiteral("Элементы формы"), leftPanel);
+    auto* actionsLayout = new QGridLayout(actions);
+    actionsLayout->setContentsMargins(6, 6, 6, 6);
+    actionsLayout->setSpacing(4);
+    addFieldButton_ = new QPushButton(QStringLiteral("Добавить поле…"), actions);
+    addGroupButton_ = new QPushButton(QStringLiteral("Группа…"), actions);
+    addGroupButton_->setToolTip(QStringLiteral("Добавить обычную группу"));
+    addFormButton_ = new QPushButton(QStringLiteral("Кнопка…"), actions);
+    addFormButton_->setToolTip(QStringLiteral("Добавить кнопку со стандартной командой"));
+    removeButton_ = new QPushButton(QStringLiteral("Удалить"), actions);
+    upButton_ = new QPushButton(QStringLiteral("Вверх"), actions);
+    downButton_ = new QPushButton(QStringLiteral("Вниз"), actions);
+    actionsLayout->addWidget(addFieldButton_, 0, 0);
+    actionsLayout->addWidget(addGroupButton_, 0, 1);
+    actionsLayout->addWidget(addFormButton_, 0, 2);
+    actionsLayout->addWidget(removeButton_, 1, 0);
+    actionsLayout->addWidget(upButton_, 1, 1);
+    actionsLayout->addWidget(downButton_, 1, 2);
+    actionsLayout->setColumnStretch(3, 1);
+    leftLayout->addWidget(actions, 0);
 
     previewPanel_ = new QWidget(splitter);
     auto* previewPanelLayout = new QVBoxLayout(previewPanel_);
@@ -389,9 +353,14 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
             selectItem(reinterpret_cast<const v8::form::Item*>(pointer));
         }
     });
-    connect(applyButton, &QPushButton::clicked, this, [this] { applyInspector(); });
-    connect(saveXmlButton_, &QPushButton::clicked, this,
-            [this] { saveInspectorToXml(); });
+    connect(objectInspector_, &ObjectInspector::propertyChanged, this,
+            [this](const QString& key, const QVariant& value) {
+                applyInspectorProperty(key, value);
+            });
+    connect(objectInspector_, &ObjectInspector::saveRequested, this,
+            [this] { saveSelectedFormItem(); });
+    connect(objectInspector_, &ObjectInspector::revertRequested, this,
+            [this] { revertInspector(); });
     connect(addFieldButton_, &QPushButton::clicked, this,
             [this] { addFieldToForm(); });
     connect(addGroupButton_, &QPushButton::clicked, this,
@@ -470,6 +439,7 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
 void FormView::setForm(const v8::form::Form& form, const QString& title,
                        const QString& elementName) {
     form_ = form;
+    savedForm_ = form;
     title_ = title;
     elementName_ = elementName;
     selectedItem_ = nullptr;
@@ -622,24 +592,181 @@ void FormView::selectItem(const v8::form::Item* item) {
 }
 
 void FormView::updateInspector(const v8::form::Item* item) {
-    const bool hasItem = item != nullptr && inspector_ != nullptr;
-    inspector_->setEnabled(hasItem);
+    if (objectInspector_ == nullptr) {
+        return;
+    }
+    if (item == nullptr) {
+        objectInspector_->clearObject();
+        return;
+    }
+
     const bool xmlSource =
         elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
-    if (saveXmlButton_ != nullptr) {
-        saveXmlButton_->setEnabled(hasItem && xmlSource);
+    const bool binarySource = saveItemHandler_ != nullptr && !xmlSource;
+    const QString categoryMain = QStringLiteral("Основные");
+    const QString categoryBehavior = QStringLiteral("Поведение");
+    const QString categoryLayout = QStringLiteral("Раскладка");
+    const QString categoryData = QStringLiteral("Данные");
+    const QString categoryAppearance = QStringLiteral("Оформление");
+
+    QVector<ObjectInspectorProperty> properties;
+    const auto add = [&properties](ObjectInspectorProperty property) {
+        properties.push_back(std::move(property));
+    };
+    const auto textProperty = [&](const QString& key, const QString& label,
+                                  const QString& category, const QString& value,
+                                  const QString& description = QString()) {
+        ObjectInspectorProperty property;
+        property.key = key;
+        property.label = label;
+        property.category = category;
+        property.description = description;
+        property.kind = ObjectInspectorProperty::Kind::Text;
+        property.textValue = value;
+        add(std::move(property));
+    };
+    const auto readOnlyProperty = [&](const QString& key, const QString& label,
+                                      const QString& category, const QString& value,
+                                      const QString& description = QString()) {
+        ObjectInspectorProperty property;
+        property.key = key;
+        property.label = label;
+        property.category = category;
+        property.description = description;
+        property.kind = ObjectInspectorProperty::Kind::ReadOnly;
+        property.textValue = value;
+        add(std::move(property));
+    };
+    const auto boolProperty = [&](const QString& key, const QString& label,
+                                  const QString& category, bool value,
+                                  bool enabled = true,
+                                  const QString& description = QString()) {
+        ObjectInspectorProperty property;
+        property.key = key;
+        property.label = label;
+        property.category = category;
+        property.description = description;
+        property.kind = ObjectInspectorProperty::Kind::Boolean;
+        property.boolValue = value;
+        property.enabled = enabled;
+        add(std::move(property));
+    };
+    const auto intProperty = [&](const QString& key, const QString& label,
+                                 const QString& category, int value, bool automatic,
+                                 bool enabled = true,
+                                 const QString& description = QString()) {
+        ObjectInspectorProperty property;
+        property.key = key;
+        property.label = label;
+        property.category = category;
+        property.description = description;
+        property.kind = ObjectInspectorProperty::Kind::Integer;
+        property.intValue = value;
+        property.automatic = automatic;
+        property.enabled = enabled;
+        add(std::move(property));
+    };
+    const auto choiceProperty = [&](const QString& key, const QString& label,
+                                    const QString& category, int value,
+                                    const QStringList& labels,
+                                    const QVector<int>& values,
+                                    bool enabled = true,
+                                    const QString& description = QString()) {
+        ObjectInspectorProperty property;
+        property.key = key;
+        property.label = label;
+        property.category = category;
+        property.description = description;
+        property.kind = ObjectInspectorProperty::Kind::Choice;
+        property.intValue = value;
+        property.choiceLabels = labels;
+        property.choiceValues = values;
+        property.enabled = enabled;
+        add(std::move(property));
+    };
+
+    readOnlyProperty(QStringLiteral("name"), QStringLiteral("Имя"), categoryMain,
+                     item->name.empty() ? QStringLiteral("(без имени)")
+                                        : toQString(item->name),
+                     QStringLiteral("Имя элемента в форме; меняется отдельной командой."));
+    textProperty(QStringLiteral("title"), QStringLiteral("Заголовок"), categoryMain,
+                 toQString(item->title));
+    textProperty(QStringLiteral("tooltip"), QStringLiteral("Подсказка"), categoryMain,
+                 toQString(item->tooltip));
+    if (!item->dataPath.empty()) {
+        readOnlyProperty(QStringLiteral("dataPath"), QStringLiteral("Путь к данным"),
+                         categoryData, toQString(item->dataPath),
+                         QStringLiteral("DataPath из формы. Для поля задаётся при добавлении."));
     }
+
+    boolProperty(QStringLiteral("visible"), QStringLiteral("Видимость"),
+                 categoryBehavior, item->visible, xmlSource || item->type == v8::form::ItemType::Field);
+    boolProperty(QStringLiteral("enabled"), QStringLiteral("Доступность"),
+                 categoryBehavior, item->enabled, xmlSource || item->type == v8::form::ItemType::Field);
+    boolProperty(QStringLiteral("readOnly"), QStringLiteral("Только чтение"),
+                 categoryBehavior, item->readOnly, xmlSource || item->type == v8::form::ItemType::Field);
+
+    if (item->type == v8::form::ItemType::Field) {
+        const QStringList locations = {QStringLiteral("Нет"), QStringLiteral("Авто"),
+                                       QStringLiteral("Слева"), QStringLiteral("Сверху"),
+                                       QStringLiteral("Справа"), QStringLiteral("Снизу")};
+        choiceProperty(QStringLiteral("titleLocation"), QStringLiteral("Положение заголовка"),
+                       categoryLayout, static_cast<int>(item->titleLocation), locations,
+                       {0, 1, 2, 3, 4, 5}, true);
+        boolProperty(QStringLiteral("multiLine"), QStringLiteral("Многострочное"),
+                     categoryLayout, item->multiLine, xmlSource || binarySource);
+        intProperty(QStringLiteral("width"), QStringLiteral("Ширина"), categoryLayout,
+                    item->widthUnits > 0 ? item->widthUnits : -1, true);
+        intProperty(QStringLiteral("height"), QStringLiteral("Высота"), categoryLayout,
+                    item->heightUnits > 0 ? item->heightUnits : -1, true);
+    }
+
+    if (item->type == v8::form::ItemType::Group) {
+        boolProperty(QStringLiteral("showTitle"), QStringLiteral("Показывать заголовок"),
+                     categoryBehavior, item->showTitle, xmlSource || binarySource);
+        choiceProperty(QStringLiteral("orientation"), QStringLiteral("Ориентация"),
+                       categoryLayout, item->orientation == 1 ? 1 : 0,
+                       {QStringLiteral("Вертикальная"), QStringLiteral("Горизонтальная")},
+                       {0, 1}, xmlSource || binarySource);
+        choiceProperty(QStringLiteral("representation"), QStringLiteral("Оформление"),
+                       categoryAppearance, static_cast<int>(item->representation),
+                       {QStringLiteral("Нет"), QStringLiteral("Сильная"),
+                        QStringLiteral("Слабая"), QStringLiteral("Обычная")},
+                       {0, 1, 2, 3}, xmlSource || binarySource);
+        choiceProperty(QStringLiteral("behavior"), QStringLiteral("Поведение группы"),
+                       categoryBehavior, static_cast<int>(item->behavior),
+                       {QStringLiteral("Обычное"), QStringLiteral("Раскрываемое")},
+                       {0, 1}, xmlSource || binarySource);
+        boolProperty(QStringLiteral("collapsed"), QStringLiteral("Свёрнута"),
+                     categoryBehavior, item->collapsed, xmlSource || binarySource);
+    }
+
+    if (item->type == v8::form::ItemType::Button) {
+        readOnlyProperty(QStringLiteral("commandName"), QStringLiteral("Команда"),
+                         categoryData, toQString(item->commandName));
+        readOnlyProperty(QStringLiteral("picture"), QStringLiteral("Картинка"),
+                         categoryData, toQString(item->picture));
+        readOnlyProperty(QStringLiteral("buttonRepresentation"),
+                         QStringLiteral("Представление"), categoryAppearance,
+                         toQString(item->buttonRepresentation));
+    }
+
+    objectInspector_->setObject(
+        item->name.empty() ? QStringLiteral("(без имени)") : toQString(item->name),
+        itemKindLabel(*item), properties,
+        {});
+    objectInspector_->setSaveText(xmlSource ? QStringLiteral("Сохранить XML")
+                                           : QStringLiteral("Сохранить в базу"));
+    objectInspector_->setSaveEnabled(xmlSource || saveItemHandler_ != nullptr);
+    objectInspector_->setDirty(false);
+
     const bool canAddField =
-        hasItem && (xmlSource || addFieldHandler_ != nullptr) && item != nullptr &&
+        (xmlSource || addFieldHandler_ != nullptr) &&
         item->type == v8::form::ItemType::Group;
-    const bool canAddGroup =
-        hasItem && xmlSource && item != nullptr &&
-        item->type == v8::form::ItemType::Group;
-    // В командную панель можно добавлять только кнопки; поля и группы — нет.
+    const bool canAddGroup = xmlSource && item->type == v8::form::ItemType::Group;
     const bool canAddButton =
-        hasItem && xmlSource && item != nullptr &&
-        (item->type == v8::form::ItemType::Group ||
-         item->type == v8::form::ItemType::AutoCommandBar);
+        xmlSource && (item->type == v8::form::ItemType::Group ||
+                      item->type == v8::form::ItemType::AutoCommandBar);
     if (addFieldButton_ != nullptr) {
         addFieldButton_->setEnabled(canAddField);
     }
@@ -650,60 +777,157 @@ void FormView::updateInspector(const v8::form::Item* item) {
         addFormButton_->setEnabled(canAddButton);
     }
     if (removeButton_ != nullptr) {
-        removeButton_->setEnabled(hasItem && xmlSource);
+        removeButton_->setEnabled(xmlSource);
     }
     if (upButton_ != nullptr) {
-        upButton_->setEnabled(hasItem && xmlSource);
+        upButton_->setEnabled(xmlSource);
     }
     if (downButton_ != nullptr) {
-        downButton_->setEnabled(hasItem && xmlSource);
+        downButton_->setEnabled(xmlSource);
     }
-    if (!hasItem) {
-        inspectorName_->setText(QStringLiteral("—"));
-        inspectorKind_->clear();
-        titleEdit_->clear();
-        visibleCheck_->setChecked(true);
-        widthSpin_->setValue(0);
-        heightSpin_->setValue(0);
-        return;
-    }
-    inspectorName_->setText(item->name.empty() ? QStringLiteral("(без имени)")
-                                               : toQString(item->name));
-    inspectorKind_->setText(itemKindLabel(*item));
-    titleEdit_->setText(toQString(item->title));
-    visibleCheck_->setChecked(item->visible);
-    widthSpin_->setValue(std::max(item->widthUnits, 0));
-    heightSpin_->setValue(std::max(item->heightUnits, 0));
 }
 
-void FormView::applyInspector() {
+void FormView::refreshTreeItem(const v8::form::Item& item) {
+    QTreeWidgetItem* node = treeNodes_.value(reinterpret_cast<quintptr>(&item), nullptr);
+    if (node == nullptr) {
+        return;
+    }
+    node->setText(0, itemLabel(item));
+    node->setText(1, itemKindLabel(item));
+    if (!item.visible) {
+        const QBrush grey = palette().mid();
+        node->setForeground(0, grey);
+        node->setForeground(1, grey);
+        node->setText(1, node->text(1) + QStringLiteral(" · скрыт"));
+    } else {
+        node->setForeground(0, palette().text());
+        node->setForeground(1, palette().text());
+    }
+}
+
+void FormView::applyInspectorProperty(const QString& key, const QVariant& value) {
     if (selectedItem_ == nullptr) {
         return;
     }
-    selectedItem_->title = titleEdit_->text().toStdU16String();
-    selectedItem_->visible = visibleCheck_->isChecked();
-    selectedItem_->widthUnits = widthSpin_->value() > 0 ? widthSpin_->value() : -1;
-    selectedItem_->heightUnits = heightSpin_->value() > 0 ? heightSpin_->value() : -1;
-    const v8::form::Item* keep = selectedItem_;
-    fillTree();
+    v8::form::Item* item = selectedItem_;
+    bool changed = true;
+    if (key == QStringLiteral("title")) {
+        item->title = value.toString().toStdU16String();
+    } else if (key == QStringLiteral("tooltip")) {
+        item->tooltip = value.toString().toStdU16String();
+    } else if (key == QStringLiteral("visible")) {
+        item->visible = value.toBool();
+    } else if (key == QStringLiteral("enabled")) {
+        item->enabled = value.toBool();
+    } else if (key == QStringLiteral("readOnly")) {
+        item->readOnly = value.toBool();
+    } else if (key == QStringLiteral("titleLocation")) {
+        item->titleLocation = static_cast<v8::form::TitleLocation>(value.toInt());
+    } else if (key == QStringLiteral("multiLine")) {
+        item->multiLine = value.toBool();
+    } else if (key == QStringLiteral("width")) {
+        item->widthUnits = value.toInt() > 0 ? value.toInt() : -1;
+    } else if (key == QStringLiteral("height")) {
+        item->heightUnits = value.toInt() > 0 ? value.toInt() : -1;
+    } else if (key == QStringLiteral("showTitle")) {
+        item->showTitle = value.toBool();
+    } else if (key == QStringLiteral("orientation")) {
+        item->orientation = value.toInt() != 0 ? 1 : 0;
+        item->groupMode = item->orientation;
+    } else if (key == QStringLiteral("representation")) {
+        item->representation = static_cast<v8::form::GroupRepresentation>(value.toInt());
+    } else if (key == QStringLiteral("behavior")) {
+        item->behavior = static_cast<v8::form::GroupBehavior>(value.toInt());
+        item->hasBehavior = true;
+    } else if (key == QStringLiteral("collapsed")) {
+        item->collapsed = value.toBool();
+    } else if (key == QStringLiteral("columnsCount")) {
+        item->columnsCount = value.toInt();
+    } else {
+        changed = false;
+    }
+    if (!changed) {
+        return;
+    }
+    if (objectInspector_ != nullptr) {
+        objectInspector_->setDirty(true);
+    }
+    refreshTreeItem(*item);
     fillPreview();
-    selectItem(keep);
-    hint_->setText(hint_->text() + QStringLiteral(" · изменено: ") +
-                   (keep->name.empty() ? QStringLiteral("элемент")
-                                       : toQString(keep->name)));
+    if (hint_ != nullptr) {
+        hint_->setText(QStringLiteral("Изменено: ") +
+                       (item->name.empty() ? QStringLiteral("элемент")
+                                           : toQString(item->name)));
+    }
+    const auto it = widgets_.constFind(reinterpret_cast<quintptr>(item));
+    if (it != widgets_.constEnd()) {
+        highlightWidget(it.value());
+    }
 }
 
 bool FormView::saveInspectorToXml() {
     if (selectedItem_ == nullptr || elementName_.isEmpty()) {
         return false;
     }
+    v8::form::Item& item = *selectedItem_;
     v8::form::FormItemEdit edit;
-    edit.id = selectedItem_->id;
-    edit.name = selectedItem_->name;
-    edit.title = titleEdit_->text().toStdU16String();
-    edit.visible = visibleCheck_->isChecked();
-    edit.width = widthSpin_->value() > 0 ? widthSpin_->value() : -1;
-    edit.height = heightSpin_->value() > 0 ? heightSpin_->value() : -1;
+    edit.id = item.id;
+    edit.name = item.name;
+    edit.title = item.title;
+    edit.tooltip = item.tooltip;
+    edit.updateTitle = true;
+    edit.updateTooltip = true;
+    edit.updateVisible = true;
+    edit.visible = item.visible;
+    edit.updateWidth = true;
+    edit.width = item.widthUnits > 0 ? item.widthUnits : -1;
+    edit.updateHeight = true;
+    edit.height = item.heightUnits > 0 ? item.heightUnits : -1;
+    if (item.type == v8::form::ItemType::Field) {
+        edit.updateEnabled = true;
+        edit.enabled = item.enabled;
+        edit.updateReadOnly = true;
+        edit.readOnly = item.readOnly;
+        edit.updateMultiLine = true;
+        edit.multiLine = item.multiLine;
+        edit.updateTitleLocation = true;
+        edit.titleLocation = static_cast<int>(item.titleLocation);
+    }
+    if (item.type == v8::form::ItemType::Group) {
+        edit.updateShowTitle = true;
+        edit.showTitle = item.showTitle;
+        edit.updateOrientation = true;
+        edit.orientation = item.orientation == 1 ? u"Horizontal" : u"Vertical";
+        edit.updateRepresentation = true;
+        switch (item.representation) {
+        case v8::form::GroupRepresentation::Strong:
+            edit.representation = u"StrongSeparation";
+            break;
+        case v8::form::GroupRepresentation::Weak:
+            edit.representation = u"WeakSeparation";
+            break;
+        case v8::form::GroupRepresentation::Normal:
+            edit.representation = u"NormalSeparation";
+            break;
+        default:
+            edit.representation = u"None";
+            break;
+        }
+        edit.updateBehavior = true;
+        switch (item.behavior) {
+        case v8::form::GroupBehavior::Collapsible:
+            edit.behavior = u"Collapsible";
+            break;
+        case v8::form::GroupBehavior::PopUp:
+            edit.behavior = u"PopUp";
+            break;
+        default:
+            edit.behavior = u"Usual";
+            break;
+        }
+        edit.updateCollapsed = true;
+        edit.collapsed = item.collapsed;
+    }
 
 #if defined(_WIN32)
     const std::filesystem::path path(elementName_.toStdWString());
@@ -719,26 +943,67 @@ bool FormView::saveInspectorToXml() {
         return false;
     }
 
-    selectedItem_->title = edit.title;
-    selectedItem_->visible = edit.visible;
-    selectedItem_->widthUnits = edit.width;
-    selectedItem_->heightUnits = edit.height;
-    const v8::form::Item* keep = selectedItem_;
-    fillTree();
-    fillPreview();
-    selectItem(keep);
-
+    const QString name = toQString(item.name);
+    const bool reloaded = reloadFromXml(name);
+    if (objectInspector_ != nullptr) {
+        objectInspector_->setDirty(false);
+    }
     const QString backup = result.backup.empty()
                                ? QString()
                                : QFileInfo(QString::fromStdString(result.backup)).fileName();
     hint_->setText(QStringLiteral("Сохранено в Form.xml") +
-                   (backup.isEmpty() ? QString()
-                                     : QStringLiteral(" · резервная копия ") + backup));
+                   (backup.isEmpty() ? QString() : QStringLiteral(" · резервная копия ") + backup) +
+                   (reloaded ? QString() : QStringLiteral(" · форма перечитана не полностью")));
     return true;
 }
 
 bool FormView::saveSelectedFormItem() {
+    const bool xmlSource =
+        elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
+    if (!xmlSource) {
+        if (saveItemHandler_ == nullptr || selectedItem_ == nullptr) {
+            QMessageBox::warning(this, QStringLiteral("Сохранение формы"),
+                                 QStringLiteral("Для этой формы сохранение свойств не настроено."));
+            return false;
+        }
+        const v8::form::Item item = *selectedItem_;
+        QString error;
+        if (!saveItemHandler_(item, &error)) {
+            QMessageBox::warning(this, QStringLiteral("Сохранение формы"), error);
+            return false;
+        }
+        if (objectInspector_ != nullptr) {
+            objectInspector_->setDirty(false);
+        }
+        if (hint_ != nullptr) {
+            hint_->setText(QStringLiteral("Свойства сохранены в базу"));
+        }
+        return true;
+    }
     return saveInspectorToXml();
+}
+
+void FormView::revertInspector() {
+    const QString name = selectedItem_ != nullptr ? toQString(selectedItem_->name) : QString();
+    if (elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive)) {
+        reloadFromXml(name);
+        return;
+    }
+    form_ = savedForm_;
+    selectedItem_ = nullptr;
+    fillTree();
+    fillPreview();
+    fillAttributes();
+    fillCommands();
+    fillModule();
+    if (!name.isEmpty()) {
+        selectFormItem(name);
+    } else {
+        updateInspector(nullptr);
+    }
+    if (objectInspector_ != nullptr) {
+        objectInspector_->setDirty(false);
+    }
 }
 
 bool FormView::reloadFromXml(const QString& selectName) {
@@ -771,6 +1036,13 @@ bool FormView::reloadFromXml(const QString& selectName) {
 
 void FormView::setAddFieldHandler(std::function<void(const QString&)> handler) {
     addFieldHandler_ = std::move(handler);
+}
+
+void FormView::setSaveItemHandler(std::function<bool(const v8::form::Item&, QString*)> handler) {
+    saveItemHandler_ = std::move(handler);
+    if (selectedItem_ != nullptr) {
+        updateInspector(selectedItem_);
+    }
 }
 
 void FormView::addFieldToForm() {

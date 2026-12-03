@@ -195,7 +195,12 @@ void printUsage() {
     printLine(u"                                                 (--all — реквизиты и формы каждого объекта)");
     printLine(u"  v8tool xml check <файл.xml> проверить XML и байтовый round-trip");
     printLine(u"  v8tool form set <Form.xml> <id> [--name имя] [--title текст] "
-              u"[--visible true|false] [--width N] [--height N]");
+              u"[--tooltip текст] [--visible true|false] [--enabled true|false] "
+              u"[--readonly true|false] [--multi-line true|false] "
+              u"[--show-title true|false] [--title-location 0..5] "
+              u"[--orientation Vertical|Horizontal] [--representation None|Strong|Weak|Normal] "
+              u"[--behavior Usual|Collapsible] [--collapsed true|false] "
+              u"[--columns N] [--width N] [--height N]");
     printLine(u"  v8tool form add-button <Form.xml> <id-родителя> <имя> "
               u"[--title текст] [--command команда] [--default]");
     printLine(u"  v8tool form create <выгрузка> <справочник> <имя> [--synonym текст]");
@@ -211,6 +216,13 @@ void printUsage() {
               u"--up|--down [--apply]");
     printLine(u"  v8tool form set-field-db <база> <справочник> <форма> <поле> "
               u"[--new-name имя] [--title текст] [--visible true|false] [--apply]");
+    printLine(u"  v8tool form set-item-db <база> <справочник> <форма> <элемент> "
+              u"[--title текст] [--tooltip текст] [--visible true|false] "
+              u"[--enabled true|false] [--read-only true|false] [--multi-line true|false] "
+              u"[--title-location 0..5] [--width N] [--height N] "
+              u"[--show-title true|false] [--orientation 0|1] "
+              u"[--representation 0..3] [--behavior 0..2] "
+              u"[--collapsed true|false] [--apply]");
     printLine(u"  v8tool form add-group-db <база> <справочник> <форма> <группа> "
               u"[--title текст] [--apply]");
     printLine(u"  v8tool form move-field-group-db <база> <справочник> <форма> "
@@ -5594,6 +5606,170 @@ int runFormMoveFieldDb(const std::vector<std::string>& args,
     return 0;
 }
 
+/// «v8tool form set-item-db»: свойства любого элемента формы прямо в базе.
+int runFormSetItemDb(const std::vector<std::string>& args,
+                     const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 7 || paths.size() < 7) {
+        printError(u"Использование: v8tool form set-item-db <база> <справочник> "
+                   u"<форма> <элемент> [--title текст] [--tooltip текст] "
+                   u"[--visible true|false] [--enabled true|false] "
+                   u"[--read-only true|false] [--multi-line true|false] "
+                   u"[--title-location 0..5] [--width N] [--height N] "
+                   u"[--show-title true|false] [--orientation 0|1] "
+                   u"[--representation 0..3] [--behavior 0..2] "
+                   u"[--collapsed true|false] [--apply]");
+        return 2;
+    }
+    v8::metadata::FormItemUpdate draft;
+    draft.catalog = v8::base::fromUtf8(args[4]);
+    draft.form = v8::base::fromUtf8(args[5]);
+    draft.name = v8::base::fromUtf8(args[6]);
+    bool apply = false;
+    const auto parseBool = [](const std::string& value, bool* out) {
+        if (value == "true" || value == "1") {
+            *out = true;
+            return true;
+        }
+        if (value == "false" || value == "0") {
+            *out = false;
+            return true;
+        }
+        return false;
+    };
+    const auto parseInt = [](const std::string& value, int* out) {
+        try {
+            *out = std::stoi(value);
+            return true;
+        } catch (...) {
+            return false;
+        }
+    };
+    for (std::size_t i = 7; i < args.size(); ++i) {
+        const std::string& option = args[i];
+        if (option == "--apply") {
+            apply = true;
+            continue;
+        }
+        if (i + 1 >= args.size()) {
+            printError(u"Не хватает значения для " + v8::base::fromUtf8(option));
+            return 2;
+        }
+        const std::string value = args[++i];
+        if (option == "--title") {
+            draft.title = v8::base::fromUtf8(value);
+            draft.updateTitle = true;
+        } else if (option == "--tooltip") {
+            draft.tooltip = v8::base::fromUtf8(value);
+            draft.updateTooltip = true;
+        } else if (option == "--visible") {
+            if (!parseBool(value, &draft.visible)) {
+                printError(u"Для --visible ожидается true или false");
+                return 2;
+            }
+            draft.updateVisible = true;
+        } else if (option == "--enabled") {
+            if (!parseBool(value, &draft.enabled)) {
+                printError(u"Для --enabled ожидается true или false");
+                return 2;
+            }
+            draft.updateEnabled = true;
+        } else if (option == "--read-only") {
+            if (!parseBool(value, &draft.readOnly)) {
+                printError(u"Для --read-only ожидается true или false");
+                return 2;
+            }
+            draft.updateReadOnly = true;
+        } else if (option == "--show-title") {
+            if (!parseBool(value, &draft.showTitle)) {
+                printError(u"Для --show-title ожидается true или false");
+                return 2;
+            }
+            draft.updateShowTitle = true;
+        } else if (option == "--multi-line") {
+            if (!parseBool(value, &draft.multiLine)) {
+                printError(u"Для --multi-line ожидается true или false");
+                return 2;
+            }
+            draft.updateMultiLine = true;
+        } else if (option == "--collapsed") {
+            if (!parseBool(value, &draft.collapsed)) {
+                printError(u"Для --collapsed ожидается true или false");
+                return 2;
+            }
+            draft.updateCollapsed = true;
+        } else if (option == "--title-location") {
+            if (!parseInt(value, &draft.titleLocation)) {
+                printError(u"Для --title-location ожидается число 0..5");
+                return 2;
+            }
+            draft.updateTitleLocation = true;
+        } else if (option == "--width") {
+            if (!parseInt(value, &draft.width)) {
+                printError(u"Для --width ожидается число");
+                return 2;
+            }
+            draft.updateWidth = true;
+        } else if (option == "--height") {
+            if (!parseInt(value, &draft.height)) {
+                printError(u"Для --height ожидается число");
+                return 2;
+            }
+            draft.updateHeight = true;
+        } else if (option == "--orientation") {
+            if (!parseInt(value, &draft.orientation)) {
+                printError(u"Для --orientation ожидается 0 или 1");
+                return 2;
+            }
+            draft.updateOrientation = true;
+        } else if (option == "--representation") {
+            if (!parseInt(value, &draft.representation)) {
+                printError(u"Для --representation ожидается 0..3");
+                return 2;
+            }
+            draft.updateRepresentation = true;
+        } else if (option == "--behavior") {
+            if (!parseInt(value, &draft.behavior)) {
+                printError(u"Для --behavior ожидается 0..2");
+                return 2;
+            }
+            draft.updateBehavior = true;
+        } else {
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(option));
+            return 2;
+        }
+    }
+    v8::storage::WriteOptions options;
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(paths[3], options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::updateFormItem(*editor, draft, &result, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    if (apply) {
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
+            printError(u"Элемент записан в CONFIGSAVE, но применить не удалось: " + error);
+            editor->discard();
+            return 1;
+        }
+        printField(u"Применено файлов:", u16Number(static_cast<std::uint32_t>(applied.filesApplied)));
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printField(u"UUID формы:", result.uuid);
+    printField(u"Состояние:", apply ? u"применена в CONFIG" : u"ожидает применения (CONFIGSAVE)");
+    return 0;
+}
+
 /// «v8tool form set-field-db»: свойства поля ввода прямо в базе.
 int runFormSetFieldDb(const std::vector<std::string>& args,
                       const std::vector<std::filesystem::path>& paths) {
@@ -6058,8 +6234,14 @@ int runFormSet(const std::vector<std::string>& args,
                const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 5 || paths.size() < 5) {
         printError(u"Использование: v8tool form set <Form.xml> <id> "
-                   u"[--name имя] [--title текст] [--visible true|false] "
-                   u"[--width N] [--height N]");
+                   u"[--name имя] [--title текст] [--tooltip текст] "
+                   u"[--visible true|false] [--enabled true|false] "
+                   u"[--readonly true|false] [--multi-line true|false] "
+                   u"[--show-title true|false] [--title-location 0..5] "
+                   u"[--orientation Vertical|Horizontal] "
+                   u"[--representation None|Strong|Weak|Normal] "
+                   u"[--behavior Usual|Collapsible] [--collapsed true|false] "
+                   u"[--columns N] [--width N] [--height N]");
         return 2;
     }
 
@@ -6085,6 +6267,71 @@ int runFormSet(const std::vector<std::string>& args,
             const std::string value = args[++i];
             edit.visible = value == "true" || value == "1";
             edit.updateVisible = true;
+            continue;
+        }
+        if (option == "--tooltip" && i + 1 < args.size()) {
+            edit.tooltip = v8::base::fromUtf8(args[++i]);
+            edit.updateTooltip = true;
+            continue;
+        }
+        if (option == "--enabled" && i + 1 < args.size()) {
+            edit.enabled = args[++i] == "true" || args[i] == "1";
+            edit.updateEnabled = true;
+            continue;
+        }
+        if (option == "--readonly" && i + 1 < args.size()) {
+            edit.readOnly = args[++i] == "true" || args[i] == "1";
+            edit.updateReadOnly = true;
+            continue;
+        }
+        if (option == "--multi-line" && i + 1 < args.size()) {
+            edit.multiLine = args[++i] == "true" || args[i] == "1";
+            edit.updateMultiLine = true;
+            continue;
+        }
+        if (option == "--show-title" && i + 1 < args.size()) {
+            edit.showTitle = args[++i] == "true" || args[i] == "1";
+            edit.updateShowTitle = true;
+            continue;
+        }
+        if (option == "--collapsed" && i + 1 < args.size()) {
+            edit.collapsed = args[++i] == "true" || args[i] == "1";
+            edit.updateCollapsed = true;
+            continue;
+        }
+        if (option == "--title-location" && i + 1 < args.size()) {
+            try {
+                edit.titleLocation = std::stoi(args[++i]);
+            } catch (...) {
+                printError(u"Положение заголовка должно быть числом 0..5");
+                return 2;
+            }
+            edit.updateTitleLocation = true;
+            continue;
+        }
+        if (option == "--orientation" && i + 1 < args.size()) {
+            edit.orientation = v8::base::fromUtf8(args[++i]);
+            edit.updateOrientation = true;
+            continue;
+        }
+        if (option == "--representation" && i + 1 < args.size()) {
+            edit.representation = v8::base::fromUtf8(args[++i]);
+            edit.updateRepresentation = true;
+            continue;
+        }
+        if (option == "--behavior" && i + 1 < args.size()) {
+            edit.behavior = v8::base::fromUtf8(args[++i]);
+            edit.updateBehavior = true;
+            continue;
+        }
+        if (option == "--columns" && i + 1 < args.size()) {
+            try {
+                edit.columnsCount = std::stoi(args[++i]);
+            } catch (...) {
+                printError(u"Число колонок должно быть числом");
+                return 2;
+            }
+            edit.updateColumnsCount = true;
             continue;
         }
         if (option == "--width" && i + 1 < args.size()) {
@@ -6187,6 +6434,9 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
         }
         if (args.size() >= 3 && args[2] == "set-field-db") {
             return runFormSetFieldDb(args, paths);
+        }
+        if (args.size() >= 3 && args[2] == "set-item-db") {
+            return runFormSetItemDb(args, paths);
         }
         if (args.size() >= 3 && args[2] == "add-group-db") {
             return runFormAddGroupDb(args, paths);

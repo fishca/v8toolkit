@@ -3238,6 +3238,14 @@ bool MainWindow::openFormByName(const QString& objectQuery, const QString& formQ
     return openContentByName(objectQuery, formQuery, v8::metadata::cf::SectionKind::Forms);
 }
 
+bool MainWindow::selectOpenFormItem(const QString& name) {
+    if (tabs_ == nullptr) {
+        return false;
+    }
+    auto* view = dynamic_cast<FormView*>(tabs_->currentWidget());
+    return view != nullptr && view->selectFormItem(name);
+}
+
 bool MainWindow::openTemplateByName(const QString& objectQuery, const QString& templateQuery) {
     return openContentByName(objectQuery, templateQuery, v8::metadata::cf::SectionKind::Templates);
 }
@@ -3873,6 +3881,125 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
                            .arg(formName, fieldName.trimmed())
                      : QStringLiteral("В группу «%1» формы «%2» добавлено поле «%3»")
                            .arg(groupName.trimmed(), formName, fieldName.trimmed()));
+}
+
+bool MainWindow::updateFormItemInDatabase(const QString& catalogName,
+                                         const QString& formName,
+                                         const v8::form::Item& item, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("База не открыта.");
+        }
+        return false;
+    }
+    if (item.name.empty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("У элемента нет имени — сохранять нечего.");
+        }
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось определить файл базы.");
+        }
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+
+    v8::metadata::FormItemUpdate draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.name = item.name;
+    draft.updateTitle = true;
+    draft.title = item.title;
+    draft.updateTooltip = true;
+    draft.tooltip = item.tooltip;
+    if (item.type == v8::form::ItemType::Field) {
+        draft.updateVisible = true;
+        draft.visible = item.visible;
+        draft.updateEnabled = true;
+        draft.enabled = item.enabled;
+        draft.updateReadOnly = true;
+        draft.readOnly = item.readOnly;
+        draft.updateMultiLine = true;
+        draft.multiLine = item.multiLine;
+        draft.updateTitleLocation = true;
+        draft.titleLocation = static_cast<int>(item.titleLocation);
+        draft.updateWidth = true;
+        draft.width = item.widthUnits;
+        draft.updateHeight = true;
+        draft.height = item.heightUnits;
+    }
+    if (item.type == v8::form::ItemType::Group) {
+        draft.updateShowTitle = true;
+        draft.showTitle = item.showTitle;
+        draft.updateOrientation = true;
+        draft.orientation = item.orientation == 1 ? 1 : 0;
+        draft.updateRepresentation = true;
+        draft.representation = static_cast<int>(item.representation);
+        draft.updateBehavior = true;
+        draft.behavior = static_cast<int>(item.behavior);
+        draft.updateCollapsed = true;
+        draft.collapsed = item.collapsed;
+    }
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::updateFormItem(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось применить изменение:\n%1").arg(toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+
+    // Перечитать открытую вкладку: FormView держит разобранную модель, а не
+    // ссылку на базу; без этого после сохранения осталось бы старое превью.
+    const QString formKey = toQString(result.uuid) + QStringLiteral(".0");
+    if (auto* openView = dynamic_cast<FormView*>(contentTabs_.value(formKey))) {
+        if (cfReader_ != nullptr) {
+            std::vector<std::uint8_t> updatedPayload;
+            std::u16string readError;
+            if (cfReader_->readElementPayload(formKey.toStdU16String(), &updatedPayload,
+                                             &readError)) {
+                v8::form::Form updated;
+                if (v8::form::parseForm(updatedPayload, &updated, &readError)) {
+                    openView->setForm(updated, formName, formKey);
+                    openView->selectFormItem(toQString(item.name));
+                }
+            }
+        }
+    }
+    appendOutput(QStringLiteral("Свойства элемента «%1» сохранены в форму «%2»")
+                     .arg(toQString(item.name), formName));
+    return true;
 }
 
 void MainWindow::removeFieldFromFormInDatabase(const QString& catalogName,
@@ -4697,6 +4824,10 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
     if (!catalogName.isEmpty() && !formName.isEmpty()) {
         view->setAddFieldHandler([this, catalogName, formName](const QString& group) {
             addFieldToFormInDatabase(catalogName, formName, group);
+        });
+        view->setSaveItemHandler([this, catalogName, formName](const v8::form::Item& item,
+                                                              QString* error) {
+            return updateFormItemInDatabase(catalogName, formName, item, error);
         });
     }
     view->setForm(form, title, elementName);

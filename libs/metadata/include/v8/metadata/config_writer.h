@@ -694,6 +694,50 @@ struct FormFieldUpdate {
 bool updateFormField(v8::storage::DatabaseEditor& editor, const FormFieldUpdate& draft,
                      FormWriteResult* result, std::u16string* error);
 
+/// Правка свойств любого элемента формы прямо в бинарном payload.
+/// Имя элемента уникально в форме; поддерживаются поля, группы, кнопки и
+/// декорации.  Флаги `update*` позволяют менять только выбранные свойства —
+/// инспектор объектов посылает один изменённый ключ.
+struct FormItemUpdate {
+    std::u16string catalog;
+    std::u16string form;
+    std::u16string name;
+
+    bool updateTitle = false;
+    std::u16string title;
+    bool updateTooltip = false;
+    std::u16string tooltip;
+    bool updateVisible = false;
+    bool visible = true;
+    bool updateEnabled = false;
+    bool enabled = true;
+    bool updateReadOnly = false;
+    bool readOnly = false;
+    bool updateMultiLine = false;
+    bool multiLine = false;
+    bool updateShowTitle = false;
+    bool showTitle = true;
+    bool updateTitleLocation = false;
+    int titleLocation = 1;
+    bool updateOrientation = false;
+    int orientation = 1;
+    bool updateRepresentation = false;
+    int representation = 0;
+    bool updateBehavior = false;
+    int behavior = 0;
+    bool updateCollapsed = false;
+    bool collapsed = false;
+    bool updateColumnsCount = false;
+    int columnsCount = 0;
+    bool updateWidth = false;
+    int width = -1;
+    bool updateHeight = false;
+    int height = -1;
+};
+
+bool updateFormItem(v8::storage::DatabaseEditor& editor, const FormItemUpdate& draft,
+                    FormWriteResult* result, std::u16string* error);
+
 
 /// Создание обычной группы в форме без Конфигуратора.
 struct FormGroupDraft {

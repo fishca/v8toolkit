@@ -2,6 +2,7 @@
 
 #include <QHash>
 #include <QString>
+#include <QVariant>
 
 #include <functional>
 #include <utility>
@@ -14,6 +15,7 @@ class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
+class ObjectInspector;
 class QSpinBox;
 class QScrollArea;
 class QTabWidget;
@@ -56,6 +58,11 @@ public:
     /// получает имя выбранной группы и вызывается вместо XML-редактора.
     void setAddFieldHandler(std::function<void(const QString&)> handler);
 
+    /// Сохранение изменённых свойств выбранного элемента в бинарную форму
+    /// базы.  Обработчик вызывается кнопкой инспектора; он получает копию
+    /// элемента, чтобы MainWindow мог сформировать update-запрос.
+    void setSaveItemHandler(std::function<bool(const v8::form::Item&, QString*)> handler);
+
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
@@ -69,7 +76,9 @@ private:
     void registerWidget(const v8::form::Item& item, QWidget* widget);
     void selectItem(const v8::form::Item* item);
     void updateInspector(const v8::form::Item* item);
-    void applyInspector();
+    void applyInspectorProperty(const QString& key, const QVariant& value);
+    void refreshTreeItem(const v8::form::Item& item);
+    void revertInspector();
     bool saveInspectorToXml();
     void addFieldToForm();
     void addGroupToForm();
@@ -89,6 +98,9 @@ private:
     QWidget* buildDecorationWidget(const v8::form::Item& item);
 
     v8::form::Form form_;
+    /// Снимок формы на момент открытия — для «Отменить изменения» в
+    /// бинарной форме, где исходный файл недоступен.
+    v8::form::Form savedForm_;
     QString title_;
     QString elementName_;
     QLabel* header_ = nullptr;
@@ -107,9 +119,11 @@ private:
     QSpinBox* widthSpin_ = nullptr;
     QSpinBox* heightSpin_ = nullptr;
     QWidget* inspector_ = nullptr;
+    ObjectInspector* objectInspector_ = nullptr;
     QPushButton* saveXmlButton_ = nullptr;
     QPushButton* addFieldButton_ = nullptr;
     std::function<void(const QString&)> addFieldHandler_;
+    std::function<bool(const v8::form::Item&, QString*)> saveItemHandler_;
     QPushButton* addGroupButton_ = nullptr;
     QPushButton* addFormButton_ = nullptr;
     QPushButton* removeButton_ = nullptr;

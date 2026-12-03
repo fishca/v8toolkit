@@ -27,6 +27,10 @@ class QTableWidget;
 class QTreeWidget;
 class QTreeWidgetItem;
 
+namespace v8::form {
+struct Item;
+}
+
 class FormDesigner;
 class ObjectPalette;
 
@@ -49,6 +53,9 @@ public:
     /// smoke runs, so the form tab is opened through the same code path as a
     /// double click (ADR-0019).
     bool openFormByName(const QString& objectQuery, const QString& formQuery);
+    /// Выбирает элемент в текущей открытой вкладке формы (для снимков и
+    /// smoke-проверки Object Inspector).
+    bool selectOpenFormItem(const QString& name);
     /// Открывает управляемую форму из XML-выгрузки платформы (`Ext/Form.xml`).
     bool openFormXmlFile(const QString& path, int pageIndex = -1,
                          const QString& itemName = QString(),
@@ -264,6 +271,10 @@ private:
     void deleteFormInDatabase(const QString& catalogName, const QString& formName);
     void addFieldToFormInDatabase(const QString& catalogName, const QString& formName,
                                   const QString& suggestedGroup = QString());
+    /// Сохраняет свойства элемента формы, изменённые Object Inspector, в
+    /// бинарный payload.  Возвращает false и текст ошибки для диалога.
+    bool updateFormItemInDatabase(const QString& catalogName, const QString& formName,
+                                  const v8::form::Item& item, QString* error);
     void removeFieldFromFormInDatabase(const QString& catalogName, const QString& formName);
     void moveFieldInFormInDatabase(const QString& catalogName, const QString& formName,
                                    bool up);

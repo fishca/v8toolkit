@@ -107,13 +107,13 @@ TitleLocation titleLocationOf(const Node* node) {
 
 GroupRepresentation representationOf(const Node* node) {
     const std::u16string value = elementText(node, u"Representation");
-    if (value == u"Strong") {
+    if (value == u"Strong" || value == u"StrongSeparation") {
         return GroupRepresentation::Strong;
     }
-    if (value == u"Weak") {
+    if (value == u"Weak" || value == u"WeakSeparation") {
         return GroupRepresentation::Weak;
     }
-    if (value == u"Normal") {
+    if (value == u"Normal" || value == u"NormalSeparation") {
         return GroupRepresentation::Normal;
     }
     return GroupRepresentation::None;
@@ -224,6 +224,7 @@ Item parseItem(const Node* node) {
     item.name = node->attributeValue(u"name");
     item.id = node->attributeValue(u"id");
     item.title = titleOf(node);
+    item.tooltip = localized(elementChild(node, u"ToolTip"));
     item.dataPath = elementText(node, u"DataPath");
     item.commandName = elementText(node, u"CommandName");
     item.buttonRepresentation = elementText(node, u"Representation");
@@ -233,6 +234,7 @@ Item parseItem(const Node* node) {
     item.readOnly = boolOf(node, u"ReadOnly", false);
     item.multiLine = boolOf(node, u"MultiLine", false);
     item.showTitle = boolOf(node, u"ShowTitle", true);
+    item.collapsed = boolOf(node, u"Collapsed", false);
     item.titleLocation = titleLocationOf(node);
     item.widthUnits = intOf(node, u"Width", -1);
     item.heightUnits = intOf(node, u"Height", -1);

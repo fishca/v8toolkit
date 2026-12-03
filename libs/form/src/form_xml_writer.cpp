@@ -281,6 +281,91 @@ int maxNumericId(Node* node) {
     return maximum;
 }
 
+std::u16string titleLocationText(int value) {
+    switch (value) {
+    case 0:
+        return u"None";
+    case 2:
+        return u"Left";
+    case 3:
+        return u"Top";
+    case 4:
+        return u"Right";
+    case 5:
+        return u"Bottom";
+    default:
+        return u"Auto";
+    }
+}
+
+void writeLocalizedTag(Node& item, const std::u16string& tag,
+                       const std::u16string& value, Node* anchor) {
+    Node* existing = item.childLocal(tag);
+    if (value.empty()) {
+        if (existing != nullptr) {
+            item.removeChild(existing);
+        }
+        return;
+    }
+    if (existing == nullptr) {
+        const std::size_t index = anchor != nullptr ? childIndex(item, anchor) + 1 : 0;
+        auto created = std::make_unique<Node>(NodeKind::Element);
+        created->setName(tag);
+        existing = item.insertChild(index, std::move(created));
+    }
+    Node* target = nullptr;
+    for (const auto& child : existing->children()) {
+        if (child->kind() != NodeKind::Element || child->localName() != u"item") {
+            continue;
+        }
+        if (child->childValue(u"v8:lang") == u"ru" || child->childValue(u"lang") == u"ru") {
+            target = child.get();
+            break;
+        }
+        if (target == nullptr) {
+            target = child.get();
+        }
+    }
+    if (target == nullptr) {
+        Node& localized = existing->appendElement(u"v8:item");
+        localized.appendElement(u"v8:lang").appendText(u"ru");
+        localized.appendElement(u"v8:content").appendText(value);
+        return;
+    }
+    if (Node* content = target->childLocal(u"content")) {
+        content->setTextContent(value);
+    } else {
+        target->appendElement(u"v8:content").appendText(value);
+    }
+}
+
+void writeBooleanTag(Node& item, const std::u16string& tag, bool value, bool defaultValue,
+                     Node* anchor) {
+    if (value == defaultValue) {
+        removeIfPresent(item, tag);
+        return;
+    }
+    insertValueAfter(item, tag, value ? u"true" : u"false", anchor);
+}
+
+void writeTextTag(Node& item, const std::u16string& tag, const std::u16string& value,
+                  Node* anchor) {
+    if (value.empty()) {
+        removeIfPresent(item, tag);
+    } else {
+        insertValueAfter(item, tag, value, anchor);
+    }
+}
+
+Node* findAnchor(Node& item, std::initializer_list<std::u16string_view> names) {
+    for (const std::u16string_view name : names) {
+        if (Node* node = item.childLocal(name)) {
+            return node;
+        }
+    }
+    return nullptr;
+}
+
 } // namespace
 
 bool saveFormItemProperties(const std::filesystem::path& path,
@@ -326,10 +411,62 @@ bool saveFormItemProperties(const std::filesystem::path& path,
         }
     }
 
+    if (edit.updateTooltip) {
+        writeLocalizedTag(*item, u"ToolTip", edit.tooltip, item->childLocal(u"Title"));
+    }
+    if (edit.updateEnabled) {
+        writeBooleanTag(*item, u"Enabled", edit.enabled, true,
+                        findAnchor(*item, {u"Visible", u"DataPath", u"Title"}));
+    }
+    if (edit.updateReadOnly) {
+        writeBooleanTag(*item, u"ReadOnly", edit.readOnly, false,
+                        findAnchor(*item, {u"Enabled", u"Visible", u"DataPath", u"Title"}));
+    }
+    if (edit.updateTitleLocation) {
+        if (edit.titleLocation == 1) {
+            removeIfPresent(*item, u"TitleLocation");
+        } else {
+            writeTextTag(*item, u"TitleLocation", titleLocationText(edit.titleLocation),
+                         findAnchor(*item, {u"ToolTip", u"Title", u"DataPath"}));
+        }
+    }
+    if (edit.updateMultiLine) {
+        writeBooleanTag(*item, u"MultiLine", edit.multiLine, false,
+                        findAnchor(*item, {u"ExtendedEditMultipleValues", u"Title", u"DataPath"}));
+    }
+    if (edit.updateShowTitle) {
+        writeBooleanTag(*item, u"ShowTitle", edit.showTitle, true,
+                        findAnchor(*item, {u"Group", u"Title", u"DataPath"}));
+    }
+    if (edit.updateOrientation) {
+        writeTextTag(*item, u"Group", edit.orientation,
+                     findAnchor(*item, {u"Title", u"DataPath"}));
+    }
+    if (edit.updateRepresentation) {
+        writeTextTag(*item, u"Representation", edit.representation,
+                     findAnchor(*item, {u"Group", u"Title"}));
+    }
+    if (edit.updateBehavior) {
+        writeTextTag(*item, u"Behavior", edit.behavior,
+                     findAnchor(*item, {u"Representation", u"Group", u"Title"}));
+    }
+    if (edit.updateCollapsed) {
+        writeBooleanTag(*item, u"Collapsed", edit.collapsed, false,
+                        findAnchor(*item, {u"Behavior", u"Group", u"Title"}));
+    }
+    if (edit.updateColumnsCount) {
+        if (edit.columnsCount <= 0) {
+            removeIfPresent(*item, u"ColumnsCount");
+        } else {
+            insertValueAfter(*item, u"ColumnsCount", numberText(edit.columnsCount),
+                             findAnchor(*item, {u"Width", u"Title", u"Group"}));
+        }
+    }
+
     if (edit.updateWidth) {
         if (edit.width > 0) {
             insertValueAfter(*item, u"Width", numberText(edit.width),
-                             item->childLocal(u"Title"));
+                             findAnchor(*item, {u"TitleLocation", u"ToolTip", u"Title", u"DataPath"}));
         } else {
             removeIfPresent(*item, u"Width");
         }
@@ -338,7 +475,7 @@ bool saveFormItemProperties(const std::filesystem::path& path,
         if (edit.height > 0) {
             Node* anchor = item->childLocal(u"Width");
             if (anchor == nullptr) {
-                anchor = item->childLocal(u"Title");
+                anchor = findAnchor(*item, {u"TitleLocation", u"ToolTip", u"Title", u"DataPath"});
             }
             insertValueAfter(*item, u"Height", numberText(edit.height), anchor);
         } else {

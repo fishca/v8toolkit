@@ -521,6 +521,30 @@ Item parseItem(const TextNode& node) {
         if (const TextNode* path = node.child(nameIndex + 5)) {
             item.dataPath = binaryDataPath(*path);
         }
+        if (const TextNode* enabled = node.child(nameIndex + 7)) {
+            if (enabled->isInteger()) {
+                item.enabled = enabled->toInteger() != 0;
+            }
+        }
+        if (const TextNode* readOnly = node.child(nameIndex + 8)) {
+            if (readOnly->isInteger()) {
+                item.readOnly = readOnly->toInteger() != 0;
+            }
+        }
+        if (const TextNode* layout = findLayoutNode(node)) {
+            const int width = layoutInteger(*layout, 2);
+            const int height = layoutInteger(*layout, 3);
+            const int multiLine = layoutInteger(*layout, 8);
+            if (width >= 0) {
+                item.widthUnits = width;
+            }
+            if (height >= 0) {
+                item.heightUnits = height;
+            }
+            if (multiLine >= 0) {
+                item.multiLine = multiLine == 1;
+            }
+        }
     } else if (nameIndex != kNoIndex) {
         // У групп, страниц, декораций, таблиц, кнопок и дополнений панели
         // заголовок и подсказка — две соседние записи сразу после имени.
@@ -584,23 +608,23 @@ Item parseItem(const TextNode& node) {
             if (showTitle >= 0) {
                 item.showTitle = showTitle != 0;
             }
-            const int behaviorFlag = layoutInteger(*layout, 10);
-            const int collapsible = layoutInteger(*layout, 11);
+            const int behaviorCode = layoutInteger(*layout, 28);
             const int collapsedSwitch = layoutInteger(*layout, 12);
             // Начальное состояние раскрытия группы (Collapsed) — двенадцатое
             // поле узла макета: 1 — группа свёрнута при открытии формы.
             if (collapsedSwitch == 1) {
                 item.collapsed = true;
             }
-            // Поведение группы: всплывающее задано двенадцатым полем записи,
-            // раскрываемое — им же вместе с одиннадцатым.  Обычное поведение
-            // платформа пишет в Form.xml только когда оно задано явно (десятое
-            // поле равно нулю).
-            if (collapsedSwitch == 1) {
-                item.behavior = collapsible == 1 ? GroupBehavior::Collapsible
-                                                 : GroupBehavior::PopUp;
+            // Поведение группы лежит в 29-м поле узла макета: 1 —
+            // Collapsible, 3 — Usual.  В старых тестовых/платформенных
+            // записях тот же признак встречается в полях 10/11, поэтому для
+            // них оставлен совместимый разбор.
+            const int behaviorFlag = layoutInteger(*layout, 10);
+            const int collapsible = layoutInteger(*layout, 11);
+            if (behaviorCode == 1 || collapsible == 1) {
+                item.behavior = GroupBehavior::Collapsible;
                 item.hasBehavior = true;
-            } else if (behaviorFlag == 0) {
+            } else if (behaviorCode == 3 || behaviorFlag == 0) {
                 item.behavior = GroupBehavior::Usual;
                 item.hasBehavior = true;
             }

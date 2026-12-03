@@ -46,6 +46,8 @@ qt_add_executable(v8designer
     src/mxl_view.h
     src/object_palette.cpp
     src/object_palette.h
+    src/object_inspector.cpp
+    src/object_inspector.h
     src/shell/fluent.cpp
     src/shell/fluent.h
     src/shell/metadata_tree.cpp

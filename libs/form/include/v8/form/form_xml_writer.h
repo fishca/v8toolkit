@@ -13,14 +13,40 @@ struct FormItemEdit {
     std::u16string id;
     std::u16string name;
     std::u16string title;
+    std::u16string tooltip;
     bool visible = true;
+    bool enabled = true;
+    bool readOnly = false;
+    bool multiLine = false;
+    bool showTitle = true;
+    /// 0 — None, 1 — Auto, 2 — Left, 3 — Top, 4 — Right, 5 — Bottom.
+    int titleLocation = 1;
+    /// "Vertical" или "Horizontal" для обычной группы.
+    std::u16string orientation;
+    /// "None", "Normal", "Weak", "Strong" — оформление группы.
+    std::u16string representation;
+    /// "Usual", "Collapsible", "PopUp".
+    std::u16string behavior;
+    bool collapsed = false;
+    int columnsCount = 0;
     /// Размеры в единицах формы; <= 0 — «Авто» (узел удаляется).
     int width = -1;
     int height = -1;
-    /// Что именно менять: CLI может править только заголовок, не трогая
-    /// видимость и размеры (у UI все четыре флага включены).
+    /// Какие свойства менять.  Старые CLI-вызовы включают только четыре
+    /// базовых флага; UI включает нужные ему поля явно.
     bool updateTitle = true;
+    bool updateTooltip = false;
     bool updateVisible = true;
+    bool updateEnabled = false;
+    bool updateReadOnly = false;
+    bool updateMultiLine = false;
+    bool updateShowTitle = false;
+    bool updateTitleLocation = false;
+    bool updateOrientation = false;
+    bool updateRepresentation = false;
+    bool updateBehavior = false;
+    bool updateCollapsed = false;
+    bool updateColumnsCount = false;
     bool updateWidth = true;
     bool updateHeight = true;
 };

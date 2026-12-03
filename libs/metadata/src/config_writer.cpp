@@ -3723,6 +3723,303 @@ bool updateFormField(DatabaseEditor& editor, const FormFieldUpdate& draft,
     return true;
 }
 
+namespace {
+
+TextNode* findFormItemNode(TextNode& node, std::u16string_view name) {
+    if (isItemList(node) && node.children.size() > 6 &&
+        node.children[6].scalar() == name) {
+        return &node;
+    }
+    for (TextNode& child : node.children) {
+        if (!child.isList()) {
+            continue;
+        }
+        if (TextNode* found = findFormItemNode(child, name)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+TextNode* findFormLayoutNode(TextNode& item, std::u16string_view code) {
+    for (TextNode& child : item.children) {
+        if (!child.isList() || child.children.empty()) {
+            continue;
+        }
+        if (child.children[0].scalar() == code) {
+            return &child;
+        }
+    }
+    return nullptr;
+}
+
+bool isLocalizedRecordNode(const TextNode& node) {
+    return node.isList() && node.children.size() >= 2 &&
+           node.children[0].isInteger() &&
+           (node.children[1].scalar() == u"0" || node.children[1].scalar() == u"1");
+}
+
+void setLocalizedText(TextNode& item, std::size_t index, const std::u16string& value) {
+    if (index >= item.children.size()) {
+        return;
+    }
+    TextNode localized{TextNode::Kind::List, {}, {}};
+    if (value.empty()) {
+        localized.children.push_back(TextNode{TextNode::Kind::Value, u"1", {}});
+        localized.children.push_back(TextNode{TextNode::Kind::Value, u"0", {}});
+    } else {
+        localized.children.push_back(TextNode{TextNode::Kind::Value, u"1", {}});
+        localized.children.push_back(TextNode{TextNode::Kind::Value, u"1", {}});
+        TextNode pair{TextNode::Kind::List, {}, {}};
+        pair.children.push_back(TextNode{TextNode::Kind::String, u"ru", {}});
+        pair.children.push_back(TextNode{TextNode::Kind::String, value, {}});
+        localized.children.push_back(std::move(pair));
+    }
+    item.children[index] = std::move(localized);
+}
+
+bool setIntegerChild(TextNode& item, std::size_t index, int value) {
+    if (index >= item.children.size()) {
+        return false;
+    }
+    item.children[index] = TextNode{TextNode::Kind::Value, numberText(
+        static_cast<std::uint64_t>(value < 0 ? 0 : value)), {}};
+    return true;
+}
+
+/// Индексы двух локализованных записей после имени элемента у групп,
+/// кнопок, декораций и таблиц: {1,0} — пустой заголовок/подсказка,
+/// {1,1,{"ru","…"}} — заполненный.
+std::vector<std::size_t> localizedSlotsAfterName(const TextNode& item) {
+    std::vector<std::size_t> slots;
+    if (item.children.size() <= 6) {
+        return slots;
+    }
+    for (std::size_t i = 7; i < item.children.size() && slots.size() < 2; ++i) {
+        if (isItemList(item.children[i])) {
+            break;
+        }
+        if (isLocalizedRecordNode(item.children[i])) {
+            slots.push_back(i);
+        }
+    }
+    return slots;
+}
+
+} // namespace
+
+bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
+                    FormWriteResult* result, std::u16string* error) {
+    if (result != nullptr) {
+        *result = FormWriteResult{};
+    }
+    const Table* appliedTable = editor.findTable(kConfigTable);
+    const Table* stagedTable = editor.findTable(kStagedTable);
+    if (appliedTable == nullptr || stagedTable == nullptr) {
+        setError(error, u"В базе нет таблиц CONFIG/CONFIGSAVE — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> appliedRows;
+    std::vector<FileRow> stagedRows;
+    if (!readFileRows(*appliedTable, appliedRows, error) ||
+        !readFileRows(*stagedTable, stagedRows, error)) {
+        return false;
+    }
+    std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
+    const std::u16string catalogWanted = v8::base::trim(draft.catalog);
+    const std::u16string formWanted = v8::base::trim(draft.form);
+    const std::u16string itemWanted = v8::base::trim(draft.name);
+    if (itemWanted.empty()) {
+        setError(error, u"Не задано имя элемента формы");
+        return false;
+    }
+    std::size_t formIndex = rows.size();
+    std::u16string formUuid;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const std::optional<std::u16string> text = decodePayload(rows[i].stored, nullptr);
+        if (!text.has_value()) {
+            continue;
+        }
+        const std::optional<std::u16string> value = formDescriptorName(*text);
+        if (value.has_value() && v8::base::equalsIgnoreCase(*value, formWanted)) {
+            formIndex = i;
+            formUuid = rows[i].name;
+            break;
+        }
+    }
+    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+        return false;
+    }
+    if (formIndex == rows.size()) {
+        setError(error, u"Форма «" + formWanted + u"» не найдена");
+        return false;
+    }
+    std::size_t payloadIndex = rows.size();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].name == formUuid + u".0") {
+            payloadIndex = i;
+            break;
+        }
+    }
+    if (payloadIndex == rows.size()) {
+        setError(error, u"У формы «" + formWanted + u"» нет payload");
+        return false;
+    }
+    std::u16string targetText;
+    if (!decodeStoredText(rows[payloadIndex], &targetText, error)) {
+        return false;
+    }
+    TextNode targetRoot;
+    TextError parseError;
+    if (!v8::metadata::cf::parseText(targetText, targetRoot, &parseError)) {
+        setError(error, u"Форма «" + formWanted + u"» не разобрана: " + parseError.toString());
+        return false;
+    }
+    TextNode* item = findFormItemNode(targetRoot, itemWanted);
+    if (item == nullptr) {
+        setError(error, u"Элемент формы «" + itemWanted + u"» не найден");
+        return false;
+    }
+    if (item->children.size() < 7) {
+        setError(error, u"Элемент формы «" + itemWanted + u"» повреждён");
+        return false;
+    }
+    const std::u16string typeCode = item->children[0].scalar();
+    const bool field = typeCode == u"37";
+    const bool group = typeCode == u"19" || typeCode == u"21" || typeCode == u"22";
+    // Заголовок и подсказка есть у всех элементов формы; остальные свойства
+    // ниже применяются только к полям и группам.
+
+    if (draft.updateTitle || draft.updateTooltip) {
+        if (field) {
+            if (draft.updateTitle) {
+                setLocalizedText(*item, 9, draft.title);
+            }
+            if (draft.updateTooltip) {
+                setLocalizedText(*item, 10, draft.tooltip);
+            }
+        } else {
+            const std::vector<std::size_t> slots = localizedSlotsAfterName(*item);
+            if (draft.updateTitle && !slots.empty()) {
+                setLocalizedText(*item, slots[0], draft.title);
+            }
+            if (draft.updateTooltip && slots.size() > 1) {
+                setLocalizedText(*item, slots[1], draft.tooltip);
+            }
+        }
+    }
+    if (draft.updateTitleLocation && field) {
+        setIntegerChild(*item, 7, draft.titleLocation);
+    }
+    if (draft.updateVisible && field) {
+        setIntegerChild(*item, 43, draft.visible ? 1 : 0);
+    }
+    if (draft.updateEnabled && field) {
+        setIntegerChild(*item, 13, draft.enabled ? 1 : 0);
+    }
+    if (draft.updateReadOnly && field) {
+        setIntegerChild(*item, 14, draft.readOnly ? 1 : 0);
+    }
+
+    TextNode* layout = findFormLayoutNode(*item, field ? u"36" : u"29");
+    if ((draft.updateWidth || draft.updateHeight || draft.updateMultiLine) && field) {
+        if (layout == nullptr) {
+            setError(error, u"У поля «" + itemWanted + u"» нет узла макета");
+            return false;
+        }
+        if (draft.updateWidth) {
+            setIntegerChild(*layout, 2, draft.width > 0 ? draft.width : 0);
+        }
+        if (draft.updateHeight) {
+            setIntegerChild(*layout, 3, draft.height > 0 ? draft.height : 0);
+        }
+        if (draft.updateMultiLine) {
+            setIntegerChild(*layout, 8, draft.multiLine ? 1 : 2);
+        }
+    }
+    if ((draft.updateOrientation || draft.updateRepresentation || draft.updateShowTitle ||
+         draft.updateBehavior || draft.updateCollapsed) && group) {
+        if (layout == nullptr) {
+            setError(error, u"У группы «" + itemWanted + u"» нет узла макета");
+            return false;
+        }
+        if (draft.updateOrientation) {
+            setIntegerChild(*layout, 1, draft.orientation != 0 ? 1 : 0);
+            setIntegerChild(*layout, 27, draft.orientation != 0 ? 1 : 0);
+        }
+        if (draft.updateRepresentation) {
+            setIntegerChild(*layout, 3, draft.representation);
+        }
+        if (draft.updateShowTitle) {
+            setIntegerChild(*layout, 4, draft.showTitle ? 1 : 0);
+        }
+        if (draft.updateBehavior || draft.updateCollapsed) {
+            // В бинарной раскладке обычной группы Behavior=Collapsible — это
+            // поля 10 и 24; состояние «свёрнута» — поле 12.  Поле 10 само по
+            // себе (без 24) встречается у старых форм и не означает
+            // раскрываемую группу.
+            const int behavior = draft.updateBehavior ? draft.behavior : 0;
+            if (behavior == 1) {
+                setIntegerChild(*layout, 10, 1);
+                setIntegerChild(*layout, 24, 1);
+                setIntegerChild(*layout, 28, 1);
+            } else {
+                setIntegerChild(*layout, 10, 0);
+                setIntegerChild(*layout, 24, 0);
+                setIntegerChild(*layout, 28, 3);
+            }
+            setIntegerChild(*layout, 11, 0);
+            if (draft.updateCollapsed) {
+                setIntegerChild(*layout, 12, draft.collapsed ? 1 : 0);
+            }
+        }
+    }
+    if (!draft.updateTitle && !draft.updateTooltip && !draft.updateTitleLocation &&
+        !draft.updateVisible && !draft.updateEnabled && !draft.updateReadOnly &&
+        !draft.updateMultiLine && !draft.updateWidth && !draft.updateHeight &&
+        !draft.updateOrientation && !draft.updateRepresentation &&
+        !draft.updateShowTitle && !draft.updateBehavior && !draft.updateCollapsed &&
+        !draft.updateColumnsCount) {
+        setError(error, u"Не указаны изменения элемента формы");
+        return false;
+    }
+
+    const std::vector<std::uint8_t> payload = encodePayload(serializeTextNode(targetRoot));
+    rows[payloadIndex].stored = v8::storage::deflateStored(payload);
+    rows[payloadIndex].dataSize = numberText(payload.size());
+    std::size_t versionsIndex = rows.size();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].name == kVersionsFile) {
+            versionsIndex = i;
+            break;
+        }
+    }
+    if (versionsIndex == rows.size()) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(rows[versionsIndex].stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedVersions =
+        upsertVersion(*versionsText, formUuid + u".0", error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    rows[versionsIndex].stored = v8::storage::deflateStored(versionsPayload);
+    rows[versionsIndex].dataSize = numberText(versionsPayload.size());
+
+    if (!rewriteStagedRows(editor, stagedRows, rows, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = formUuid;
+    }
+    return true;
+}
+
 bool addFormGroup(DatabaseEditor& editor, const FormGroupDraft& draft, FormWriteResult* result,
                   std::u16string* error) {
     if (result != nullptr) {

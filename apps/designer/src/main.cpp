@@ -419,6 +419,10 @@ int main(int argc, char** argv) {
     const int formIndex = arguments.indexOf(QStringLiteral("--open-form"));
     if (formIndex >= 0 && formIndex + 2 < arguments.size()) {
         window.openFormByName(arguments.at(formIndex + 1), arguments.at(formIndex + 2));
+        const int formItemIndex = arguments.indexOf(QStringLiteral("--form-item"));
+        if (formItemIndex >= 0 && formItemIndex + 1 < arguments.size()) {
+            window.selectOpenFormItem(arguments.at(formItemIndex + 1));
+        }
     }
 
     // `--open-form-xml <Form.xml>` показывает платформенную XML-выгрузку
