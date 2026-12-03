@@ -58,7 +58,7 @@ ObjectPalette::ObjectPalette(QWidget* parent) : QWidget(parent) {
 
     sections_ = new QListWidget(this);
     sections_->setObjectName(QStringLiteral("objectSections"));
-    sections_->setFixedWidth(210);
+    sections_->setFixedWidth(160);
     sections_->setFrameShape(QFrame::NoFrame);
 
     pages_ = new QStackedWidget(this);

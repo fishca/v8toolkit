@@ -209,6 +209,8 @@ private:
     FormView* currentFormView() const;
     void updateObjectInspectorForCurrentTab();
     void showMessagesDock();
+    /// Показать свойства метаданных в док-инспекторе (не в центральной вкладке).
+    void showMetadataInspector(const QString& title = {});
     void updatePageChrome();
     void updateDesignerTabTitle(FormDesigner* designer);
     void populateTree();
@@ -388,6 +390,7 @@ private:
     /// Вкладка «Свойства»: палитра объекта для узла метаданных и плоская
     /// таблица для остальных узлов дерева (корень, коллекции, состав).
     QStackedWidget* propertiesStack_ = nullptr;
+    QStackedWidget* objectInspectorStack_ = nullptr;
     QTableWidget* properties_ = nullptr;
     ObjectPalette* objectPalette_ = nullptr;
     QTabWidget* tabs_ = nullptr;

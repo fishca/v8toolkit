@@ -796,7 +796,7 @@ void MainWindow::buildCentralWidget() {
     (void)new BslHighlighter(editor_->document());
     moduleLayout->addWidget(editor_);
 
-    propertiesStack_ = new QStackedWidget(tabs_);
+    propertiesStack_ = new QStackedWidget(this);
     properties_ = new QTableWidget(0, 2, propertiesStack_);
     properties_->setObjectName(QStringLiteral("propertiesTable"));
     properties_->setHorizontalHeaderLabels(
@@ -827,7 +827,6 @@ void MainWindow::buildCentralWidget() {
     outputLayout->addWidget(output_);
 
     tabs_->addTab(moduleTab_, QStringLiteral("Модуль"));
-    tabs_->addTab(propertiesStack_, QStringLiteral("Свойства"));
 
     outputDock_ = new QDockWidget(QStringLiteral("Сообщения"), this);
     outputDock_->setObjectName(QStringLiteral("outputDock"));
@@ -897,14 +896,18 @@ void MainWindow::buildCentralWidget() {
 
 void MainWindow::createObjectInspectorDock() {
     objectInspector_ = new ObjectInspector(this);
+    objectInspectorStack_ = new QStackedWidget(this);
+    objectInspectorStack_->addWidget(objectInspector_);
+    objectInspectorStack_->addWidget(propertiesStack_);
+    objectInspectorStack_->setCurrentWidget(objectInspector_);
     objectInspectorDock_ = new QDockWidget(QStringLiteral("Инспектор объектов"), this);
     objectInspectorDock_->setObjectName(QStringLiteral("objectInspectorDock"));
     objectInspectorDock_->setAllowedAreas(Qt::AllDockWidgetAreas);
     objectInspectorDock_->setFeatures(QDockWidget::DockWidgetMovable |
                                       QDockWidget::DockWidgetFloatable |
                                       QDockWidget::DockWidgetClosable);
-    objectInspectorDock_->setWidget(objectInspector_);
-    objectInspectorDock_->setMinimumWidth(420);
+    objectInspectorDock_->setWidget(objectInspectorStack_);
+    objectInspectorDock_->setMinimumWidth(480);
     addDockWidget(Qt::RightDockWidgetArea, objectInspectorDock_);
     objectInspectorDock_->hide();
 
@@ -968,15 +971,40 @@ void MainWindow::showMessagesDock() {
     }
 }
 
+void MainWindow::showMetadataInspector(const QString& title) {
+    if (objectInspectorStack_ == nullptr || propertiesStack_ == nullptr) {
+        return;
+    }
+    objectInspectorStack_->setCurrentWidget(propertiesStack_);
+    if (objectInspectorDock_ == nullptr) {
+        return;
+    }
+    objectInspectorDock_->setWindowTitle(title.isEmpty() ? QStringLiteral("Свойства объекта")
+                                                       : QStringLiteral("Свойства: ") + title);
+    objectInspectorDock_->show();
+    objectInspectorDock_->raise();
+    if (inspectorDockAction_ != nullptr && !inspectorDockAction_->isChecked()) {
+        const QSignalBlocker blocker(inspectorDockAction_);
+        inspectorDockAction_->setChecked(true);
+    }
+}
+
 void MainWindow::updateObjectInspectorForCurrentTab() {
     if (objectInspectorDock_ == nullptr || objectInspector_ == nullptr) {
         return;
     }
     FormView* view = currentFormView();
     if (view == nullptr) {
+        if (objectInspectorStack_ != nullptr &&
+            objectInspectorStack_->currentWidget() == propertiesStack_) {
+            return;
+        }
         objectInspector_->clearObject();
         objectInspectorDock_->setWindowTitle(QStringLiteral("Инспектор объектов"));
         return;
+    }
+    if (objectInspectorStack_ != nullptr) {
+        objectInspectorStack_->setCurrentWidget(objectInspector_);
     }
     if (inspectorDockAction_ == nullptr || inspectorDockAction_->isChecked()) {
         objectInspectorDock_->show();
@@ -1155,7 +1183,7 @@ bool MainWindow::selectTreeNode(const QString& text) {
     }
     tree_->setCurrentItem(item);
     tree_->scrollToItem(item);
-    tabs_->setCurrentWidget(propertiesStack_);
+    showMetadataInspector();
     return true;
 }
 
@@ -1709,6 +1737,8 @@ void MainWindow::checkModule() {
 }
 
 void MainWindow::showProperties(int objectIndex, int attributeIndex) {
+    propertiesStack_->setCurrentWidget(properties_);
+    showMetadataInspector();
     properties_->setRowCount(0);
 
     const auto addRow = [this](const QString& name, const QString& value) {
@@ -1747,6 +1777,7 @@ void MainWindow::showProperties(int objectIndex, int attributeIndex) {
 void MainWindow::showCfProperties(QTreeWidgetItem* item) {
     properties_->setRowCount(0);
     propertiesStack_->setCurrentWidget(properties_);
+    showMetadataInspector();
     if (cfReader_ == nullptr) {
         objectPalette_->clear();
         return;
@@ -1871,7 +1902,7 @@ void MainWindow::showCfProperties(QTreeWidgetItem* item) {
         // то, что пользователь ожидает увидеть.
         objectPalette_->setView(v8::metadata::cf::buildObjectView(*cfReader_, object));
         propertiesStack_->setCurrentWidget(objectPalette_);
-        tabs_->setCurrentWidget(propertiesStack_);
+        showMetadataInspector(toQString(object.displayName()));
         return;
     }
 
@@ -6429,8 +6460,6 @@ void MainWindow::updateCommandHint() {
         hint = QStringLiteral("Управляемая форма · просмотр");
     } else if (dynamic_cast<v8::formui::ControlGallery*>(current) != nullptr) {
         hint = QStringLiteral("Галерея контролов");
-    } else if (current == propertiesStack_) {
-        hint = QStringLiteral("Свойства объекта");
     } else if (current == outputTab_) {
         hint = QStringLiteral("Сообщения");
     } else if (current != nullptr) {

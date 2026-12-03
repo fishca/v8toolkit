@@ -77,6 +77,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0076](0076-binary-form-datapath-title.md) | DataPath и заголовки бинарной формы в v8toolkit | implemented |
 | [0077](0077-object-inspector.md) | Object Inspector для элементов управляемой формы | implemented |
 | [0078](0078-dockable-metadata-tree.md) | Док-панели дерева, инспектора и сообщений, компактная оболочка | implemented |
+| [0079](0079-metadata-properties-inspector.md) | Свойства метаданных — в инспекторе объектов | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
