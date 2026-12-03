@@ -328,7 +328,8 @@ QTabWidget#documentTabs::pane {
     border: 1px solid @stroke; border-radius: 6px; background: @layer; top: -1px;
 }
 QTabWidget#documentTabs QTabBar::tab {
-    background: @layerAlt; color: @secondary; padding: 6px 12px; margin-right: 2px;
+    background: @layerAlt; color: @secondary; padding: 2px 10px; margin-right: 2px;
+    font-size: 12px;
     border: 1px solid @stroke; border-bottom: none;
     border-top-left-radius: 6px; border-top-right-radius: 6px;
 }
@@ -341,7 +342,8 @@ QTabWidget#objectInspectorTabs::pane, QTabWidget#formLeftTabs::pane {
     border: 1px solid @stroke; border-radius: 4px; background: @layer;
 }
 QTabWidget#objectInspectorTabs QTabBar::tab, QTabWidget#formLeftTabs QTabBar::tab {
-    border: 1px solid @stroke; border-bottom: none; padding: 5px 8px;
+    border: 1px solid @stroke; border-bottom: none; padding: 1px 7px;
+    font-size: 11px;
     background: @layerAlt; color: @secondary;
 }
 QTabWidget#objectInspectorTabs QTabBar::tab:selected,
