@@ -480,7 +480,9 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
         // заголовке окна 1С показывает её Title.
         header_->setText(title_ + QStringLiteral(" — ") + toQString(form_.title));
     }
-    QString hint = QStringLiteral("Просмотр · управляемая форма из базы · правки в превью");
+    QString hint = addFieldHandler_ != nullptr
+                       ? QStringLiteral("Управляемая форма из базы · можно добавлять поля")
+                       : QStringLiteral("Просмотр · управляемая форма из базы · правки в превью");
     if (!elementName_.isEmpty()) {
         hint += QStringLiteral(" · элемент ") + elementName_;
     }
@@ -621,7 +623,10 @@ void FormView::updateInspector(const v8::form::Item* item) {
     if (saveXmlButton_ != nullptr) {
         saveXmlButton_->setEnabled(hasItem && xmlSource);
     }
-    const bool canAddChild =
+    const bool canAddField =
+        hasItem && (xmlSource || addFieldHandler_ != nullptr) && item != nullptr &&
+        item->type == v8::form::ItemType::Group;
+    const bool canAddGroup =
         hasItem && xmlSource && item != nullptr &&
         item->type == v8::form::ItemType::Group;
     // В командную панель можно добавлять только кнопки; поля и группы — нет.
@@ -630,10 +635,10 @@ void FormView::updateInspector(const v8::form::Item* item) {
         (item->type == v8::form::ItemType::Group ||
          item->type == v8::form::ItemType::AutoCommandBar);
     if (addFieldButton_ != nullptr) {
-        addFieldButton_->setEnabled(canAddChild);
+        addFieldButton_->setEnabled(canAddField);
     }
     if (addGroupButton_ != nullptr) {
-        addGroupButton_->setEnabled(canAddChild);
+        addGroupButton_->setEnabled(canAddGroup);
     }
     if (addFormButton_ != nullptr) {
         addFormButton_->setEnabled(canAddButton);
@@ -758,7 +763,16 @@ bool FormView::reloadFromXml(const QString& selectName) {
     return true;
 }
 
+void FormView::setAddFieldHandler(std::function<void(const QString&)> handler) {
+    addFieldHandler_ = std::move(handler);
+}
+
 void FormView::addFieldToForm() {
+    if (addFieldHandler_ != nullptr && selectedItem_ != nullptr &&
+        selectedItem_->type == v8::form::ItemType::Group) {
+        addFieldHandler_(toQString(selectedItem_->name));
+        return;
+    }
     if (selectedItem_ == nullptr ||
         selectedItem_->type != v8::form::ItemType::Group ||
         selectedItem_->id.empty()) {

@@ -231,7 +231,9 @@ private:
     void selectCfObjectNode(const v8::metadata::cf::Object& object);
     /// Opens a parsed managed form in its own read-only tab.
     void openFormTab(const QString& title, const QString& elementName,
-                     const std::vector<std::uint8_t>& payload);
+                     const std::vector<std::uint8_t>& payload,
+                     const QString& catalogName = QString(),
+                     const QString& formName = QString());
     /// Opens a spreadsheet document (MXL) in its own read-only tab; binary
     /// templates are shown as a hex preview.
     void openTemplateTab(const QString& title, const QString& elementName,
@@ -260,7 +262,8 @@ private:
     void createFormInDatabase(const QString& catalogName);
     void renameFormInDatabase(const QString& catalogName, const QString& formName);
     void deleteFormInDatabase(const QString& catalogName, const QString& formName);
-    void addFieldToFormInDatabase(const QString& catalogName, const QString& formName);
+    void addFieldToFormInDatabase(const QString& catalogName, const QString& formName,
+                                  const QString& suggestedGroup = QString());
     void removeFieldFromFormInDatabase(const QString& catalogName, const QString& formName);
     void moveFieldInFormInDatabase(const QString& catalogName, const QString& formName,
                                    bool up);

@@ -3034,7 +3034,9 @@ void MainWindow::openCfEntry(QTreeWidgetItem* item) {
 
     const QString key = toQString(elementName);
     if (section.kind == v8::metadata::cf::SectionKind::Forms) {
-        openFormTab(title, key, payload);
+        const QString formCatalog =
+            category.typeTitle == u"Справочник" ? toQString(object.name) : QString();
+        openFormTab(title, key, payload, formCatalog, toQString(entry.name));
     } else {
         openTemplateTab(title, key, payload);
     }
@@ -3385,7 +3387,9 @@ bool MainWindow::openContentByName(const QString& objectQuery, const QString& en
     const QString key = toQString(elementName);
     selectCfObjectNode(*object);
     if (kind == v8::metadata::cf::SectionKind::Forms) {
-        openFormTab(title, key, payload);
+        const QString formCatalog =
+            object->typeTitle == u"Справочник" ? toQString(object->name) : QString();
+        openFormTab(title, key, payload, formCatalog, toQString(entry->name));
     } else {
         openTemplateTab(title, key, payload);
     }
@@ -3760,7 +3764,8 @@ void MainWindow::showContentMessage(const QString& key, const QString& title, co
 }
 
 void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
-                                          const QString& formName) {
+                                          const QString& formName,
+                                          const QString& suggestedGroup) {
     if (cfPath_.isEmpty()) {
         return;
     }
@@ -3780,7 +3785,7 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
     const QString groupName = QInputDialog::getText(
         this, QStringLiteral("Добавить поле формы"),
         QStringLiteral("Группа (пусто — верхний уровень):"), QLineEdit::Normal,
-        QString(), &ok);
+        suggestedGroup, &ok);
     if (!ok) {
         return;
     }
@@ -3837,6 +3842,24 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
     }
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
+    // Если форма уже открыта, показать новое поле сразу, не закрывая вкладку.
+    const QString formKey = toQString(result.uuid) + QStringLiteral(".0");
+    if (auto* openView = dynamic_cast<FormView*>(contentTabs_.value(formKey))) {
+        if (cfReader_ != nullptr) {
+            std::vector<std::uint8_t> updatedPayload;
+            std::u16string readError;
+            if (cfReader_->readElementPayload(formKey.toStdU16String(), &updatedPayload,
+                                             &readError)) {
+                v8::form::Form updated;
+                if (v8::form::parseForm(updatedPayload, &updated, &readError)) {
+                    openView->setForm(updated, formName, formKey);
+                    if (!groupName.trimmed().isEmpty()) {
+                        openView->selectFormItem(groupName.trimmed());
+                    }
+                }
+            }
+        }
+    }
     appendOutput(groupName.trimmed().isEmpty()
                      ? QStringLiteral("В форму «%1» добавлено поле «%2»")
                            .arg(formName, fieldName.trimmed())
@@ -4642,7 +4665,8 @@ bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
 }
 
 void MainWindow::openFormTab(const QString& title, const QString& elementName,
-                             const std::vector<std::uint8_t>& payload) {
+                             const std::vector<std::uint8_t>& payload,
+                             const QString& catalogName, const QString& formName) {
     v8::form::Form form;
     std::u16string error;
     if (!v8::form::parseForm(payload, &form, &error)) {
@@ -4662,6 +4686,11 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
     }
 
     auto* view = new FormView(tabs_);
+    if (!catalogName.isEmpty() && !formName.isEmpty()) {
+        view->setAddFieldHandler([this, catalogName, formName](const QString& group) {
+            addFieldToFormInDatabase(catalogName, formName, group);
+        });
+    }
     view->setForm(form, title, elementName);
     addContentTab(elementName, title, view);
 }

@@ -2,6 +2,9 @@
 
 #include <QHash>
 #include <QString>
+
+#include <functional>
+#include <utility>
 #include <QWidget>
 
 #include "v8/form/form.h"
@@ -47,6 +50,11 @@ public:
 
     /// Сохраняет свойства выбранного элемента в исходный Form.xml.
     bool saveSelectedFormItem();
+
+    /// Для формы, открытой из `.1CD`, кнопка «Добавить поле…» должна писать
+    /// в бинарный payload, а не в несуществующий Form.xml.  Обработчик
+    /// получает имя выбранной группы и вызывается вместо XML-редактора.
+    void setAddFieldHandler(std::function<void(const QString&)> handler);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -101,6 +109,7 @@ private:
     QWidget* inspector_ = nullptr;
     QPushButton* saveXmlButton_ = nullptr;
     QPushButton* addFieldButton_ = nullptr;
+    std::function<void(const QString&)> addFieldHandler_;
     QPushButton* addGroupButton_ = nullptr;
     QPushButton* addFormButton_ = nullptr;
     QPushButton* removeButton_ = nullptr;
