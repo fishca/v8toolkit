@@ -1008,6 +1008,10 @@ void FormView::fillPreview() {
         QLayoutItem* item = nullptr;
         while ((item = previewLayout_->takeAt(0)) != nullptr) {
             if (QWidget* widget = item->widget()) {
+                // Отцепляем сразу: deleteLater оставлял старые FieldRow
+                // детьми до следующей итерации событий, и выравнивание
+                // подписей учитывало уже удалённые строки.
+                widget->setParent(nullptr);
                 widget->deleteLater();
             }
             delete item;
@@ -1015,13 +1019,45 @@ void FormView::fillPreview() {
     }
     if (previewContent_ == nullptr) {
         previewContent_ = new QWidget(previewArea_);
+        // Форма 1С рассчитана на ширину порядка 900 px; принудительное
+        // сжатие до узкой панели превращало поля в микроколонки.  Лучше
+        // сохранить естественную ширину и дать горизонтальную прокрутку.
+        previewContent_->setMinimumWidth(900);
         previewLayout_ = new QVBoxLayout(previewContent_);
         previewLayout_->setContentsMargins(16, 12, 16, 16);
         previewLayout_->setSpacing(8);
         previewArea_->setWidget(previewContent_);
     }
 
+    // Автоматическая командная панель формы в дереве скрыта (как в
+    // Конфигураторе), но в макете она должна быть сверху.
+    for (const v8::form::Item& item : form_.items) {
+        if (item.visible && item.type == v8::form::ItemType::AutoCommandBar) {
+            if (QWidget* bar = buildCommandBarWidget(item)) {
+                previewLayout_->addWidget(bar);
+            }
+        }
+    }
     addItemsToLayout(previewLayout_, form_.items);
+
+    // Колонка подписей — общая на форму: в 1С значения начинаются на одной
+    // вертикали, а не сдвигаются под длину каждой подписи.
+    int captionWidth = 0;
+    QVector<v8::formui::FieldRow*> rows;
+    for (QWidget* widget : previewContent_->findChildren<QWidget*>()) {
+        if (auto* row = dynamic_cast<v8::formui::FieldRow*>(widget)) {
+            rows.append(row);
+            captionWidth = std::max(captionWidth, row->captionNaturalWidth());
+        }
+    }
+    if (!rows.isEmpty()) {
+        captionWidth = std::clamp(captionWidth, 110, 200);
+        for (v8::formui::FieldRow* row : rows) {
+            row->setCaptionWidth(captionWidth);
+            row->setMinimumWidth(captionWidth + 150);
+        }
+    }
+
     if (previewLayout_->count() == 0) {
         auto* empty = new QLabel(QStringLiteral("В форме нет видимых элементов."), previewContent_);
         empty->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kMuted.name());
@@ -1074,6 +1110,49 @@ QWidget* FormView::buildItemWidget(const v8::form::Item& item) {
     return nullptr;
 }
 
+QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
+    auto* bar = new v8::formui::CommandBar(previewContent_);
+    int buttons = 0;
+    for (const v8::form::Item& child : item.children) {
+        if (!child.visible || child.type != v8::form::ItemType::Button ||
+            child.title.empty()) {
+            continue;
+        }
+        auto* button = new v8::formui::Button(toQString(child.title), bar);
+        button->setKind(v8::formui::Button::Kind::Flat);
+        button->setToolTip(toQString(child.title));
+        // Подменю и кнопки с картинкой 1С рисует иконками без текста:
+        // иначе «Создать на основании», «Печать», «Отчёты» и кнопки
+        // изображения растягивают панель шире формы и обрезаются.
+        const bool nestedBar = item.type != v8::form::ItemType::AutoCommandBar;
+        const bool iconOnly =
+            child.popup ||
+            (nestedBar && child.commandBarButton) ||
+            (child.buttonRepresentation == u"Picture" && !child.picture.empty());
+        if (iconOnly) {
+            button->setGlyph(buttonGlyph(child));
+            button->setIconOnly(true);
+            button->setDropDown(child.popup);
+            button->setMinimumWidth(child.popup ? 38 : 30);
+        } else {
+            button->setMinimumWidth(button->fontMetrics().horizontalAdvance(
+                                        toQString(child.title)) +
+                                    24);
+        }
+        registerWidget(child, button);
+        // Вложенные панели внутри групп рисуем обычными кнопками:
+        // плоские подписи без рамок сливаются в нечитаемую строку.
+        bar->addButton(button, false);
+        ++buttons;
+    }
+    bar->addStretch();
+    if (buttons == 0) {
+        delete bar;
+        return nullptr;
+    }
+    return bar;
+}
+
 QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
     if (isPages(item)) {
         if (!item.pagesAsTabs) {
@@ -1090,9 +1169,6 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
             return container;
         }
         auto* tabs = new v8::formui::TabWidget(previewContent_);
-        // Скрытые страницы «Реквизиты» содержат широкие горизонтальные
-        // группы; их sizeHint не должен растягивать весь стек и уводить
-        // содержимое активной страницы за правый край.
         tabs->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
         tabs->setMinimumWidth(0);
         for (const v8::form::Item& page : item.children) {
@@ -1126,45 +1202,7 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
     }
 
     if (isCommandBar(item)) {
-        auto* bar = new v8::formui::CommandBar(previewContent_);
-        int buttons = 0;
-        for (const v8::form::Item& child : item.children) {
-            if (!child.visible || child.type != v8::form::ItemType::Button ||
-                child.title.empty()) {
-                continue;
-            }
-            auto* button = new v8::formui::Button(toQString(child.title), bar);
-            button->setKind(v8::formui::Button::Kind::Flat);
-            button->setToolTip(toQString(child.title));
-            // Подменю и кнопки с картинкой 1С рисует иконками без текста:
-            // иначе «Создать на основании», «Печать», «Отчёты» и кнопки
-            // изображения растягивают панель шире формы и обрезаются.
-            const bool nestedBar = item.type != v8::form::ItemType::AutoCommandBar;
-            const bool iconOnly =
-                child.popup ||
-                (nestedBar && child.commandBarButton) ||
-                (child.buttonRepresentation == u"Picture" && !child.picture.empty());
-            if (iconOnly) {
-                button->setGlyph(buttonGlyph(child));
-                button->setIconOnly(true);
-                button->setMinimumWidth(30);
-            } else {
-                button->setMinimumWidth(button->fontMetrics().horizontalAdvance(
-                                            toQString(child.title)) +
-                                        24);
-            }
-            registerWidget(child, button);
-            // Вложенные панели внутри групп рисуем обычными кнопками:
-            // плоские подписи без рамок сливаются в нечитаемую строку.
-            bar->addButton(button, false);
-            ++buttons;
-        }
-        bar->addStretch();
-        if (buttons == 0) {
-            delete bar;
-            return nullptr;
-        }
-        return bar;
+        return buildCommandBarWidget(item);
     }
 
     // Обычная группа: рамка 1С, заголовок на линии рамки и содержимое.
@@ -1214,7 +1252,13 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
                 QWidget* widget = buildItemWidget(child);
                 if (widget != nullptr) {
                     registerWidget(child, widget);
-                    rowLayout->addWidget(widget);
+                    // Явная ширина в единицах формы — доля колонки; без неё
+                    // элемент получает обычный sizeHint, а не 1 % от строки.
+                    // Растяжка 100-width превращала поля в микроколонки.
+                    const int factor = child.widthUnits > 0
+                                           ? std::clamp(child.widthUnits, 1, 200)
+                                           : 0;
+                    rowLayout->addWidget(widget, factor);
                     hasChildren = true;
                 }
             }
@@ -1291,6 +1335,18 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     case v8::form::FieldKind::Input:
     case v8::form::FieldKind::Unknown:
     default: {
+        if (item.multiLine) {
+            auto* text = new v8::formui::TextEdit(previewContent_);
+            const int height = item.heightUnits > 0
+                                   ? std::clamp(item.heightUnits * 10, 56, 360)
+                                   : 64;
+            text->setMinimumHeight(height);
+            if (item.widthUnits > 0) {
+                text->setMinimumWidth(std::clamp(item.widthUnits * 10, 160, 700));
+            }
+            editor = text;
+            break;
+        }
         auto* input = new v8::formui::LineEdit(previewContent_);
         if (item.fieldKind != v8::form::FieldKind::Input &&
             item.fieldKind != v8::form::FieldKind::Unknown) {
@@ -1309,7 +1365,9 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     if (editor == nullptr) {
         return nullptr;
     }
-    if (item.titleLocation == v8::form::TitleLocation::None || caption.isEmpty()) {
+    if (!item.showTitle ||
+        item.titleLocation == v8::form::TitleLocation::None ||
+        caption.isEmpty()) {
         return editor;
     }
 
@@ -1319,9 +1377,9 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
         item.titleLocation == v8::form::TitleLocation::Left) {
         auto* row = new v8::formui::FieldRow(caption, editor, previewContent_);
         const int captionWidth =
-        qBound(110, row->fontMetrics().horizontalAdvance(caption) + 12, 260);
-    row->setCaptionWidth(captionWidth);
-    row->setMinimumWidth(captionWidth + 150);
+            qBound(110, row->fontMetrics().horizontalAdvance(caption) + 12, 260);
+        row->setCaptionWidth(captionWidth);
+        row->setMinimumWidth(captionWidth + 150);
         return row;
     }
 

@@ -124,6 +124,56 @@ Palette darkVariant(const Palette& light) {
 /// Индиго: холодная синяя гамма с плотным акцентом.  Белые поля и спокойный
 /// фон, чтобы длинные формы не утомляли, а кнопка по умолчанию и фокус
 /// читались сразу.
+/// Нейтральная светлая гамма Конфигуратора 1С: серый фон формы, белые поля,
+/// синий фокус и табличные заголовки без декоративной подкраски.  Это не
+/// копия скина платформы, а база для сравнения макета с 1С.
+Palette oneCPalette() {
+    return {
+        .formBackground = rgb(0xF0F0F0),
+        .text = rgb(0x1A1A1A),
+        .muted = rgb(0x555555),
+        .headingText = rgb(0x1A1A1A),
+        .disabledText = rgb(0x8A8A8A),
+        .fieldBackground = rgb(0xFFFFFF),
+        .fieldBorder = rgb(0xA6A6A6),
+        .readonlyBackground = rgb(0xF5F5F5),
+        .border = rgb(0xD2D2D2),
+        .borderStrong = rgb(0xA8A8A8),
+        .focus = rgb(0x5B9BD5),
+        .link = rgb(0x1A5FB4),
+        .selected = rgb(0xD6E8F7),
+        .hover = rgb(0xECECEC),
+        .success = rgb(0x2E7D32),
+        .danger = rgb(0xB00020),
+        .fieldButtonTop = rgb(0xFAFAFA),
+        .fieldButtonBottom = rgb(0xE6E6E6),
+        .fieldButtonHoverTop = rgb(0xFFFFFF),
+        .fieldButtonHoverBottom = rgb(0xDCE8F5),
+        .buttonFaceBottom = rgb(0xE4E4E4),
+        .buttonBorder = rgb(0xA6A6A6),
+        .buttonBorderBottom = rgb(0x8C8C8C),
+        .buttonHoverTop = rgb(0xFFFFFF),
+        .buttonHoverBottom = rgb(0xE8F1FA),
+        .buttonHoverBorder = rgb(0x5B9BD5),
+        .buttonDownTop = rgb(0xD6E8F7),
+        .buttonDownBottom = rgb(0xC5DDF2),
+        .buttonDownBorder = rgb(0x3E7CB5),
+        .buttonPrimaryTop = rgb(0xEAF2FB),
+        .buttonPrimaryBottom = rgb(0xD6E4F5),
+        .buttonPrimaryBorder = rgb(0x7EA6D8),
+        .buttonPrimaryBorderBottom = rgb(0x6A93C9),
+        .primaryText = rgb(0x1A1A1A),
+        .buttonDisabledFace = rgb(0xF0F0F0),
+        .buttonDisabledBorder = rgb(0xD0D0D0),
+        .tabBackground = rgb(0xE4E4E4),
+        .tabBorder = rgb(0xB8B8B8),
+        .tableHeader = rgb(0xE8E8E8),
+        .tableGrid = rgb(0xD0D0D0),
+        .tableBorder = rgb(0xA0A0A0),
+        .tableAlternate = rgb(0xF7F7F7),
+    };
+}
+
 Palette indigoPalette() {
     return {
         .formBackground = rgb(0xF2F5FC),
@@ -416,6 +466,10 @@ Palette winePalette() {
 
 const std::vector<Theme>& themeList() {
     static const std::vector<Theme> list = {
+        {QStringLiteral("1c"), QStringLiteral("1С"),
+         QStringLiteral("Нейтральная гамма Конфигуратора: серый фон, белые поля, "
+                        "синий фокус и серые табличные заголовки."),
+         oneCPalette(), darkVariant(oneCPalette())},
         {QStringLiteral("indigo"), QStringLiteral("Индиго"),
          QStringLiteral("Холодная синяя гамма с плотным индиговым акцентом: белые поля, "
                         "спокойный фон, кнопка по умолчанию — с белым текстом."),

@@ -41,6 +41,9 @@ public:
     FieldRow(const QString& caption, QWidget* field, QWidget* parent = nullptr);
 
     void setCaptionWidth(int width);
+    /// Ширина подписи с учётом двоеточия и небольшого зазора — по ней
+    /// выравнивается колонка подписей в группе.
+    int captionNaturalWidth() const;
 
 private:
     QLabel* caption_ = nullptr;

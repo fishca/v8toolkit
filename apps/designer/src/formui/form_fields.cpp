@@ -198,7 +198,9 @@ FieldRow::FieldRow(const QString& caption, QWidget* field, QWidget* parent)
 
     caption_ = new Label(caption + QStringLiteral(":"), this);
     const bool tallField = field_->minimumHeight() > style::kFieldHeight + 4;
-    caption_->setAlignment(Qt::AlignRight | (tallField ? Qt::AlignTop : Qt::AlignVCenter));
+    // В управляемых формах 1С подпись стоит слева от поля и выровнена по
+    // левому краю; колонка значений начинается на одной вертикали.
+    caption_->setAlignment(Qt::AlignLeft | (tallField ? Qt::AlignTop : Qt::AlignVCenter));
     if (tallField) {
         caption_->setContentsMargins(0, 3, 0, 0);
     }
@@ -212,6 +214,10 @@ FieldRow::FieldRow(const QString& caption, QWidget* field, QWidget* parent)
 
 void FieldRow::setCaptionWidth(int width) {
     caption_->setFixedWidth(width);
+}
+
+int FieldRow::captionNaturalWidth() const {
+    return caption_->fontMetrics().horizontalAdvance(caption_->text()) + 8;
 }
 
 LineEdit::LineEdit(QWidget* parent) : QLineEdit(parent) {

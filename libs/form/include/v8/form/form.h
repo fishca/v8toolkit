@@ -118,6 +118,8 @@ struct Item {
     bool collapsed = false;
     bool enabled = true;
     bool readOnly = false;
+    /// `<MultiLine>true</MultiLine>` — поле ввода рисуется многострочным.
+    bool multiLine = false;
     bool defaultButton = false;
     /// Кнопка с подменю (Popup): в командной панели 1С рисуется иконкой.
     bool popup = false;

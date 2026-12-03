@@ -543,7 +543,7 @@ V8_TEST(form_xml_parses_titles_data_paths_and_tables) {
         <UsualGroup name="Группа" id="3">
             <Group>Horizontal</Group>
             <ChildItems>
-                <InputField name="Поле" id="4"><DataPath>Объект.Имя</DataPath></InputField>
+                <InputField name="Поле" id="4"><DataPath>Объект.Имя</DataPath><MultiLine>true</MultiLine></InputField>
             </ChildItems>
         </UsualGroup>
         <Table name="Список" id="5">
@@ -577,6 +577,7 @@ V8_TEST(form_xml_parses_titles_data_paths_and_tables) {
     CHECK_EQ(form.items[0].children[0].title, u"Записать");
     CHECK_EQ(form.items[1].title, u"Привет");
     CHECK(form.items[2].orientation == 1);
+    CHECK(form.items[2].children[0].multiLine);
     CHECK_EQ(form.items[3].children[0].title, u"Ссылка");
     CHECK_EQ(form.attributes.size(), 1u);
     CHECK_EQ(form.attributes[0].columns.size(), 1u);

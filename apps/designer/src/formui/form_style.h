@@ -77,7 +77,7 @@ inline const QColor& kTableAlternate = activePalette().tableAlternate;
 // Метрики 1С 8.3, в логических пикселях.  Кегль подобран под метрики:
 // Segoe UI 14 px по высоте строчных совпадает с Arial 13 px, которым сняты
 // эталонные размеры, поэтому поля 25 px и строки таблицы 20 px не меняются.
-inline constexpr int kFontPixels = 14;
+inline constexpr int kFontPixels = 13;
 inline constexpr int kFontSmallPixels = 13;
 inline constexpr int kFontTitlePixels = 20;
 inline constexpr int kFieldHeight = 25;

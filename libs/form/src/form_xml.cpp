@@ -231,6 +231,7 @@ Item parseItem(const Node* node) {
     item.visible = boolOf(node, u"Visible", true);
     item.enabled = boolOf(node, u"Enabled", true);
     item.readOnly = boolOf(node, u"ReadOnly", false);
+    item.multiLine = boolOf(node, u"MultiLine", false);
     item.showTitle = boolOf(node, u"ShowTitle", true);
     item.titleLocation = titleLocationOf(node);
     item.widthUnits = intOf(node, u"Width", -1);

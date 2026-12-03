@@ -74,6 +74,7 @@ private:
     void addItemsToLayout(QVBoxLayout* layout, const std::vector<v8::form::Item>& items);
     QWidget* buildItemWidget(const v8::form::Item& item);
     QWidget* buildGroupWidget(const v8::form::Item& item);
+    QWidget* buildCommandBarWidget(const v8::form::Item& item);
     QWidget* buildFieldWidget(const v8::form::Item& item);
     QWidget* buildButtonWidget(const v8::form::Item& item);
     QWidget* buildTableWidget(const v8::form::Item& item);
