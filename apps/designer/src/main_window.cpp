@@ -57,6 +57,7 @@
 #include "catalog_attribute_dialog.h"
 #include "catalog_edit_dialog.h"
 #include "cf_catalog.h"
+#include "form_create_dialog.h"
 #include "form_view.h"
 #include "formdesign/form_designer.h"
 #include "formui/form_theme.h"
@@ -71,6 +72,7 @@
 #include "v8/bsl/interpreter.h"
 #include "v8/bsl/parser.h"
 #include "v8/form/form.h"
+#include "v8/form/form_dump_create.h"
 #include "v8/metadata/config_writer.h"
 #include "v8/metadata/platform_cache.h"
 #include "v8/metadata/object_view.h"
@@ -2094,6 +2096,11 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         connect(addTabular, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             addTabularSection(categoryIndex, objectIndex, true);
         });
+        QAction* createForm =
+            menu.addAction(QStringLiteral("Создать форму в выгрузке…"));
+        const QString catalogName = toQString(object.name);
+        connect(createForm, &QAction::triggered, this,
+                [this, catalogName] { createFormFromDump(catalogName); });
         if (opensBody || !modules.empty()) {
             menu.addSeparator();
         }
@@ -3645,6 +3652,36 @@ void MainWindow::showContentMessage(const QString& key, const QString& title, co
     layout->addWidget(label);
     layout->addStretch(1);
     addContentTab(key, title, page);
+}
+
+void MainWindow::createFormFromDump(const QString& catalogName) {
+    FormCreateDialog dialog(catalogName, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    v8::form::FormDumpCreateResult result;
+#if defined(_WIN32)
+    const std::filesystem::path dump(dialog.dumpPath().toStdWString());
+#else
+    const std::filesystem::path dump = std::filesystem::u8path(dialog.dumpPath().toStdString());
+#endif
+    if (!v8::form::createFormInDump(dump, catalogName.toStdU16String(),
+                                    dialog.formName().toStdU16String(),
+                                    dialog.synonym().toStdU16String(), &result)) {
+        QMessageBox::warning(
+            this, QStringLiteral("Создать форму"),
+            QStringLiteral("Не удалось создать форму:\n%1")
+                .arg(QString::fromStdString(result.error)));
+        return;
+    }
+    const QString formPath = QString::fromStdString(result.formXmlPath);
+    statusBar()->showMessage(QStringLiteral("Форма создана: %1").arg(formPath), 8000);
+    if (QMessageBox::question(
+            this, QStringLiteral("Создать форму"),
+            QStringLiteral("Форма создана в выгрузке:\n%1\n\nОткрыть её в редакторе?")
+                .arg(formPath)) == QMessageBox::Yes) {
+        openFormXmlFile(formPath, -1, QString(), QString(), false);
+    }
 }
 
 bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
