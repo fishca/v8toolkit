@@ -501,6 +501,54 @@ V8_TEST(metadata_add_field_to_form_without_platform) {
     }
 }
 
+V8_TEST(metadata_add_group_to_form_without_platform) {
+    TempFile file("add-group");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+        v8::metadata::FormGroupDraft group;
+        group.catalog = u"Справочник1";
+        group.form = u"Цель";
+        group.name = u"Группа1";
+        group.title = u"Группа 1";
+        CHECK(v8::metadata::addFormGroup(*editor, group, &form, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        bool group = false;
+        for (const FileRecord& row : rows) {
+            if (row.name == form.uuid + u".0") {
+                const std::string text = textOf(row);
+                group = text.find("\"Группа1\"") != std::string::npos &&
+                        text.find("\"Группа 1\"") != std::string::npos;
+            }
+        }
+        CHECK(group);
+    }
+}
+
 V8_TEST(metadata_add_catalog_accumulates_in_staged_configuration) {
     TempFile file("staged");
     CHECK(file.write(v8test::buildConfigDatabase()));

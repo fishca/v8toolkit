@@ -692,4 +692,16 @@ struct FormFieldUpdate {
 bool updateFormField(v8::storage::DatabaseEditor& editor, const FormFieldUpdate& draft,
                      FormWriteResult* result, std::u16string* error);
 
+
+/// Создание обычной группы в форме без Конфигуратора.
+struct FormGroupDraft {
+    std::u16string catalog;
+    std::u16string form;
+    std::u16string name;
+    std::u16string title;
+};
+
+bool addFormGroup(v8::storage::DatabaseEditor& editor, const FormGroupDraft& draft,
+                  FormWriteResult* result, std::u16string* error);
+
 } // namespace v8::metadata

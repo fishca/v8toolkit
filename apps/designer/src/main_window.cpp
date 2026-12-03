@@ -2003,6 +2003,12 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                                 [this, catalogName, formName] {
                                     removeFieldFromFormInDatabase(catalogName, formName);
                                 });
+                        QAction* addGroup =
+                            formMenu.addAction(QStringLiteral("Добавить группу…"));
+                        connect(addGroup, &QAction::triggered, this,
+                                [this, catalogName, formName] {
+                                    addGroupToFormInDatabase(catalogName, formName);
+                                });
                         QAction* editField =
                             formMenu.addAction(QStringLiteral("Свойства поля…"));
                         connect(editField, &QAction::triggered, this,
@@ -3955,6 +3961,67 @@ void MainWindow::editFieldInFormDatabase(const QString& catalogName,
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Свойства поля «%1» изменены").arg(fieldName.trimmed()));
+}
+
+void MainWindow::addGroupToFormInDatabase(const QString& catalogName,
+                                          const QString& formName) {
+    if (cfPath_.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const QString name = QInputDialog::getText(
+        this, QStringLiteral("Добавить группу"), QStringLiteral("Имя группы:"),
+        QLineEdit::Normal, QStringLiteral("Группа1"), &ok);
+    if (!ok || name.trimmed().isEmpty()) {
+        return;
+    }
+    const QString title = QInputDialog::getText(
+        this, QStringLiteral("Добавить группу"), QStringLiteral("Заголовок:"),
+        QLineEdit::Normal, name.trimmed(), &ok);
+    if (!ok) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Добавить группу"), toQString(failure));
+        return;
+    }
+    v8::metadata::FormGroupDraft draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.name = name.trimmed().toStdU16String();
+    draft.title = title.toStdU16String();
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::addFormGroup(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Добавить группу"), toQString(failure));
+        return;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Добавить группу"),
+                             QStringLiteral("Не удалось применить изменение:\n%1")
+                                 .arg(toQString(failure)));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("В форму «%1» добавлена группа «%2»")
+                     .arg(formName, name.trimmed()));
 }
 
 void MainWindow::renameFormInDatabase(const QString& catalogName, const QString& formName) {
