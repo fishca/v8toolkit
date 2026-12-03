@@ -3125,6 +3125,7 @@ bool removeFormField(DatabaseEditor& editor, const FormFieldDelete& draft,
         return false;
     }
     std::size_t fieldIndex = header->children.size();
+    bool nestedRemoved = false;
     for (std::size_t i = 0; i < *group; ++i) {
         const TextNode& child = header->children[i];
         if (isItemList(child) && child.children.size() > 6 &&
@@ -3135,52 +3136,96 @@ bool removeFormField(DatabaseEditor& editor, const FormFieldDelete& draft,
         }
     }
     if (fieldIndex == header->children.size()) {
+        // Поле могло быть перенесено в пользовательскую группу.  Пока
+        // поддерживаем группу с одним полем: после удаления она должна
+        // вернуться к структуре пустой группы (count=0).
+        for (TextNode& outer : header->children) {
+            if (!isItemList(outer) || outer.children.size() < 27 ||
+                outer.children[0].scalar() != u"22" ||
+                (outer.children.size() > 5 && outer.children[5].scalar() == u"9")) {
+                continue;
+            }
+            for (std::size_t i = 23; i < outer.children.size(); ++i) {
+                const TextNode& nested = outer.children[i];
+                if (!isItemList(nested) || nested.children.size() <= 6 ||
+                    nested.children[0].scalar() != u"37" ||
+                    nested.children[6].scalar() != fieldWanted) {
+                    continue;
+                }
+                if (outer.children[21].toInteger() != 1) {
+                    setError(error, u"Поле «" + fieldWanted +
+                                        u"» находится в группе с несколькими полями; "
+                                        u"удаление пока не поддерживается");
+                    return false;
+                }
+                outer.children.erase(outer.children.begin() + static_cast<std::ptrdiff_t>(i));
+                outer.children[21] = TextNode{TextNode::Kind::Value, u"0", {}};
+                outer.children[22] = TextNode{TextNode::Kind::Value, u"1", {}};
+                outer.children[i] = TextNode{TextNode::Kind::Value, u"0", {}};
+                outer.children[i + 1] = TextNode{TextNode::Kind::Value, u"1", {}};
+                if (i + 2 < outer.children.size()) {
+                    outer.children.erase(outer.children.begin() +
+                                         static_cast<std::ptrdiff_t>(i + 2));
+                }
+                nestedRemoved = true;
+                break;
+            }
+            if (nestedRemoved) {
+                break;
+            }
+        }
+    }
+    if (!nestedRemoved && fieldIndex == header->children.size()) {
         setError(error, u"Поле «" + fieldWanted + u"» не найдено");
         return false;
     }
-    if (fieldIndex + 1 >= header->children.size() ||
-        !header->children[fieldIndex + 1].isGuid()) {
+    if (!nestedRemoved && (fieldIndex + 1 >= header->children.size() ||
+                           !header->children[fieldIndex + 1].isGuid())) {
         setError(error, u"У поля нет служебного UUID");
         return false;
     }
-    // Счётчик и UUID коллекции стоят перед первым полем.
-    std::size_t firstField = header->children.size();
-    for (std::size_t i = 0; i < *group; ++i) {
-        if (isItemList(header->children[i]) && header->children[i].children[0].scalar() == u"37") {
-            firstField = i;
-            break;
+    if (!nestedRemoved) {
+        // Счётчик и UUID коллекции стоят перед первым полем.
+        std::size_t firstField = header->children.size();
+        for (std::size_t i = 0; i < *group; ++i) {
+            if (isItemList(header->children[i]) &&
+                header->children[i].children[0].scalar() == u"37") {
+                firstField = i;
+                break;
+            }
         }
-    }
-    if (firstField < 2) {
-        setError(error, u"Не найдено место счётчика полей");
-        return false;
-    }
-    const std::u16string groupUuid = header->children[*group - 1].scalar();
-    std::int64_t count = header->children[firstField - 2].toInteger();
-    if (count <= 1) {
-        setError(error, u"Счётчик полей уже пуст");
-        return false;
-    }
-    header->children[firstField - 2] =
-        TextNode{TextNode::Kind::Value, numberText(static_cast<std::uint64_t>(count - 1)), {}};
-    header->children.erase(header->children.begin() + static_cast<std::ptrdiff_t>(fieldIndex),
-                           header->children.begin() +
-                               static_cast<std::ptrdiff_t>(fieldIndex + 2));
-    const std::size_t newGroup = *group - 2;
-    bool remainingFields = false;
-    for (std::size_t i = 0; i < newGroup; ++i) {
-        if (isItemList(header->children[i]) && header->children[i].children[0].scalar() == u"37") {
-            remainingFields = true;
-            break;
+        if (firstField < 2) {
+            setError(error, u"Не найдено место счётчика полей");
+            return false;
         }
-    }
-    if (!remainingFields) {
-        // Как у пустой формы: UUID коллекции совпадает с UUID группы.
-        header->children[firstField - 1] =
-            TextNode{TextNode::Kind::Value, groupUuid, {}};
-    } else if (newGroup >= 1) {
-        header->children[newGroup - 1] =
-            TextNode{TextNode::Kind::Value, groupUuid, {}};
+        const std::u16string groupUuid = header->children[*group - 1].scalar();
+        std::int64_t count = header->children[firstField - 2].toInteger();
+        if (count <= 1) {
+            setError(error, u"Счётчик полей уже пуст");
+            return false;
+        }
+        header->children[firstField - 2] =
+            TextNode{TextNode::Kind::Value, numberText(static_cast<std::uint64_t>(count - 1)), {}};
+        header->children.erase(header->children.begin() + static_cast<std::ptrdiff_t>(fieldIndex),
+                               header->children.begin() +
+                                   static_cast<std::ptrdiff_t>(fieldIndex + 2));
+        const std::size_t newGroup = *group - 2;
+        bool remainingFields = false;
+        for (std::size_t i = 0; i < newGroup; ++i) {
+            if (isItemList(header->children[i]) &&
+                header->children[i].children[0].scalar() == u"37") {
+                remainingFields = true;
+                break;
+            }
+        }
+        if (!remainingFields) {
+            // Как у пустой формы: UUID коллекции совпадает с UUID группы.
+            header->children[firstField - 1] =
+                TextNode{TextNode::Kind::Value, groupUuid, {}};
+        } else if (newGroup >= 1) {
+            header->children[newGroup - 1] =
+                TextNode{TextNode::Kind::Value, groupUuid, {}};
+        }
     }
 
     const std::vector<std::uint8_t> payload = encodePayload(serializeTextNode(targetRoot));

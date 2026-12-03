@@ -148,7 +148,7 @@
       прямо в payload формы (`add-field-db`/`remove-field-db`),
       перестановка (`move-field-db`), свойства поля (`set-field-db`) и
       создание группы (`add-group-db`) и перенос поля в группу
-      (`move-field-group-db`, ADR-0063…0068);
+      (`move-field-group-db`, `remove-field-db` из группы, ADR-0063…0069);
 - [x] флаги общего модуля (сервер/клиент/привилегированный/повторное
       использование), переименование и удаление: `setcommonprops`,
       `removecommonmodule`, «Свойства…»/«Удалить…» (ADR-0048);
