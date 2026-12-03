@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <iomanip>
 #include <span>
@@ -18,7 +19,7 @@ constexpr std::uint64_t kUnitsToUnixEpoch = 621355968000000ULL;
 constexpr std::uint64_t kTestTicks = kUnitsToUnixEpoch + 17041646450000ULL;
 
 inline std::string envValue(const char* name) {
-#if defined(_WIN32)
+#if defined(_MSC_VER)
     char* buffer = nullptr;
     std::size_t size = 0;
     if (_dupenv_s(&buffer, &size, name) == 0 && buffer != nullptr) {
