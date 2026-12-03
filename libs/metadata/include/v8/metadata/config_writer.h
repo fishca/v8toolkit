@@ -750,4 +750,17 @@ bool moveFormFieldOutOfGroup(v8::storage::DatabaseEditor& editor,
                              const FormFieldGroupOut& draft, FormWriteResult* result,
                              std::u16string* error);
 
+/// Перестановка поля внутри пользовательской группы формы.
+struct FormFieldGroupReorder {
+    std::u16string catalog;
+    std::u16string form;
+    std::u16string group;
+    std::u16string field;
+    int offset = 0;
+};
+
+bool moveFormFieldInGroup(v8::storage::DatabaseEditor& editor,
+                          const FormFieldGroupReorder& draft, FormWriteResult* result,
+                          std::u16string* error);
+
 } // namespace v8::metadata

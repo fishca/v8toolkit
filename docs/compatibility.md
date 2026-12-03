@@ -65,7 +65,8 @@
 | Создание формы прямо в `.1CD` без Конфигуратора | ✅ | `form create-db` и меню «Создать форму в базе…»: список форм справочника, дескриптор `<GUID>`, payload `<GUID>.0`, `versions`; собственное применение `CONFIGSAVE`; `--from` копирует раскладку существующей формы; переименование `rename-db`, удаление `delete-db`, добавление/удаление/перестановка поля ввода `add-field-db`/`remove-field-db`/`move-field-db`, свойства поля `set-field-db`, создание группы `add-group-db`, перенос поля в группу `move-field-group-db`,
 удаление поля из группы `remove-field-db` (включая группы с несколькими
 полями), возврат поля `move-field-out-group-db`, переименование/удаление
-группы `rename-group-db`/`remove-group-db` (ADR-0061…0072); 1С `DumpConfigToFiles` — код 0 |
+группы `rename-group-db`/`remove-group-db`, перестановка полей внутри
+группы `move-field-in-group-db` (ADR-0061…0073); 1С `DumpConfigToFiles` — код 0 |
 | Составные типы ссылок (`ref:A,B`) | ✅ | Создание и чтение: `_FLD<n>_TYPE/_RTREF/_RRREF`, узел схемы `{2,{"E",…},{"R",…,4}}` (ADR-0047) |
 | Ссылочные реквизиты справочника и ТЧ (`ref:<Справочник>`) | ✅ | Шаблон `{"#",CatalogRef TypeId}`, поле `_FLD<n>RREF` B16, схема `{"R",0,0,"Reference<N>",3}`; 1С: `DumpConfigToFiles` 0, `UpdateDBCfg` 0; составные типы и ссылки на документы — чтение/платформа (ADR-0045) |
 | Табличные части: создание и правка реквизитов своим применением | ✅ | `addtabsection`, `addtsattribute`, `removetsattribute`, `settsattribute`, диалоги конфигуратора; 1С: `DumpConfigToFiles` 0, `UpdateDBCfg` 0 на VT70/VT84; ссылочные реквизиты и удаление ТЧ — платформой (ADR-0044) |

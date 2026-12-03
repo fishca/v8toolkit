@@ -215,6 +215,8 @@ void printUsage() {
               u"[--title текст] [--apply]");
     printLine(u"  v8tool form move-field-group-db <база> <справочник> <форма> "
               u"<поле> <группа> [--apply]");
+    printLine(u"  v8tool form move-field-in-group-db <база> <справочник> "
+              u"<форма> <группа> <поле> --up|--down [--apply]");
     printLine(u"  v8tool form move-field-out-group-db <база> <справочник> "
               u"<форма> <поле> <группа> [--apply]");
     printLine(u"  v8tool form rename-group-db <база> <справочник> <форма> "
@@ -5702,6 +5704,72 @@ int runFormAddGroupDb(const std::vector<std::string>& args,
     return 0;
 }
 
+/// «v8tool form move-field-in-group-db»: перестановка поля в группе.
+int runFormMoveFieldInGroupDb(const std::vector<std::string>& args,
+                              const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 8 || paths.size() < 8) {
+        printError(u"Использование: v8tool form move-field-in-group-db <база> "
+                   u"<справочник> <форма> <группа> <поле> --up|--down [--apply]");
+        return 2;
+    }
+    v8::metadata::FormFieldGroupReorder draft;
+    draft.catalog = v8::base::fromUtf8(args[4]);
+    draft.form = v8::base::fromUtf8(args[5]);
+    draft.group = v8::base::fromUtf8(args[6]);
+    draft.field = v8::base::fromUtf8(args[7]);
+    bool apply = false;
+    for (std::size_t i = 8; i < args.size(); ++i) {
+        if (args[i] == "--up") {
+            draft.offset = -1;
+            continue;
+        }
+        if (args[i] == "--down") {
+            draft.offset = 1;
+            continue;
+        }
+        if (args[i] == "--apply") {
+            apply = true;
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+        return 2;
+    }
+    if (draft.offset == 0) {
+        printError(u"Укажите --up или --down");
+        return 2;
+    }
+    v8::storage::WriteOptions options;
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(paths[3], options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::moveFormFieldInGroup(*editor, draft, &result, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    if (apply) {
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
+            printError(u"Поле переставлено в CONFIGSAVE, но применить не удалось: " + error);
+            editor->discard();
+            return 1;
+        }
+        printField(u"Применено файлов:", u16Number(static_cast<std::uint32_t>(applied.filesApplied)));
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printField(u"UUID формы:", result.uuid);
+    printField(u"Состояние:", apply ? u"применена в CONFIG" : u"ожидает применения (CONFIGSAVE)");
+    return 0;
+}
+
 /// «v8tool form move-field-out-group-db»: возврат поля из группы.
 int runFormMoveFieldOutGroupDb(const std::vector<std::string>& args,
                                const std::vector<std::filesystem::path>& paths) {
@@ -6104,6 +6172,9 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
         }
         if (args.size() >= 3 && args[2] == "move-field-group-db") {
             return runFormMoveFieldGroupDb(args, paths);
+        }
+        if (args.size() >= 3 && args[2] == "move-field-in-group-db") {
+            return runFormMoveFieldInGroupDb(args, paths);
         }
         if (args.size() >= 3 && args[2] == "move-field-out-group-db") {
             return runFormMoveFieldOutGroupDb(args, paths);
