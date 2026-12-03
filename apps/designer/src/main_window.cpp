@@ -2009,6 +2009,18 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                                 [this, catalogName, formName] {
                                     addGroupToFormInDatabase(catalogName, formName);
                                 });
+                        QAction* renameGroup =
+                            formMenu.addAction(QStringLiteral("Переименовать группу…"));
+                        connect(renameGroup, &QAction::triggered, this,
+                                [this, catalogName, formName] {
+                                    renameGroupInDatabase(catalogName, formName);
+                                });
+                        QAction* deleteGroup =
+                            formMenu.addAction(QStringLiteral("Удалить группу…"));
+                        connect(deleteGroup, &QAction::triggered, this,
+                                [this, catalogName, formName] {
+                                    deleteGroupInDatabase(catalogName, formName);
+                                });
                         QAction* moveToGroup =
                             formMenu.addAction(QStringLiteral("Поле в группу…"));
                         connect(moveToGroup, &QAction::triggered, this,
@@ -3959,6 +3971,133 @@ void MainWindow::moveFieldToGroupInDatabase(const QString& catalogName,
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Поле «%1» помещено в группу «%2»")
                      .arg(fieldName.trimmed(), groupName.trimmed()));
+}
+
+void MainWindow::renameGroupInDatabase(const QString& catalogName,
+                                        const QString& formName) {
+    if (cfPath_.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const QString groupName = QInputDialog::getText(
+        this, QStringLiteral("Переименовать группу"), QStringLiteral("Имя группы:"),
+        QLineEdit::Normal, QStringLiteral("Группа1"), &ok);
+    if (!ok || groupName.trimmed().isEmpty()) {
+        return;
+    }
+    const QString newName = QInputDialog::getText(
+        this, QStringLiteral("Переименовать группу"), QStringLiteral("Новое имя группы:"),
+        QLineEdit::Normal, groupName.trimmed(), &ok);
+    if (!ok || newName.trimmed().isEmpty()) {
+        return;
+    }
+    const QString title = QInputDialog::getText(
+        this, QStringLiteral("Переименовать группу"), QStringLiteral("Заголовок:"),
+        QLineEdit::Normal, QString(), &ok);
+    if (!ok) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Переименовать группу"), toQString(failure));
+        return;
+    }
+    v8::metadata::FormGroupUpdate draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.name = groupName.trimmed().toStdU16String();
+    draft.newName = newName.trimmed().toStdU16String();
+    draft.title = title.toStdU16String();
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::updateFormGroup(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Переименовать группу"), toQString(failure));
+        return;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Переименовать группу"),
+                             QStringLiteral("Не удалось применить изменение:\n%1")
+                                 .arg(toQString(failure)));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Группа «%1» переименована в «%2»")
+                     .arg(groupName.trimmed(), newName.trimmed()));
+}
+
+void MainWindow::deleteGroupInDatabase(const QString& catalogName,
+                                       const QString& formName) {
+    if (cfPath_.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const QString groupName = QInputDialog::getText(
+        this, QStringLiteral("Удалить группу"), QStringLiteral("Имя группы:"),
+        QLineEdit::Normal, QStringLiteral("Группа1"), &ok);
+    if (!ok || groupName.trimmed().isEmpty()) {
+        return;
+    }
+    if (QMessageBox::question(
+            this, QStringLiteral("Удалить группу"),
+            QStringLiteral("Удалить группу «%1» формы «%2»?")
+                .arg(groupName.trimmed(), formName)) != QMessageBox::Yes) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Удалить группу"), toQString(failure));
+        return;
+    }
+    v8::metadata::FormGroupDelete draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.name = groupName.trimmed().toStdU16String();
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::removeFormGroup(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Удалить группу"), toQString(failure));
+        return;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Удалить группу"),
+                             QStringLiteral("Не удалось применить изменение:\n%1")
+                                 .arg(toQString(failure)));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Группа «%1» удалена").arg(groupName.trimmed()));
 }
 
 void MainWindow::editFieldInFormDatabase(const QString& catalogName,

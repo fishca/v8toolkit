@@ -704,6 +704,28 @@ struct FormGroupDraft {
 bool addFormGroup(v8::storage::DatabaseEditor& editor, const FormGroupDraft& draft,
                   FormWriteResult* result, std::u16string* error);
 
+/// Переименование группы формы и, при необходимости, её заголовка.
+struct FormGroupUpdate {
+    std::u16string catalog;
+    std::u16string form;
+    std::u16string name;
+    std::u16string newName;
+    std::u16string title;
+};
+
+bool updateFormGroup(v8::storage::DatabaseEditor& editor, const FormGroupUpdate& draft,
+                     FormWriteResult* result, std::u16string* error);
+
+/// Удаление пустой пользовательской группы формы.
+struct FormGroupDelete {
+    std::u16string catalog;
+    std::u16string form;
+    std::u16string name;
+};
+
+bool removeFormGroup(v8::storage::DatabaseEditor& editor, const FormGroupDelete& draft,
+                     FormWriteResult* result, std::u16string* error);
+
 
 /// Перенос поля ввода в пустую пользовательскую группу формы.
 struct FormFieldGroupMove {

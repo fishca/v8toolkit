@@ -68,6 +68,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0067](0067-form-add-group.md) | Создание обычной группы прямо в форме базы | implemented |
 | [0068](0068-form-move-field-to-group.md) | Перенос поля ввода в группу формы | implemented |
 | [0069](0069-form-remove-field-from-group.md) | Удаление поля из пользовательской группы | implemented |
+| [0070](0070-form-group-rename-delete.md) | Переименование и удаление групп формы | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
