@@ -57,6 +57,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0056](0056-form-button-create.md) | Создание кнопки со стандартной командой | implemented |
 | [0057](0057-form-visual-fidelity.md) | Приближение предпросмотра формы к виду 1С | implemented |
 | [0058](0058-form-organizations-sample.md) | Простая форма «Организации»: эталон 1С и превью | implemented |
+| [0059](0059-form-command-bar-edit.md) | Командная панель в XML-форме: создание и правка на awa_test_db | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

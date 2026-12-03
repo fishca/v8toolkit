@@ -47,6 +47,10 @@ struct FormButtonCreate {
     std::u16string title;
     /// Например, Form.StandardCommand.Write — команда должна существовать.
     std::u16string commandName;
+    /// true — команда в AutoCommandBar: тип CommandBarButton, а не UsualButton.
+    bool commandBarButton = false;
+    /// Для AutoCommandBar: кнопка по умолчанию (жёлтая в 1С).
+    bool defaultButton = false;
 };
 
 struct FormSaveResult {

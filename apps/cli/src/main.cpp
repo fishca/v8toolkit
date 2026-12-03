@@ -195,6 +195,8 @@ void printUsage() {
     printLine(u"  v8tool xml check <файл.xml> проверить XML и байтовый round-trip");
     printLine(u"  v8tool form set <Form.xml> <id> [--name имя] [--title текст] "
               u"[--visible true|false] [--width N] [--height N]");
+    printLine(u"  v8tool form add-button <Form.xml> <id-родителя> <имя> "
+              u"[--title текст] [--command команда] [--default]");
     printLine(u"");
     printLine(u"  v8tool help                 эта справка");
 }
@@ -5171,6 +5173,49 @@ int runXmlCheck(const std::filesystem::path& path) {
     return 1;
 }
 
+/// «v8tool form add-button»: добавление кнопки в группу или AutoCommandBar.
+int runFormAddButton(const std::vector<std::string>& args,
+                     const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 6 || paths.size() < 6) {
+        printError(u"Использование: v8tool form add-button <Form.xml> <id-родителя> "
+                   u"<имя> [--title текст] [--command команда] [--default]");
+        return 2;
+    }
+
+    v8::form::FormButtonCreate create;
+    create.parentId = v8::base::fromUtf8(args[4]);
+    create.name = v8::base::fromUtf8(args[5]);
+    create.commandName = u"Form.StandardCommand.Write";
+    for (std::size_t i = 6; i < args.size(); ++i) {
+        const std::string& option = args[i];
+        if (option == "--title" && i + 1 < args.size()) {
+            create.title = v8::base::fromUtf8(args[++i]);
+            continue;
+        }
+        if (option == "--command" && i + 1 < args.size()) {
+            create.commandName = v8::base::fromUtf8(args[++i]);
+            continue;
+        }
+        if (option == "--default") {
+            create.defaultButton = true;
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(option));
+        return 2;
+    }
+
+    v8::form::FormSaveResult result;
+    if (!v8::form::addUsualButton(paths[3], create, &result)) {
+        printError(u"Не удалось добавить кнопку: " + v8::base::fromUtf8(result.error));
+        return 1;
+    }
+    printField(u"Сохранено:", paths[3].u16string());
+    if (!result.backup.empty()) {
+        printField(u"Резервная копия:", v8::base::fromUtf8(result.backup));
+    }
+    return 0;
+}
+
 /// «v8tool form set»: правка свойств элемента Form.xml без платформы.
 int runFormSet(const std::vector<std::string>& args,
                const std::vector<std::filesystem::path>& paths) {
@@ -5282,10 +5327,15 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
         return runInspect(paths[2], full);
     }
     if (command == "form") {
+        if (args.size() >= 3 && args[2] == "add-button") {
+            return runFormAddButton(args, paths);
+        }
         if (args.size() < 4 || args[2] != "set") {
             printError(u"Использование: v8tool form set <Form.xml> <id> "
                        u"[--name имя] [--title текст] [--visible true|false] "
-                       u"[--width N] [--height N]");
+                       u"[--width N] [--height N]\n"
+                       u"           v8tool form add-button <Form.xml> <id-родителя> <имя> "
+                       u"[--title текст] [--command команда] [--default]");
             return 2;
         }
         return runFormSet(args, paths);

@@ -624,6 +624,11 @@ void FormView::updateInspector(const v8::form::Item* item) {
     const bool canAddChild =
         hasItem && xmlSource && item != nullptr &&
         item->type == v8::form::ItemType::Group;
+    // В командную панель можно добавлять только кнопки; поля и группы — нет.
+    const bool canAddButton =
+        hasItem && xmlSource && item != nullptr &&
+        (item->type == v8::form::ItemType::Group ||
+         item->type == v8::form::ItemType::AutoCommandBar);
     if (addFieldButton_ != nullptr) {
         addFieldButton_->setEnabled(canAddChild);
     }
@@ -631,7 +636,7 @@ void FormView::updateInspector(const v8::form::Item* item) {
         addGroupButton_->setEnabled(canAddChild);
     }
     if (addFormButton_ != nullptr) {
-        addFormButton_->setEnabled(canAddChild);
+        addFormButton_->setEnabled(canAddButton);
     }
     if (removeButton_ != nullptr) {
         removeButton_->setEnabled(hasItem && xmlSource);
@@ -846,12 +851,14 @@ void FormView::addGroupToForm() {
 }
 
 void FormView::addButtonToForm() {
-    if (selectedItem_ == nullptr ||
-        selectedItem_->type != v8::form::ItemType::Group ||
-        selectedItem_->id.empty()) {
+    const bool canAdd = selectedItem_ != nullptr &&
+                        (selectedItem_->type == v8::form::ItemType::Group ||
+                         selectedItem_->type == v8::form::ItemType::AutoCommandBar) &&
+                        !selectedItem_->id.empty();
+    if (!canAdd) {
         QMessageBox::information(
             this, QStringLiteral("Новая кнопка"),
-            QStringLiteral("Выберите группу или страницу, в которую добавить кнопку."));
+            QStringLiteral("Выберите группу, страницу или командную панель, "                           "в которую добавить кнопку."));
         return;
     }
     FormButtonDialog dialog(this);
@@ -870,6 +877,7 @@ void FormView::addButtonToForm() {
     create.name = name.toStdU16String();
     create.title = dialog.buttonTitle().toStdU16String();
     create.commandName = dialog.commandName().toStdU16String();
+    create.defaultButton = dialog.defaultButton();
     v8::form::FormSaveResult result;
 #if defined(_WIN32)
     const std::filesystem::path path(elementName_.toStdWString());

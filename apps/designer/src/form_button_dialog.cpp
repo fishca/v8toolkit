@@ -1,5 +1,6 @@
 #include "form_button_dialog.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -17,7 +18,7 @@ FormButtonDialog::FormButtonDialog(QWidget* parent) : QDialog(parent) {
     layout->setSpacing(8);
 
     auto* hint = new QLabel(
-        QStringLiteral("Кнопка добавляется в выбранную группу. Пока доступны "
+        QStringLiteral("Кнопка добавляется в выбранную группу или командную панель. Пока доступны "
                        "стандартные команды формы; собственная команда — "
                        "следующий шаг."),
         this);
@@ -37,9 +38,11 @@ FormButtonDialog::FormButtonDialog(QWidget* parent) : QDialog(parent) {
     command_->addItem(QStringLiteral("Создать"), QStringLiteral("Form.StandardCommand.Create"));
     command_->addItem(QStringLiteral("Печать"), QStringLiteral("Form.StandardCommand.Print"));
     command_->addItem(QStringLiteral("Справка"), QStringLiteral("Form.StandardCommand.Help"));
+    defaultButton_ = new QCheckBox(QStringLiteral("Кнопка по умолчанию"), this);
     form->addRow(QStringLiteral("Имя"), name_);
     form->addRow(QStringLiteral("Заголовок"), title_);
     form->addRow(QStringLiteral("Команда"), command_);
+    form->addRow(QString(), defaultButton_);
     layout->addLayout(form);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
@@ -60,4 +63,8 @@ QString FormButtonDialog::buttonTitle() const {
 
 QString FormButtonDialog::commandName() const {
     return command_->currentData().toString();
+}
+
+bool FormButtonDialog::defaultButton() const {
+    return defaultButton_ != nullptr && defaultButton_->isChecked();
 }

@@ -158,7 +158,11 @@ void writeTitle(Node& item, const std::u16string& value) {
         auto titleNode = std::make_unique<Node>(NodeKind::Element);
         titleNode->setName(u"Title");
         Node& inserted = *item.insertChild(index, std::move(titleNode));
-        appendTitle(inserted, value);
+        // appendTitle добавляет сам элемент Title; здесь он уже создан, иначе
+        // получался <Title><Title>…</Title></Title>, невалидный для XDTO.
+        Node& localized = inserted.appendElement(u"v8:item");
+        localized.appendElement(u"v8:lang").appendText(u"ru");
+        localized.appendElement(u"v8:content").appendText(value);
         return;
     }
 
@@ -465,7 +469,15 @@ bool addUsualButton(const std::filesystem::path& path,
     Node& button = childItems->appendElement(u"Button");
     button.setAttribute(u"name", edit.name);
     button.setAttribute(u"id", numberText(id));
-    button.appendElement(u"Type").appendText(u"UsualButton");
+    // В AutoCommandBar платформа ожидает CommandBarButton; UsualButton там
+    // даёт форму, которую 1С не принимает при загрузке.
+    const bool commandBar = edit.commandBarButton ||
+                            parent->localName() == u"AutoCommandBar";
+    button.appendElement(u"Type").appendText(
+        commandBar ? u"CommandBarButton" : u"UsualButton");
+    if (commandBar && edit.defaultButton) {
+        button.appendElement(u"DefaultButton").appendText(u"true");
+    }
     button.appendElement(u"CommandName").appendText(edit.commandName);
     if (!edit.title.empty()) {
         appendTitle(button, edit.title);

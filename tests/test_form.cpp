@@ -783,6 +783,56 @@ V8_TEST(form_xml_writer_moves_item_within_group) {
 }
 
 
+V8_TEST(form_xml_writer_inserts_title_once) {
+    const auto path = std::filesystem::temp_directory_path() / "v8_form_writer_title_test.xml";
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find("v8_form_writer_title_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+    const std::string xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\" "
+        "xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+        "  <ChildItems>\n"
+        "    <InputField name=\"Поле\" id=\"4\"><DataPath>Объект.Поле</DataPath></InputField>\n"
+        "  </ChildItems>\n"
+        "</Form>\n";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    }
+
+    v8::form::FormItemEdit edit;
+    edit.id = u"4";
+    edit.title = u"Поле";
+    edit.updateVisible = false;
+    edit.updateWidth = false;
+    edit.updateHeight = false;
+    v8::form::FormSaveResult result;
+    CHECK(v8::form::saveFormItemProperties(path, edit, &result));
+    CHECK(result.ok);
+
+    std::ifstream input(path, std::ios::binary);
+    const std::string saved((std::istreambuf_iterator<char>(input)),
+                            std::istreambuf_iterator<char>());
+    input.close();
+    const std::size_t first = saved.find("<Title>");
+    CHECK(first != std::string::npos);
+    CHECK(saved.find("<Title>", first + 1) == std::string::npos);
+    CHECK(saved.find("<v8:content>Поле</v8:content>") != std::string::npos);
+    CHECK(saved.find("<Title><Title>") == std::string::npos);
+
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find("v8_form_writer_title_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+}
+
+
 V8_TEST(form_xml_writer_adds_usual_group) {
     const auto path = std::filesystem::temp_directory_path() / "v8_form_writer_group_test.xml";
     std::filesystem::remove(path);
@@ -825,6 +875,56 @@ V8_TEST(form_xml_writer_adds_usual_group) {
     std::filesystem::remove(path);
     for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
         if (entry.path().filename().string().find("v8_form_writer_group_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+}
+
+
+V8_TEST(form_xml_writer_adds_command_bar_button) {
+    const auto path = std::filesystem::temp_directory_path() / "v8_form_writer_bar_button_test.xml";
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find("v8_form_writer_bar_button_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+    const std::string xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\" "
+        "xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+        "  <AutoCommandBar name=\"ФормаКоманднаяПанель\" id=\"-1\"/>\n"
+        "</Form>\n";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    }
+
+    v8::form::FormButtonCreate create;
+    create.parentId = u"-1";
+    create.name = u"ФормаЗаписатьИЗакрыть";
+    create.title = u"Записать и закрыть";
+    create.commandName = u"Form.StandardCommand.WriteAndClose";
+    create.defaultButton = true;
+    v8::form::FormSaveResult result;
+    CHECK(v8::form::addUsualButton(path, create, &result));
+    CHECK(result.ok);
+
+    std::ifstream input(path, std::ios::binary);
+    const std::string saved((std::istreambuf_iterator<char>(input)),
+                            std::istreambuf_iterator<char>());
+    input.close();
+    CHECK(saved.find("<AutoCommandBar name=\"ФормаКоманднаяПанель\" id=\"-1\">") !=
+          std::string::npos);
+    CHECK(saved.find("<Type>CommandBarButton</Type>") != std::string::npos);
+    CHECK(saved.find("<DefaultButton>true</DefaultButton>") != std::string::npos);
+    CHECK(saved.find("<CommandName>Form.StandardCommand.WriteAndClose</CommandName>") !=
+          std::string::npos);
+    CHECK(saved.find("<v8:content>Записать и закрыть</v8:content>") != std::string::npos);
+
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find("v8_form_writer_bar_button_test.xml.bak-") == 0) {
             std::filesystem::remove(entry.path());
         }
     }
