@@ -263,7 +263,7 @@ protected:
 
 } // namespace
 
-FormView::FormView(QWidget* parent) : QWidget(parent) {
+FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(parent) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 10, 12, 10);
 
@@ -325,9 +325,12 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     elementsLayout->addWidget(tree_, 1);
     leftTabs_->addTab(elementsPage, QStringLiteral("Элементы"));
 
-    objectInspector_ = new ObjectInspector(leftTabs_);
-    objectInspector_->setObjectName(QStringLiteral("objectInspector"));
-    leftTabs_->addTab(objectInspector_, QStringLiteral("Свойства"));
+    objectInspector_ = sharedInspector;
+    if (objectInspector_ == nullptr) {
+        objectInspector_ = new ObjectInspector(leftTabs_);
+        objectInspector_->setObjectName(QStringLiteral("objectInspector"));
+        leftTabs_->addTab(objectInspector_, QStringLiteral("Свойства"));
+    }
     leftLayout->addWidget(leftTabs_, 1);
 
     auto* actions = new QGroupBox(QStringLiteral("Элементы формы"), leftPanel);
@@ -378,14 +381,16 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
             selectItem(reinterpret_cast<const v8::form::Item*>(pointer));
         }
     });
-    connect(objectInspector_, &ObjectInspector::propertyChanged, this,
-            [this](const QString& key, const QVariant& value) {
-                applyInspectorProperty(key, value);
-            });
-    connect(objectInspector_, &ObjectInspector::saveRequested, this,
-            [this] { saveSelectedFormItem(); });
-    connect(objectInspector_, &ObjectInspector::revertRequested, this,
-            [this] { revertInspector(); });
+    if (sharedInspector == nullptr) {
+        connect(objectInspector_, &ObjectInspector::propertyChanged, this,
+                [this](const QString& key, const QVariant& value) {
+                    applyInspectorProperty(key, value);
+                });
+        connect(objectInspector_, &ObjectInspector::saveRequested, this,
+                [this] { saveSelectedFormItem(); });
+        connect(objectInspector_, &ObjectInspector::revertRequested, this,
+                [this] { revertInspector(); });
+    }
     connect(addFieldButton_, &QPushButton::clicked, this,
             [this] { addFieldToForm(); });
     connect(addGroupButton_, &QPushButton::clicked, this,
@@ -622,7 +627,7 @@ void FormView::updateInspector(const v8::form::Item* item) {
     }
     if (item == nullptr) {
         objectInspector_->clearObject();
-        if (leftTabs_ != nullptr) {
+        if (leftTabs_ != nullptr && leftTabs_->count() > 1) {
             leftTabs_->setTabText(1, QStringLiteral("Свойства"));
             leftTabs_->setTabEnabled(1, false);
             if (leftTabs_->currentIndex() == 1) {
@@ -794,10 +799,12 @@ void FormView::updateInspector(const v8::form::Item* item) {
     objectInspector_->setSaveEnabled(xmlSource || saveItemHandler_ != nullptr);
     objectInspector_->setDirty(false);
     if (leftTabs_ != nullptr) {
-        leftTabs_->setTabText(1, QStringLiteral("Свойства: ") +
-                                     (item->name.empty() ? QStringLiteral("элемент")
-                                                         : toQString(item->name)));
-        leftTabs_->setTabEnabled(1, true);
+        if (leftTabs_->count() > 1) {
+            leftTabs_->setTabText(1, QStringLiteral("Свойства: ") +
+                                         (item->name.empty() ? QStringLiteral("элемент")
+                                                             : toQString(item->name)));
+            leftTabs_->setTabEnabled(1, true);
+        }
     }
 
     const bool canAddField =
@@ -1083,6 +1090,26 @@ void FormView::setSaveItemHandler(std::function<bool(const v8::form::Item&, QStr
     if (selectedItem_ != nullptr) {
         updateInspector(selectedItem_);
     }
+}
+
+void FormView::refreshInspector() {
+    if (selectedItem_ != nullptr) {
+        updateInspector(selectedItem_);
+    } else if (objectInspector_ != nullptr) {
+        objectInspector_->clearObject();
+    }
+}
+
+void FormView::applyExternalInspectorProperty(const QString& key, const QVariant& value) {
+    applyInspectorProperty(key, value);
+}
+
+bool FormView::saveExternalInspector() {
+    return saveSelectedFormItem();
+}
+
+void FormView::revertExternalInspector() {
+    revertInspector();
 }
 
 void FormView::addFieldToForm() {

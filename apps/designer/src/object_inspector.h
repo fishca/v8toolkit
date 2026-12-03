@@ -66,6 +66,7 @@ signals:
     void propertyChanged(const QString& key, const QVariant& value);
     void saveRequested();
     void revertRequested();
+    void objectChanged(const QString& name);
 
 private:
     void rebuild();

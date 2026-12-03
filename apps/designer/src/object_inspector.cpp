@@ -162,6 +162,7 @@ void ObjectInspector::setObject(const QString& name, const QString& kind,
     eventNames_ = events;
     objectName_->setText(name.isEmpty() ? QStringLiteral("(без имени)") : name);
     objectKind_->setText(kind);
+    emit objectChanged(name);
     dirty_ = false;
     status_->clear();
     status_->setVisible(false);
@@ -177,6 +178,7 @@ void ObjectInspector::clearObject() {
     eventNames_.clear();
     objectName_->setText(QStringLiteral("—"));
     objectKind_->clear();
+    emit objectChanged(QString());
     status_->setText(QStringLiteral("Выберите элемент формы"));
     status_->setVisible(true);
     saveButton_->setEnabled(false);

@@ -30,7 +30,8 @@ class QVBoxLayout;
 /// модель (ADR-0019).
 class FormView : public QWidget {
 public:
-    explicit FormView(QWidget* parent = nullptr);
+    explicit FormView(QWidget* parent = nullptr,
+                      ObjectInspector* sharedInspector = nullptr);
 
     /// Показывает разобранную форму.  `title` — имя вкладки/заголовок,
     /// `elementName` — элемент базы, из которого прочитаны данные.
@@ -62,6 +63,13 @@ public:
     /// базы.  Обработчик вызывается кнопкой инспектора; он получает копию
     /// элемента, чтобы MainWindow мог сформировать update-запрос.
     void setSaveItemHandler(std::function<bool(const v8::form::Item&, QString*)> handler);
+
+    /// Общий инспектор, живущий в док-окне MainWindow: обновить его по
+    /// текущему выбранному элементу, применить свойство или сохранить.
+    void refreshInspector();
+    void applyExternalInspectorProperty(const QString& key, const QVariant& value);
+    bool saveExternalInspector();
+    void revertExternalInspector();
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;

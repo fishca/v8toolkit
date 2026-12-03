@@ -16,6 +16,7 @@
 
 class QAction;
 class QCloseEvent;
+class QDockWidget;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -32,6 +33,8 @@ struct Item;
 }
 
 class FormDesigner;
+class FormView;
+class ObjectInspector;
 class ObjectPalette;
 
 class MainWindow : public QMainWindow {
@@ -202,6 +205,9 @@ private:
     void closeDesigner(FormDesigner* designer);
     bool maybeCloseDesigner(FormDesigner* designer);
     void updateDesignerActions();
+    void createObjectInspectorDock();
+    FormView* currentFormView() const;
+    void updateObjectInspectorForCurrentTab();
     void updatePageChrome();
     void updateDesignerTabTitle(FormDesigner* designer);
     void populateTree();
@@ -342,6 +348,9 @@ private:
     QLabel* pageSubtitle_ = nullptr;
     QLabel* commandHint_ = nullptr;
     QWidget* navPanel_ = nullptr;
+    QDockWidget* objectInspectorDock_ = nullptr;
+    ObjectInspector* objectInspector_ = nullptr;
+    QAction* inspectorDockAction_ = nullptr;
     QLabel* pageTitle_ = nullptr;
     QString databaseSubtitle_ = QStringLiteral("Демонстрационная конфигурация · M0");
     QStackedWidget* commandStack_ = nullptr;

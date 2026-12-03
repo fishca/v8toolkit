@@ -29,6 +29,7 @@
 #include <QPlainTextEdit>
 #include <QTemporaryDir>
 #include <QDir>
+#include <QDockWidget>
 #include <QVersionNumber>
 #include <QProcess>
 #include <QPushButton>
@@ -65,6 +66,7 @@
 #include "metadata_icons.h"
 #include "mxl_view.h"
 #include "object_palette.h"
+#include "object_inspector.h"
 #include "shell/fluent.h"
 #include "shell/metadata_tree.h"
 #include "v8/base/diagnostic.h"
@@ -300,6 +302,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     buildMenu();
     buildCentralWidget();
+    createObjectInspectorDock();
     populateTree();
     loadDemoModule();
     showProperties(-1);
@@ -403,6 +406,16 @@ void MainWindow::buildMenu() {
     });
 
     QMenu* viewMenu = menuBar()->addMenu(QStringLiteral("&Вид"));
+
+    inspectorDockAction_ = viewMenu->addAction(QStringLiteral("Инспектор объектов"));
+    inspectorDockAction_->setCheckable(true);
+    inspectorDockAction_->setChecked(true);
+    connect(inspectorDockAction_, &QAction::toggled, this, [this](bool checked) {
+        if (objectInspectorDock_ != nullptr) {
+            objectInspectorDock_->setVisible(checked);
+        }
+    });
+    viewMenu->addSeparator();
 
     darkAction_ = viewMenu->addAction(QStringLiteral("Тёмное оформление"));
     darkAction_->setCheckable(true);
@@ -838,6 +851,77 @@ void MainWindow::buildCentralWidget() {
         }
         loadCfSections(item);
     });
+}
+
+void MainWindow::createObjectInspectorDock() {
+    objectInspector_ = new ObjectInspector(this);
+    objectInspectorDock_ = new QDockWidget(QStringLiteral("Инспектор объектов"), this);
+    objectInspectorDock_->setObjectName(QStringLiteral("objectInspectorDock"));
+    objectInspectorDock_->setAllowedAreas(Qt::AllDockWidgetAreas);
+    objectInspectorDock_->setFeatures(QDockWidget::DockWidgetMovable |
+                                      QDockWidget::DockWidgetFloatable |
+                                      QDockWidget::DockWidgetClosable);
+    objectInspectorDock_->setWidget(objectInspector_);
+    objectInspectorDock_->setMinimumWidth(420);
+    addDockWidget(Qt::RightDockWidgetArea, objectInspectorDock_);
+    objectInspectorDock_->hide();
+
+    connect(objectInspectorDock_, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (inspectorDockAction_ != nullptr && inspectorDockAction_->isChecked() != visible) {
+            const QSignalBlocker blocker(inspectorDockAction_);
+            inspectorDockAction_->setChecked(visible);
+        }
+    });
+    connect(objectInspector_, &ObjectInspector::propertyChanged, this,
+            [this](const QString& key, const QVariant& value) {
+                if (FormView* view = currentFormView()) {
+                    view->applyExternalInspectorProperty(key, value);
+                }
+            });
+    connect(objectInspector_, &ObjectInspector::saveRequested, this, [this] {
+        if (FormView* view = currentFormView()) {
+            view->saveExternalInspector();
+        }
+    });
+    connect(objectInspector_, &ObjectInspector::revertRequested, this, [this] {
+        if (FormView* view = currentFormView()) {
+            view->revertExternalInspector();
+        }
+    });
+    connect(objectInspector_, &ObjectInspector::objectChanged, this, [this](const QString& name) {
+        if (objectInspectorDock_ == nullptr) {
+            return;
+        }
+        objectInspectorDock_->setWindowTitle(
+            name.isEmpty() ? QStringLiteral("Инспектор объектов")
+                           : QStringLiteral("Свойства: ") + name);
+    });
+    connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
+        updateObjectInspectorForCurrentTab();
+    });
+}
+
+FormView* MainWindow::currentFormView() const {
+    if (tabs_ == nullptr) {
+        return nullptr;
+    }
+    return dynamic_cast<FormView*>(tabs_->currentWidget());
+}
+
+void MainWindow::updateObjectInspectorForCurrentTab() {
+    if (objectInspectorDock_ == nullptr || objectInspector_ == nullptr) {
+        return;
+    }
+    FormView* view = currentFormView();
+    if (view == nullptr) {
+        objectInspector_->clearObject();
+        objectInspectorDock_->setWindowTitle(QStringLiteral("Инспектор объектов"));
+        return;
+    }
+    if (inspectorDockAction_ == nullptr || inspectorDockAction_->isChecked()) {
+        objectInspectorDock_->show();
+    }
+    view->refreshInspector();
 }
 
 void MainWindow::populateTree() {
@@ -4779,7 +4863,7 @@ bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
         directory.cdUp();
     }
     const QString title = form.title.empty() ? directory.dirName() : toQString(form.title);
-    auto* view = new FormView(tabs_);
+    auto* view = new FormView(tabs_, objectInspector_);
     view->setForm(form, title, path);
     addContentTab(path, title, view);
     view->selectFormPage(pageIndex);
@@ -4820,7 +4904,7 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
         return;
     }
 
-    auto* view = new FormView(tabs_);
+    auto* view = new FormView(tabs_, objectInspector_);
     if (!catalogName.isEmpty() && !formName.isEmpty()) {
         view->setAddFieldHandler([this, catalogName, formName](const QString& group) {
             addFieldToFormInDatabase(catalogName, formName, group);
