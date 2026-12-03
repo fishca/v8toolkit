@@ -23,6 +23,7 @@ qt_add_executable(v8designer
     src/common_module_dialog.cpp
     src/form_field_dialog.cpp
     src/form_group_dialog.cpp
+    src/form_button_dialog.cpp
     src/session_parameter_dialog.cpp
     src/catalog_edit.cpp
     src/catalog_edit.h
@@ -33,6 +34,7 @@ qt_add_executable(v8designer
     src/common_module_dialog.h
     src/form_field_dialog.h
     src/form_group_dialog.h
+    src/form_button_dialog.h
     src/session_parameter_dialog.h
     src/metadata_icons.cpp
     src/metadata_icons.h

@@ -41,6 +41,14 @@ struct FormGroupCreate {
     bool horizontal = true;
 };
 
+struct FormButtonCreate {
+    std::u16string parentId;
+    std::u16string name;
+    std::u16string title;
+    /// Например, Form.StandardCommand.Write — команда должна существовать.
+    std::u16string commandName;
+};
+
 struct FormSaveResult {
     bool ok = false;
     /// Текст ошибки в UTF-8 (для UI и логов).
@@ -65,6 +73,11 @@ bool addInputField(const std::filesystem::path& path,
 bool addUsualGroup(const std::filesystem::path& path,
                    const FormGroupCreate& group,
                    FormSaveResult* result = nullptr);
+
+/// Добавляет обычную кнопку (`UsualButton`) со стандартной командой.
+bool addUsualButton(const std::filesystem::path& path,
+                    const FormButtonCreate& button,
+                    FormSaveResult* result = nullptr);
 
 /// Удаляет элемент формы по `id` (запасной вариант — `name`).
 bool removeFormItem(const std::filesystem::path& path,

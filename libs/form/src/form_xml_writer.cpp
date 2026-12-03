@@ -431,6 +431,49 @@ bool addUsualGroup(const std::filesystem::path& path,
     return saveDocument(path, document, out);
 }
 
+bool addUsualButton(const std::filesystem::path& path,
+                    const FormButtonCreate& edit,
+                    FormSaveResult* result) {
+    FormSaveResult local;
+    FormSaveResult* out = result != nullptr ? result : &local;
+    *out = FormSaveResult();
+
+    if (edit.name.empty() || edit.commandName.empty()) {
+        out->error = "не заданы имя или команда кнопки";
+        return false;
+    }
+    v8::xml::XmlDocument document;
+    if (!readDocument(path, &document, out)) {
+        return false;
+    }
+    Node* root = document.documentElement();
+    Node* parent = findById(root, edit.parentId);
+    if (parent == nullptr) {
+        out->error = "родительская группа не найдена";
+        return false;
+    }
+    if (findByName(root, edit.name) != nullptr) {
+        out->error = "элемент с таким именем уже есть";
+        return false;
+    }
+    Node* childItems = parent->childLocal(u"ChildItems");
+    if (childItems == nullptr) {
+        childItems = &parent->appendElement(u"ChildItems");
+    }
+
+    const int id = maxNumericId(root) + 1;
+    Node& button = childItems->appendElement(u"Button");
+    button.setAttribute(u"name", edit.name);
+    button.setAttribute(u"id", numberText(id));
+    button.appendElement(u"Type").appendText(u"UsualButton");
+    button.appendElement(u"CommandName").appendText(edit.commandName);
+    if (!edit.title.empty()) {
+        appendTitle(button, edit.title);
+    }
+
+    return saveDocument(path, document, out);
+}
+
 bool removeFormItem(const std::filesystem::path& path,
                     std::u16string_view id,
                     std::u16string_view name,

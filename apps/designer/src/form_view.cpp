@@ -4,6 +4,7 @@
 
 #include "form_field_dialog.h"
 #include "form_group_dialog.h"
+#include "form_button_dialog.h"
 
 #include <algorithm>
 #include <functional>
@@ -319,6 +320,8 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     addFieldButton_ = new QPushButton(QStringLiteral("Добавить поле…"), inspectorBox);
     addGroupButton_ = new QPushButton(QStringLiteral("Группа…"), inspectorBox);
     addGroupButton_->setToolTip(QStringLiteral("Добавить обычную группу"));
+    addFormButton_ = new QPushButton(QStringLiteral("Кнопка…"), inspectorBox);
+    addFormButton_->setToolTip(QStringLiteral("Добавить кнопку со стандартной командой"));
     removeButton_ = new QPushButton(QStringLiteral("Удалить"), inspectorBox);
     upButton_ = new QPushButton(QStringLiteral("Вверх"), inspectorBox);
     downButton_ = new QPushButton(QStringLiteral("Вниз"), inspectorBox);
@@ -335,12 +338,13 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     inspectorButtonLayout2->setSpacing(6);
     inspectorButtonLayout2->addWidget(addFieldButton_);
     inspectorButtonLayout2->addWidget(addGroupButton_);
-    inspectorButtonLayout2->addWidget(removeButton_);
+    inspectorButtonLayout2->addWidget(addFormButton_);
     inspectorButtonLayout2->addStretch(1);
     auto* inspectorButtons3 = new QWidget(inspectorBox);
     auto* inspectorButtonLayout3 = new QHBoxLayout(inspectorButtons3);
     inspectorButtonLayout3->setContentsMargins(0, 0, 0, 0);
     inspectorButtonLayout3->setSpacing(6);
+    inspectorButtonLayout3->addWidget(removeButton_);
     inspectorButtonLayout3->addWidget(upButton_);
     inspectorButtonLayout3->addWidget(downButton_);
     inspectorButtonLayout3->addStretch(1);
@@ -392,6 +396,8 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
             [this] { addFieldToForm(); });
     connect(addGroupButton_, &QPushButton::clicked, this,
             [this] { addGroupToForm(); });
+    connect(addFormButton_, &QPushButton::clicked, this,
+            [this] { addButtonToForm(); });
     connect(removeButton_, &QPushButton::clicked, this,
             [this] { removeSelectedItem(); });
     connect(upButton_, &QPushButton::clicked, this,
@@ -607,6 +613,9 @@ void FormView::updateInspector(const v8::form::Item* item) {
     if (addGroupButton_ != nullptr) {
         addGroupButton_->setEnabled(canAddChild);
     }
+    if (addFormButton_ != nullptr) {
+        addFormButton_->setEnabled(canAddChild);
+    }
     if (removeButton_ != nullptr) {
         removeButton_->setEnabled(hasItem && xmlSource);
     }
@@ -813,6 +822,52 @@ void FormView::addGroupToForm() {
     }
     reloadFromXml(name);
     hint_->setText(QStringLiteral("Группа добавлена в Form.xml") +
+                   (result.backup.empty()
+                        ? QString()
+                        : QStringLiteral(" · резервная копия ") +
+                              QFileInfo(QString::fromStdString(result.backup)).fileName()));
+}
+
+void FormView::addButtonToForm() {
+    if (selectedItem_ == nullptr ||
+        selectedItem_->type != v8::form::ItemType::Group ||
+        selectedItem_->id.empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("Новая кнопка"),
+            QStringLiteral("Выберите группу или страницу, в которую добавить кнопку."));
+        return;
+    }
+    FormButtonDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const QString name = dialog.buttonName();
+    if (name.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Новая кнопка"),
+                             QStringLiteral("Укажите имя кнопки."));
+        return;
+    }
+
+    v8::form::FormButtonCreate create;
+    create.parentId = selectedItem_->id;
+    create.name = name.toStdU16String();
+    create.title = dialog.buttonTitle().toStdU16String();
+    create.commandName = dialog.commandName().toStdU16String();
+    v8::form::FormSaveResult result;
+#if defined(_WIN32)
+    const std::filesystem::path path(elementName_.toStdWString());
+#else
+    const std::filesystem::path path = std::filesystem::u8path(elementName_.toStdString());
+#endif
+    if (!v8::form::addUsualButton(path, create, &result)) {
+        QMessageBox::warning(
+            this, QStringLiteral("Новая кнопка"),
+            QStringLiteral("Не удалось добавить кнопку:\n%1")
+                .arg(QString::fromStdString(result.error)));
+        return;
+    }
+    reloadFromXml(name);
+    hint_->setText(QStringLiteral("Кнопка добавлена в Form.xml") +
                    (result.backup.empty()
                         ? QString()
                         : QStringLiteral(" · резервная копия ") +
