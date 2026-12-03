@@ -22,6 +22,7 @@
 #include "v8/bsl/lexer.h"
 #include "v8/bsl/parser.h"
 #include "v8/form/form.h"
+#include "v8/form/form_dump_create.h"
 #include "v8/form/form_xml_writer.h"
 #include "v8/metadata/cf_catalog.h"
 #include "v8/metadata/cf_configuration.h"
@@ -197,6 +198,7 @@ void printUsage() {
               u"[--visible true|false] [--width N] [--height N]");
     printLine(u"  v8tool form add-button <Form.xml> <id-родителя> <имя> "
               u"[--title текст] [--command команда] [--default]");
+    printLine(u"  v8tool form create <выгрузка> <справочник> <имя> [--synonym текст]");
     printLine(u"");
     printLine(u"  v8tool help                 эта справка");
 }
@@ -5173,6 +5175,34 @@ int runXmlCheck(const std::filesystem::path& path) {
     return 1;
 }
 
+/// «v8tool form create»: новая форма в выгрузке конфигурации.
+int runFormCreate(const std::vector<std::string>& args,
+                  const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 6 || paths.size() < 6) {
+        printError(u"Использование: v8tool form create <выгрузка> <справочник> "
+                   u"<имя> [--synonym текст]");
+        return 2;
+    }
+    std::u16string synonym;
+    for (std::size_t i = 6; i < args.size(); ++i) {
+        if (args[i] == "--synonym" && i + 1 < args.size()) {
+            synonym = v8::base::fromUtf8(args[++i]);
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+        return 2;
+    }
+
+    v8::form::FormDumpCreateResult result;
+    if (!v8::form::createFormInDump(paths[3], v8::base::fromUtf8(args[4]),
+                                    v8::base::fromUtf8(args[5]), synonym, &result)) {
+        printError(u"Не удалось создать форму: " + v8::base::fromUtf8(result.error));
+        return 1;
+    }
+    printField(u"Создана форма:", v8::base::fromUtf8(result.formXmlPath));
+    return 0;
+}
+
 /// «v8tool form add-button»: добавление кнопки в группу или AutoCommandBar.
 int runFormAddButton(const std::vector<std::string>& args,
                      const std::vector<std::filesystem::path>& paths) {
@@ -5327,6 +5357,9 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
         return runInspect(paths[2], full);
     }
     if (command == "form") {
+        if (args.size() >= 3 && args[2] == "create") {
+            return runFormCreate(args, paths);
+        }
         if (args.size() >= 3 && args[2] == "add-button") {
             return runFormAddButton(args, paths);
         }

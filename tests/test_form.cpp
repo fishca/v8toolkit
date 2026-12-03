@@ -6,6 +6,7 @@
 
 #include "v8/base/string_utils.h"
 #include "v8/form/form.h"
+#include "v8/form/form_dump_create.h"
 #include "v8/form/form_xml_writer.h"
 #include "v8/xml/document.h"
 
@@ -780,6 +781,83 @@ V8_TEST(form_xml_writer_moves_item_within_group) {
             std::filesystem::remove(entry.path());
         }
     }
+}
+
+
+V8_TEST(form_dump_create_adds_empty_managed_form) {
+    const auto root = std::filesystem::temp_directory_path() / "v8_form_dump_create_test";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "Catalogs");
+    const std::string catalogXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<MetaDataObject xmlns=\"http://v8.1c.ru/8.3/MDClasses\" "
+        "xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+        "  <Catalog><Properties><Name>Тест</Name></Properties>"
+        "<ChildObjects/></Catalog>\n"
+        "</MetaDataObject>\n";
+    {
+        std::ofstream out(root / "Catalogs" / "Тест.xml", std::ios::binary);
+        out.write(catalogXml.data(), static_cast<std::streamsize>(catalogXml.size()));
+    }
+
+    v8::form::FormDumpCreateResult result;
+    CHECK(v8::form::createFormInDump(root, u"Тест", u"НоваяФорма", u"Новая форма",
+                                     &result));
+    CHECK(result.ok);
+    CHECK(!result.formXmlPath.empty());
+
+    std::ifstream catalog(root / "Catalogs" / "Тест.xml", std::ios::binary);
+    const std::string catalogSaved((std::istreambuf_iterator<char>(catalog)),
+                                   std::istreambuf_iterator<char>());
+    catalog.close();
+    CHECK(catalogSaved.find("<Form>НоваяФорма</Form>") != std::string::npos);
+    const auto reparsed = v8::xml::XmlDocument::parseUtf8(catalogSaved);
+    CHECK(reparsed.has_value());
+    if (reparsed.has_value()) {
+        const v8::xml::Node* parsedRoot = reparsed->documentElement();
+        CHECK(parsedRoot != nullptr);
+        const v8::xml::Node* catalogNode =
+            parsedRoot != nullptr ? parsedRoot->childLocal(u"Catalog") : nullptr;
+        CHECK(catalogNode != nullptr);
+        const v8::xml::Node* childObjects =
+            catalogNode != nullptr ? catalogNode->childLocal(u"ChildObjects") : nullptr;
+        CHECK(childObjects != nullptr);
+        bool formFound = false;
+        if (childObjects != nullptr) {
+            for (const auto& child : childObjects->children()) {
+                if (child->isElement() && child->localName() == u"Form" &&
+                    child->textContent() == u"НоваяФорма") {
+                    formFound = true;
+                }
+            }
+        }
+        CHECK(formFound);
+    }
+
+    std::ifstream meta(root / "Catalogs" / "Тест" / "Forms" / "НоваяФорма.xml",
+                       std::ios::binary);
+    const std::string metaSaved((std::istreambuf_iterator<char>(meta)),
+                                std::istreambuf_iterator<char>());
+    meta.close();
+    CHECK(metaSaved.find("<Name>НоваяФорма</Name>") != std::string::npos);
+    CHECK(metaSaved.find("<v8:content>Новая форма</v8:content>") != std::string::npos);
+    CHECK(metaSaved.find("<FormType>Managed</FormType>") != std::string::npos);
+
+    const auto formPath = root / "Catalogs" / "Тест" / "Forms" / "НоваяФорма" /
+                          "Ext" / "Form.xml";
+    std::ifstream form(formPath, std::ios::binary);
+    const std::string formSaved((std::istreambuf_iterator<char>(form)),
+                                std::istreambuf_iterator<char>());
+    form.close();
+    CHECK(formSaved.find("cfg:CatalogObject.Тест") != std::string::npos);
+    CHECK(formSaved.find("<UsualGroup name=\"Основная\" id=\"1\">") !=
+          std::string::npos);
+
+    v8::form::FormDumpCreateResult duplicate;
+    CHECK(!v8::form::createFormInDump(root, u"Тест", u"НоваяФорма", u"", &duplicate));
+    CHECK(!duplicate.ok);
+
+    std::filesystem::remove_all(root);
 }
 
 
