@@ -447,6 +447,31 @@ FieldKind fieldKindFromCode(int code) {
     }
 }
 
+std::u16string binaryDataPath(const TextNode& node) {
+    if (!node.isList() || node.children.size() < 3 ||
+        node.children[0].scalar() != u"2") {
+        return {};
+    }
+    const TextNode& leaf = node.children[2];
+    if (!leaf.isList() || leaf.children.empty()) {
+        return {};
+    }
+    const std::u16string first = leaf.children[0].scalar();
+    if (first == u"-2") {
+        return u"Объект.Code";
+    }
+    if (first == u"-3") {
+        return u"Объект.Description";
+    }
+    if (first == u"0" && leaf.children.size() > 1 && leaf.children[1].isGuid()) {
+        return u"Объект." + leaf.children[1].scalar();
+    }
+    if (first == u"1" && leaf.children.size() > 2 && leaf.children[2].isGuid()) {
+        return u"Объект." + leaf.children[2].scalar();
+    }
+    return {};
+}
+
 Item parseItem(const TextNode& node) {
     Item item;
     item.typeCode = integerChild(node, 0);
@@ -492,6 +517,9 @@ Item parseItem(const TextNode& node) {
         }
         if (const TextNode* tooltip = node.child(nameIndex + 4)) {
             item.tooltip = localizedText(*tooltip);
+        }
+        if (const TextNode* path = node.child(nameIndex + 5)) {
+            item.dataPath = binaryDataPath(*path);
         }
     } else if (nameIndex != kNoIndex) {
         // У групп, страниц, декораций, таблиц, кнопок и дополнений панели

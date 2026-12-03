@@ -205,7 +205,7 @@ void printUsage() {
     printLine(u"  v8tool form rename-db <база> <справочник> <форма> <новое имя> [--synonym текст] [--apply]");
     printLine(u"  v8tool form delete-db <база> <справочник> <форма> [--apply]");
     printLine(u"  v8tool form add-field-db <база> <справочник> <форма> <поле> "
-              u"[--attribute реквизит] [--group группа] [--apply]");
+              u"[--attribute реквизит] [--title текст] [--group группа] [--apply]");
     printLine(u"  v8tool form remove-field-db <база> <справочник> <форма> <поле> [--apply]");
     printLine(u"  v8tool form move-field-db <база> <справочник> <форма> <поле> "
               u"--up|--down [--apply]");
@@ -5412,6 +5412,10 @@ int runFormAddFieldDb(const std::vector<std::string>& args,
     for (std::size_t i = 7; i < args.size(); ++i) {
         if (args[i] == "--attribute" && i + 1 < args.size()) {
             draft.attribute = v8::base::fromUtf8(args[++i]);
+            continue;
+        }
+        if (args[i] == "--title" && i + 1 < args.size()) {
+            draft.title = v8::base::fromUtf8(args[++i]);
             continue;
         }
         if (args[i] == "--group" && i + 1 < args.size()) {

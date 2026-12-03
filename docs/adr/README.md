@@ -74,6 +74,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0073](0073-form-move-field-in-group.md) | Перестановка полей внутри группы формы | implemented |
 | [0074](0074-form-add-field-to-group.md) | Добавление поля сразу в группу формы | implemented |
 | [0075](0075-form-view-add-field-database.md) | Добавление поля в форму из редактора формы базы | implemented |
+| [0076](0076-binary-form-datapath-title.md) | DataPath и заголовки бинарной формы в v8toolkit | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

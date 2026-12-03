@@ -560,6 +560,12 @@ void FormView::addTreeItem(QTreeWidgetItem* parent, const v8::form::Item& item) 
     if (!item.name.empty()) {
         tip = QStringLiteral("Имя: ") + toQString(item.name);
     }
+    if (!item.dataPath.empty()) {
+        if (!tip.isEmpty()) {
+            tip += QLatin1Char('\n');
+        }
+        tip += QStringLiteral("DataPath: ") + toQString(item.dataPath);
+    }
     if (!item.tooltip.empty()) {
         if (!tip.isEmpty()) {
             tip += QLatin1Char('\n');

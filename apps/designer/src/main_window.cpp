@@ -3782,6 +3782,13 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
     if (!ok) {
         return;
     }
+    const QString title = QInputDialog::getText(
+        this, QStringLiteral("Добавить поле формы"), QStringLiteral("Заголовок:"),
+        QLineEdit::Normal,
+        attribute.trimmed().isEmpty() ? fieldName.trimmed() : attribute.trimmed(), &ok);
+    if (!ok) {
+        return;
+    }
     const QString groupName = QInputDialog::getText(
         this, QStringLiteral("Добавить поле формы"),
         QStringLiteral("Группа (пусто — верхний уровень):"), QLineEdit::Normal,
@@ -3809,6 +3816,7 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
     draft.form = formName.toStdU16String();
     draft.name = fieldName.trimmed().toStdU16String();
     draft.attribute = attribute.trimmed().toStdU16String();
+    draft.title = title.trimmed().toStdU16String();
     v8::metadata::FormWriteResult result;
     if (!v8::metadata::addFormField(*editor, draft, &result, &failure)) {
         editor->discard();

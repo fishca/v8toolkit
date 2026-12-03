@@ -2785,8 +2785,17 @@ std::optional<std::size_t> groupIndex(const TextNode& header, std::u16string_vie
 
 std::optional<std::u16string> catalogAttributeUuid(std::u16string_view catalogText,
                                                    std::u16string_view name) {
+    // Реквизиты справочника лежат в коллекции cf4abea7-…, а не в первой
+    // попавшейся коллекции с такой же формой записи: у v8reader-форм в
+    // тексте есть и другие `{1,0,UUID}` (например, реквизиты формы/ТЧ).
+    const std::u16string_view attributesMarker =
+        u"cf4abea7-37b2-11d4-940f-008048da11f9";
+    const std::size_t attributesPos = catalogText.find(attributesMarker);
+    if (attributesPos == std::u16string_view::npos) {
+        return std::nullopt;
+    }
     const std::u16string marker = u"{1,0,";
-    std::size_t pos = 0;
+    std::size_t pos = attributesPos;
     while ((pos = catalogText.find(marker, pos)) != std::u16string_view::npos) {
         std::size_t i = pos + marker.size();
         const std::size_t uuidStart = i;
@@ -2999,6 +3008,17 @@ bool addFormField(DatabaseEditor& editor, const FormFieldDraft& draft, FormWrite
     }
     field.children[1].children[0] = TextNode{TextNode::Kind::Value, fieldId, {}};
     field.children[6] = TextNode{TextNode::Kind::String, fieldName, {}};
+    const std::u16string fieldTitle =
+        draft.title.empty() ? (draft.attribute.empty() ? fieldName : draft.attribute)
+                            : draft.title;
+    TextNode localizedTitle{TextNode::Kind::List, {}, {}};
+    localizedTitle.children.push_back(TextNode{TextNode::Kind::Value, u"1", {}});
+    localizedTitle.children.push_back(TextNode{TextNode::Kind::Value, u"1", {}});
+    TextNode titlePair{TextNode::Kind::List, {}, {}};
+    titlePair.children.push_back(TextNode{TextNode::Kind::String, u"ru", {}});
+    titlePair.children.push_back(TextNode{TextNode::Kind::String, fieldTitle, {}});
+    localizedTitle.children.push_back(std::move(titlePair));
+    field.children[9] = std::move(localizedTitle);
     field.children[42].children[1].children[0] =
         TextNode{TextNode::Kind::Value, menuId, {}};
     field.children[42].children[6] =
