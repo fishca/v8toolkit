@@ -106,6 +106,7 @@ private:
     QLabel* header_ = nullptr;
     QLabel* hint_ = nullptr;
     QTabWidget* tabs_ = nullptr;
+    QTabWidget* leftTabs_ = nullptr;
     QTreeWidget* tree_ = nullptr;
     QWidget* previewPanel_ = nullptr;
     QWidget* selectionOverlay_ = nullptr;

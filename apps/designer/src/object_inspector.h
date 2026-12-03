@@ -4,6 +4,7 @@
 #include <QStringList>
 #include <QVariant>
 #include <QVector>
+#include <QHash>
 #include <QWidget>
 
 class QLabel;
@@ -68,8 +69,8 @@ signals:
 
 private:
     void rebuild();
-    void addCategory(const QString& category);
-    QWidget* makeEditor(const ObjectInspectorProperty& property);
+    QTreeWidget* createPropertyTree(QWidget* parent);
+    QWidget* makeEditor(const ObjectInspectorProperty& property, QTreeWidget* parent);
     void applyFilter(const QString& text);
 
     QLabel* objectName_ = nullptr;
@@ -77,7 +78,7 @@ private:
     QLabel* status_ = nullptr;
     QLineEdit* filter_ = nullptr;
     QTabWidget* tabs_ = nullptr;
-    QTreeWidget* properties_ = nullptr;
+    QVector<QTreeWidget*> propertyTrees_;
     QTreeWidget* events_ = nullptr;
     QPushButton* saveButton_ = nullptr;
     QPushButton* revertButton_ = nullptr;

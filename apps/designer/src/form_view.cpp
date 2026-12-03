@@ -285,10 +285,35 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     auto* splitter = new QSplitter(Qt::Horizontal, formPage);
 
     auto* leftPanel = new QWidget(splitter);
+    leftPanel->setMinimumWidth(460);
     auto* leftLayout = new QVBoxLayout(leftPanel);
     leftLayout->setContentsMargins(0, 0, 0, 0);
     leftLayout->setSpacing(6);
-    tree_ = new QTreeWidget(leftPanel);
+    // Дерево элементов и инспектор — закладки одного окна, как в
+    // Конфигураторе 1С; вкладки снизу, чтобы не отнимать высоту у списка.
+    leftTabs_ = new QTabWidget(leftPanel);
+    leftTabs_->setObjectName(QStringLiteral("formLeftTabs"));
+    leftTabs_->setTabPosition(QTabWidget::South);
+    leftTabs_->setDocumentMode(false);
+    leftTabs_->setUsesScrollButtons(true);
+    leftTabs_->setElideMode(Qt::ElideRight);
+    leftTabs_->setStyleSheet(QStringLiteral(
+        "QTabWidget::pane { border: 1px solid palette(mid); }"
+        "QTabBar::tab { background: palette(button); color: palette(button-text);"
+        "  border: 1px solid palette(mid); border-top: none;"
+        "  border-bottom-left-radius: 3px; border-bottom-right-radius: 3px;"
+        "  padding: 3px 5px; margin-right: 1px; min-width: 56px;"
+        "  font-size: 7.5pt; }"
+        "QTabBar::tab:selected { background: palette(highlight);"
+        "  color: palette(highlighted-text); font-weight: 600;"
+        "  border-color: palette(highlight); }"
+        "QTabBar::tab:hover:!selected { background: palette(alternate-base); }"));
+
+    auto* elementsPage = new QWidget(leftTabs_);
+    auto* elementsLayout = new QVBoxLayout(elementsPage);
+    elementsLayout->setContentsMargins(0, 0, 0, 0);
+    elementsLayout->setSpacing(2);
+    tree_ = new QTreeWidget(elementsPage);
     tree_->setHeaderLabels({QStringLiteral("Элемент"), QStringLiteral("Вид")});
     tree_->setColumnWidth(0, 200);
     tree_->header()->setStretchLastSection(true);
@@ -296,14 +321,14 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     tree_->setRootIsDecorated(true);
     tree_->setUniformRowHeights(true);
     tree_->setAlternatingRowColors(true);
-    tree_->setMinimumHeight(170);
+    tree_->setMinimumHeight(150);
+    elementsLayout->addWidget(tree_, 1);
+    leftTabs_->addTab(elementsPage, QStringLiteral("Элементы"));
 
-    // Инспектор объектов в духе Delphi/Visual Studio: отдельный виджет,
-    // чтобы свойства элемента не смешивались с деревом и действиями формы.
-    objectInspector_ = new ObjectInspector(leftPanel);
+    objectInspector_ = new ObjectInspector(leftTabs_);
     objectInspector_->setObjectName(QStringLiteral("objectInspector"));
-    leftLayout->addWidget(tree_, 1);
-    leftLayout->addWidget(objectInspector_, 2);
+    leftTabs_->addTab(objectInspector_, QStringLiteral("Свойства"));
+    leftLayout->addWidget(leftTabs_, 1);
 
     auto* actions = new QGroupBox(QStringLiteral("Элементы формы"), leftPanel);
     auto* actionsLayout = new QGridLayout(actions);
@@ -597,6 +622,13 @@ void FormView::updateInspector(const v8::form::Item* item) {
     }
     if (item == nullptr) {
         objectInspector_->clearObject();
+        if (leftTabs_ != nullptr) {
+            leftTabs_->setTabText(1, QStringLiteral("Свойства"));
+            leftTabs_->setTabEnabled(1, false);
+            if (leftTabs_->currentIndex() == 1) {
+                leftTabs_->setCurrentIndex(0);
+            }
+        }
         return;
     }
 
@@ -689,6 +721,8 @@ void FormView::updateInspector(const v8::form::Item* item) {
                      item->name.empty() ? QStringLiteral("(без имени)")
                                         : toQString(item->name),
                      QStringLiteral("Имя элемента в форме; меняется отдельной командой."));
+    readOnlyProperty(QStringLiteral("kind"), QStringLiteral("Вид"), categoryMain,
+                     itemKindLabel(*item));
     textProperty(QStringLiteral("title"), QStringLiteral("Заголовок"), categoryMain,
                  toQString(item->title));
     textProperty(QStringLiteral("tooltip"), QStringLiteral("Подсказка"), categoryMain,
@@ -711,10 +745,10 @@ void FormView::updateInspector(const v8::form::Item* item) {
                                        QStringLiteral("Слева"), QStringLiteral("Сверху"),
                                        QStringLiteral("Справа"), QStringLiteral("Снизу")};
         choiceProperty(QStringLiteral("titleLocation"), QStringLiteral("Положение заголовка"),
-                       categoryLayout, static_cast<int>(item->titleLocation), locations,
+                       categoryAppearance, static_cast<int>(item->titleLocation), locations,
                        {0, 1, 2, 3, 4, 5}, true);
         boolProperty(QStringLiteral("multiLine"), QStringLiteral("Многострочное"),
-                     categoryLayout, item->multiLine, xmlSource || binarySource);
+                     categoryAppearance, item->multiLine, xmlSource || binarySource);
         intProperty(QStringLiteral("width"), QStringLiteral("Ширина"), categoryLayout,
                     item->widthUnits > 0 ? item->widthUnits : -1, true);
         intProperty(QStringLiteral("height"), QStringLiteral("Высота"), categoryLayout,
@@ -759,6 +793,12 @@ void FormView::updateInspector(const v8::form::Item* item) {
                                            : QStringLiteral("Сохранить в базу"));
     objectInspector_->setSaveEnabled(xmlSource || saveItemHandler_ != nullptr);
     objectInspector_->setDirty(false);
+    if (leftTabs_ != nullptr) {
+        leftTabs_->setTabText(1, QStringLiteral("Свойства: ") +
+                                     (item->name.empty() ? QStringLiteral("элемент")
+                                                         : toQString(item->name)));
+        leftTabs_->setTabEnabled(1, true);
+    }
 
     const bool canAddField =
         (xmlSource || addFieldHandler_ != nullptr) &&
