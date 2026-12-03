@@ -2027,6 +2027,12 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                                 [this, catalogName, formName] {
                                     moveFieldToGroupInDatabase(catalogName, formName);
                                 });
+                        QAction* moveOutOfGroup =
+                            formMenu.addAction(QStringLiteral("Поле из группы…"));
+                        connect(moveOutOfGroup, &QAction::triggered, this,
+                                [this, catalogName, formName] {
+                                    moveFieldOutOfGroupInDatabase(catalogName, formName);
+                                });
                         QAction* editField =
                             formMenu.addAction(QStringLiteral("Свойства поля…"));
                         connect(editField, &QAction::triggered, this,
@@ -3970,6 +3976,67 @@ void MainWindow::moveFieldToGroupInDatabase(const QString& catalogName,
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Поле «%1» помещено в группу «%2»")
+                     .arg(fieldName.trimmed(), groupName.trimmed()));
+}
+
+void MainWindow::moveFieldOutOfGroupInDatabase(const QString& catalogName,
+                                              const QString& formName) {
+    if (cfPath_.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const QString fieldName = QInputDialog::getText(
+        this, QStringLiteral("Поле из группы"), QStringLiteral("Имя поля:"),
+        QLineEdit::Normal, QString(), &ok);
+    if (!ok || fieldName.trimmed().isEmpty()) {
+        return;
+    }
+    const QString groupName = QInputDialog::getText(
+        this, QStringLiteral("Поле из группы"), QStringLiteral("Имя группы:"),
+        QLineEdit::Normal, QStringLiteral("Группа1"), &ok);
+    if (!ok || groupName.trimmed().isEmpty()) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Поле из группы"), toQString(failure));
+        return;
+    }
+    v8::metadata::FormFieldGroupOut draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.field = fieldName.trimmed().toStdU16String();
+    draft.group = groupName.trimmed().toStdU16String();
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::moveFormFieldOutOfGroup(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Поле из группы"), toQString(failure));
+        return;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Поле из группы"),
+                             QStringLiteral("Не удалось применить изменение:\n%1")
+                                 .arg(toQString(failure)));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Поле «%1» возвращено из группы «%2»")
                      .arg(fieldName.trimmed(), groupName.trimmed()));
 }
 

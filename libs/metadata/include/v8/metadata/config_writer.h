@@ -738,4 +738,16 @@ struct FormFieldGroupMove {
 bool moveFormFieldToGroup(v8::storage::DatabaseEditor& editor, const FormFieldGroupMove& draft,
                           FormWriteResult* result, std::u16string* error);
 
+/// Возврат поля из пользовательской группы на верхний уровень формы.
+struct FormFieldGroupOut {
+    std::u16string catalog;
+    std::u16string form;
+    std::u16string field;
+    std::u16string group;
+};
+
+bool moveFormFieldOutOfGroup(v8::storage::DatabaseEditor& editor,
+                             const FormFieldGroupOut& draft, FormWriteResult* result,
+                             std::u16string* error);
+
 } // namespace v8::metadata
