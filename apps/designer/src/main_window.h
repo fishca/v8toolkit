@@ -266,6 +266,7 @@ private:
                                    bool up);
     void editFieldInFormDatabase(const QString& catalogName, const QString& formName);
     void addGroupToFormInDatabase(const QString& catalogName, const QString& formName);
+    void moveFieldToGroupInDatabase(const QString& catalogName, const QString& formName);
     /// Ветка коллекции — «Справочники» по каталогу 1С, а не по подписи: у
     /// пустой конфигурации ветка есть, а коллекции в файле нет.
     bool isCatalogBranch(const QTreeWidgetItem* item) const;
