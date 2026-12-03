@@ -1,6 +1,7 @@
 #include "v8/metadata/platform_cache.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <fstream>
 #include <optional>
 #include <vector>
@@ -127,7 +128,7 @@ std::size_t invalidatePlatformCache(const std::filesystem::path& databaseFile,
     if (!uuid.has_value()) {
         return 0;
     }
-#ifdef _WIN32
+#if defined(_MSC_VER)
     char* localAppDataRaw = nullptr;
     std::size_t localAppDataSize = 0;
     if (_dupenv_s(&localAppDataRaw, &localAppDataSize, "LOCALAPPDATA") != 0 ||
