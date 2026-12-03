@@ -33,6 +33,14 @@ struct FormItemCreate {
     std::u16string dataPath;
 };
 
+struct FormGroupCreate {
+    std::u16string parentId;
+    std::u16string name;
+    std::u16string title;
+    /// true — `<Group>Horizontal</Group>`, false — Vertical.
+    bool horizontal = true;
+};
+
 struct FormSaveResult {
     bool ok = false;
     /// Текст ошибки в UTF-8 (для UI и логов).
@@ -51,6 +59,11 @@ bool saveFormItemProperties(const std::filesystem::path& path,
 /// `id` нового элемента подбирается как максимальный числовой id + 1.
 bool addInputField(const std::filesystem::path& path,
                    const FormItemCreate& item,
+                   FormSaveResult* result = nullptr);
+
+/// Добавляет пустую `UsualGroup` с `<ChildItems>` в выбранную группу/страницу.
+bool addUsualGroup(const std::filesystem::path& path,
+                   const FormGroupCreate& group,
                    FormSaveResult* result = nullptr);
 
 /// Удаляет элемент формы по `id` (запасной вариант — `name`).

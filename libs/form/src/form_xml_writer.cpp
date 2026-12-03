@@ -387,6 +387,50 @@ bool addInputField(const std::filesystem::path& path,
     return saveDocument(path, document, out);
 }
 
+bool addUsualGroup(const std::filesystem::path& path,
+                   const FormGroupCreate& edit,
+                   FormSaveResult* result) {
+    FormSaveResult local;
+    FormSaveResult* out = result != nullptr ? result : &local;
+    *out = FormSaveResult();
+
+    if (edit.name.empty()) {
+        out->error = "не задано имя группы";
+        return false;
+    }
+    v8::xml::XmlDocument document;
+    if (!readDocument(path, &document, out)) {
+        return false;
+    }
+    Node* root = document.documentElement();
+    Node* parent = findById(root, edit.parentId);
+    if (parent == nullptr) {
+        out->error = "родительская группа не найдена";
+        return false;
+    }
+    if (findByName(root, edit.name) != nullptr) {
+        out->error = "элемент с таким именем уже есть";
+        return false;
+    }
+    Node* childItems = parent->childLocal(u"ChildItems");
+    if (childItems == nullptr) {
+        childItems = &parent->appendElement(u"ChildItems");
+    }
+
+    const int id = maxNumericId(root) + 1;
+    Node& group = childItems->appendElement(u"UsualGroup");
+    group.setAttribute(u"name", edit.name);
+    group.setAttribute(u"id", numberText(id));
+    if (!edit.title.empty()) {
+        appendTitle(group, edit.title);
+    }
+    group.appendElement(u"Group").appendText(edit.horizontal ? u"Horizontal"
+                                                             : u"Vertical");
+    group.appendElement(u"ChildItems");
+
+    return saveDocument(path, document, out);
+}
+
 bool removeFormItem(const std::filesystem::path& path,
                     std::u16string_view id,
                     std::u16string_view name,

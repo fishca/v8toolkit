@@ -780,3 +780,51 @@ V8_TEST(form_xml_writer_moves_item_within_group) {
         }
     }
 }
+
+
+V8_TEST(form_xml_writer_adds_usual_group) {
+    const auto path = std::filesystem::temp_directory_path() / "v8_form_writer_group_test.xml";
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find("v8_form_writer_group_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+    const std::string xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\" "
+        "xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+        "  <ChildItems>\n"
+        "    <UsualGroup name=\"Родитель\" id=\"3\"><ChildItems/></UsualGroup>\n"
+        "  </ChildItems>\n"
+        "</Form>\n";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    }
+
+    v8::form::FormGroupCreate create;
+    create.parentId = u"3";
+    create.name = u"НоваяГруппа";
+    create.title = u"Новая группа";
+    create.horizontal = false;
+    v8::form::FormSaveResult result;
+    CHECK(v8::form::addUsualGroup(path, create, &result));
+    CHECK(result.ok);
+
+    std::ifstream input(path, std::ios::binary);
+    const std::string saved((std::istreambuf_iterator<char>(input)),
+                            std::istreambuf_iterator<char>());
+    input.close();
+    CHECK(saved.find("<UsualGroup name=\"НоваяГруппа\" id=\"4\">") != std::string::npos);
+    CHECK(saved.find("<v8:content>Новая группа</v8:content>") != std::string::npos);
+    CHECK(saved.find("<Group>Vertical</Group>") != std::string::npos);
+    CHECK(saved.find("<ChildItems>") != std::string::npos);
+
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find("v8_form_writer_group_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+}

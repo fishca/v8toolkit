@@ -3,6 +3,7 @@
 #include "v8/form/form_xml_writer.h"
 
 #include "form_field_dialog.h"
+#include "form_group_dialog.h"
 
 #include <algorithm>
 #include <functional>
@@ -316,6 +317,8 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     auto* applyButton = new QPushButton(QStringLiteral("Применить"), inspectorBox);
     saveXmlButton_ = new QPushButton(QStringLiteral("Сохранить XML"), inspectorBox);
     addFieldButton_ = new QPushButton(QStringLiteral("Добавить поле…"), inspectorBox);
+    addGroupButton_ = new QPushButton(QStringLiteral("Группа…"), inspectorBox);
+    addGroupButton_->setToolTip(QStringLiteral("Добавить обычную группу"));
     removeButton_ = new QPushButton(QStringLiteral("Удалить"), inspectorBox);
     upButton_ = new QPushButton(QStringLiteral("Вверх"), inspectorBox);
     downButton_ = new QPushButton(QStringLiteral("Вниз"), inspectorBox);
@@ -331,6 +334,7 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     inspectorButtonLayout2->setContentsMargins(0, 0, 0, 0);
     inspectorButtonLayout2->setSpacing(6);
     inspectorButtonLayout2->addWidget(addFieldButton_);
+    inspectorButtonLayout2->addWidget(addGroupButton_);
     inspectorButtonLayout2->addWidget(removeButton_);
     inspectorButtonLayout2->addStretch(1);
     auto* inspectorButtons3 = new QWidget(inspectorBox);
@@ -386,6 +390,8 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
             [this] { saveInspectorToXml(); });
     connect(addFieldButton_, &QPushButton::clicked, this,
             [this] { addFieldToForm(); });
+    connect(addGroupButton_, &QPushButton::clicked, this,
+            [this] { addGroupToForm(); });
     connect(removeButton_, &QPushButton::clicked, this,
             [this] { removeSelectedItem(); });
     connect(upButton_, &QPushButton::clicked, this,
@@ -592,9 +598,14 @@ void FormView::updateInspector(const v8::form::Item* item) {
     if (saveXmlButton_ != nullptr) {
         saveXmlButton_->setEnabled(hasItem && xmlSource);
     }
+    const bool canAddChild =
+        hasItem && xmlSource && item != nullptr &&
+        item->type == v8::form::ItemType::Group;
     if (addFieldButton_ != nullptr) {
-        addFieldButton_->setEnabled(hasItem && xmlSource && item != nullptr &&
-                                    item->type == v8::form::ItemType::Group);
+        addFieldButton_->setEnabled(canAddChild);
+    }
+    if (addGroupButton_ != nullptr) {
+        addGroupButton_->setEnabled(canAddChild);
     }
     if (removeButton_ != nullptr) {
         removeButton_->setEnabled(hasItem && xmlSource);
@@ -756,6 +767,52 @@ void FormView::addFieldToForm() {
     }
     reloadFromXml(name);
     hint_->setText(QStringLiteral("Поле добавлено в Form.xml") +
+                   (result.backup.empty()
+                        ? QString()
+                        : QStringLiteral(" · резервная копия ") +
+                              QFileInfo(QString::fromStdString(result.backup)).fileName()));
+}
+
+void FormView::addGroupToForm() {
+    if (selectedItem_ == nullptr ||
+        selectedItem_->type != v8::form::ItemType::Group ||
+        selectedItem_->id.empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("Новая группа"),
+            QStringLiteral("Выберите группу или страницу, в которую добавить группу."));
+        return;
+    }
+    FormGroupDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const QString name = dialog.groupName();
+    if (name.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Новая группа"),
+                             QStringLiteral("Укажите имя группы."));
+        return;
+    }
+
+    v8::form::FormGroupCreate create;
+    create.parentId = selectedItem_->id;
+    create.name = name.toStdU16String();
+    create.title = dialog.groupTitle().toStdU16String();
+    create.horizontal = dialog.horizontal();
+    v8::form::FormSaveResult result;
+#if defined(_WIN32)
+    const std::filesystem::path path(elementName_.toStdWString());
+#else
+    const std::filesystem::path path = std::filesystem::u8path(elementName_.toStdString());
+#endif
+    if (!v8::form::addUsualGroup(path, create, &result)) {
+        QMessageBox::warning(
+            this, QStringLiteral("Новая группа"),
+            QStringLiteral("Не удалось добавить группу:\n%1")
+                .arg(QString::fromStdString(result.error)));
+        return;
+    }
+    reloadFromXml(name);
+    hint_->setText(QStringLiteral("Группа добавлена в Form.xml") +
                    (result.backup.empty()
                         ? QString()
                         : QStringLiteral(" · резервная копия ") +

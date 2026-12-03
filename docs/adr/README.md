@@ -53,6 +53,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0052](0052-form-xml-save.md) | Сохранение правок элемента формы в Form.xml | implemented |
 | [0053](0053-form-structure-edit.md) | Структурные правки XML-формы: добавить/удалить поле | implemented |
 | [0054](0054-form-item-order.md) | Изменение порядка элементов XML-формы | implemented |
+| [0055](0055-form-group-create.md) | Создание обычной группы в XML-форме | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
