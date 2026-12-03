@@ -456,6 +456,12 @@ V8_TEST(metadata_add_field_to_form_without_platform) {
         second.form = u"Цель";
         second.name = u"Наименование";
         CHECK(v8::metadata::addFormField(*editor, second, &target, &error));
+        v8::metadata::FormFieldMove move;
+        move.catalog = u"Справочник1";
+        move.form = u"Цель";
+        move.name = u"Наименование";
+        move.offset = -1;
+        CHECK(v8::metadata::moveFormField(*editor, move, &target, &error));
         v8::metadata::FormFieldDelete removed;
         removed.catalog = u"Справочник1";
         removed.form = u"Цель";

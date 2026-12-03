@@ -2003,6 +2003,18 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                                 [this, catalogName, formName] {
                                     removeFieldFromFormInDatabase(catalogName, formName);
                                 });
+                        QAction* moveUp =
+                            formMenu.addAction(QStringLiteral("Поле выше…"));
+                        connect(moveUp, &QAction::triggered, this,
+                                [this, catalogName, formName] {
+                                    moveFieldInFormInDatabase(catalogName, formName, true);
+                                });
+                        QAction* moveDown =
+                            formMenu.addAction(QStringLiteral("Поле ниже…"));
+                        connect(moveDown, &QAction::triggered, this,
+                                [this, catalogName, formName] {
+                                    moveFieldInFormInDatabase(catalogName, formName, false);
+                                });
                         formMenu.addSeparator();
                         QAction* rename = formMenu.addAction(QStringLiteral("Переименовать форму…"));
                         connect(rename, &QAction::triggered, this,
@@ -3812,6 +3824,62 @@ void MainWindow::removeFieldFromFormInDatabase(const QString& catalogName,
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Из формы «%1» удалено поле «%2»")
                      .arg(formName, fieldName.trimmed()));
+}
+
+void MainWindow::moveFieldInFormInDatabase(const QString& catalogName,
+                                           const QString& formName, bool up) {
+    if (cfPath_.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const QString fieldName = QInputDialog::getText(
+        this, QStringLiteral("Переставить поле"), QStringLiteral("Имя поля:"),
+        QLineEdit::Normal, QString(), &ok);
+    if (!ok || fieldName.trimmed().isEmpty()) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Переставить поле"), toQString(failure));
+        return;
+    }
+    v8::metadata::FormFieldMove draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.name = fieldName.trimmed().toStdU16String();
+    draft.offset = up ? -1 : 1;
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::moveFormField(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Переставить поле"), toQString(failure));
+        return;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Переставить поле"),
+                             QStringLiteral("Не удалось применить изменение:\n%1")
+                                 .arg(toQString(failure)));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Поле «%1» перемещено %2")
+                     .arg(fieldName.trimmed(), up ? QStringLiteral("выше")
+                                                  : QStringLiteral("ниже")));
 }
 
 void MainWindow::renameFormInDatabase(const QString& catalogName, const QString& formName) {

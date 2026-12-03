@@ -3211,6 +3211,177 @@ bool removeFormField(DatabaseEditor& editor, const FormFieldDelete& draft,
     return true;
 }
 
+bool moveFormField(DatabaseEditor& editor, const FormFieldMove& draft, FormWriteResult* result,
+                   std::u16string* error) {
+    if (result != nullptr) {
+        *result = FormWriteResult{};
+    }
+    const Table* appliedTable = editor.findTable(kConfigTable);
+    const Table* stagedTable = editor.findTable(kStagedTable);
+    if (appliedTable == nullptr || stagedTable == nullptr) {
+        setError(error, u"В базе нет таблиц CONFIG/CONFIGSAVE — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> appliedRows;
+    std::vector<FileRow> stagedRows;
+    if (!readFileRows(*appliedTable, appliedRows, error) ||
+        !readFileRows(*stagedTable, stagedRows, error)) {
+        return false;
+    }
+    std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
+    const std::u16string formWanted = v8::base::trim(draft.form);
+    const std::u16string fieldWanted = v8::base::trim(draft.name);
+    std::size_t formIndex = rows.size();
+    std::u16string formUuid;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const std::optional<std::u16string> text = decodePayload(rows[i].stored, nullptr);
+        if (!text.has_value()) {
+            continue;
+        }
+        const std::optional<std::u16string> value = formDescriptorName(*text);
+        if (value.has_value() && v8::base::equalsIgnoreCase(*value, formWanted)) {
+            formIndex = i;
+            formUuid = rows[i].name;
+            break;
+        }
+    }
+    if (formIndex == rows.size()) {
+        setError(error, u"Форма «" + formWanted + u"» не найдена");
+        return false;
+    }
+    std::size_t payloadIndex = rows.size();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].name == formUuid + u".0") {
+            payloadIndex = i;
+            break;
+        }
+    }
+    if (payloadIndex == rows.size()) {
+        setError(error, u"У формы «" + formWanted + u"» нет payload");
+        return false;
+    }
+    std::u16string targetText;
+    if (!decodeStoredText(rows[payloadIndex], &targetText, error)) {
+        return false;
+    }
+    TextNode targetRoot;
+    TextError parseError;
+    if (!v8::metadata::cf::parseText(targetText, targetRoot, &parseError)) {
+        setError(error, u"Форма «" + formWanted + u"» не разобрана: " + parseError.toString());
+        return false;
+    }
+    TextNode* header = targetRoot.child(1);
+    if (header == nullptr || !header->isList()) {
+        setError(error, u"В форме нет заголовка");
+        return false;
+    }
+    const std::optional<std::size_t> group = groupIndex(*header, u"Основная");
+    if (!group.has_value() || *group < 2) {
+        setError(error, u"В форме нет группы «Основная»");
+        return false;
+    }
+    std::vector<std::size_t> fieldIndices;
+    for (std::size_t i = 0; i < *group; ++i) {
+        const TextNode& child = header->children[i];
+        if (isItemList(child) && child.children.size() > 6 &&
+            child.children[0].scalar() == u"37") {
+            if (i + 1 >= header->children.size() ||
+                !header->children[i + 1].isGuid()) {
+                setError(error, u"У поля нет служебного UUID");
+                return false;
+            }
+            fieldIndices.push_back(i);
+        }
+    }
+    if (fieldIndices.size() < 2) {
+        setError(error, u"В форме меньше двух полей — переставлять нечего");
+        return false;
+    }
+    std::size_t position = fieldIndices.size();
+    for (std::size_t i = 0; i < fieldIndices.size(); ++i) {
+        if (header->children[fieldIndices[i]].children[6].scalar() == fieldWanted) {
+            position = i;
+            break;
+        }
+    }
+    if (position == fieldIndices.size()) {
+        setError(error, u"Поле «" + fieldWanted + u"» не найдено");
+        return false;
+    }
+    const int target = static_cast<int>(position) + draft.offset;
+    if (target < 0 || target >= static_cast<int>(fieldIndices.size())) {
+        setError(error, u"Поле уже на краю порядка");
+        return false;
+    }
+    if (target == static_cast<int>(position)) {
+        setError(error, u"Смещение равно нулю");
+        return false;
+    }
+    // Собираем пары «поле + служебный UUID» и переставляем их как целое.
+    std::vector<TextNode> fields;
+    std::vector<TextNode> trailing;
+    const std::u16string collectionUuid = header->children[fieldIndices.front() - 1].scalar();
+    const std::u16string groupUuid = header->children[*group - 1].scalar();
+    for (std::size_t index : fieldIndices) {
+        fields.push_back(header->children[index]);
+        trailing.push_back(header->children[index + 1]);
+    }
+    const TextNode movedField = fields[position];
+    fields.erase(fields.begin() + static_cast<std::ptrdiff_t>(position));
+    fields.insert(fields.begin() + target, movedField);
+    const std::size_t firstField = fieldIndices.front();
+    // Удаляем все пары с конца, затем вставляем в новом порядке.
+    for (auto it = fieldIndices.rbegin(); it != fieldIndices.rend(); ++it) {
+        header->children.erase(header->children.begin() + static_cast<std::ptrdiff_t>(*it),
+                               header->children.begin() +
+                                   static_cast<std::ptrdiff_t>(*it + 2));
+    }
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        const std::u16string suffix = i + 1 == fields.size() ? groupUuid : collectionUuid;
+        header->children.insert(header->children.begin() +
+                                    static_cast<std::ptrdiff_t>(firstField + i * 2),
+                                fields[i]);
+        header->children.insert(header->children.begin() +
+                                    static_cast<std::ptrdiff_t>(firstField + i * 2 + 1),
+                                TextNode{TextNode::Kind::Value, suffix, {}});
+    }
+
+    const std::vector<std::uint8_t> payload = encodePayload(serializeTextNode(targetRoot));
+    rows[payloadIndex].stored = v8::storage::deflateStored(payload);
+    rows[payloadIndex].dataSize = numberText(payload.size());
+    std::size_t versionsIndex = rows.size();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].name == kVersionsFile) {
+            versionsIndex = i;
+            break;
+        }
+    }
+    if (versionsIndex == rows.size()) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(rows[versionsIndex].stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedVersions =
+        upsertVersion(*versionsText, formUuid + u".0", error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    rows[versionsIndex].stored = v8::storage::deflateStored(versionsPayload);
+    rows[versionsIndex].dataSize = numberText(versionsPayload.size());
+
+    if (!rewriteStagedRows(editor, stagedRows, rows, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = formUuid;
+    }
+    return true;
+}
+
 bool updateForm(DatabaseEditor& editor, const FormUpdate& update, FormWriteResult* result,
                 std::u16string* error) {
     if (result != nullptr) {

@@ -207,6 +207,8 @@ void printUsage() {
     printLine(u"  v8tool form add-field-db <база> <справочник> <форма> <поле> "
               u"[--attribute реквизит] [--apply]");
     printLine(u"  v8tool form remove-field-db <база> <справочник> <форма> <поле> [--apply]");
+    printLine(u"  v8tool form move-field-db <база> <справочник> <форма> <поле> "
+              u"--up|--down [--apply]");
     printLine(u"");
     printLine(u"  v8tool help                 эта справка");
 }
@@ -5489,6 +5491,74 @@ int runFormRemoveFieldDb(const std::vector<std::string>& args,
     return 0;
 }
 
+/// «v8tool form move-field-db»: перестановка поля ввода в форме.
+int runFormMoveFieldDb(const std::vector<std::string>& args,
+                       const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 7 || paths.size() < 7) {
+        printError(u"Использование: v8tool form move-field-db <база> <справочник> "
+                   u"<форма> <поле> --up|--down [--apply]");
+        return 2;
+    }
+    v8::metadata::FormFieldMove draft;
+    draft.catalog = v8::base::fromUtf8(args[4]);
+    draft.form = v8::base::fromUtf8(args[5]);
+    draft.name = v8::base::fromUtf8(args[6]);
+    bool direction = false;
+    bool apply = false;
+    for (std::size_t i = 7; i < args.size(); ++i) {
+        if (args[i] == "--up") {
+            draft.offset = -1;
+            direction = true;
+            continue;
+        }
+        if (args[i] == "--down") {
+            draft.offset = 1;
+            direction = true;
+            continue;
+        }
+        if (args[i] == "--apply") {
+            apply = true;
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+        return 2;
+    }
+    if (!direction) {
+        printError(u"Укажите направление: --up или --down");
+        return 2;
+    }
+    v8::storage::WriteOptions options;
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(paths[3], options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::moveFormField(*editor, draft, &result, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    if (apply) {
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
+            printError(u"Поле переставлено в CONFIGSAVE, но применить не удалось: " + error);
+            editor->discard();
+            return 1;
+        }
+        printField(u"Применено файлов:", u16Number(static_cast<std::uint32_t>(applied.filesApplied)));
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printField(u"UUID формы:", result.uuid);
+    printField(u"Состояние:", apply ? u"применена в CONFIG" : u"ожидает применения (CONFIGSAVE)");
+    return 0;
+}
+
 /// «v8tool form add-button»: добавление кнопки в группу или AutoCommandBar.
 int runFormAddButton(const std::vector<std::string>& args,
                      const std::vector<std::filesystem::path>& paths) {
@@ -5660,6 +5730,9 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
         }
         if (args.size() >= 3 && args[2] == "remove-field-db") {
             return runFormRemoveFieldDb(args, paths);
+        }
+        if (args.size() >= 3 && args[2] == "move-field-db") {
+            return runFormMoveFieldDb(args, paths);
         }
         if (args.size() >= 3 && args[2] == "add-button") {
             return runFormAddButton(args, paths);

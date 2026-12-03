@@ -657,4 +657,20 @@ struct FormFieldDelete {
 bool removeFormField(v8::storage::DatabaseEditor& editor, const FormFieldDelete& draft,
                      FormWriteResult* result, std::u16string* error);
 
+
+/// Перестановка поля ввода в форме без Конфигуратора.
+struct FormFieldMove {
+    std::u16string catalog;
+    std::u16string form;
+    std::u16string name;
+    /// -1 — выше, +1 — ниже.
+    int offset = -1;
+};
+
+/// Меняет порядок полей в заголовке формы; служебные UUID коллекции
+/// пересобираются: у всех полей, кроме последнего, UUID коллекции, у
+/// последнего — UUID группы.
+bool moveFormField(v8::storage::DatabaseEditor& editor, const FormFieldMove& draft,
+                   FormWriteResult* result, std::u16string* error);
+
 } // namespace v8::metadata
