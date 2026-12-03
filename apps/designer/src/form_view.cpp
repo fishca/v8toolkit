@@ -521,9 +521,20 @@ void FormView::refreshAppearance() {
 void FormView::fillTree() {
     tree_->clear();
     treeNodes_.clear();
+    // В Конфигураторе дерево начинается строкой «Форма», а панель и поля —
+    // её дети.  Синтетический корень не привязан к Item: выбор формы
+    // сбрасывает выделение, как и в 1С.
+    auto* root = new QTreeWidgetItem(tree_);
+    root->setText(0, form_.title.empty() ? QStringLiteral("Форма")
+                                          : toQString(form_.title));
+    root->setText(1, QStringLiteral("Форма"));
+    root->setFlags(root->flags() & ~Qt::ItemIsSelectable);
     for (const v8::form::Item& item : form_.items) {
-        if (!isServiceItem(item)) {
-            addTreeItem(nullptr, item);
+        // Командную панель Конфигуратор показывает в дереве (в отличие от
+        // контекстного меню и служебных подсказок), поэтому она здесь
+        // исключение из isServiceItem.
+        if (item.type == v8::form::ItemType::AutoCommandBar || !isServiceItem(item)) {
+            addTreeItem(root, item);
         }
     }
     tree_->expandAll();
@@ -557,9 +568,15 @@ void FormView::addTreeItem(QTreeWidgetItem* parent, const v8::form::Item& item) 
         node->setToolTip(0, tip);
     }
     for (const v8::form::Item& child : item.children) {
-        if (!isServiceItem(child)) {
-            addTreeItem(node, child);
+        if (isServiceItem(child)) {
+            continue;
         }
+        // Команды выпадающего меню в дереве 1С не раскрываются отдельными
+        // строками: сама «Еще» уже показывает, что внутри есть команды.
+        if (item.popup) {
+            continue;
+        }
+        addTreeItem(node, child);
     }
 }
 
@@ -1019,10 +1036,10 @@ void FormView::fillPreview() {
     }
     if (previewContent_ == nullptr) {
         previewContent_ = new QWidget(previewArea_);
-        // Форма 1С рассчитана на ширину порядка 900 px; принудительное
-        // сжатие до узкой панели превращало поля в микроколонки.  Лучше
-        // сохранить естественную ширину и дать горизонтальную прокрутку.
-        previewContent_->setMinimumWidth(900);
+        previewContent_->setObjectName(QStringLiteral("formPreviewContent"));
+        previewContent_->setAttribute(Qt::WA_StyledBackground, true);
+        previewContent_->setStyleSheet(QStringLiteral(
+            "QWidget#formPreviewContent { border: 1px solid #7EA6D8; }"));
         previewLayout_ = new QVBoxLayout(previewContent_);
         previewLayout_->setContentsMargins(16, 12, 16, 16);
         previewLayout_->setSpacing(8);
@@ -1057,6 +1074,24 @@ void FormView::fillPreview() {
             row->setMinimumWidth(captionWidth + 150);
         }
     }
+
+    // Сложные формы с группами/таблицами при сжатии до ширины панели
+    // превращаются в микроколонки; простой форме полей хватает ширины
+    // панели, и растягивать её до 900 px не нужно.
+    const auto hasComplexLayout = [](const auto& self,
+                                     const std::vector<v8::form::Item>& items) -> bool {
+        for (const v8::form::Item& item : items) {
+            if (item.type == v8::form::ItemType::Group ||
+                item.type == v8::form::ItemType::Table) {
+                return true;
+            }
+            if (self(self, item.children)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    previewContent_->setMinimumWidth(hasComplexLayout(hasComplexLayout, form_.items) ? 900 : 600);
 
     if (previewLayout_->count() == 0) {
         auto* empty = new QLabel(QStringLiteral("В форме нет видимых элементов."), previewContent_);
@@ -1113,39 +1148,52 @@ QWidget* FormView::buildItemWidget(const v8::form::Item& item) {
 QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
     auto* bar = new v8::formui::CommandBar(previewContent_);
     int buttons = 0;
+    bool popupAligned = false;
     for (const v8::form::Item& child : item.children) {
         if (!child.visible || child.type != v8::form::ItemType::Button ||
             child.title.empty()) {
             continue;
         }
         auto* button = new v8::formui::Button(toQString(child.title), bar);
-        button->setKind(v8::formui::Button::Kind::Flat);
+        button->setKind(child.defaultButton
+                            ? v8::formui::Button::Kind::Primary
+                            : (item.type == v8::form::ItemType::AutoCommandBar
+                                   ? v8::formui::Button::Kind::Normal
+                                   : v8::formui::Button::Kind::Flat));
         button->setToolTip(toQString(child.title));
-        // Подменю и кнопки с картинкой 1С рисует иконками без текста:
-        // иначе «Создать на основании», «Печать», «Отчёты» и кнопки
-        // изображения растягивают панель шире формы и обрезаются.
+        // Верхнюю панель 1С рисует текстом, включая «Еще»; во вложенных
+        // командных панелях кнопки-иконки компактнее и не распирают форму.
         const bool nestedBar = item.type != v8::form::ItemType::AutoCommandBar;
         const bool iconOnly =
-            child.popup ||
-            (nestedBar && child.commandBarButton) ||
-            (child.buttonRepresentation == u"Picture" && !child.picture.empty());
+            (nestedBar && (child.popup || child.commandBarButton)) ||
+            (nestedBar && child.buttonRepresentation == u"Picture" &&
+             !child.picture.empty());
         if (iconOnly) {
             button->setGlyph(buttonGlyph(child));
             button->setIconOnly(true);
             button->setDropDown(child.popup);
             button->setMinimumWidth(child.popup ? 38 : 30);
         } else {
+            button->setDropDown(child.popup);
             button->setMinimumWidth(button->fontMetrics().horizontalAdvance(
                                         toQString(child.title)) +
-                                    24);
+                                    24 + (child.popup ? 12 : 0));
         }
         registerWidget(child, button);
+        if (item.type == v8::form::ItemType::AutoCommandBar && child.popup &&
+            !popupAligned) {
+            // «Еще» в форме 1С прижато к правому краю командной панели.
+            bar->addStretch();
+            popupAligned = true;
+        }
         // Вложенные панели внутри групп рисуем обычными кнопками:
         // плоские подписи без рамок сливаются в нечитаемую строку.
         bar->addButton(button, false);
         ++buttons;
     }
-    bar->addStretch();
+    if (!popupAligned) {
+        bar->addStretch();
+    }
     if (buttons == 0) {
         delete bar;
         return nullptr;

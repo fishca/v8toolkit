@@ -277,7 +277,16 @@ Item parseItem(const Node* node) {
         parseChildItems(node, &item.children);
         return item;
     }
-    if (local == u"AutoCommandBar" || local == u"CommandBar") {
+    if (local == u"AutoCommandBar") {
+        // Именно AutoCommandBar, а не просто Group: от этого зависит
+        // отрисовка верхней панели текстом, а вложенных CommandBar — иконками.
+        item.type = ItemType::AutoCommandBar;
+        item.groupKind = 9;
+        item.orientation = 1;
+        parseChildItems(node, &item.children);
+        return item;
+    }
+    if (local == u"CommandBar") {
         item.type = ItemType::Group;
         item.groupKind = 9;
         item.orientation = 1;

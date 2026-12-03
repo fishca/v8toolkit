@@ -129,7 +129,7 @@ Palette darkVariant(const Palette& light) {
 /// копия скина платформы, а база для сравнения макета с 1С.
 Palette oneCPalette() {
     return {
-        .formBackground = rgb(0xF0F0F0),
+        .formBackground = rgb(0xFFFFFF),
         .text = rgb(0x1A1A1A),
         .muted = rgb(0x555555),
         .headingText = rgb(0x1A1A1A),
@@ -158,10 +158,10 @@ Palette oneCPalette() {
         .buttonDownTop = rgb(0xD6E8F7),
         .buttonDownBottom = rgb(0xC5DDF2),
         .buttonDownBorder = rgb(0x3E7CB5),
-        .buttonPrimaryTop = rgb(0xEAF2FB),
-        .buttonPrimaryBottom = rgb(0xD6E4F5),
-        .buttonPrimaryBorder = rgb(0x7EA6D8),
-        .buttonPrimaryBorderBottom = rgb(0x6A93C9),
+        .buttonPrimaryTop = rgb(0xFFF0A8),
+        .buttonPrimaryBottom = rgb(0xFFE27A),
+        .buttonPrimaryBorder = rgb(0xD6A400),
+        .buttonPrimaryBorderBottom = rgb(0xB88E00),
         .primaryText = rgb(0x1A1A1A),
         .buttonDisabledFace = rgb(0xF0F0F0),
         .buttonDisabledBorder = rgb(0xD0D0D0),

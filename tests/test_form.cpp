@@ -571,7 +571,7 @@ V8_TEST(form_xml_parses_titles_data_paths_and_tables) {
     std::u16string error;
     CHECK(v8::form::parseFormXml(xml, &form, &error));
     CHECK_EQ(form.items.size(), 4u);
-    CHECK(form.items[0].type == v8::form::ItemType::Group);
+    CHECK(form.items[0].type == v8::form::ItemType::AutoCommandBar);
     CHECK_EQ(form.items[0].groupKind, 9);
     CHECK_EQ(form.items[0].children.size(), 1u);
     CHECK_EQ(form.items[0].children[0].title, u"Записать");
