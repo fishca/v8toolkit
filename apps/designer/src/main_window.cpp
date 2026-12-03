@@ -415,6 +415,14 @@ void MainWindow::buildMenu() {
             objectInspectorDock_->setVisible(checked);
         }
     });
+    metadataDockAction_ = viewMenu->addAction(QStringLiteral("Объекты метаданных"));
+    metadataDockAction_->setCheckable(true);
+    metadataDockAction_->setChecked(true);
+    connect(metadataDockAction_, &QAction::toggled, this, [this](bool checked) {
+        if (metadataDock_ != nullptr) {
+            metadataDock_->setVisible(checked);
+        }
+    });
     viewMenu->addSeparator();
 
     darkAction_ = viewMenu->addAction(QStringLiteral("Тёмное оформление"));
@@ -549,14 +557,14 @@ void MainWindow::buildCentralWidget() {
     auto* header = new QWidget(root);
     header->setObjectName(QStringLiteral("pageHeader"));
     auto* headerLayout = new QHBoxLayout(header);
-    headerLayout->setContentsMargins(24, 16, 24, 6);
+    headerLayout->setContentsMargins(16, 8, 16, 4);
     headerLayout->setSpacing(12);
 
     auto* titleBlock = new QVBoxLayout();
     titleBlock->setSpacing(2);
     pageTitle_ = new QLabel(QStringLiteral("Конфигуратор"), header);
     pageTitle_->setObjectName(QStringLiteral("pageTitle"));
-    pageTitle_->setFont(v8::shell::font(28, true));
+    pageTitle_->setFont(v8::shell::font(24, true));
     pageSubtitle_ = new QLabel(databaseSubtitle_, header);
     pageSubtitle_->setObjectName(QStringLiteral("pageSubtitle"));
     titleBlock->addWidget(pageTitle_);
@@ -579,7 +587,7 @@ void MainWindow::buildCentralWidget() {
 
     normalCommands_ = new QWidget(commandStack_);
     auto* normalLayout = new QHBoxLayout(normalCommands_);
-    normalLayout->setContentsMargins(24, 0, 24, 10);
+    normalLayout->setContentsMargins(16, 0, 16, 6);
     normalLayout->setSpacing(8);
 
     auto* runButton = new QPushButton(QStringLiteral("Выполнить (F5)"), normalCommands_);
@@ -626,7 +634,7 @@ void MainWindow::buildCentralWidget() {
 
     designerCommands_ = new QWidget(commandStack_);
     auto* designerLayout = new QHBoxLayout(designerCommands_);
-    designerLayout->setContentsMargins(24, 0, 24, 10);
+    designerLayout->setContentsMargins(16, 0, 16, 6);
     designerLayout->setSpacing(8);
 
     auto* saveButton = new QPushButton(QStringLiteral("Сохранить"), designerCommands_);
@@ -695,25 +703,29 @@ void MainWindow::buildCentralWidget() {
 
     auto* content = new QWidget(root);
     auto* contentLayout = new QVBoxLayout(content);
-    contentLayout->setContentsMargins(24, 2, 24, 16);
+    contentLayout->setContentsMargins(12, 0, 12, 8);
     contentLayout->setSpacing(0);
 
-    auto* splitter = new QSplitter(Qt::Horizontal, content);
+    metadataDock_ = new QDockWidget(QStringLiteral("Объекты метаданных"), this);
+    metadataDock_->setObjectName(QStringLiteral("metadataDock"));
+    metadataDock_->setAllowedAreas(Qt::AllDockWidgetAreas);
+    metadataDock_->setFeatures(QDockWidget::DockWidgetMovable |
+                               QDockWidget::DockWidgetFloatable |
+                               QDockWidget::DockWidgetClosable);
+    metadataDock_->setMinimumWidth(320);
 
-    navPanel_ = new QWidget(splitter);
+    navPanel_ = new QWidget(content);
     auto* left = navPanel_;
     left->setObjectName(QStringLiteral("navPanel"));
     auto* leftLayout = new QVBoxLayout(left);
-    leftLayout->setContentsMargins(12, 12, 12, 10);
-    leftLayout->setSpacing(8);
-
-    auto* treeTitle = new QLabel(QStringLiteral("Объекты метаданных"), left);
-    treeTitle->setObjectName(QStringLiteral("navTitle"));
+    leftLayout->setContentsMargins(8, 8, 8, 6);
+    leftLayout->setSpacing(5);
 
     treeFilter_ = new QLineEdit(left);
     treeFilter_->setObjectName(QStringLiteral("treeFilter"));
     treeFilter_->setPlaceholderText(QStringLiteral("Поиск по объектам и реквизитам…"));
     treeFilter_->setClearButtonEnabled(true);
+    treeFilter_->setMinimumHeight(28);
 
     // Метка раскрытия рисует сам виджет: таблица стилей гасит штатную стрелку
     // Qt, и без неё ветка с объектами не отличается от пустой.
@@ -730,7 +742,6 @@ void MainWindow::buildCentralWidget() {
     treeHint_->setObjectName(QStringLiteral("navHint"));
     treeHint_->setWordWrap(true);
 
-    leftLayout->addWidget(treeTitle);
     leftLayout->addWidget(treeFilter_);
     leftLayout->addWidget(tree_, 1);
     leftLayout->addWidget(treeHint_);
@@ -749,7 +760,7 @@ void MainWindow::buildCentralWidget() {
     connect(tree_, &QTreeWidget::itemActivated, this,
             [this](QTreeWidgetItem* item, int) { activateCfObject(item); });
 
-    tabs_ = new QTabWidget(splitter);
+    tabs_ = new QTabWidget(content);
     tabs_->setObjectName(QStringLiteral("documentTabs"));
     tabs_->setDocumentMode(true);
 
@@ -811,13 +822,9 @@ void MainWindow::buildCentralWidget() {
         updateDesignerActions();
     });
 
-    splitter->addWidget(left);
-    splitter->addWidget(tabs_);
-    splitter->setStretchFactor(0, 0);
-    splitter->setStretchFactor(1, 1);
-    splitter->setSizes({320, 900});
-
-    contentLayout->addWidget(splitter, 1);
+    metadataDock_->setWidget(navPanel_);
+    addDockWidget(Qt::LeftDockWidgetArea, metadataDock_);
+    contentLayout->addWidget(tabs_, 1);
     rootLayout->addWidget(content, 1);
 
     setCentralWidget(root);
@@ -866,6 +873,12 @@ void MainWindow::createObjectInspectorDock() {
     addDockWidget(Qt::RightDockWidgetArea, objectInspectorDock_);
     objectInspectorDock_->hide();
 
+    connect(metadataDock_, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (metadataDockAction_ != nullptr && metadataDockAction_->isChecked() != visible) {
+            const QSignalBlocker blocker(metadataDockAction_);
+            metadataDockAction_->setChecked(visible);
+        }
+    });
     connect(objectInspectorDock_, &QDockWidget::visibilityChanged, this, [this](bool visible) {
         if (inspectorDockAction_ != nullptr && inspectorDockAction_->isChecked() != visible) {
             const QSignalBlocker blocker(inspectorDockAction_);
@@ -3751,7 +3764,9 @@ void MainWindow::updatePageChrome() {
         pageSubtitle_->setText(designer->filePath().isEmpty()
                                    ? QStringLiteral("Новая форма")
                                    : QFileInfo(designer->filePath()).fileName());
-        navPanel_->setVisible(false);
+        // Дерево метаданных живёт в отдельном доке; не скрываем его при
+        // переключении на конструктор, чтобы панель оставалась управляемой.
+
         commandStack_->setCurrentWidget(designerCommands_);
         if (designerHint_ != nullptr) {
             designerHint_->setText(designer->isDirty() ? QStringLiteral("Форма · не сохранена")
@@ -3760,7 +3775,7 @@ void MainWindow::updatePageChrome() {
     } else {
         pageTitle_->setText(QStringLiteral("Конфигуратор"));
         pageSubtitle_->setText(databaseSubtitle_);
-        navPanel_->setVisible(true);
+
         commandStack_->setCurrentWidget(normalCommands_);
     }
 }

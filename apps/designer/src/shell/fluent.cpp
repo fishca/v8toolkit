@@ -212,7 +212,7 @@ QWidget#contentRoot { background: @window; }
 QWidget#pageHeader { background: @window; }
 QWidget#commandBar { background: @window; }
 QStackedWidget#commandBar { background: @window; }
-QWidget#navPanel { background: @layer; border: 1px solid @stroke; border-radius: 8px; }
+QWidget#navPanel { background: @layer; border: none; border-radius: 6px; }
 QWidget#formDesignerRoot { background: @window; }
 QWidget#formDesignerLeft { background: @layer; border: 1px solid @stroke; border-radius: 8px; }
 QScrollArea#formInspector { background: @layer; border: 1px solid @stroke; border-radius: 8px; }
@@ -264,8 +264,8 @@ QToolButton#designerTabClose {
     border-radius: 3px; padding: 0 3px; margin-right: 2px;
 }
 QToolButton#designerTabClose:hover { background: @controlHover; color: @text; }
-QLabel#pageTitle { font-size: 28px; font-weight: 600; color: @text; }
-QLabel#pageSubtitle { font-size: 14px; color: @secondary; }
+QLabel#pageTitle { font-size: 24px; font-weight: 600; color: @text; }
+QLabel#pageSubtitle { font-size: 12px; color: @secondary; }
 QLabel#navTitle { font-size: 14px; font-weight: 600; color: @text; }
 QLabel#navHint { font-size: 12px; color: @tertiary; }
 QLabel#statusTheme { font-size: 12px; color: @tertiary; padding-right: 10px; }
@@ -284,14 +284,14 @@ QMenu::separator { height: 1px; background: @stroke; margin: 4px 8px; }
 
 QPushButton#primaryButton {
     background: @accent; color: @onAccent; border: 1px solid @accent;
-    border-radius: 4px; padding: 0 14px; min-height: 30px; font-weight: 600;
+    border-radius: 4px; padding: 0 12px; min-height: 28px; font-weight: 600;
 }
 QPushButton#primaryButton:hover { background: @accentHover; border-color: @accentHover; }
 QPushButton#primaryButton:pressed { background: @accentPressed; border-color: @accentPressed; }
 QPushButton#primaryButton:disabled { background: @stroke; border-color: @stroke; color: @tertiary; }
 QPushButton#secondaryButton, QPushButton#themeButton {
     background: @controlFill; color: @text; border: 1px solid @controlStroke;
-    border-radius: 4px; padding: 0 12px; min-height: 30px;
+    border-radius: 4px; padding: 0 10px; min-height: 28px;
 }
 QPushButton#secondaryButton:hover, QPushButton#themeButton:hover { background: @controlHover; }
 QPushButton#secondaryButton:pressed, QPushButton#themeButton:pressed { background: @layerAlt; }
@@ -301,7 +301,7 @@ QPushButton#secondaryButton:disabled, QPushButton#themeButton:disabled {
 
 QLineEdit#treeFilter {
     background: @controlFill; color: @text; border: 1px solid @controlStroke;
-    border-radius: 4px; min-height: 30px; padding: 0 8px;
+    border-radius: 4px; min-height: 28px; padding: 0 8px;
     selection-background-color: @accent; selection-color: @onAccent;
 }
 QLineEdit#treeFilter:focus { border-color: @accent; }
@@ -317,14 +317,36 @@ QListWidget#objectSections::item { padding: 6px 10px; border-radius: 4px; }
 QListWidget#objectSections::item:hover { background: @controlHover; }
 QListWidget#objectSections::item:selected { background: @selection; color: @text; }
 
-QTabWidget#documentTabs::pane { border: 1px solid @stroke; border-radius: 8px; background: @layer; top: -1px; }
-QTabWidget#documentTabs QTabBar::tab {
-    background: transparent; color: @secondary; padding: 9px 16px; margin-right: 2px;
-    border: none; border-bottom: 2px solid transparent;
+QDockWidget { color: @text; font-weight: 600; }
+QDockWidget::title {
+    background: @layerAlt; color: @text; padding: 4px 8px;
+    border: 1px solid @stroke; border-bottom: none;
+    border-top-left-radius: 6px; border-top-right-radius: 6px;
 }
-QTabWidget#documentTabs QTabBar::tab:hover { background: @controlHover; border-radius: 4px 4px 0 0; }
+QDockWidget > QWidget { background: @window; }
+QTabWidget#documentTabs::pane {
+    border: 1px solid @stroke; border-radius: 6px; background: @layer; top: -1px;
+}
+QTabWidget#documentTabs QTabBar::tab {
+    background: @layerAlt; color: @secondary; padding: 6px 12px; margin-right: 2px;
+    border: 1px solid @stroke; border-bottom: none;
+    border-top-left-radius: 6px; border-top-right-radius: 6px;
+}
+QTabWidget#documentTabs QTabBar::tab:hover { background: @controlHover; color: @text; }
 QTabWidget#documentTabs QTabBar::tab:selected {
-    color: @text; border-bottom: 2px solid @accent; font-weight: 600;
+    background: @layer; color: @text; border-color: @accent;
+    border-bottom: 1px solid @layer; font-weight: 600;
+}
+QTabWidget#objectInspectorTabs::pane, QTabWidget#formLeftTabs::pane {
+    border: 1px solid @stroke; border-radius: 4px; background: @layer;
+}
+QTabWidget#objectInspectorTabs QTabBar::tab, QTabWidget#formLeftTabs QTabBar::tab {
+    border: 1px solid @stroke; border-bottom: none; padding: 5px 8px;
+    background: @layerAlt; color: @secondary;
+}
+QTabWidget#objectInspectorTabs QTabBar::tab:selected,
+QTabWidget#formLeftTabs QTabBar::tab:selected {
+    background: @accent; color: @onAccent; border-color: @accent; font-weight: 600;
 }
 
 QTableWidget#propertiesTable {

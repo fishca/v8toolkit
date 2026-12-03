@@ -348,9 +348,11 @@ private:
     QLabel* pageSubtitle_ = nullptr;
     QLabel* commandHint_ = nullptr;
     QWidget* navPanel_ = nullptr;
+    QDockWidget* metadataDock_ = nullptr;
     QDockWidget* objectInspectorDock_ = nullptr;
     ObjectInspector* objectInspector_ = nullptr;
     QAction* inspectorDockAction_ = nullptr;
+    QAction* metadataDockAction_ = nullptr;
     QLabel* pageTitle_ = nullptr;
     QString databaseSubtitle_ = QStringLiteral("Демонстрационная конфигурация · M0");
     QStackedWidget* commandStack_ = nullptr;
