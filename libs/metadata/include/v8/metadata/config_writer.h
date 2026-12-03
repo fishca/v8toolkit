@@ -704,4 +704,16 @@ struct FormGroupDraft {
 bool addFormGroup(v8::storage::DatabaseEditor& editor, const FormGroupDraft& draft,
                   FormWriteResult* result, std::u16string* error);
 
+
+/// Перенос поля ввода в пустую пользовательскую группу формы.
+struct FormFieldGroupMove {
+    std::u16string catalog;
+    std::u16string form;
+    std::u16string field;
+    std::u16string group;
+};
+
+bool moveFormFieldToGroup(v8::storage::DatabaseEditor& editor, const FormFieldGroupMove& draft,
+                          FormWriteResult* result, std::u16string* error);
+
 } // namespace v8::metadata

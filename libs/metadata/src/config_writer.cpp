@@ -2980,7 +2980,15 @@ bool addFormField(DatabaseEditor& editor, const FormFieldDraft& draft, FormWrite
     std::size_t scalarIndex = *targetGroup - 2;
     std::size_t collectionIndex = *targetGroup - 1;
     for (std::size_t i = 0; i < *targetGroup; ++i) {
-        if (isItemList(header->children[i]) && header->children[i].children[0].scalar() == u"37") {
+        const TextNode& child = header->children[i];
+        if (!isItemList(child) || child.children.size() < 2) {
+            continue;
+        }
+        const bool fieldItem = child.children[0].scalar() == u"37";
+        const bool groupItem = child.children[0].scalar() == u"22" &&
+                               child.children.size() > 5 &&
+                               child.children[5].scalar() != u"9";
+        if (fieldItem || groupItem) {
             scalarIndex = i - 2;
             collectionIndex = i - 1;
             break;
@@ -3645,6 +3653,189 @@ bool addFormGroup(DatabaseEditor& editor, const FormGroupDraft& draft, FormWrite
     header->children.insert(header->children.begin() +
                                 static_cast<std::ptrdiff_t>(*groupIndexValue + 1),
                             trailing);
+
+    const std::vector<std::uint8_t> payload = encodePayload(serializeTextNode(targetRoot));
+    rows[payloadIndex].stored = v8::storage::deflateStored(payload);
+    rows[payloadIndex].dataSize = numberText(payload.size());
+    std::size_t versionsIndex = rows.size();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].name == kVersionsFile) {
+            versionsIndex = i;
+            break;
+        }
+    }
+    if (versionsIndex == rows.size()) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(rows[versionsIndex].stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedVersions =
+        upsertVersion(*versionsText, formUuid + u".0", error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    rows[versionsIndex].stored = v8::storage::deflateStored(versionsPayload);
+    rows[versionsIndex].dataSize = numberText(versionsPayload.size());
+
+    if (!rewriteStagedRows(editor, stagedRows, rows, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = formUuid;
+    }
+    return true;
+}
+
+bool moveFormFieldToGroup(DatabaseEditor& editor, const FormFieldGroupMove& draft,
+                          FormWriteResult* result, std::u16string* error) {
+    if (result != nullptr) {
+        *result = FormWriteResult{};
+    }
+    const Table* appliedTable = editor.findTable(kConfigTable);
+    const Table* stagedTable = editor.findTable(kStagedTable);
+    if (appliedTable == nullptr || stagedTable == nullptr) {
+        setError(error, u"В базе нет таблиц CONFIG/CONFIGSAVE — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> appliedRows;
+    std::vector<FileRow> stagedRows;
+    if (!readFileRows(*appliedTable, appliedRows, error) ||
+        !readFileRows(*stagedTable, stagedRows, error)) {
+        return false;
+    }
+    std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
+    const std::u16string formWanted = v8::base::trim(draft.form);
+    const std::u16string fieldWanted = v8::base::trim(draft.field);
+    const std::u16string groupWanted = v8::base::trim(draft.group);
+    std::size_t formIndex = rows.size();
+    std::u16string formUuid;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const std::optional<std::u16string> text = decodePayload(rows[i].stored, nullptr);
+        if (!text.has_value()) {
+            continue;
+        }
+        const std::optional<std::u16string> value = formDescriptorName(*text);
+        if (value.has_value() && v8::base::equalsIgnoreCase(*value, formWanted)) {
+            formIndex = i;
+            formUuid = rows[i].name;
+            break;
+        }
+    }
+    if (formIndex == rows.size()) {
+        setError(error, u"Форма «" + formWanted + u"» не найдена");
+        return false;
+    }
+    std::size_t payloadIndex = rows.size();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].name == formUuid + u".0") {
+            payloadIndex = i;
+            break;
+        }
+    }
+    if (payloadIndex == rows.size()) {
+        setError(error, u"У формы «" + formWanted + u"» нет payload");
+        return false;
+    }
+    std::u16string targetText;
+    if (!decodeStoredText(rows[payloadIndex], &targetText, error)) {
+        return false;
+    }
+    TextNode targetRoot;
+    TextError parseError;
+    if (!v8::metadata::cf::parseText(targetText, targetRoot, &parseError)) {
+        setError(error, u"Форма «" + formWanted + u"» не разобрана: " + parseError.toString());
+        return false;
+    }
+    TextNode* header = targetRoot.child(1);
+    if (header == nullptr || !header->isList()) {
+        setError(error, u"В форме нет заголовка");
+        return false;
+    }
+    const std::optional<std::size_t> groupIndexValue = groupIndex(*header, groupWanted);
+    if (!groupIndexValue.has_value() || *groupIndexValue < 2) {
+        setError(error, u"Группа «" + groupWanted + u"» не найдена");
+        return false;
+    }
+    if (header->children[*groupIndexValue].children.size() < 23 ||
+        header->children[*groupIndexValue].children[21].toInteger() != 0) {
+        setError(error, u"Группа «" + groupWanted + u"» не пуста");
+        return false;
+    }
+    std::size_t fieldIndex = header->children.size();
+    std::size_t firstItem = header->children.size();
+    for (std::size_t i = 0; i < header->children.size(); ++i) {
+        const TextNode& child = header->children[i];
+        if (!isItemList(child) || child.children.size() < 2) {
+            continue;
+        }
+        const bool group = child.children[0].scalar() == u"22" &&
+                           child.children.size() > 5 && child.children[5].scalar() != u"9";
+        const bool field = child.children[0].scalar() == u"37";
+        if ((group || field) && firstItem == header->children.size()) {
+            firstItem = i;
+        }
+        if (field && child.children.size() > 6 &&
+            child.children[6].scalar() == fieldWanted) {
+            fieldIndex = i;
+        }
+    }
+    if (fieldIndex == header->children.size() || firstItem == header->children.size() ||
+        firstItem < 2) {
+        setError(error, u"Поле «" + fieldWanted + u"» не найдено на верхнем уровне");
+        return false;
+    }
+    if (fieldIndex + 1 >= header->children.size() ||
+        !header->children[fieldIndex + 1].isGuid()) {
+        setError(error, u"У поля нет служебного UUID");
+        return false;
+    }
+    const std::u16string collectionUuid = header->children[firstItem - 1].scalar();
+    const std::u16string fieldTrailing = header->children[fieldIndex + 1].scalar();
+    std::int64_t topCount = header->children[firstItem - 2].toInteger();
+    const TextNode field = header->children[fieldIndex];
+    const std::int64_t groupTooltipId = field.children[1].children[0].toInteger() + 3;
+    header->children.erase(header->children.begin() + static_cast<std::ptrdiff_t>(fieldIndex),
+                           header->children.begin() +
+                               static_cast<std::ptrdiff_t>(fieldIndex + 2));
+    header->children[firstItem - 2] =
+        TextNode{TextNode::Kind::Value, numberText(static_cast<std::uint64_t>(topCount - 1)), {}};
+
+    const std::optional<std::size_t> newGroupIndex = groupIndex(*header, groupWanted);
+    if (!newGroupIndex.has_value()) {
+        setError(error, u"Группа «" + groupWanted + u"» исчезла после удаления поля");
+        return false;
+    }
+    TextNode& group = header->children[*newGroupIndex];
+    if (group.children.size() < 26 ||
+        group.children[21].toInteger() != 0) {
+        setError(error, u"Группа «" + groupWanted + u"» не пуста");
+        return false;
+    }
+    for (TextNode& child : group.children) {
+        if (child.isList() && child.children.size() > 1 &&
+            child.children[0].scalar() == u"12") {
+            child.children[1].children[0] =
+                TextNode{TextNode::Kind::Value,
+                         numberText(static_cast<std::uint64_t>(groupTooltipId)), {}};
+        }
+    }
+    group.children[21] = TextNode{TextNode::Kind::Value, u"1", {}};
+    group.children[22] = TextNode{TextNode::Kind::Value, collectionUuid, {}};
+    group.children[23] = field;
+    group.children.insert(group.children.begin() + 25,
+                          TextNode{TextNode::Kind::Value, u"0", {}});
+    group.children.insert(group.children.begin() + 26,
+                          TextNode{TextNode::Kind::Value, u"1", {}});
+    header->children[firstItem - 1] =
+        TextNode{TextNode::Kind::Value, fieldTrailing, {}};
+    if (newGroupIndex.has_value() && *newGroupIndex + 1 < header->children.size()) {
+        header->children[*newGroupIndex + 1] =
+            TextNode{TextNode::Kind::Value, fieldTrailing, {}};
+    }
 
     const std::vector<std::uint8_t> payload = encodePayload(serializeTextNode(targetRoot));
     rows[payloadIndex].stored = v8::storage::deflateStored(payload);
