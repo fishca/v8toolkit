@@ -2707,6 +2707,69 @@ void collectElementIds(const TextNode& node, std::int64_t* maximum) {
     }
 }
 
+std::optional<std::pair<std::size_t, std::u16string>> findFormInCatalog(
+    const std::vector<FileRow>& rows, std::u16string_view catalogText,
+    std::u16string_view formWanted);
+
+/// Находит форму по имени только среди форм указанного справочника.  Формы
+/// разных справочников могут называться одинаково, поэтому поиск по всей базе
+/// выбирает чужую форму.
+bool selectCatalogForm(const std::vector<FileRow>& rows, const std::u16string& catalogWanted,
+                       const std::u16string& formWanted, std::size_t* formIndex,
+                       std::u16string* formUuid, std::u16string* error) {
+    std::u16string catalogText;
+    bool catalogFound = false;
+    for (const FileRow& row : rows) {
+        const std::optional<std::u16string> text = decodePayload(row.stored, nullptr);
+        if (!text.has_value()) {
+            continue;
+        }
+        const std::optional<std::u16string> name = catalogName(*text);
+        if (name.has_value() && v8::base::equalsIgnoreCase(*name, catalogWanted)) {
+            catalogText = *text;
+            catalogFound = true;
+            break;
+        }
+    }
+    if (!catalogFound) {
+        setError(error, u"Справочник «" + catalogWanted + u"» не найден");
+        return false;
+    }
+    const std::optional<std::pair<std::size_t, std::u16string>> form =
+        findFormInCatalog(rows, catalogText, formWanted);
+    if (!form.has_value()) {
+        setError(error, u"Форма «" + formWanted + u"» не найдена у справочника «" +
+                            catalogWanted + u"»");
+        return false;
+    }
+    *formIndex = form->first;
+    *formUuid = form->second;
+    return true;
+}
+
+/// Находит форму по имени только среди форм указанного справочника.
+/// Имена форм разных справочников могут совпадать, поэтому поиск по всей
+/// базе выбирал бы чужую форму (например, «ФормаЭлемента» у «Организаций»).
+std::optional<std::pair<std::size_t, std::u16string>> findFormInCatalog(
+    const std::vector<FileRow>& rows, std::u16string_view catalogText,
+    std::u16string_view formWanted) {
+    const std::vector<std::u16string> forms = formUuidsOf(catalogText);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (std::find(forms.begin(), forms.end(), rows[i].name) == forms.end()) {
+            continue;
+        }
+        const std::optional<std::u16string> text = decodePayload(rows[i].stored, nullptr);
+        if (!text.has_value()) {
+            continue;
+        }
+        const std::optional<std::u16string> name = formDescriptorName(*text);
+        if (name.has_value() && v8::base::equalsIgnoreCase(*name, formWanted)) {
+            return std::make_pair(i, rows[i].name);
+        }
+    }
+    return std::nullopt;
+}
+
 std::optional<std::size_t> groupIndex(const TextNode& header, std::u16string_view name) {
     for (std::size_t i = 0; i < header.children.size(); ++i) {
         const TextNode& child = header.children[i];
@@ -2835,10 +2898,14 @@ bool addFormField(DatabaseEditor& editor, const FormFieldDraft& draft, FormWrite
         setError(error, u"Справочник «" + catalogWanted + u"» не найден");
         return false;
     }
-    if (formIndex == rows.size()) {
-        setError(error, u"Форма «" + formWanted + u"» не найдена");
+    const auto catalogForm = findFormInCatalog(rows, catalogText, formWanted);
+    if (!catalogForm.has_value()) {
+        setError(error, u"Форма «" + formWanted + u"» не найдена у справочника «" +
+                            catalogWanted + u"»");
         return false;
     }
+    formIndex = catalogForm->first;
+    formUuid = catalogForm->second;
     std::size_t payloadIndex = rows.size();
     for (std::size_t i = 0; i < rows.size(); ++i) {
         if (rows[i].name == formUuid + u".0") {
@@ -3095,11 +3162,13 @@ bool removeFormField(DatabaseEditor& editor, const FormFieldDelete& draft,
             break;
         }
     }
+    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+        return false;
+    }
     if (formIndex == rows.size()) {
         setError(error, u"Форма «" + formWanted + u"» не найдена");
         return false;
     }
-    (void)catalogWanted;
     std::size_t payloadIndex = rows.size();
     for (std::size_t i = 0; i < rows.size(); ++i) {
         if (rows[i].name == formUuid + u".0") {
@@ -3314,6 +3383,7 @@ bool moveFormField(DatabaseEditor& editor, const FormFieldMove& draft, FormWrite
         return false;
     }
     std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
+    const std::u16string catalogWanted = v8::base::trim(draft.catalog);
     const std::u16string formWanted = v8::base::trim(draft.form);
     const std::u16string fieldWanted = v8::base::trim(draft.name);
     std::size_t formIndex = rows.size();
@@ -3329,6 +3399,9 @@ bool moveFormField(DatabaseEditor& editor, const FormFieldMove& draft, FormWrite
             formUuid = rows[i].name;
             break;
         }
+    }
+    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+        return false;
     }
     if (formIndex == rows.size()) {
         setError(error, u"Форма «" + formWanted + u"» не найдена");
@@ -3485,6 +3558,7 @@ bool updateFormField(DatabaseEditor& editor, const FormFieldUpdate& draft,
         return false;
     }
     std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
+    const std::u16string catalogWanted = v8::base::trim(draft.catalog);
     const std::u16string formWanted = v8::base::trim(draft.form);
     const std::u16string fieldWanted = v8::base::trim(draft.name);
     const std::u16string newName = v8::base::trim(draft.newName);
@@ -3507,6 +3581,9 @@ bool updateFormField(DatabaseEditor& editor, const FormFieldUpdate& draft,
             formUuid = rows[i].name;
             break;
         }
+    }
+    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+        return false;
     }
     if (formIndex == rows.size()) {
         setError(error, u"Форма «" + formWanted + u"» не найдена");
@@ -3644,6 +3721,7 @@ bool addFormGroup(DatabaseEditor& editor, const FormGroupDraft& draft, FormWrite
         return false;
     }
     std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
+    const std::u16string catalogWanted = v8::base::trim(draft.catalog);
     const std::u16string formWanted = v8::base::trim(draft.form);
     const std::u16string groupName = v8::base::trim(draft.name);
     if (groupName.empty() || !isValidCatalogName(groupName, error)) {
@@ -3665,6 +3743,9 @@ bool addFormGroup(DatabaseEditor& editor, const FormGroupDraft& draft, FormWrite
             formUuid = rows[i].name;
             break;
         }
+    }
+    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+        return false;
     }
     if (formIndex == rows.size()) {
         setError(error, u"Форма «" + formWanted + u"» не найдена");
@@ -3785,6 +3866,7 @@ bool updateFormGroup(DatabaseEditor& editor, const FormGroupUpdate& draft,
         return false;
     }
     std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
+    const std::u16string catalogWanted = v8::base::trim(draft.catalog);
     const std::u16string formWanted = v8::base::trim(draft.form);
     const std::u16string groupWanted = v8::base::trim(draft.name);
     const std::u16string newName = v8::base::trim(draft.newName);
@@ -3805,6 +3887,9 @@ bool updateFormGroup(DatabaseEditor& editor, const FormGroupUpdate& draft,
             formUuid = rows[i].name;
             break;
         }
+    }
+    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+        return false;
     }
     if (formIndex == rows.size()) {
         setError(error, u"Форма «" + formWanted + u"» не найдена");
@@ -3929,6 +4014,7 @@ bool removeFormGroup(DatabaseEditor& editor, const FormGroupDelete& draft,
         return false;
     }
     std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
+    const std::u16string catalogWanted = v8::base::trim(draft.catalog);
     const std::u16string formWanted = v8::base::trim(draft.form);
     const std::u16string groupWanted = v8::base::trim(draft.name);
     std::size_t formIndex = rows.size();
@@ -3944,6 +4030,9 @@ bool removeFormGroup(DatabaseEditor& editor, const FormGroupDelete& draft,
             formUuid = rows[i].name;
             break;
         }
+    }
+    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+        return false;
     }
     if (formIndex == rows.size()) {
         setError(error, u"Форма «" + formWanted + u"» не найдена");
@@ -4054,6 +4143,7 @@ bool moveFormFieldOutOfGroup(DatabaseEditor& editor, const FormFieldGroupOut& dr
         return false;
     }
     std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
+    const std::u16string catalogWanted = v8::base::trim(draft.catalog);
     const std::u16string formWanted = v8::base::trim(draft.form);
     const std::u16string fieldWanted = v8::base::trim(draft.field);
     const std::u16string groupWanted = v8::base::trim(draft.group);
@@ -4070,6 +4160,9 @@ bool moveFormFieldOutOfGroup(DatabaseEditor& editor, const FormFieldGroupOut& dr
             formUuid = rows[i].name;
             break;
         }
+    }
+    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+        return false;
     }
     if (formIndex == rows.size()) {
         setError(error, u"Форма «" + formWanted + u"» не найдена");
@@ -4284,6 +4377,7 @@ bool moveFormFieldInGroup(DatabaseEditor& editor, const FormFieldGroupReorder& d
         return false;
     }
     std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
+    const std::u16string catalogWanted = v8::base::trim(draft.catalog);
     const std::u16string formWanted = v8::base::trim(draft.form);
     const std::u16string fieldWanted = v8::base::trim(draft.field);
     const std::u16string groupWanted = v8::base::trim(draft.group);
@@ -4300,6 +4394,9 @@ bool moveFormFieldInGroup(DatabaseEditor& editor, const FormFieldGroupReorder& d
             formUuid = rows[i].name;
             break;
         }
+    }
+    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+        return false;
     }
     if (formIndex == rows.size()) {
         setError(error, u"Форма «" + formWanted + u"» не найдена");
@@ -4449,6 +4546,7 @@ bool moveFormFieldToGroup(DatabaseEditor& editor, const FormFieldGroupMove& draf
         return false;
     }
     std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
+    const std::u16string catalogWanted = v8::base::trim(draft.catalog);
     const std::u16string formWanted = v8::base::trim(draft.form);
     const std::u16string fieldWanted = v8::base::trim(draft.field);
     const std::u16string groupWanted = v8::base::trim(draft.group);
@@ -4465,6 +4563,9 @@ bool moveFormFieldToGroup(DatabaseEditor& editor, const FormFieldGroupMove& draf
             formUuid = rows[i].name;
             break;
         }
+    }
+    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+        return false;
     }
     if (formIndex == rows.size()) {
         setError(error, u"Форма «" + formWanted + u"» не найдена");
@@ -4595,7 +4696,10 @@ bool moveFormFieldToGroup(DatabaseEditor& editor, const FormFieldGroupMove& draf
     }
     header->children[firstItem - 1] =
         TextNode{TextNode::Kind::Value, fieldTrailing, {}};
-    if (newGroupIndex.has_value() && *newGroupIndex + 1 < header->children.size()) {
+    // У «Основной» нет отдельного UUID-хвоста в заголовке (после неё идут
+    // пустые строки); UUID есть только у пользовательских групп.
+    if (newGroupIndex.has_value() && *newGroupIndex + 1 < header->children.size() &&
+        header->children[*newGroupIndex + 1].isGuid()) {
         header->children[*newGroupIndex + 1] =
             TextNode{TextNode::Kind::Value, fieldTrailing, {}};
     }
@@ -4688,6 +4792,9 @@ bool updateForm(DatabaseEditor& editor, const FormUpdate& update, FormWriteResul
     }
     if (catalogIndex == rows.size()) {
         setError(error, u"Справочник «" + catalogWanted + u"» не найден");
+        return false;
+    }
+    if (!selectCatalogForm(rows, catalogWanted, oldName, &formIndex, &formUuid, error)) {
         return false;
     }
     if (formIndex == rows.size()) {
@@ -4811,6 +4918,9 @@ bool removeForm(DatabaseEditor& editor, std::u16string_view catalog, std::u16str
     }
     if (catalogIndex == rows.size()) {
         setError(error, u"Справочник «" + catalogWanted + u"» не найден");
+        return false;
+    }
+    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
         return false;
     }
     if (formIndex == rows.size()) {
