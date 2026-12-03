@@ -360,6 +360,50 @@ V8_TEST(metadata_rename_and_delete_form_without_platform) {
     }
 }
 
+V8_TEST(metadata_form_name_is_scoped_to_catalog) {
+    TempFile file("form-name-scope");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft first;
+        first.name = u"Справочник1";
+        first.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, first, nullptr, &error));
+        v8::metadata::CatalogDraft second;
+        second.name = u"Справочник2";
+        second.uuid = u"0f2d3b6d-a940-4f27-a79f-39040a5f213a";
+        CHECK(v8::metadata::addEmptyCatalog(*editor, second, nullptr, &error));
+
+        v8::metadata::FormWriteResult form;
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Форма1";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+
+        // Одинаковое имя формы у соседнего справочника не конфликтует.
+        v8::metadata::FormDraft neighbour = draft;
+        neighbour.catalog = u"Справочник2";
+        v8::metadata::FormWriteResult neighbourForm;
+        if (!v8::metadata::addEmptyForm(*editor, neighbour, &neighbourForm, &error)) {
+            CHECK(false);
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        }
+
+        // В том же справочнике повторное имя по-прежнему запрещено.
+        v8::metadata::FormDraft duplicate = draft;
+        v8::metadata::FormWriteResult duplicateForm;
+        CHECK(!v8::metadata::addEmptyForm(*editor, duplicate, &duplicateForm, &error));
+        CHECK(error.find(u"уже есть у справочника") != std::u16string::npos);
+        CHECK(editor->save(&error));
+    }
+}
+
 V8_TEST(metadata_add_field_to_form_without_platform) {
     TempFile file("add-field");
     CHECK(file.write(v8test::buildConfigDatabase()));

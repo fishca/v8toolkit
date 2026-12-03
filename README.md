@@ -340,7 +340,7 @@
   `xml check`; `form set`; `1cd
   info/tables/fields/index/record/dump/config/verify/set/putblob/addrow/delrow/repack/addcatalog/initconfig/update`;
   `cf info/list/extract/config/tree/object/modules/form/mxl`.
-- **Тесты:** 217 unit-тестов (GUID, Decimal, UTF-16/UTF-8, лексер, парсер,
+- **Тесты:** 218 unit-тестов (GUID, Decimal, UTF-16/UTF-8, лексер, парсер,
   интерпретатор, метаданные, текст 1С и категории `.cf`, DEFLATE, страницы,
   синтетические базы 1CD двух раскладок и конфигурация в таблице `CONFIG`,
   контейнеры 1.5/1.6, вложенность и цепочки блоков, управляемые формы, MXL,

@@ -2458,7 +2458,14 @@ bool addEmptyForm(DatabaseEditor& editor, const FormDraft& draft, FormWriteResul
         setError(error, u"Справочник «" + catalogNameWanted + u"» не найден в конфигурации");
         return false;
     }
+    const std::vector<std::u16string> catalogFormUuids = formUuidsOf(catalogText);
     for (const FileRow& row : sourceRows) {
+        // Одинаковые имена форм у разных справочников допустимы: проверяем
+        // только формы, перечисленные в списке этого справочника.
+        if (std::find(catalogFormUuids.begin(), catalogFormUuids.end(), row.name) ==
+            catalogFormUuids.end()) {
+            continue;
+        }
         const std::optional<std::u16string> text = decodePayload(row.stored, nullptr);
         if (!text.has_value()) {
             continue;
@@ -4695,13 +4702,18 @@ bool updateForm(DatabaseEditor& editor, const FormUpdate& update, FormWriteResul
     }
     if (!v8::base::equalsIgnoreCase(oldName, newName)) {
         for (const FileRow& row : rows) {
+            if (std::find(catalogForms.begin(), catalogForms.end(), row.name) ==
+                catalogForms.end()) {
+                continue;
+            }
             const std::optional<std::u16string> text = decodePayload(row.stored, nullptr);
             if (!text.has_value()) {
                 continue;
             }
             const std::optional<std::u16string> value = formDescriptorName(*text);
             if (value.has_value() && v8::base::equalsIgnoreCase(*value, newName)) {
-                setError(error, u"Форма «" + newName + u"» уже есть в базе");
+                setError(error, u"Форма «" + newName + u"» уже есть у справочника «" +
+                                    catalogWanted + u"»");
                 return false;
             }
         }
