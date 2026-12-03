@@ -1,0 +1,16 @@
+# Line endings.
+#
+# The repository stores text with LF only, and every platform checks it out
+# with LF too (see .editorconfig: end_of_line = lf). Without this file Git on
+# Windows compares working-tree bytes with the stored blob byte for byte, so a
+# file rewritten as CRLF by an editor or a tool shows up as "modified" with a
+# full-file diff that differs only in line endings.
+#
+# `text=auto eol=lf` tells Git to normalise text to LF on the way in (commit)
+# and on the way out (checkout), which makes CRLF-only noise invisible to
+# `git status` and keeps CRLF out of the repository.
+* text=auto eol=lf
+
+# Binary assets: never convert, never diff as text.
+*.png binary
+*.bin binary
