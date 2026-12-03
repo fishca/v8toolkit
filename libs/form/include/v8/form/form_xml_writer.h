@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 
 namespace v8::form {
 
@@ -24,6 +25,14 @@ struct FormItemEdit {
     bool updateHeight = true;
 };
 
+struct FormItemCreate {
+    /// `id` родительской группы/страницы; поле добавляется в её `<ChildItems>`.
+    std::u16string parentId;
+    std::u16string name;
+    std::u16string title;
+    std::u16string dataPath;
+};
+
 struct FormSaveResult {
     bool ok = false;
     /// Текст ошибки в UTF-8 (для UI и логов).
@@ -37,5 +46,17 @@ struct FormSaveResult {
 bool saveFormItemProperties(const std::filesystem::path& path,
                             const FormItemEdit& edit,
                             FormSaveResult* result = nullptr);
+
+/// Добавляет `InputField` в `<ChildItems>` родительской группы/страницы.
+/// `id` нового элемента подбирается как максимальный числовой id + 1.
+bool addInputField(const std::filesystem::path& path,
+                   const FormItemCreate& item,
+                   FormSaveResult* result = nullptr);
+
+/// Удаляет элемент формы по `id` (запасной вариант — `name`).
+bool removeFormItem(const std::filesystem::path& path,
+                    std::u16string_view id,
+                    std::u16string_view name,
+                    FormSaveResult* result = nullptr);
 
 } // namespace v8::form

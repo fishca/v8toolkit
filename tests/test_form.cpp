@@ -667,3 +667,58 @@ V8_TEST(form_xml_writer_updates_item_without_losing_other_xml) {
         }
     }
 }
+
+
+V8_TEST(form_xml_writer_add_and_remove_input_field) {
+    const auto path = std::filesystem::temp_directory_path() / "v8_form_writer_add_test.xml";
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find("v8_form_writer_add_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+    const std::string xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\" "
+        "xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+        "  <ChildItems>\n"
+        "    <UsualGroup name=\"Группа\" id=\"3\"><ChildItems/></UsualGroup>\n"
+        "  </ChildItems>\n"
+        "</Form>\n";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    }
+
+    v8::form::FormItemCreate create;
+    create.parentId = u"3";
+    create.name = u"НовоеПоле";
+    create.title = u"Новое поле";
+    create.dataPath = u"Объект.НовоеПоле";
+    v8::form::FormSaveResult result;
+    CHECK(v8::form::addInputField(path, create, &result));
+    CHECK(result.ok);
+
+    std::ifstream input(path, std::ios::binary);
+    const std::string saved((std::istreambuf_iterator<char>(input)),
+                            std::istreambuf_iterator<char>());
+    input.close();
+    CHECK(saved.find("<InputField name=\"НовоеПоле\" id=\"4\">") != std::string::npos);
+    CHECK(saved.find("<DataPath>Объект.НовоеПоле</DataPath>") != std::string::npos);
+    CHECK(saved.find("<v8:content>Новое поле</v8:content>") != std::string::npos);
+
+    CHECK(v8::form::removeFormItem(path, u"4", u"НовоеПоле", &result));
+    std::ifstream input2(path, std::ios::binary);
+    const std::string removed((std::istreambuf_iterator<char>(input2)),
+                              std::istreambuf_iterator<char>());
+    input2.close();
+    CHECK(removed.find("НовоеПоле") == std::string::npos);
+    CHECK(removed.find("Группа") != std::string::npos);
+
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find("v8_form_writer_add_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+}

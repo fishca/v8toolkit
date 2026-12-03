@@ -63,6 +63,9 @@ private:
     void updateInspector(const v8::form::Item* item);
     void applyInspector();
     bool saveInspectorToXml();
+    void addFieldToForm();
+    void removeSelectedItem();
+    bool reloadFromXml(const QString& selectName = QString());
     void highlightWidget(QWidget* widget);
     void clearHighlight();
     void addItemsToLayout(QVBoxLayout* layout, const std::vector<v8::form::Item>& items);
@@ -93,6 +96,8 @@ private:
     QSpinBox* heightSpin_ = nullptr;
     QWidget* inspector_ = nullptr;
     QPushButton* saveXmlButton_ = nullptr;
+    QPushButton* addFieldButton_ = nullptr;
+    QPushButton* removeButton_ = nullptr;
     QScrollArea* previewArea_ = nullptr;
     QWidget* previewContent_ = nullptr;
     QVBoxLayout* previewLayout_ = nullptr;

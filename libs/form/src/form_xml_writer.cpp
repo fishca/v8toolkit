@@ -1,11 +1,15 @@
 #include "v8/form/form_xml_writer.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <ctime>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
+#include <memory>
+#include <string>
+#include <string_view>
 #include <sstream>
 #include <vector>
 
@@ -47,13 +51,53 @@ Node* findItem(Node* node, const FormItemEdit& edit, bool byName) {
         }
     }
     for (const auto& child : node->children()) {
-        if (child->kind() != NodeKind::Element) {
-            continue;
-        }
-        if (isServiceContainer(child->localName())) {
+        if (child->kind() != NodeKind::Element ||
+            isServiceContainer(child->localName())) {
             continue;
         }
         if (Node* found = findItem(child.get(), edit, byName)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+Node* findById(Node* node, std::u16string_view id) {
+    if (node == nullptr || node->kind() != NodeKind::Element ||
+        id.empty()) {
+        return nullptr;
+    }
+    if (node->name() != u"Form" && !isServiceContainer(node->localName()) &&
+        node->attributeValue(u"id") == id) {
+        return node;
+    }
+    for (const auto& child : node->children()) {
+        if (child->kind() != NodeKind::Element ||
+            isServiceContainer(child->localName())) {
+            continue;
+        }
+        if (Node* found = findById(child.get(), id)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+Node* findByName(Node* node, std::u16string_view name) {
+    if (node == nullptr || node->kind() != NodeKind::Element ||
+        name.empty()) {
+        return nullptr;
+    }
+    if (node->name() != u"Form" && !isServiceContainer(node->localName()) &&
+        node->attributeValue(u"name") == name) {
+        return node;
+    }
+    for (const auto& child : node->children()) {
+        if (child->kind() != NodeKind::Element ||
+            isServiceContainer(child->localName())) {
+            continue;
+        }
+        if (Node* found = findByName(child.get(), name)) {
             return found;
         }
     }
@@ -87,6 +131,14 @@ void removeIfPresent(Node& parent, const std::u16string& name) {
     }
 }
 
+Node& appendTitle(Node& item, const std::u16string& value) {
+    Node& titleElement = item.appendElement(u"Title");
+    Node& localized = titleElement.appendElement(u"v8:item");
+    localized.appendElement(u"v8:lang").appendText(u"ru");
+    localized.appendElement(u"v8:content").appendText(value);
+    return titleElement;
+}
+
 void writeTitle(Node& item, const std::u16string& value) {
     Node* title = item.childLocal(u"Title");
     if (value.empty()) {
@@ -97,10 +149,16 @@ void writeTitle(Node& item, const std::u16string& value) {
     }
 
     if (title == nullptr) {
-        Node& titleElement = item.insertElement(0, u"Title");
-        Node& localized = titleElement.appendElement(u"v8:item");
-        localized.appendElement(u"v8:lang").appendText(u"ru");
-        localized.appendElement(u"v8:content").appendText(value);
+        // В InputField платформа пишет Title после DataPath; для групп Title
+        // стоит первым.  New-узел вставляем после DataPath, если он есть.
+        Node* dataPath = item.childLocal(u"DataPath");
+        const std::size_t index = dataPath != nullptr
+                                      ? childIndex(item, dataPath) + 1
+                                      : 0;
+        auto titleNode = std::make_unique<Node>(NodeKind::Element);
+        titleNode->setName(u"Title");
+        Node& inserted = *item.insertChild(index, std::move(titleNode));
+        appendTitle(inserted, value);
         return;
     }
 
@@ -124,9 +182,7 @@ void writeTitle(Node& item, const std::u16string& value) {
         target = firstItem;
     }
     if (target == nullptr) {
-        Node& localized = title->appendElement(u"v8:item");
-        localized.appendElement(u"v8:lang").appendText(u"ru");
-        localized.appendElement(u"v8:content").appendText(value);
+        appendTitle(*title, value);
         return;
     }
     if (Node* content = target->childLocal(u"content")) {
@@ -136,85 +192,28 @@ void writeTitle(Node& item, const std::u16string& value) {
     }
 }
 
-} // namespace
-
-bool saveFormItemProperties(const std::filesystem::path& path,
-                            const FormItemEdit& edit,
-                            FormSaveResult* result) {
-    FormSaveResult local;
-    FormSaveResult* out = result != nullptr ? result : &local;
-    *out = FormSaveResult();
-
+bool readDocument(const std::filesystem::path& path,
+                  v8::xml::XmlDocument* document, FormSaveResult* out) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
         out->error = "не удалось открыть Form.xml";
         return false;
     }
-    std::string bytes((std::istreambuf_iterator<char>(input)),
-                      std::istreambuf_iterator<char>());
+    const std::string bytes((std::istreambuf_iterator<char>(input)),
+                            std::istreambuf_iterator<char>());
     input.close();
-
-    auto document = v8::xml::XmlDocument::parseUtf8(bytes);
-    if (!document.has_value()) {
+    auto parsed = v8::xml::XmlDocument::parseUtf8(bytes);
+    if (!parsed.has_value()) {
         out->error = "Form.xml не разобран как XML";
         return false;
     }
+    *document = std::move(*parsed);
+    return true;
+}
 
-    Node* root = document->documentElement();
-    if (root == nullptr) {
-        out->error = "в Form.xml нет корневого элемента";
-        return false;
-    }
-    Node* item = findItem(root, edit, false);
-    if (item == nullptr) {
-        item = findItem(root, edit, true);
-    }
-    if (item == nullptr) {
-        out->error = "элемент формы не найден";
-        return false;
-    }
-
-    if (edit.updateTitle) {
-        writeTitle(*item, edit.title);
-    }
-
-    if (edit.updateVisible) {
-        if (edit.visible) {
-            removeIfPresent(*item, u"Visible");
-        } else if (Node* visible = item->childLocal(u"Visible")) {
-            visible->setTextContent(u"false");
-        } else {
-            Node* anchor = item->childLocal(u"DataPath");
-            if (anchor == nullptr) {
-                anchor = item->childLocal(u"Title");
-            }
-            insertValueAfter(*item, u"Visible", u"false", anchor);
-        }
-    }
-
-    if (edit.updateWidth) {
-        if (edit.width > 0) {
-            Node* anchor = item->childLocal(u"Title");
-            insertValueAfter(*item, u"Width", numberText(edit.width), anchor);
-        } else {
-            removeIfPresent(*item, u"Width");
-        }
-    }
-    if (edit.updateHeight) {
-        if (edit.height > 0) {
-            Node* anchor = item->childLocal(u"Width");
-            if (anchor == nullptr) {
-                anchor = item->childLocal(u"Title");
-            }
-            insertValueAfter(*item, u"Height", numberText(edit.height), anchor);
-        } else {
-            removeIfPresent(*item, u"Height");
-        }
-    }
-
-    // serialize() сам добавляет BOM, если он был в исходнике; повторно его
-    // не подставляем, иначе в начале файла окажутся два BOM.
-    const std::string outputBytes = document->serializeUtf8();
+bool saveDocument(const std::filesystem::path& path,
+                  v8::xml::XmlDocument& document, FormSaveResult* out) {
+    const std::string outputBytes = document.serializeUtf8();
 
     // Резервная копия: правка XML должна быть обратимой без git.
     const auto now = std::chrono::system_clock::now();
@@ -255,6 +254,167 @@ bool saveFormItemProperties(const std::filesystem::path& path,
                        backupUtf8.size());
     out->ok = true;
     return true;
+}
+
+int maxNumericId(Node* node) {
+    if (node == nullptr) {
+        return 0;
+    }
+    int maximum = 0;
+    if (node->kind() == NodeKind::Element) {
+        const std::u16string value = node->attributeValue(u"id");
+        try {
+            if (!value.empty()) {
+                const int parsed = std::stoi(v8::base::toUtf8(value));
+                maximum = std::max(maximum, parsed);
+            }
+        } catch (...) {
+        }
+    }
+    for (const auto& child : node->children()) {
+        maximum = std::max(maximum, maxNumericId(child.get()));
+    }
+    return maximum;
+}
+
+} // namespace
+
+bool saveFormItemProperties(const std::filesystem::path& path,
+                            const FormItemEdit& edit,
+                            FormSaveResult* result) {
+    FormSaveResult local;
+    FormSaveResult* out = result != nullptr ? result : &local;
+    *out = FormSaveResult();
+
+    v8::xml::XmlDocument document;
+    if (!readDocument(path, &document, out)) {
+        return false;
+    }
+    Node* root = document.documentElement();
+    if (root == nullptr) {
+        out->error = "в Form.xml нет корневого элемента";
+        return false;
+    }
+    Node* item = findItem(root, edit, false);
+    if (item == nullptr) {
+        item = findItem(root, edit, true);
+    }
+    if (item == nullptr) {
+        out->error = "элемент формы не найден";
+        return false;
+    }
+
+    if (edit.updateTitle) {
+        writeTitle(*item, edit.title);
+    }
+
+    if (edit.updateVisible) {
+        if (edit.visible) {
+            removeIfPresent(*item, u"Visible");
+        } else if (Node* visible = item->childLocal(u"Visible")) {
+            visible->setTextContent(u"false");
+        } else {
+            Node* anchor = item->childLocal(u"DataPath");
+            if (anchor == nullptr) {
+                anchor = item->childLocal(u"Title");
+            }
+            insertValueAfter(*item, u"Visible", u"false", anchor);
+        }
+    }
+
+    if (edit.updateWidth) {
+        if (edit.width > 0) {
+            insertValueAfter(*item, u"Width", numberText(edit.width),
+                             item->childLocal(u"Title"));
+        } else {
+            removeIfPresent(*item, u"Width");
+        }
+    }
+    if (edit.updateHeight) {
+        if (edit.height > 0) {
+            Node* anchor = item->childLocal(u"Width");
+            if (anchor == nullptr) {
+                anchor = item->childLocal(u"Title");
+            }
+            insertValueAfter(*item, u"Height", numberText(edit.height), anchor);
+        } else {
+            removeIfPresent(*item, u"Height");
+        }
+    }
+
+    return saveDocument(path, document, out);
+}
+
+bool addInputField(const std::filesystem::path& path,
+                   const FormItemCreate& edit,
+                   FormSaveResult* result) {
+    FormSaveResult local;
+    FormSaveResult* out = result != nullptr ? result : &local;
+    *out = FormSaveResult();
+
+    if (edit.name.empty()) {
+        out->error = "не задано имя поля";
+        return false;
+    }
+    v8::xml::XmlDocument document;
+    if (!readDocument(path, &document, out)) {
+        return false;
+    }
+    Node* root = document.documentElement();
+    Node* parent = findById(root, edit.parentId);
+    if (parent == nullptr) {
+        out->error = "родительская группа не найдена";
+        return false;
+    }
+    if (findByName(root, edit.name) != nullptr) {
+        out->error = "элемент с таким именем уже есть";
+        return false;
+    }
+    Node* childItems = parent->childLocal(u"ChildItems");
+    if (childItems == nullptr) {
+        childItems = &parent->appendElement(u"ChildItems");
+    }
+
+    const int id = maxNumericId(root) + 1;
+    Node& field = childItems->appendElement(u"InputField");
+    field.setAttribute(u"name", edit.name);
+    field.setAttribute(u"id", numberText(id));
+    field.appendElement(u"DataPath").appendText(edit.dataPath);
+    if (!edit.title.empty()) {
+        appendTitle(field, edit.title);
+    }
+
+    return saveDocument(path, document, out);
+}
+
+bool removeFormItem(const std::filesystem::path& path,
+                    std::u16string_view id,
+                    std::u16string_view name,
+                    FormSaveResult* result) {
+    FormSaveResult local;
+    FormSaveResult* out = result != nullptr ? result : &local;
+    *out = FormSaveResult();
+
+    v8::xml::XmlDocument document;
+    if (!readDocument(path, &document, out)) {
+        return false;
+    }
+    Node* root = document.documentElement();
+    Node* item = findById(root, id);
+    if (item == nullptr) {
+        item = findByName(root, name);
+    }
+    if (item == nullptr || item == root) {
+        out->error = "элемент формы не найден";
+        return false;
+    }
+    Node* parent = item->parent();
+    if (parent == nullptr) {
+        out->error = "у элемента нет родителя";
+        return false;
+    }
+    parent->removeChild(item);
+    return saveDocument(path, document, out);
 }
 
 } // namespace v8::form

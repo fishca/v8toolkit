@@ -2,6 +2,8 @@
 
 #include "v8/form/form_xml_writer.h"
 
+#include "form_field_dialog.h"
+
 #include <algorithm>
 #include <functional>
 
@@ -15,6 +17,7 @@
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QDateEdit>
+#include <QFile>
 #include <QFileInfo>
 #include <QFont>
 #include <QMessageBox>
@@ -312,6 +315,8 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     heightSpin_->setSpecialValueText(QStringLiteral("Авто"));
     auto* applyButton = new QPushButton(QStringLiteral("Применить"), inspectorBox);
     saveXmlButton_ = new QPushButton(QStringLiteral("Сохранить XML"), inspectorBox);
+    addFieldButton_ = new QPushButton(QStringLiteral("Добавить поле…"), inspectorBox);
+    removeButton_ = new QPushButton(QStringLiteral("Удалить"), inspectorBox);
     auto* inspectorButtons = new QWidget(inspectorBox);
     auto* inspectorButtonLayout = new QHBoxLayout(inspectorButtons);
     inspectorButtonLayout->setContentsMargins(0, 0, 0, 0);
@@ -319,6 +324,13 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     inspectorButtonLayout->addWidget(applyButton);
     inspectorButtonLayout->addWidget(saveXmlButton_);
     inspectorButtonLayout->addStretch(1);
+    auto* inspectorButtons2 = new QWidget(inspectorBox);
+    auto* inspectorButtonLayout2 = new QHBoxLayout(inspectorButtons2);
+    inspectorButtonLayout2->setContentsMargins(0, 0, 0, 0);
+    inspectorButtonLayout2->setSpacing(6);
+    inspectorButtonLayout2->addWidget(addFieldButton_);
+    inspectorButtonLayout2->addWidget(removeButton_);
+    inspectorButtonLayout2->addStretch(1);
     inspectorForm->addRow(QStringLiteral("Элемент"), inspectorName_);
     inspectorForm->addRow(QStringLiteral("Тип"), inspectorKind_);
     inspectorForm->addRow(QStringLiteral("Заголовок"), titleEdit_);
@@ -326,6 +338,7 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     inspectorForm->addRow(QStringLiteral("Ширина"), widthSpin_);
     inspectorForm->addRow(QStringLiteral("Высота"), heightSpin_);
     inspectorForm->addRow(QString(), inspectorButtons);
+    inspectorForm->addRow(QString(), inspectorButtons2);
     inspector_ = inspectorBox;
     inspectorBox->setEnabled(false);
     leftLayout->addWidget(tree_, 1);
@@ -361,6 +374,10 @@ FormView::FormView(QWidget* parent) : QWidget(parent) {
     connect(applyButton, &QPushButton::clicked, this, [this] { applyInspector(); });
     connect(saveXmlButton_, &QPushButton::clicked, this,
             [this] { saveInspectorToXml(); });
+    connect(addFieldButton_, &QPushButton::clicked, this,
+            [this] { addFieldToForm(); });
+    connect(removeButton_, &QPushButton::clicked, this,
+            [this] { removeSelectedItem(); });
     connect(previewArea_->verticalScrollBar(), &QScrollBar::valueChanged, this,
             [this](int) {
                 if (selectedItem_ != nullptr) {
@@ -556,10 +573,17 @@ void FormView::selectItem(const v8::form::Item* item) {
 void FormView::updateInspector(const v8::form::Item* item) {
     const bool hasItem = item != nullptr && inspector_ != nullptr;
     inspector_->setEnabled(hasItem);
+    const bool xmlSource =
+        elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
     if (saveXmlButton_ != nullptr) {
-        saveXmlButton_->setEnabled(hasItem &&
-                                  elementName_.endsWith(QStringLiteral(".xml"),
-                                                        Qt::CaseInsensitive));
+        saveXmlButton_->setEnabled(hasItem && xmlSource);
+    }
+    if (addFieldButton_ != nullptr) {
+        addFieldButton_->setEnabled(hasItem && xmlSource && item != nullptr &&
+                                    item->type == v8::form::ItemType::Group);
+    }
+    if (removeButton_ != nullptr) {
+        removeButton_->setEnabled(hasItem && xmlSource);
     }
     if (!hasItem) {
         inspectorName_->setText(QStringLiteral("—"));
@@ -642,6 +666,115 @@ bool FormView::saveInspectorToXml() {
 
 bool FormView::saveSelectedFormItem() {
     return saveInspectorToXml();
+}
+
+bool FormView::reloadFromXml(const QString& selectName) {
+    if (elementName_.isEmpty()) {
+        return false;
+    }
+    QFile file(elementName_);
+    if (!file.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, QStringLiteral("Форма"),
+                             QStringLiteral("Не удалось прочитать Form.xml"));
+        return false;
+    }
+    const QByteArray bytes = file.readAll();
+    file.close();
+    const QString text = QString::fromUtf8(bytes);
+    v8::form::Form form;
+    std::u16string error;
+    if (!v8::form::parseFormXml(text.toStdU16String(), &form, &error)) {
+        QMessageBox::warning(this, QStringLiteral("Форма"),
+                             QStringLiteral("Form.xml не разобран после правки:\n%1")
+                                 .arg(toQString(error)));
+        return false;
+    }
+    setForm(form, title_, elementName_);
+    if (!selectName.isEmpty()) {
+        selectFormItem(selectName);
+    }
+    return true;
+}
+
+void FormView::addFieldToForm() {
+    if (selectedItem_ == nullptr ||
+        selectedItem_->type != v8::form::ItemType::Group ||
+        selectedItem_->id.empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("Новое поле"),
+            QStringLiteral("Выберите группу или страницу, в которую добавить поле."));
+        return;
+    }
+    FormFieldDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const QString name = dialog.fieldName();
+    if (name.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Новое поле"),
+                             QStringLiteral("Укажите имя поля."));
+        return;
+    }
+
+    v8::form::FormItemCreate create;
+    create.parentId = selectedItem_->id;
+    create.name = name.toStdU16String();
+    create.title = dialog.fieldTitle().toStdU16String();
+    create.dataPath = dialog.dataPath().toStdU16String();
+    v8::form::FormSaveResult result;
+#if defined(_WIN32)
+    const std::filesystem::path path(elementName_.toStdWString());
+#else
+    const std::filesystem::path path = std::filesystem::u8path(elementName_.toStdString());
+#endif
+    if (!v8::form::addInputField(path, create, &result)) {
+        QMessageBox::warning(
+            this, QStringLiteral("Новое поле"),
+            QStringLiteral("Не удалось добавить поле:\n%1")
+                .arg(QString::fromStdString(result.error)));
+        return;
+    }
+    reloadFromXml(name);
+    hint_->setText(QStringLiteral("Поле добавлено в Form.xml") +
+                   (result.backup.empty()
+                        ? QString()
+                        : QStringLiteral(" · резервная копия ") +
+                              QFileInfo(QString::fromStdString(result.backup)).fileName()));
+}
+
+void FormView::removeSelectedItem() {
+    if (selectedItem_ == nullptr || selectedItem_->id.empty()) {
+        return;
+    }
+    const QString name = toQString(selectedItem_->name);
+    if (QMessageBox::question(
+            this, QStringLiteral("Удалить элемент"),
+            QStringLiteral("Удалить «%1» из Form.xml? Действие можно отменить "
+                           "только из резервной копии.")
+                .arg(name.isEmpty() ? toQString(selectedItem_->id) : name)) !=
+        QMessageBox::Yes) {
+        return;
+    }
+    const std::u16string id = selectedItem_->id;
+    v8::form::FormSaveResult result;
+#if defined(_WIN32)
+    const std::filesystem::path path(elementName_.toStdWString());
+#else
+    const std::filesystem::path path = std::filesystem::u8path(elementName_.toStdString());
+#endif
+    if (!v8::form::removeFormItem(path, id, selectedItem_->name, &result)) {
+        QMessageBox::warning(
+            this, QStringLiteral("Удалить элемент"),
+            QStringLiteral("Не удалось удалить элемент:\n%1")
+                .arg(QString::fromStdString(result.error)));
+        return;
+    }
+    reloadFromXml();
+    hint_->setText(QStringLiteral("Элемент удалён из Form.xml") +
+                   (result.backup.empty()
+                        ? QString()
+                        : QStringLiteral(" · резервная копия ") +
+                              QFileInfo(QString::fromStdString(result.backup)).fileName()));
 }
 
 void FormView::highlightWidget(QWidget* widget) {
