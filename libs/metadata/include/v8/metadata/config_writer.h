@@ -603,4 +603,29 @@ struct FormWriteResult {
 bool addEmptyForm(v8::storage::DatabaseEditor& editor, const FormDraft& draft,
                   FormWriteResult* result, std::u16string* error);
 
+
+/// Переименование формы и/или смена синонима без Конфигуратора.
+struct FormUpdate {
+    std::u16string catalog;
+    std::u16string name;
+    std::u16string newName;
+    /// Новый синоним; пустая строка допустима.
+    std::u16string synonym;
+    bool updateSynonym = true;
+};
+
+/// Удаление формы из справочника без Конфигуратора.
+struct FormDeleteResult {
+    std::u16string uuid;
+};
+
+/// Переименовывает форму в staged-конфигурации, сохраняя UUID и payload.
+bool updateForm(v8::storage::DatabaseEditor& editor, const FormUpdate& update,
+                FormWriteResult* result, std::u16string* error);
+
+/// Удаляет форму из списка форм справочника и её дескриптор/payload из
+/// staged-конфигурации.  Применение — как у `addEmptyForm`.
+bool removeForm(v8::storage::DatabaseEditor& editor, std::u16string_view catalog,
+                std::u16string_view name, FormDeleteResult* result, std::u16string* error);
+
 } // namespace v8::metadata

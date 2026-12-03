@@ -2279,6 +2279,130 @@ bool addEmptyCatalog(DatabaseEditor& editor, const CatalogDraft& draft, CatalogW
     return true;
 }
 
+/// Replaces one quoted string in a 1C text; `quote` points at the opening
+/// quote.  Returns the new text or nullopt when the string is not closed.
+std::optional<std::u16string> replaceQuoted(std::u16string_view text, std::size_t quote,
+                                            std::u16string_view value) {
+    if (quote >= text.size() || text[quote] != u'"') {
+        return std::nullopt;
+    }
+    std::size_t end = quote + 1;
+    while (end < text.size()) {
+        if (text[end] == u'"') {
+            if (end + 1 < text.size() && text[end + 1] == u'"') {
+                end += 2;
+                continue;
+            }
+            break;
+        }
+        ++end;
+    }
+    if (end >= text.size()) {
+        return std::nullopt;
+    }
+    std::u16string result(text.substr(0, quote + 1));
+    result += escapeQuoted(value);
+    result += text.substr(end);
+    return result;
+}
+
+/// Changes the form name and (optionally) the synonym in a descriptor without
+/// rebuilding the rest of the descriptor; UUID and extra properties stay.
+std::optional<std::u16string> updateFormDescriptor(std::u16string_view descriptor,
+                                                   const std::u16string& name,
+                                                   const std::u16string* synonym,
+                                                   std::u16string* error) {
+    const std::size_t id = descriptor.find(u"{1,0,");
+    if (id == std::u16string_view::npos) {
+        setError(error, u"В дескрипторе формы нет идентификатора");
+        return std::nullopt;
+    }
+    const std::size_t nameMarker = descriptor.find(u"},\"", id);
+    if (nameMarker == std::u16string_view::npos) {
+        setError(error, u"В дескрипторе формы нет имени");
+        return std::nullopt;
+    }
+    const std::optional<std::u16string> named =
+        replaceQuoted(descriptor, nameMarker + 2, name);
+    if (!named.has_value()) {
+        setError(error, u"В дескрипторе формы не закрыто имя");
+        return std::nullopt;
+    }
+    if (synonym == nullptr) {
+        return named;
+    }
+    const std::u16string_view marker = u"{1,\"ru\",\"";
+    const std::size_t synonymMarker = named->find(marker, nameMarker + 2);
+    if (synonymMarker == std::u16string::npos) {
+        setError(error, u"В дескрипторе формы нет синонима");
+        return std::nullopt;
+    }
+    const std::optional<std::u16string> result =
+        replaceQuoted(*named, synonymMarker + marker.size() - 1, *synonym);
+    if (!result.has_value()) {
+        setError(error, u"В дескрипторе формы не закрыт синоним");
+        return std::nullopt;
+    }
+    return result;
+}
+
+/// Removes one UUID from the form collection of a catalog and decrements the
+/// count.  The marker and all other UUIDs stay in their original order.
+std::optional<std::u16string> removeFormFromCatalogList(std::u16string_view catalogText,
+                                                        std::u16string_view formUuid,
+                                                        std::u16string* error) {
+    constexpr std::u16string_view marker = u"fdf816d2-1ead-11d5-b975-0050bae0a95d";
+    const std::size_t markerPos = catalogText.find(marker);
+    if (markerPos == std::u16string_view::npos) {
+        setError(error, u"В тексте справочника нет списка форм");
+        return std::nullopt;
+    }
+    const std::size_t open = catalogText.rfind(u'{', markerPos);
+    if (open == std::u16string_view::npos) {
+        setError(error, u"Не найдено начало списка форм");
+        return std::nullopt;
+    }
+    const std::size_t close = catalogText.find(u'}', markerPos);
+    if (close == std::u16string_view::npos) {
+        setError(error, u"Список форм справочника не закрыт");
+        return std::nullopt;
+    }
+    std::vector<std::u16string> forms = formUuidsOf(catalogText);
+    const auto found = std::find(forms.begin(), forms.end(), formUuid);
+    if (found == forms.end()) {
+        setError(error, u"Форма отсутствует в списке форм справочника");
+        return std::nullopt;
+    }
+    forms.erase(found);
+    std::u16string replacement = u"{" + std::u16string(marker) + u"," + numberText(forms.size());
+    for (const std::u16string& form : forms) {
+        replacement += u"," + form;
+    }
+    replacement += u"}";
+    std::u16string result(catalogText);
+    result.replace(open, close - open + 1, replacement);
+    return result;
+}
+
+/// Drops the listed names from `versions` and rotates the configuration
+/// version; missing entries are ignored.
+std::optional<std::u16string> removeVersionEntries(std::u16string_view versionsText,
+                                                    const std::vector<std::u16string>& names,
+                                                    std::u16string* error) {
+    VersionsFile file;
+    if (!readVersions(versionsText, file, error)) {
+        return std::nullopt;
+    }
+    const auto removed = [&names](const std::u16string& name) {
+        return std::find(names.begin(), names.end(), name) != names.end();
+    };
+    file.files.erase(std::remove_if(file.files.begin(), file.files.end(),
+                                     [&](const auto& entry) { return removed(entry.first); }),
+                      file.files.end());
+    file.configurationVersion = v8::base::Guid::generate().toString();
+    return writeVersions(file);
+}
+
 bool addEmptyForm(DatabaseEditor& editor, const FormDraft& draft, FormWriteResult* result,
                   std::u16string* error) {
     if (result != nullptr) {
@@ -2484,6 +2608,253 @@ bool addEmptyForm(DatabaseEditor& editor, const FormDraft& draft, FormWriteResul
         return false;
     }
 
+    if (result != nullptr) {
+        result->uuid = formUuid;
+    }
+    return true;
+}
+
+/// Rewrites CONFIGSAVE from the given prepared rows: the caller has already
+/// replaced catalog/versions/descriptor payloads and removed deleted files.
+bool rewriteStagedRows(DatabaseEditor& editor, const std::vector<FileRow>& stagedRows,
+                       const std::vector<FileRow>& rows, std::u16string* error) {
+    for (const FileRow& row : stagedRows) {
+        if (!editor.deleteRecord(kStagedTable, row.record, error)) {
+            return false;
+        }
+    }
+    for (const FileRow& row : rows) {
+        if (!appendFileRow(editor, kStagedTable, row.name, row.attributes, row.dataSize, row.partNo,
+                           row.stored, error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool updateForm(DatabaseEditor& editor, const FormUpdate& update, FormWriteResult* result,
+                std::u16string* error) {
+    if (result != nullptr) {
+        *result = FormWriteResult{};
+    }
+    const Table* appliedTable = editor.findTable(kConfigTable);
+    const Table* stagedTable = editor.findTable(kStagedTable);
+    if (appliedTable == nullptr || stagedTable == nullptr) {
+        setError(error, u"В базе нет таблиц CONFIG/CONFIGSAVE — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> appliedRows;
+    std::vector<FileRow> stagedRows;
+    if (!readFileRows(*appliedTable, appliedRows, error) ||
+        !readFileRows(*stagedTable, stagedRows, error)) {
+        return false;
+    }
+    std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
+    const std::u16string catalogWanted = v8::base::trim(update.catalog);
+    const std::u16string oldName = v8::base::trim(update.name);
+    const std::u16string newName = v8::base::trim(update.newName);
+    if (oldName.empty() || newName.empty() || !isValidCatalogName(newName, error)) {
+        if (error != nullptr && !error->empty()) {
+            *error = u"Недопустимое имя формы: «" + newName + u"»";
+        }
+        return false;
+    }
+
+    std::size_t catalogIndex = rows.size();
+    std::size_t formIndex = rows.size();
+    std::u16string formUuid;
+    std::u16string catalogText;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const std::optional<std::u16string> text = decodePayload(rows[i].stored, nullptr);
+        if (!text.has_value()) {
+            continue;
+        }
+        const std::optional<std::u16string> catalogNameValue = catalogName(*text);
+        if (catalogIndex == rows.size() && catalogNameValue.has_value() &&
+            v8::base::equalsIgnoreCase(*catalogNameValue, catalogWanted)) {
+            catalogIndex = i;
+            catalogText = *text;
+        }
+        const std::optional<std::u16string> formName = formDescriptorName(*text);
+        if (formIndex == rows.size() && formName.has_value() &&
+            v8::base::equalsIgnoreCase(*formName, oldName)) {
+            formIndex = i;
+            formUuid = rows[i].name;
+        }
+    }
+    if (catalogIndex == rows.size()) {
+        setError(error, u"Справочник «" + catalogWanted + u"» не найден");
+        return false;
+    }
+    if (formIndex == rows.size()) {
+        setError(error, u"Форма «" + oldName + u"» не найдена");
+        return false;
+    }
+    const std::vector<std::u16string> catalogForms = formUuidsOf(catalogText);
+    if (std::find(catalogForms.begin(), catalogForms.end(), formUuid) == catalogForms.end()) {
+        setError(error, u"Форма «" + oldName + u"» не принадлежит справочнику «" +
+                            catalogWanted + u"»");
+        return false;
+    }
+    if (!v8::base::equalsIgnoreCase(oldName, newName)) {
+        for (const FileRow& row : rows) {
+            const std::optional<std::u16string> text = decodePayload(row.stored, nullptr);
+            if (!text.has_value()) {
+                continue;
+            }
+            const std::optional<std::u16string> value = formDescriptorName(*text);
+            if (value.has_value() && v8::base::equalsIgnoreCase(*value, newName)) {
+                setError(error, u"Форма «" + newName + u"» уже есть в базе");
+                return false;
+            }
+        }
+    }
+    const std::optional<std::u16string> descriptorText = decodePayload(rows[formIndex].stored, error);
+    if (!descriptorText.has_value()) {
+        return false;
+    }
+    const std::u16string synonym =
+        update.updateSynonym ? update.synonym : std::u16string();
+    const std::optional<std::u16string> renamed = updateFormDescriptor(
+        *descriptorText, newName, update.updateSynonym ? &synonym : nullptr, error);
+    if (!renamed.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> descriptorPayload = encodePayload(*renamed);
+    rows[formIndex].stored = v8::storage::deflateStored(descriptorPayload);
+    rows[formIndex].dataSize = numberText(descriptorPayload.size());
+
+    std::size_t versionsIndex = rows.size();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].name == kVersionsFile) {
+            versionsIndex = i;
+            break;
+        }
+    }
+    if (versionsIndex == rows.size()) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(rows[versionsIndex].stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedVersions =
+        upsertVersion(*versionsText, formUuid, error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    rows[versionsIndex].stored = v8::storage::deflateStored(versionsPayload);
+    rows[versionsIndex].dataSize = numberText(versionsPayload.size());
+
+    if (!rewriteStagedRows(editor, stagedRows, rows, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = formUuid;
+    }
+    return true;
+}
+
+bool removeForm(DatabaseEditor& editor, std::u16string_view catalog, std::u16string_view name,
+                FormDeleteResult* result, std::u16string* error) {
+    if (result != nullptr) {
+        *result = FormDeleteResult{};
+    }
+    const Table* appliedTable = editor.findTable(kConfigTable);
+    const Table* stagedTable = editor.findTable(kStagedTable);
+    if (appliedTable == nullptr || stagedTable == nullptr) {
+        setError(error, u"В базе нет таблиц CONFIG/CONFIGSAVE — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> appliedRows;
+    std::vector<FileRow> stagedRows;
+    if (!readFileRows(*appliedTable, appliedRows, error) ||
+        !readFileRows(*stagedTable, stagedRows, error)) {
+        return false;
+    }
+    std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
+    const std::u16string catalogWanted = v8::base::trim(catalog);
+    const std::u16string formWanted = v8::base::trim(name);
+
+    std::size_t catalogIndex = rows.size();
+    std::size_t formIndex = rows.size();
+    std::u16string formUuid;
+    std::u16string catalogText;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const std::optional<std::u16string> text = decodePayload(rows[i].stored, nullptr);
+        if (!text.has_value()) {
+            continue;
+        }
+        const std::optional<std::u16string> value = catalogName(*text);
+        if (catalogIndex == rows.size() && value.has_value() &&
+            v8::base::equalsIgnoreCase(*value, catalogWanted)) {
+            catalogIndex = i;
+            catalogText = *text;
+        }
+        const std::optional<std::u16string> formName = formDescriptorName(*text);
+        if (formIndex == rows.size() && formName.has_value() &&
+            v8::base::equalsIgnoreCase(*formName, formWanted)) {
+            formIndex = i;
+            formUuid = rows[i].name;
+        }
+    }
+    if (catalogIndex == rows.size()) {
+        setError(error, u"Справочник «" + catalogWanted + u"» не найден");
+        return false;
+    }
+    if (formIndex == rows.size()) {
+        setError(error, u"Форма «" + formWanted + u"» не найдена");
+        return false;
+    }
+    const std::vector<std::u16string> catalogForms = formUuidsOf(catalogText);
+    if (std::find(catalogForms.begin(), catalogForms.end(), formUuid) == catalogForms.end()) {
+        setError(error, u"Форма «" + formWanted + u"» не принадлежит справочнику «" +
+                            catalogWanted + u"»");
+        return false;
+    }
+    const std::optional<std::u16string> newCatalog =
+        removeFormFromCatalogList(catalogText, formUuid, error);
+    if (!newCatalog.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> catalogPayload = encodePayload(*newCatalog);
+    rows[catalogIndex].stored = v8::storage::deflateStored(catalogPayload);
+    rows[catalogIndex].dataSize = numberText(catalogPayload.size());
+
+    std::size_t versionsIndex = rows.size();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].name == kVersionsFile) {
+            versionsIndex = i;
+            break;
+        }
+    }
+    if (versionsIndex == rows.size()) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(rows[versionsIndex].stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedVersions = removeVersionEntries(
+        *versionsText, {rows[catalogIndex].name, formUuid, formUuid + u".0"}, error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    rows[versionsIndex].stored = v8::storage::deflateStored(versionsPayload);
+    rows[versionsIndex].dataSize = numberText(versionsPayload.size());
+
+    rows.erase(std::remove_if(rows.begin(), rows.end(),
+                               [&](const FileRow& row) {
+                                   return row.name == formUuid || row.name == formUuid + u".0";
+                               }),
+               rows.end());
+    if (!rewriteStagedRows(editor, stagedRows, rows, error)) {
+        return false;
+    }
     if (result != nullptr) {
         result->uuid = formUuid;
     }

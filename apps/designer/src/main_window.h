@@ -258,6 +258,8 @@ private:
     /// Создаёт пустую форму прямо в `.1CD` и при необходимости применяет
     /// CONFIGSAVE собственным применением, без Конфигуратора.
     void createFormInDatabase(const QString& catalogName);
+    void renameFormInDatabase(const QString& catalogName, const QString& formName);
+    void deleteFormInDatabase(const QString& catalogName, const QString& formName);
     /// Ветка коллекции — «Справочники» по каталогу 1С, а не по подписи: у
     /// пустой конфигурации ветка есть, а коллекции в файле нет.
     bool isCatalogBranch(const QTreeWidgetItem* item) const;

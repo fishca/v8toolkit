@@ -1980,6 +1980,34 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                     if (sectionIndex >= 0 &&
                         sectionIndex < static_cast<int>(object.sections.size()) &&
                         object.sections[sectionIndex].kind ==
+                            v8::metadata::cf::SectionKind::Forms) {
+                        const int formIndex = entryData.toInt();
+                        if (formIndex < 0 ||
+                            formIndex >= static_cast<int>(
+                                             object.sections[sectionIndex].entries.size())) {
+                            return;
+                        }
+                        const QString catalogName = toQString(object.name);
+                        const QString formName =
+                            toQString(object.sections[sectionIndex].entries[formIndex].name);
+                        QMenu formMenu(this);
+                        QAction* rename = formMenu.addAction(QStringLiteral("Переименовать форму…"));
+                        connect(rename, &QAction::triggered, this,
+                                [this, catalogName, formName] {
+                                    renameFormInDatabase(catalogName, formName);
+                                });
+                        formMenu.addSeparator();
+                        QAction* remove = formMenu.addAction(QStringLiteral("Удалить форму…"));
+                        connect(remove, &QAction::triggered, this,
+                                [this, catalogName, formName] {
+                                    deleteFormInDatabase(catalogName, formName);
+                                });
+                        formMenu.exec(tree_->viewport()->mapToGlobal(anchor));
+                        return;
+                    }
+                    if (sectionIndex >= 0 &&
+                        sectionIndex < static_cast<int>(object.sections.size()) &&
+                        object.sections[sectionIndex].kind ==
                             v8::metadata::cf::SectionKind::TabularSections) {
                         const QVariant childData = item->data(0, ChildEntryIndexRole);
                         QMenu tabularMenu(this);
@@ -3656,6 +3684,107 @@ void MainWindow::showContentMessage(const QString& key, const QString& title, co
     layout->addWidget(label);
     layout->addStretch(1);
     addContentTab(key, title, page);
+}
+
+void MainWindow::renameFormInDatabase(const QString& catalogName, const QString& formName) {
+    if (cfPath_.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const QString newName = QInputDialog::getText(
+        this, QStringLiteral("Переименовать форму"), QStringLiteral("Новое имя формы:"),
+        QLineEdit::Normal, formName, &ok);
+    if (!ok || newName.trimmed().isEmpty() || newName.trimmed() == formName) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Переименовать форму"), toQString(failure));
+        return;
+    }
+    v8::metadata::FormUpdate update;
+    update.catalog = catalogName.toStdU16String();
+    update.name = formName.toStdU16String();
+    update.newName = newName.trimmed().toStdU16String();
+    update.updateSynonym = false;
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::updateForm(*editor, update, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Переименовать форму"), toQString(failure));
+        return;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Переименовать форму"),
+                             QStringLiteral("Не удалось применить изменение:\n%1")
+                                 .arg(toQString(failure)));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Форма «%1» переименована в «%2»").arg(formName, newName.trimmed()));
+}
+
+void MainWindow::deleteFormInDatabase(const QString& catalogName, const QString& formName) {
+    if (cfPath_.isEmpty()) {
+        return;
+    }
+    if (QMessageBox::question(
+            this, QStringLiteral("Удалить форму"),
+            QStringLiteral("Удалить форму «%1» справочника «%2»?").arg(formName, catalogName)) !=
+        QMessageBox::Yes) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Удалить форму"), toQString(failure));
+        return;
+    }
+    v8::metadata::FormDeleteResult result;
+    if (!v8::metadata::removeForm(*editor, catalogName.toStdU16String(),
+                                  formName.toStdU16String(), &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Удалить форму"), toQString(failure));
+        return;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Удалить форму"),
+                             QStringLiteral("Не удалось применить изменение:\n%1")
+                                 .arg(toQString(failure)));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Форма «%1» удалена").arg(formName));
 }
 
 void MainWindow::createFormInDatabase(const QString& catalogName) {

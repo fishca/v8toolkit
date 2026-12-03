@@ -263,6 +263,103 @@ V8_TEST(metadata_add_form_to_catalog_without_platform) {
     CHECK(formList);
 }
 
+V8_TEST(metadata_rename_and_delete_form_without_platform) {
+    TempFile file("mutate-form");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Форма1";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormUpdate update;
+        update.catalog = u"Справочник1";
+        update.name = u"Форма1";
+        update.newName = u"Форма2";
+        update.synonym = u"Форма два";
+        CHECK(v8::metadata::updateForm(*editor, update, &form, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        bool renamed = false;
+        for (const FileRecord& row : rows) {
+            if (row.name == form.uuid) {
+                const std::string text = textOf(row);
+                renamed = text.find("\"Форма2\"") != std::string::npos &&
+                          text.find("\"Форма1\"") == std::string::npos;
+            }
+        }
+        CHECK(renamed);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormDeleteResult removed;
+        CHECK(v8::metadata::removeForm(*editor, u"Справочник1", u"Форма2", &removed, &error));
+        CHECK_EQ(removed.uuid, form.uuid);
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        bool descriptor = false;
+        bool payload = false;
+        bool formList = false;
+        for (const FileRecord& row : rows) {
+            if (row.name == form.uuid) {
+                descriptor = true;
+            }
+            if (row.name == form.uuid + u".0") {
+                payload = true;
+            }
+            if (row.name == kCatalogUuid) {
+                const std::string text = textOf(row);
+                formList = text.find("fdf816d2-1ead-11d5-b975-0050bae0a95d,0") !=
+                           std::string::npos;
+            }
+        }
+        CHECK(!descriptor);
+        CHECK(!payload);
+        CHECK(formList);
+    }
+}
+
 V8_TEST(metadata_add_catalog_accumulates_in_staged_configuration) {
     TempFile file("staged");
     CHECK(file.write(v8test::buildConfigDatabase()));
