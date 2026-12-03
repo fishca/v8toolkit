@@ -673,4 +673,23 @@ struct FormFieldMove {
 bool moveFormField(v8::storage::DatabaseEditor& editor, const FormFieldMove& draft,
                    FormWriteResult* result, std::u16string* error);
 
+
+/// Правка свойств поля ввода без Конфигуратора.
+struct FormFieldUpdate {
+    std::u16string catalog;
+    std::u16string form;
+    std::u16string name;
+    /// Новое имя поля; применяется при `rename`.
+    std::u16string newName;
+    bool rename = false;
+    /// Заголовок поля; применяется при `updateTitle` (пустая строка — снять).
+    std::u16string title;
+    bool updateTitle = false;
+    bool visible = true;
+    bool updateVisible = false;
+};
+
+bool updateFormField(v8::storage::DatabaseEditor& editor, const FormFieldUpdate& draft,
+                     FormWriteResult* result, std::u16string* error);
+
 } // namespace v8::metadata

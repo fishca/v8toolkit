@@ -2003,6 +2003,12 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                                 [this, catalogName, formName] {
                                     removeFieldFromFormInDatabase(catalogName, formName);
                                 });
+                        QAction* editField =
+                            formMenu.addAction(QStringLiteral("Свойства поля…"));
+                        connect(editField, &QAction::triggered, this,
+                                [this, catalogName, formName] {
+                                    editFieldInFormDatabase(catalogName, formName);
+                                });
                         QAction* moveUp =
                             formMenu.addAction(QStringLiteral("Поле выше…"));
                         connect(moveUp, &QAction::triggered, this,
@@ -3880,6 +3886,75 @@ void MainWindow::moveFieldInFormInDatabase(const QString& catalogName,
     appendOutput(QStringLiteral("Поле «%1» перемещено %2")
                      .arg(fieldName.trimmed(), up ? QStringLiteral("выше")
                                                   : QStringLiteral("ниже")));
+}
+
+void MainWindow::editFieldInFormDatabase(const QString& catalogName,
+                                         const QString& formName) {
+    if (cfPath_.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const QString fieldName = QInputDialog::getText(
+        this, QStringLiteral("Свойства поля"), QStringLiteral("Имя поля:"),
+        QLineEdit::Normal, QString(), &ok);
+    if (!ok || fieldName.trimmed().isEmpty()) {
+        return;
+    }
+    const QString title = QInputDialog::getText(
+        this, QStringLiteral("Свойства поля"), QStringLiteral("Заголовок:"),
+        QLineEdit::Normal, QString(), &ok);
+    if (!ok) {
+        return;
+    }
+    const QString visibleText = QInputDialog::getText(
+        this, QStringLiteral("Свойства поля"), QStringLiteral("Видимость (true/false):"),
+        QLineEdit::Normal, QStringLiteral("true"), &ok);
+    if (!ok || (visibleText != QStringLiteral("true") && visibleText != QStringLiteral("false"))) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Свойства поля"), toQString(failure));
+        return;
+    }
+    v8::metadata::FormFieldUpdate draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.name = fieldName.trimmed().toStdU16String();
+    draft.title = title.toStdU16String();
+    draft.updateTitle = true;
+    draft.visible = visibleText == QStringLiteral("true");
+    draft.updateVisible = true;
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::updateFormField(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Свойства поля"), toQString(failure));
+        return;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Свойства поля"),
+                             QStringLiteral("Не удалось применить изменение:\n%1")
+                                 .arg(toQString(failure)));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Свойства поля «%1» изменены").arg(fieldName.trimmed()));
 }
 
 void MainWindow::renameFormInDatabase(const QString& catalogName, const QString& formName) {

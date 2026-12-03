@@ -209,6 +209,8 @@ void printUsage() {
     printLine(u"  v8tool form remove-field-db <база> <справочник> <форма> <поле> [--apply]");
     printLine(u"  v8tool form move-field-db <база> <справочник> <форма> <поле> "
               u"--up|--down [--apply]");
+    printLine(u"  v8tool form set-field-db <база> <справочник> <форма> <поле> "
+              u"[--new-name имя] [--title текст] [--visible true|false] [--apply]");
     printLine(u"");
     printLine(u"  v8tool help                 эта справка");
 }
@@ -5559,6 +5561,80 @@ int runFormMoveFieldDb(const std::vector<std::string>& args,
     return 0;
 }
 
+/// «v8tool form set-field-db»: свойства поля ввода прямо в базе.
+int runFormSetFieldDb(const std::vector<std::string>& args,
+                      const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 7 || paths.size() < 7) {
+        printError(u"Использование: v8tool form set-field-db <база> <справочник> "
+                   u"<форма> <поле> [--new-name имя] [--title текст] "
+                   u"[--visible true|false] [--apply]");
+        return 2;
+    }
+    v8::metadata::FormFieldUpdate draft;
+    draft.catalog = v8::base::fromUtf8(args[4]);
+    draft.form = v8::base::fromUtf8(args[5]);
+    draft.name = v8::base::fromUtf8(args[6]);
+    bool apply = false;
+    for (std::size_t i = 7; i < args.size(); ++i) {
+        if (args[i] == "--new-name" && i + 1 < args.size()) {
+            draft.newName = v8::base::fromUtf8(args[++i]);
+            draft.rename = true;
+            continue;
+        }
+        if (args[i] == "--title" && i + 1 < args.size()) {
+            draft.title = v8::base::fromUtf8(args[++i]);
+            draft.updateTitle = true;
+            continue;
+        }
+        if (args[i] == "--visible" && i + 1 < args.size()) {
+            const std::string value = args[++i];
+            if (value != "true" && value != "false") {
+                printError(u"Для --visible ожидается true или false");
+                return 2;
+            }
+            draft.visible = value == "true";
+            draft.updateVisible = true;
+            continue;
+        }
+        if (args[i] == "--apply") {
+            apply = true;
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+        return 2;
+    }
+    v8::storage::WriteOptions options;
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(paths[3], options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::updateFormField(*editor, draft, &result, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    if (apply) {
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
+            printError(u"Поле изменено в CONFIGSAVE, но применить не удалось: " + error);
+            editor->discard();
+            return 1;
+        }
+        printField(u"Применено файлов:", u16Number(static_cast<std::uint32_t>(applied.filesApplied)));
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printField(u"UUID формы:", result.uuid);
+    printField(u"Состояние:", apply ? u"применена в CONFIG" : u"ожидает применения (CONFIGSAVE)");
+    return 0;
+}
+
 /// «v8tool form add-button»: добавление кнопки в группу или AutoCommandBar.
 int runFormAddButton(const std::vector<std::string>& args,
                      const std::vector<std::filesystem::path>& paths) {
@@ -5733,6 +5809,9 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
         }
         if (args.size() >= 3 && args[2] == "move-field-db") {
             return runFormMoveFieldDb(args, paths);
+        }
+        if (args.size() >= 3 && args[2] == "set-field-db") {
+            return runFormSetFieldDb(args, paths);
         }
         if (args.size() >= 3 && args[2] == "add-button") {
             return runFormAddButton(args, paths);

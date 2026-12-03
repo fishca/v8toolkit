@@ -3382,6 +3382,165 @@ bool moveFormField(DatabaseEditor& editor, const FormFieldMove& draft, FormWrite
     return true;
 }
 
+bool updateFormField(DatabaseEditor& editor, const FormFieldUpdate& draft,
+                     FormWriteResult* result, std::u16string* error) {
+    if (result != nullptr) {
+        *result = FormWriteResult{};
+    }
+    const Table* appliedTable = editor.findTable(kConfigTable);
+    const Table* stagedTable = editor.findTable(kStagedTable);
+    if (appliedTable == nullptr || stagedTable == nullptr) {
+        setError(error, u"В базе нет таблиц CONFIG/CONFIGSAVE — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> appliedRows;
+    std::vector<FileRow> stagedRows;
+    if (!readFileRows(*appliedTable, appliedRows, error) ||
+        !readFileRows(*stagedTable, stagedRows, error)) {
+        return false;
+    }
+    std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
+    const std::u16string formWanted = v8::base::trim(draft.form);
+    const std::u16string fieldWanted = v8::base::trim(draft.name);
+    const std::u16string newName = v8::base::trim(draft.newName);
+    if (draft.rename && (newName.empty() || !isValidCatalogName(newName, error))) {
+        if (error != nullptr && !error->empty()) {
+            *error = u"Недопустимое имя поля: «" + newName + u"»";
+        }
+        return false;
+    }
+    std::size_t formIndex = rows.size();
+    std::u16string formUuid;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const std::optional<std::u16string> text = decodePayload(rows[i].stored, nullptr);
+        if (!text.has_value()) {
+            continue;
+        }
+        const std::optional<std::u16string> value = formDescriptorName(*text);
+        if (value.has_value() && v8::base::equalsIgnoreCase(*value, formWanted)) {
+            formIndex = i;
+            formUuid = rows[i].name;
+            break;
+        }
+    }
+    if (formIndex == rows.size()) {
+        setError(error, u"Форма «" + formWanted + u"» не найдена");
+        return false;
+    }
+    std::size_t payloadIndex = rows.size();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].name == formUuid + u".0") {
+            payloadIndex = i;
+            break;
+        }
+    }
+    if (payloadIndex == rows.size()) {
+        setError(error, u"У формы «" + formWanted + u"» нет payload");
+        return false;
+    }
+    std::u16string targetText;
+    if (!decodeStoredText(rows[payloadIndex], &targetText, error)) {
+        return false;
+    }
+    TextNode targetRoot;
+    TextError parseError;
+    if (!v8::metadata::cf::parseText(targetText, targetRoot, &parseError)) {
+        setError(error, u"Форма «" + formWanted + u"» не разобрана: " + parseError.toString());
+        return false;
+    }
+    TextNode* header = targetRoot.child(1);
+    if (header == nullptr || !header->isList()) {
+        setError(error, u"В форме нет заголовка");
+        return false;
+    }
+    TextNode* field = nullptr;
+    for (TextNode& child : header->children) {
+        if (isItemList(child) && child.children.size() > 52 &&
+            child.children[0].scalar() == u"37" &&
+            child.children[6].scalar() == fieldWanted) {
+            field = &child;
+            break;
+        }
+    }
+    if (field == nullptr) {
+        setError(error, u"Поле «" + fieldWanted + u"» не найдено");
+        return false;
+    }
+    if (draft.rename && !v8::base::equalsIgnoreCase(fieldWanted, newName)) {
+        for (const TextNode& child : header->children) {
+            if (isItemList(child) && child.children.size() > 6 &&
+                child.children[0].scalar() == u"37" &&
+                v8::base::equalsIgnoreCase(child.children[6].scalar(), newName)) {
+                setError(error, u"Поле «" + newName + u"» уже есть в форме");
+                return false;
+            }
+        }
+        field->children[6] = TextNode{TextNode::Kind::String, newName, {}};
+        field->children[42].children[6] =
+            TextNode{TextNode::Kind::String, newName + u"КонтекстноеМеню", {}};
+        field->children[52].children[6] =
+            TextNode{TextNode::Kind::String, newName + u"РасширеннаяПодсказка", {}};
+    }
+    if (draft.updateTitle) {
+        TextNode localized{TextNode::Kind::List, {}, {}};
+        if (draft.title.empty()) {
+            localized.children.push_back(TextNode{TextNode::Kind::Value, u"1", {}});
+            localized.children.push_back(TextNode{TextNode::Kind::Value, u"0", {}});
+        } else {
+            localized.children.push_back(TextNode{TextNode::Kind::Value, u"1", {}});
+            localized.children.push_back(TextNode{TextNode::Kind::Value, u"1", {}});
+            TextNode pair{TextNode::Kind::List, {}, {}};
+            pair.children.push_back(TextNode{TextNode::Kind::String, u"ru", {}});
+            pair.children.push_back(TextNode{TextNode::Kind::String, draft.title, {}});
+            localized.children.push_back(std::move(pair));
+        }
+        field->children[9] = std::move(localized);
+    }
+    if (draft.updateVisible) {
+        field->children[43] =
+            TextNode{TextNode::Kind::Value, draft.visible ? u"1" : u"0", {}};
+    }
+    if (!draft.rename && !draft.updateTitle && !draft.updateVisible) {
+        setError(error, u"Не указаны изменения поля");
+        return false;
+    }
+
+    const std::vector<std::uint8_t> payload = encodePayload(serializeTextNode(targetRoot));
+    rows[payloadIndex].stored = v8::storage::deflateStored(payload);
+    rows[payloadIndex].dataSize = numberText(payload.size());
+    std::size_t versionsIndex = rows.size();
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].name == kVersionsFile) {
+            versionsIndex = i;
+            break;
+        }
+    }
+    if (versionsIndex == rows.size()) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(rows[versionsIndex].stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedVersions =
+        upsertVersion(*versionsText, formUuid + u".0", error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    rows[versionsIndex].stored = v8::storage::deflateStored(versionsPayload);
+    rows[versionsIndex].dataSize = numberText(versionsPayload.size());
+
+    if (!rewriteStagedRows(editor, stagedRows, rows, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = formUuid;
+    }
+    return true;
+}
+
 bool updateForm(DatabaseEditor& editor, const FormUpdate& update, FormWriteResult* result,
                 std::u16string* error) {
     if (result != nullptr) {
