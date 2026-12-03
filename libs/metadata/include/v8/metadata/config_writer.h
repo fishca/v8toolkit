@@ -644,4 +644,17 @@ struct FormFieldDraft {
 bool addFormField(v8::storage::DatabaseEditor& editor, const FormFieldDraft& draft,
                   FormWriteResult* result, std::u16string* error);
 
+
+/// Удаление поля ввода из формы без Конфигуратора.
+struct FormFieldDelete {
+    std::u16string catalog;
+    std::u16string form;
+    std::u16string name;
+};
+
+/// Удаляет поле и его служебный UUID из payload формы; счётчик полей и
+/// коллекция обновляются, остальные элементы сохраняются.
+bool removeFormField(v8::storage::DatabaseEditor& editor, const FormFieldDelete& draft,
+                     FormWriteResult* result, std::u16string* error);
+
 } // namespace v8::metadata

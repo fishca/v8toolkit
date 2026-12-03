@@ -261,6 +261,7 @@ private:
     void renameFormInDatabase(const QString& catalogName, const QString& formName);
     void deleteFormInDatabase(const QString& catalogName, const QString& formName);
     void addFieldToFormInDatabase(const QString& catalogName, const QString& formName);
+    void removeFieldFromFormInDatabase(const QString& catalogName, const QString& formName);
     /// Ветка коллекции — «Справочники» по каталогу 1С, а не по подписи: у
     /// пустой конфигурации ветка есть, а коллекции в файле нет.
     bool isCatalogBranch(const QTreeWidgetItem* item) const;

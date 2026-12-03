@@ -456,6 +456,11 @@ V8_TEST(metadata_add_field_to_form_without_platform) {
         second.form = u"Цель";
         second.name = u"Наименование";
         CHECK(v8::metadata::addFormField(*editor, second, &target, &error));
+        v8::metadata::FormFieldDelete removed;
+        removed.catalog = u"Справочник1";
+        removed.form = u"Цель";
+        removed.name = u"Наименование";
+        CHECK(v8::metadata::removeFormField(*editor, removed, &target, &error));
         CHECK(editor->save(&error));
     }
     {
@@ -474,8 +479,7 @@ V8_TEST(metadata_add_field_to_form_without_platform) {
             const std::string text = textOf(row);
             field = text.find("\"Код\"") != std::string::npos &&
                     text.find("{-2}") != std::string::npos &&
-                    text.find("\"Наименование\"") != std::string::npos &&
-                    text.find("{-3}") != std::string::npos;
+                    text.find("\"Наименование\"") == std::string::npos;
         }
         CHECK(field);
     }

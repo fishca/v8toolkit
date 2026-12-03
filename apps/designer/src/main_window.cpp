@@ -1997,6 +1997,12 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                                 [this, catalogName, formName] {
                                     addFieldToFormInDatabase(catalogName, formName);
                                 });
+                        QAction* removeField =
+                            formMenu.addAction(QStringLiteral("Удалить поле…"));
+                        connect(removeField, &QAction::triggered, this,
+                                [this, catalogName, formName] {
+                                    removeFieldFromFormInDatabase(catalogName, formName);
+                                });
                         formMenu.addSeparator();
                         QAction* rename = formMenu.addAction(QStringLiteral("Переименовать форму…"));
                         connect(rename, &QAction::triggered, this,
@@ -3751,6 +3757,60 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("В форму «%1» добавлено поле «%2»")
+                     .arg(formName, fieldName.trimmed()));
+}
+
+void MainWindow::removeFieldFromFormInDatabase(const QString& catalogName,
+                                                const QString& formName) {
+    if (cfPath_.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const QString fieldName = QInputDialog::getText(
+        this, QStringLiteral("Удалить поле формы"), QStringLiteral("Имя поля:"),
+        QLineEdit::Normal, QString(), &ok);
+    if (!ok || fieldName.trimmed().isEmpty()) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Удалить поле формы"), toQString(failure));
+        return;
+    }
+    v8::metadata::FormFieldDelete draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.name = fieldName.trimmed().toStdU16String();
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::removeFormField(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Удалить поле формы"), toQString(failure));
+        return;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Удалить поле формы"),
+                             QStringLiteral("Не удалось применить изменение:\n%1")
+                                 .arg(toQString(failure)));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Из формы «%1» удалено поле «%2»")
                      .arg(formName, fieldName.trimmed()));
 }
 
