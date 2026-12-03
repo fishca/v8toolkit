@@ -149,7 +149,8 @@
       перестановка (`move-field-db`), свойства поля (`set-field-db`) и
       создание группы (`add-group-db`) и перенос поля в группу
       (`move-field-group-db`, `remove-field-db` из группы,
-      `rename-group-db`/`remove-group-db`, ADR-0063…0070);
+      `rename-group-db`/`remove-group-db`, несколько полей в группе,
+      ADR-0063…0071);
 - [x] флаги общего модуля (сервер/клиент/привилегированный/повторное
       использование), переименование и удаление: `setcommonprops`,
       `removecommonmodule`, «Свойства…»/«Удалить…» (ADR-0048);

@@ -3136,28 +3136,31 @@ bool removeFormField(DatabaseEditor& editor, const FormFieldDelete& draft,
         }
     }
     if (fieldIndex == header->children.size()) {
-        // Поле могло быть перенесено в пользовательскую группу.  Пока
-        // поддерживаем группу с одним полем: после удаления она должна
-        // вернуться к структуре пустой группы (count=0).
+        // Поле могло быть перенесено в пользовательскую группу.  В группе
+        // поля разделены UUID коллекции; у последнего поля UUID нет.
         for (TextNode& outer : header->children) {
             if (!isItemList(outer) || outer.children.size() < 27 ||
                 outer.children[0].scalar() != u"22" ||
                 (outer.children.size() > 5 && outer.children[5].scalar() == u"9")) {
                 continue;
             }
+            std::size_t nestedField = outer.children.size();
+            std::size_t lastField = outer.children.size();
             for (std::size_t i = 23; i < outer.children.size(); ++i) {
-                const TextNode& nested = outer.children[i];
-                if (!isItemList(nested) || nested.children.size() <= 6 ||
-                    nested.children[0].scalar() != u"37" ||
-                    nested.children[6].scalar() != fieldWanted) {
-                    continue;
+                if (isItemList(outer.children[i]) && outer.children[i].children.size() > 6 &&
+                    outer.children[i].children[0].scalar() == u"37") {
+                    lastField = i;
+                    if (outer.children[i].children[6].scalar() == fieldWanted) {
+                        nestedField = i;
+                    }
                 }
-                if (outer.children[21].toInteger() != 1) {
-                    setError(error, u"Поле «" + fieldWanted +
-                                        u"» находится в группе с несколькими полями; "
-                                        u"удаление пока не поддерживается");
-                    return false;
-                }
+            }
+            if (nestedField == outer.children.size()) {
+                continue;
+            }
+            const std::int64_t groupCount = outer.children[21].toInteger();
+            if (groupCount == 1) {
+                const std::size_t i = nestedField;
                 outer.children.erase(outer.children.begin() + static_cast<std::ptrdiff_t>(i));
                 outer.children[21] = TextNode{TextNode::Kind::Value, u"0", {}};
                 outer.children[22] = TextNode{TextNode::Kind::Value, u"1", {}};
@@ -3167,12 +3170,34 @@ bool removeFormField(DatabaseEditor& editor, const FormFieldDelete& draft,
                     outer.children.erase(outer.children.begin() +
                                          static_cast<std::ptrdiff_t>(i + 2));
                 }
-                nestedRemoved = true;
-                break;
+            } else if (nestedField == lastField) {
+                if (nestedField < 24 || !outer.children[nestedField - 1].isGuid()) {
+                    setError(error, u"У последнего поля группы нет UUID коллекции");
+                    return false;
+                }
+                outer.children.erase(outer.children.begin() +
+                                         static_cast<std::ptrdiff_t>(nestedField - 1),
+                                     outer.children.begin() +
+                                         static_cast<std::ptrdiff_t>(nestedField + 1));
+                outer.children[21] =
+                    TextNode{TextNode::Kind::Value,
+                             numberText(static_cast<std::uint64_t>(groupCount - 1)), {}};
+            } else {
+                if (nestedField + 1 >= outer.children.size() ||
+                    !outer.children[nestedField + 1].isGuid()) {
+                    setError(error, u"У поля группы нет UUID коллекции");
+                    return false;
+                }
+                outer.children.erase(outer.children.begin() +
+                                         static_cast<std::ptrdiff_t>(nestedField),
+                                     outer.children.begin() +
+                                         static_cast<std::ptrdiff_t>(nestedField + 2));
+                outer.children[21] =
+                    TextNode{TextNode::Kind::Value,
+                             numberText(static_cast<std::uint64_t>(groupCount - 1)), {}};
             }
-            if (nestedRemoved) {
-                break;
-            }
+            nestedRemoved = true;
+            break;
         }
     }
     if (!nestedRemoved && fieldIndex == header->children.size()) {
@@ -3952,9 +3977,8 @@ bool removeFormGroup(DatabaseEditor& editor, const FormGroupDelete& draft,
         setError(error, u"Группу «Основная» удалять нельзя");
         return false;
     }
-    if (header->children[*groupIndexValue].children.size() < 23 ||
-        header->children[*groupIndexValue].children[21].toInteger() != 0) {
-        setError(error, u"Группа «" + groupWanted + u"» не пуста");
+    if (header->children[*groupIndexValue].children.size() < 23) {
+        setError(error, u"Повреждён узел группы «" + groupWanted + u"»");
         return false;
     }
     const std::int64_t count = header->children[*groupIndexValue - 2].toInteger();
@@ -4075,9 +4099,8 @@ bool moveFormFieldToGroup(DatabaseEditor& editor, const FormFieldGroupMove& draf
         setError(error, u"Группа «" + groupWanted + u"» не найдена");
         return false;
     }
-    if (header->children[*groupIndexValue].children.size() < 23 ||
-        header->children[*groupIndexValue].children[21].toInteger() != 0) {
-        setError(error, u"Группа «" + groupWanted + u"» не пуста");
+    if (header->children[*groupIndexValue].children.size() < 23) {
+        setError(error, u"Повреждён узел группы «" + groupWanted + u"»");
         return false;
     }
     std::size_t fieldIndex = header->children.size();
@@ -4125,9 +4148,8 @@ bool moveFormFieldToGroup(DatabaseEditor& editor, const FormFieldGroupMove& draf
         return false;
     }
     TextNode& group = header->children[*newGroupIndex];
-    if (group.children.size() < 26 ||
-        group.children[21].toInteger() != 0) {
-        setError(error, u"Группа «" + groupWanted + u"» не пуста");
+    if (group.children.size() < 26) {
+        setError(error, u"Повреждён узел группы «" + groupWanted + u"»");
         return false;
     }
     for (TextNode& child : group.children) {
@@ -4138,13 +4160,37 @@ bool moveFormFieldToGroup(DatabaseEditor& editor, const FormFieldGroupMove& draf
                          numberText(static_cast<std::uint64_t>(groupTooltipId)), {}};
         }
     }
-    group.children[21] = TextNode{TextNode::Kind::Value, u"1", {}};
-    group.children[22] = TextNode{TextNode::Kind::Value, collectionUuid, {}};
-    group.children[23] = field;
-    group.children.insert(group.children.begin() + 25,
-                          TextNode{TextNode::Kind::Value, u"0", {}});
-    group.children.insert(group.children.begin() + 26,
-                          TextNode{TextNode::Kind::Value, u"1", {}});
+    const std::int64_t groupCount = group.children[21].toInteger();
+    if (groupCount == 0) {
+        group.children[21] = TextNode{TextNode::Kind::Value, u"1", {}};
+        group.children[22] = TextNode{TextNode::Kind::Value, collectionUuid, {}};
+        group.children[23] = field;
+        group.children.insert(group.children.begin() + 25,
+                              TextNode{TextNode::Kind::Value, u"0", {}});
+        group.children.insert(group.children.begin() + 26,
+                              TextNode{TextNode::Kind::Value, u"1", {}});
+    } else {
+        std::size_t lastField = group.children.size();
+        for (std::size_t i = 23; i < group.children.size(); ++i) {
+            if (isItemList(group.children[i]) && group.children[i].children.size() > 6 &&
+                group.children[i].children[0].scalar() == u"37") {
+                lastField = i;
+            }
+        }
+        if (lastField == group.children.size()) {
+            setError(error, u"В группе «" + groupWanted + u"» не найдено поле");
+            return false;
+        }
+        group.children[21] =
+            TextNode{TextNode::Kind::Value,
+                     numberText(static_cast<std::uint64_t>(groupCount + 1)), {}};
+        group.children.insert(group.children.begin() +
+                                  static_cast<std::ptrdiff_t>(lastField + 1),
+                              TextNode{TextNode::Kind::Value, collectionUuid, {}});
+        group.children.insert(group.children.begin() +
+                                  static_cast<std::ptrdiff_t>(lastField + 2),
+                              field);
+    }
     header->children[firstItem - 1] =
         TextNode{TextNode::Kind::Value, fieldTrailing, {}};
     if (newGroupIndex.has_value() && *newGroupIndex + 1 < header->children.size()) {
