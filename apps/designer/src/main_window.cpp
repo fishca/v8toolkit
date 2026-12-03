@@ -41,6 +41,7 @@
 #include <QStringList>
 #include <QStyledItemDelegate>
 #include <QTabBar>
+#include <QTimer>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
@@ -317,6 +318,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 
     applyAppearance(false);
     statusBar()->showMessage(QStringLiteral("Готово. M0: подмножество BSL и демо-метаданные."));
+    // QDockWidget, добавленный до первого show(), иногда остаётся свёрнутым;
+    // после запуска цикла событий показываем панель сообщений внизу.
+    QTimer::singleShot(0, this, [this] {
+        if (outputDock_ != nullptr) {
+            outputDock_->show();
+            resizeDocks({outputDock_}, {170}, Qt::Vertical);
+        }
+    });
 }
 
 void MainWindow::buildMenu() {
@@ -421,6 +430,14 @@ void MainWindow::buildMenu() {
     connect(metadataDockAction_, &QAction::toggled, this, [this](bool checked) {
         if (metadataDock_ != nullptr) {
             metadataDock_->setVisible(checked);
+        }
+    });
+    outputDockAction_ = viewMenu->addAction(QStringLiteral("Сообщения"));
+    outputDockAction_->setCheckable(true);
+    outputDockAction_->setChecked(true);
+    connect(outputDockAction_, &QAction::toggled, this, [this](bool checked) {
+        if (outputDock_ != nullptr) {
+            outputDock_->setVisible(checked);
         }
     });
     viewMenu->addSeparator();
@@ -799,18 +816,36 @@ void MainWindow::buildCentralWidget() {
     propertiesStack_->addWidget(properties_);
     propertiesStack_->addWidget(objectPalette_);
 
-    outputTab_ = new QWidget(tabs_);
+    outputTab_ = new QWidget(this);
     auto* outputLayout = new QVBoxLayout(outputTab_);
     outputLayout->setContentsMargins(0, 0, 0, 0);
     output_ = new QPlainTextEdit(outputTab_);
     output_->setObjectName(QStringLiteral("outputView"));
     output_->setReadOnly(true);
     output_->setFont(editorFont);
+    output_->setMinimumHeight(80);
     outputLayout->addWidget(output_);
 
     tabs_->addTab(moduleTab_, QStringLiteral("Модуль"));
     tabs_->addTab(propertiesStack_, QStringLiteral("Свойства"));
-    tabs_->addTab(outputTab_, QStringLiteral("Сообщения"));
+
+    outputDock_ = new QDockWidget(QStringLiteral("Сообщения"), this);
+    outputDock_->setObjectName(QStringLiteral("outputDock"));
+    outputDock_->setAllowedAreas(Qt::AllDockWidgetAreas);
+    outputDock_->setFeatures(QDockWidget::DockWidgetMovable |
+                             QDockWidget::DockWidgetFloatable |
+                             QDockWidget::DockWidgetClosable);
+    outputDock_->setWidget(outputTab_);
+    outputDock_->setMinimumHeight(140);
+    addDockWidget(Qt::BottomDockWidgetArea, outputDock_);
+    resizeDocks({outputDock_}, {160}, Qt::Vertical);
+
+    connect(outputDock_, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (outputDockAction_ != nullptr && outputDockAction_->isChecked() != visible) {
+            const QSignalBlocker blocker(outputDockAction_);
+            outputDockAction_->setChecked(visible);
+        }
+    });
 
     connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
         QWidget* current = tabs_->currentWidget();
@@ -919,6 +954,18 @@ FormView* MainWindow::currentFormView() const {
         return nullptr;
     }
     return dynamic_cast<FormView*>(tabs_->currentWidget());
+}
+
+void MainWindow::showMessagesDock() {
+    if (outputDock_ == nullptr) {
+        return;
+    }
+    outputDock_->show();
+    outputDock_->raise();
+    if (outputDockAction_ != nullptr) {
+        const QSignalBlocker blocker(outputDockAction_);
+        outputDockAction_->setChecked(true);
+    }
 }
 
 void MainWindow::updateObjectInspectorForCurrentTab() {
@@ -1123,7 +1170,7 @@ bool MainWindow::openPath(const QString& path, FailureReport report) {
         } else {
             output_->clear();
             appendOutput(message);
-            tabs_->setCurrentWidget(outputTab_);
+            showMessagesDock();
         }
         statusBar()->showMessage(
             QStringLiteral("Не удалось открыть %1 — %2").arg(QFileInfo(path).fileName(), message));
@@ -1617,7 +1664,7 @@ void MainWindow::loadDemoModule() {
 void MainWindow::runModule() {
     const std::u16string source = currentModuleEditor()->toPlainText().toStdU16String();
     output_->clear();
-    tabs_->setCurrentWidget(outputTab_);
+    showMessagesDock();
 
     v8::base::DiagnosticSink diagnostics;
     const std::unique_ptr<v8::bsl::Module> module = v8::bsl::parseModule(source, diagnostics);
@@ -1645,7 +1692,7 @@ void MainWindow::runModule() {
 
 void MainWindow::checkModule() {
     const std::u16string source = currentModuleEditor()->toPlainText().toStdU16String();
-    tabs_->setCurrentWidget(outputTab_);
+    showMessagesDock();
     output_->clear();
 
     v8::base::DiagnosticSink diagnostics;
@@ -2939,7 +2986,7 @@ bool MainWindow::createCatalog(const QString& name, bool interactive,
         qWarning("v8designer: справочник «%s» не создан: %s", qUtf8Printable(name),
                  qUtf8Printable(message));
         appendOutput(message);
-        tabs_->setCurrentWidget(outputTab_);
+        showMessagesDock();
         statusBar()->showMessage(
             QStringLiteral("Справочник «%1» не добавлен: %2").arg(name, message));
         if (interactive) {
@@ -3160,7 +3207,7 @@ bool MainWindow::applyCatalogEdit(const CatalogEdit::Request& request, const QSt
         const QString message = toQString(error);
         qWarning("v8designer: правка справочника не выполнена: %s", qUtf8Printable(message));
         appendOutput(message);
-        tabs_->setCurrentWidget(outputTab_);
+        showMessagesDock();
         statusBar()->showMessage(QStringLiteral("Правка не выполнена: %1").arg(message));
         if (interactive) {
             QMessageBox::warning(this, title, message);
@@ -3744,7 +3791,7 @@ bool MainWindow::openFormDesignFile(const QString& path, FailureReport report) {
         } else {
             output_->clear();
             appendOutput(error);
-            tabs_->setCurrentWidget(outputTab_);
+            showMessagesDock();
         }
         statusBar()->showMessage(QStringLiteral("Не удалось открыть форму: %1").arg(error));
         delete designer;
