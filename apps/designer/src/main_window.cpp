@@ -3777,6 +3777,13 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
     if (!ok) {
         return;
     }
+    const QString groupName = QInputDialog::getText(
+        this, QStringLiteral("Добавить поле формы"),
+        QStringLiteral("Группа (пусто — верхний уровень):"), QLineEdit::Normal,
+        QString(), &ok);
+    if (!ok) {
+        return;
+    }
     const std::filesystem::path database =
         CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
     if (database.empty()) {
@@ -3804,6 +3811,20 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
         QMessageBox::warning(this, QStringLiteral("Добавить поле формы"), toQString(failure));
         return;
     }
+    if (!groupName.trimmed().isEmpty()) {
+        v8::metadata::FormFieldGroupMove move;
+        move.catalog = draft.catalog;
+        move.form = draft.form;
+        move.field = draft.name;
+        move.group = groupName.trimmed().toStdU16String();
+        if (!v8::metadata::moveFormFieldToGroup(*editor, move, &result, &failure)) {
+            editor->discard();
+            reloadConfigurationSilently();
+            QMessageBox::warning(this, QStringLiteral("Добавить поле формы"),
+                                 toQString(failure));
+            return;
+        }
+    }
     v8::metadata::ApplyResult applied;
     if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
         !editor->save(&failure)) {
@@ -3816,8 +3837,11 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
     }
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
-    appendOutput(QStringLiteral("В форму «%1» добавлено поле «%2»")
-                     .arg(formName, fieldName.trimmed()));
+    appendOutput(groupName.trimmed().isEmpty()
+                     ? QStringLiteral("В форму «%1» добавлено поле «%2»")
+                           .arg(formName, fieldName.trimmed())
+                     : QStringLiteral("В группу «%1» формы «%2» добавлено поле «%3»")
+                           .arg(groupName.trimmed(), formName, fieldName.trimmed()));
 }
 
 void MainWindow::removeFieldFromFormInDatabase(const QString& catalogName,
