@@ -36,6 +36,7 @@ class FormDesigner;
 class FormView;
 class ObjectInspector;
 class ObjectPalette;
+class DocumentArea;
 
 class MainWindow : public QMainWindow {
 public:
@@ -412,7 +413,7 @@ private:
     QStackedWidget* objectInspectorStack_ = nullptr;
     QTableWidget* properties_ = nullptr;
     ObjectPalette* objectPalette_ = nullptr;
-    QTabWidget* tabs_ = nullptr;
+    DocumentArea* tabs_ = nullptr;
     QWidget* moduleTab_ = nullptr;
     QWidget* outputTab_ = nullptr;
     std::vector<v8::metadata::cf::RootModule> rootModules_;

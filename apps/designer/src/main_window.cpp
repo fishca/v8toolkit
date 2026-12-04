@@ -61,6 +61,7 @@
 #include "catalog_edit.h"
 #include "catalog_attribute_dialog.h"
 #include "catalog_edit_dialog.h"
+#include "document_area.h"
 #include "cf_catalog.h"
 #include "form_create_dialog.h"
 #include "form_view.h"
@@ -537,6 +538,28 @@ void MainWindow::buildMenu() {
     checkAction->setShortcut(QKeySequence(Qt::Key_F7));
     connect(checkAction, &QAction::triggered, this, [this] { checkModule(); });
 
+    QMenu* windowMenu = menuBar()->addMenu(QStringLiteral("&Окно"));
+    QAction* cascadeAction = windowMenu->addAction(QStringLiteral("Каскадом"));
+    connect(cascadeAction, &QAction::triggered, this, [this] {
+        if (tabs_ != nullptr) {
+            tabs_->cascadeSubWindows();
+        }
+    });
+    QAction* tileAction = windowMenu->addAction(QStringLiteral("Мозаикой"));
+    connect(tileAction, &QAction::triggered, this, [this] {
+        if (tabs_ != nullptr) {
+            tabs_->tileSubWindows();
+        }
+    });
+    QAction* nextWindowAction = windowMenu->addAction(QStringLiteral("Следующее окно"));
+    nextWindowAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Tab")));
+    connect(nextWindowAction, &QAction::triggered, this, [this] {
+        if (tabs_ != nullptr) {
+            tabs_->activateNextSubWindow();
+        }
+    });
+    windowMenu->addSeparator();
+
     QMenu* helpMenu = menuBar()->addMenu(QStringLiteral("&Справка"));
     QAction* aboutAction = helpMenu->addAction(QStringLiteral("О программе"));
     connect(aboutAction, &QAction::triggered, this, [this] {
@@ -793,9 +816,8 @@ void MainWindow::buildCentralWidget() {
     connect(tree_, &QTreeWidget::itemActivated, this,
             [this](QTreeWidgetItem* item, int) { activateCfObject(item); });
 
-    tabs_ = new QTabWidget(content);
-    tabs_->setObjectName(QStringLiteral("documentTabs"));
-    tabs_->setDocumentMode(true);
+    tabs_ = new DocumentArea(content);
+    tabs_->setObjectName(QStringLiteral("documentArea"));
 
     moduleTab_ = new QWidget(tabs_);
     auto* moduleLayout = new QVBoxLayout(moduleTab_);
@@ -862,7 +884,7 @@ void MainWindow::buildCentralWidget() {
         }
     });
 
-    connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
+    connect(tabs_, &DocumentArea::currentChanged, this, [this](int) {
         QWidget* current = tabs_->currentWidget();
         if (moduleTabEditors_.contains(current)) {
             lastModuleTab_ = current;
@@ -870,6 +892,45 @@ void MainWindow::buildCentralWidget() {
         updateCommandHint();
         updatePageChrome();
         updateDesignerActions();
+    });
+
+    connect(tabs_, &DocumentArea::tabCloseRequested, this, [this](QWidget* widget) {
+        if (widget == nullptr || widget == moduleTab_) {
+            return;
+        }
+        if (FormDesigner* designer = designerTabs_.value(widget)) {
+            // Для формы закрытие идёт через общий Дизайнер: он проверит
+            // несохранённые правки и удалит документ сам.
+            closeDesigner(designer);
+            return;
+        }
+        for (auto it = moduleTabs_.cbegin(); it != moduleTabs_.cend(); ++it) {
+            if (it.value() == widget) {
+                const int index = tabs_->indexOf(widget);
+                if (index >= 0) {
+                    tabs_->removeTab(index);
+                }
+                moduleTabs_.remove(it.key());
+                moduleTabEditors_.remove(widget);
+                moduleBindings_.remove(widget);
+                moduleDirty_.remove(widget);
+                widget->deleteLater();
+                updateDesignerActions();
+                return;
+            }
+        }
+        for (auto it = contentTabs_.cbegin(); it != contentTabs_.cend(); ++it) {
+            if (it.value() == widget) {
+                const int index = tabs_->indexOf(widget);
+                if (index >= 0) {
+                    tabs_->removeTab(index);
+                }
+                contentTabs_.remove(it.key());
+                widget->deleteLater();
+                updateDesignerActions();
+                return;
+            }
+        }
     });
 
     metadataDock_->setWidget(navPanel_);
@@ -954,7 +1015,7 @@ void MainWindow::createObjectInspectorDock() {
             name.isEmpty() ? QStringLiteral("Инспектор объектов")
                            : QStringLiteral("Свойства: ") + name);
     });
-    connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
+    connect(tabs_, &DocumentArea::currentChanged, this, [this](int) {
         updateObjectInspectorForCurrentTab();
     });
 }
@@ -3707,15 +3768,6 @@ void MainWindow::addDesignerTab(FormDesigner* designer) {
     designerTabs_.insert(designer, designer);
     tabs_->setTabToolTip(index, designer->filePath().isEmpty() ? QStringLiteral("Новая форма")
                                                                : designer->filePath());
-
-    auto* close = new QToolButton(tabs_);
-    close->setObjectName(QStringLiteral("designerTabClose"));
-    close->setText(QStringLiteral("×"));
-    close->setAutoRaise(true);
-    close->setCursor(Qt::PointingHandCursor);
-    close->setToolTip(QStringLiteral("Закрыть форму"));
-    connect(close, &QToolButton::clicked, this, [this, designer] { closeDesigner(designer); });
-    tabs_->tabBar()->setTabButton(index, QTabBar::RightSide, close);
 
     connect(designer, &FormDesigner::titleChanged, this, [this, designer] {
         updateDesignerTabTitle(designer);

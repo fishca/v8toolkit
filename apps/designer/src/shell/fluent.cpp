@@ -353,6 +353,17 @@ QListWidget#objectSections::item { padding: 6px 10px; border-radius: 4px; }
 QListWidget#objectSections::item:hover { background: @controlHover; }
 QListWidget#objectSections::item:selected { background: @selection; color: @text; }
 
+QMdiArea#documentArea {
+    background: @window;
+    border: none;
+}
+QMdiArea#documentArea > QWidget {
+    background: @window;
+}
+QMdiSubWindow {
+    background: @layer;
+    border: 1px solid @stroke;
+}
 QDockWidget { color: @text; font-weight: 600; }
 QDockWidget::title {
     background: @layerAlt; color: @text; padding: 4px 8px;
