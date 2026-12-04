@@ -2,7 +2,86 @@
 
 #include <QEvent>
 #include <QMdiSubWindow>
+#include <QPainter>
+#include <QResizeEvent>
+#include <QStyleOptionTitleBar>
 #include <QWidget>
+
+namespace {
+
+/// MDI-подокно с полностью акцентным заголовком.  Системный стиль рисует
+/// активную плашку из своей палитры и часто оставляет белую вставку даже при
+/// QSS; после базовой отрисовки перекрываем заголовок цветом темы и рисуем
+/// подписи кнопок, сохраняя штатную обработку нажатий QMdiSubWindow.
+class ThemedMdiSubWindow : public QMdiSubWindow {
+public:
+    explicit ThemedMdiSubWindow(QWidget* parent = nullptr) : QMdiSubWindow(parent) {
+        frameOverlay_ = new QWidget(this);
+        frameOverlay_->setObjectName(QStringLiteral("mdiFrameOverlay"));
+        frameOverlay_->setAttribute(Qt::WA_TransparentForMouseEvents);
+        frameOverlay_->setAttribute(Qt::WA_NoSystemBackground);
+        frameOverlay_->show();
+    }
+
+    void setWidget(QWidget* widget) {
+        QMdiSubWindow::setWidget(widget);
+        if (frameOverlay_ != nullptr) {
+            frameOverlay_->raise();
+        }
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override {
+        QMdiSubWindow::resizeEvent(event);
+        if (frameOverlay_ != nullptr) {
+            frameOverlay_->setGeometry(rect());
+            frameOverlay_->raise();
+        }
+    }
+    void paintEvent(QPaintEvent* event) override {
+        QMdiSubWindow::paintEvent(event);
+        const QColor accent = palette().color(QPalette::Active, QPalette::Highlight);
+        const QColor onAccent = palette().color(QPalette::Active, QPalette::HighlightedText);
+        if (!accent.isValid() || !onAccent.isValid()) {
+            return;
+        }
+        QStyleOptionTitleBar option;
+        option.initFrom(this);
+        option.titleBarFlags = windowFlags();
+        option.titleBarState = windowState();
+        option.text = windowTitle();
+        option.subControls = QStyle::SC_All;
+        const int titleHeight =
+            style()->pixelMetric(QStyle::PM_TitleBarHeight, &option, this);
+        if (titleHeight <= 0 || width() <= 0) {
+            return;
+        }
+        QPainter painter(this);
+        const QRect titleRect(0, 0, width(), titleHeight);
+        painter.fillRect(titleRect, accent);
+        painter.setPen(onAccent);
+        painter.drawText(titleRect.adjusted(8, 0, -72, 0),
+                         Qt::AlignLeft | Qt::AlignVCenter,
+                         fontMetrics().elidedText(windowTitle(), Qt::ElideRight,
+                                                  qMax(0, titleRect.width() - 80)));
+        // Кнопки рисуем сами: штатные иконки windows-стиля на акцентном фоне
+        // теряются, а их hit-test остаётся в QMdiSubWindow.
+        const int buttonSize = qMax(16, titleHeight - 6);
+        int buttonX = width() - 4 - buttonSize;
+        for (const QString& glyph : {QStringLiteral("×"), QStringLiteral("□"),
+                                     QStringLiteral("—")}) {
+            const QRect buttonRect(buttonX, 3, buttonSize, buttonSize);
+            painter.drawText(buttonRect, Qt::AlignCenter, glyph);
+            buttonX -= buttonSize + 2;
+        }
+        painter.setPen(QPen(accent, 2));
+    }
+
+private:
+    QWidget* frameOverlay_ = nullptr;
+};
+
+} // namespace
 
 DocumentArea::DocumentArea(QWidget* parent) : QMdiArea(parent) {
     setObjectName(QStringLiteral("documentArea"));
@@ -23,7 +102,7 @@ int DocumentArea::addTab(QWidget* widget, const QString& title) {
         return existing;
     }
 
-    auto* sub = new QMdiSubWindow(this);
+    auto* sub = new ThemedMdiSubWindow(this);
     sub->setAttribute(Qt::WA_DeleteOnClose, false);
     sub->setWindowFlags(Qt::SubWindow | Qt::WindowTitleHint |
                         Qt::WindowSystemMenuHint | Qt::WindowMinMaxButtonsHint |
@@ -32,6 +111,7 @@ int DocumentArea::addTab(QWidget* widget, const QString& title) {
     sub->setWindowTitle(title);
     sub->setToolTip(title);
     sub->installEventFilter(this);
+
     sub->resize(qMax(480, viewport()->width() * 3 / 4),
                 qMax(320, viewport()->height() * 3 / 4));
     addSubWindow(sub);

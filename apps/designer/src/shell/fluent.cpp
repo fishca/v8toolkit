@@ -362,23 +362,55 @@ QMdiArea#documentArea > QWidget {
 }
 QMdiSubWindow {
     background: @layer;
-    border: 1px solid @stroke;
+    border: 2px solid @accent;
 }
-QDockWidget { color: @text; font-weight: 600; }
-QDockWidget::title {
-    background: @layerAlt; color: @text; padding: 3px 8px;
-    border: 1px solid @stroke; border-left: 3px solid @accent;
-    border-bottom: 2px solid @accent;
-    border-top-left-radius: 4px; border-top-right-radius: 4px;
+QWidget#documentTitleBar {
+    background: @accent;
+}
+QLabel#documentTitle {
+    color: @onAccent;
     font-size: 12px;
+    font-weight: 600;
+    background: transparent;
+}
+QToolButton#documentTitleButton {
+    background: transparent;
+    color: @onAccent;
+    border: none;
+    border-radius: 3px;
+    padding: 0;
+    font-size: 13px;
+}
+QToolButton#documentTitleButton:hover {
+    background: @accentHover;
+}
+QMdiSubWindow::title {
+    background: @accent; color: @onAccent;
+    padding: 3px 8px; font-weight: 600;
+    border-bottom: 1px solid @accentPressed;
+}
+QMdiSubWindow::close-button, QMdiSubWindow::minimize-button,
+QMdiSubWindow::maximize-button, QMdiSubWindow::restore-button {
+    background: transparent; border: none; margin: 1px; padding: 2px;
+}
+QDockWidget {
+    color: @text; font-weight: 600;
+    border: 1px solid @accent;
+}
+QDockWidget::title {
+    background: @accent; color: @onAccent; padding: 3px 8px;
+    border: 1px solid @accent; border-bottom: 1px solid @accentPressed;
+    border-top-left-radius: 4px; border-top-right-radius: 4px;
+    font-size: 12px; font-weight: 600;
 }
 QDockWidget::close-button, QDockWidget::float-button {
     background: transparent; border: none; padding: 2px;
 }
 QDockWidget::close-button:hover, QDockWidget::float-button:hover {
-    background: @controlHover; border-radius: 3px;
+    background: @accentHover; border-radius: 3px;
 }
-QDockWidget > QWidget { background: @window; }
+QDockWidget > QWidget { background: @window; border: 2px solid @accent; }
+QWidget#mdiFrameOverlay { background: transparent; border: 2px solid @accent; }
 QTabWidget#documentTabs::pane {
     border: 1px solid @stroke; border-radius: 6px; background: @layer; top: -1px;
 }
