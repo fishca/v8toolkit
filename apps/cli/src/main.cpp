@@ -5016,7 +5016,7 @@ int runOneCd(const std::vector<std::string>& args,
             printError(error);
             return 1;
         }
-        printLine(u"Реквизит плана «" + result.name + u"» создан: " + result.uuid);
+        printLine(u"Реквизит плана «" + result.name + u"» создан и применён без платформы: " + result.uuid);
         return 0;
     }
 
@@ -5126,7 +5126,7 @@ int runOneCd(const std::vector<std::string>& args,
             printError(error);
             return 1;
         }
-        printLine(u"Реквизит плана «" + result.name + u"» сохранён");
+        printLine(u"Реквизит плана «" + result.name + u"» сохранён и применён без платформы");
         return 0;
     }
 
@@ -5149,7 +5149,7 @@ int runOneCd(const std::vector<std::string>& args,
             printError(error);
             return 1;
         }
-        printLine(u"Реквизит плана «" + v8::base::fromUtf8(args[5]) + u"» удалён");
+        printLine(u"Реквизит плана «" + v8::base::fromUtf8(args[5]) + u"» удалён (применено без платформы)");
         return 0;
     }
 
@@ -5222,7 +5222,7 @@ int runOneCd(const std::vector<std::string>& args,
             printError(error);
             return 1;
         }
-        printLine(u"Форма плана «" + draft.name + u"» создана: " + uuid);
+        printLine(u"Форма плана «" + draft.name + u"» создана и применена без платформы: " + uuid);
         return 0;
     }
 
@@ -5282,7 +5282,7 @@ int runOneCd(const std::vector<std::string>& args,
             printError(error);
             return 1;
         }
-        printLine(u"Форма плана «" + update.name + u"» сохранена");
+        printLine(u"Форма плана «" + update.name + u"» сохранена и применена без платформы");
         return 0;
     }
 
@@ -5305,7 +5305,7 @@ int runOneCd(const std::vector<std::string>& args,
             printError(error);
             return 1;
         }
-        printLine(u"Форма плана «" + v8::base::fromUtf8(args[5]) + u"» удалена");
+        printLine(u"Форма плана «" + v8::base::fromUtf8(args[5]) + u"» удалена (применено без платформы)");
         return 0;
     }
 

@@ -312,7 +312,8 @@ bool addExchangePlanForm(DatabaseEditor& editor, const ExchangePlanFormDraft& dr
     if (uuid != nullptr) {
         *uuid = formUuid;
     }
-    return true;
+    // Форма сразу переносится в CONFIG: план обмена не требует платформы.
+    return applyStagedConfiguration(editor, nullptr, error);
 }
 
 bool updateExchangePlanForm(DatabaseEditor& editor, const ExchangePlanFormUpdate& update,
@@ -372,9 +373,12 @@ bool updateExchangePlanForm(DatabaseEditor& editor, const ExchangePlanFormUpdate
         return false;
     }
     const std::vector<std::uint8_t> versionsPayload = encodePayload(*updated);
-    return replaceFileRow(editor, kStagedTable, *versionsRow,
-                          v8::storage::deflateStored(versionsPayload), versionsPayload.size(),
-                          error);
+    if (!replaceFileRow(editor, kStagedTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(),
+                        error)) {
+        return false;
+    }
+    return applyStagedConfiguration(editor, nullptr, error);
 }
 
 bool removeExchangePlanForm(DatabaseEditor& editor, std::u16string_view plan,
@@ -435,5 +439,5 @@ bool removeExchangePlanForm(DatabaseEditor& editor, std::u16string_view plan,
             return false;
         }
     }
-    return true;
+    return applyStagedConfiguration(editor, nullptr, error);
 }

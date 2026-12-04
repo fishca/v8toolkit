@@ -3226,6 +3226,23 @@ V8_TEST(metadata_exchange_plan_attributes_round_trip) {
         CHECK_EQ(result.name, u"Свойство1");
         CHECK(editor->save(&error));
     }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::size_t liveRows = 0;
+        if (staged != nullptr) {
+            for (std::uint32_t record = 0; record < staged->recordCount(); ++record) {
+                v8::storage::Record row;
+                if (staged->readRecord(record, row, &error) && !row.deleted) {
+                    ++liveRows;
+                }
+            }
+        }
+        CHECK_EQ(liveRows, 0u);
+    }
     std::vector<v8::metadata::AttributeResult> attributes;
     CHECK(v8::metadata::listExchangePlanAttributes(file.path(), u"ПланОбмена1", &attributes,
                                                    &error));
@@ -3298,6 +3315,23 @@ V8_TEST(metadata_exchange_plan_forms_round_trip) {
         CHECK(v8::metadata::addExchangePlanForm(*editor, form, &formUuid, &error));
         CHECK(!formUuid.empty());
         CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::size_t liveRows = 0;
+        if (staged != nullptr) {
+            for (std::uint32_t record = 0; record < staged->recordCount(); ++record) {
+                v8::storage::Record row;
+                if (staged->readRecord(record, row, &error) && !row.deleted) {
+                    ++liveRows;
+                }
+            }
+        }
+        CHECK_EQ(liveRows, 0u);
     }
     std::vector<v8::metadata::ExchangePlanFormInfo> forms;
     CHECK(v8::metadata::listExchangePlanForms(file.path(), u"ПланОбмена1", &forms, &error));

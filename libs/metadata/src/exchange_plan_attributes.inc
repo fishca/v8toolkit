@@ -327,7 +327,9 @@ bool addExchangePlanAttribute(DatabaseEditor& editor, const ExchangePlanAttribut
     if (result != nullptr) {
         *result = std::move(attribute);
     }
-    return true;
+    // План обмена не должен зависеть от платформы: сразу применяем
+    // CONFIGSAVE сами, включая поле таблицы _NodeNN (ADR-0043).
+    return applyStagedConfiguration(editor, nullptr, error);
 }
 
 bool updateExchangePlanAttribute(DatabaseEditor& editor,
@@ -440,7 +442,7 @@ bool updateExchangePlanAttribute(DatabaseEditor& editor,
     if (result != nullptr) {
         *result = std::move(next);
     }
-    return true;
+    return applyStagedConfiguration(editor, nullptr, error);
 }
 
 bool removeExchangePlanAttribute(DatabaseEditor& editor, std::u16string_view plan,
@@ -500,5 +502,8 @@ bool removeExchangePlanAttribute(DatabaseEditor& editor, std::u16string_view pla
                         payload.size(), error)) {
         return false;
     }
-    return bumpStagedVersions(editor, rows, objectRow->name, error);
+    if (!bumpStagedVersions(editor, rows, objectRow->name, error)) {
+        return false;
+    }
+    return applyStagedConfiguration(editor, nullptr, error);
 }

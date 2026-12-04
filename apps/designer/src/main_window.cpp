@@ -3427,21 +3427,8 @@ bool MainWindow::addExchangePlanAttribute(int categoryIndex, int objectIndex, bo
         return false;
     }
     reloadConfigurationSilently();
-    appendOutput(QStringLiteral("Реквизит плана «%1» (%2) записан в неприменённую конфигурацию.")
+    appendOutput(QStringLiteral("Реквизит плана «%1» (%2) записан и применён без платформы 1С.")
                      .arg(toQString(result.name), toQString(result.typeText)));
-    if (interactive) {
-        const QString question =
-            QStringLiteral("Обновить конфигурацию базы данных сейчас?");
-        if (QMessageBox::question(this, QStringLiteral("Реквизит плана"), question,
-                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) ==
-            QMessageBox::Yes) {
-            QString updateError;
-            if (!updateDatabaseConfiguration(&updateError)) {
-                QMessageBox::warning(this, QStringLiteral("Обновление конфигурации"),
-                                     updateError);
-            }
-        }
-    }
     return true;
 }
 
@@ -5752,14 +5739,10 @@ void MainWindow::renameFormInDatabase(const QString& catalogName, const QString&
         QMessageBox::warning(this, QStringLiteral("Переименовать форму"), toQString(failure));
         return;
     }
-    v8::metadata::ApplyResult applied;
-    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
-        !editor->save(&failure)) {
+    if (!editor->save(&failure)) {
         editor->discard();
         reloadConfigurationSilently();
-        QMessageBox::warning(this, QStringLiteral("Переименовать форму"),
-                             QStringLiteral("Не удалось применить изменение:\n%1")
-                                 .arg(toQString(failure)));
+        QMessageBox::warning(this, QStringLiteral("Переименовать форму"), toQString(failure));
         return;
     }
     v8::metadata::invalidatePlatformCache(database, &failure);
@@ -5800,14 +5783,10 @@ void MainWindow::deleteFormInDatabase(const QString& catalogName, const QString&
         QMessageBox::warning(this, QStringLiteral("Удалить форму"), toQString(failure));
         return;
     }
-    v8::metadata::ApplyResult applied;
-    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
-        !editor->save(&failure)) {
+    if (!editor->save(&failure)) {
         editor->discard();
         reloadConfigurationSilently();
-        QMessageBox::warning(this, QStringLiteral("Удалить форму"),
-                             QStringLiteral("Не удалось применить изменение:\n%1")
-                                 .arg(toQString(failure)));
+        QMessageBox::warning(this, QStringLiteral("Удалить форму"), toQString(failure));
         return;
     }
     v8::metadata::invalidatePlatformCache(database, &failure);
@@ -5853,18 +5832,6 @@ void MainWindow::createFormInDatabase(const QString& catalogName) {
         QMessageBox::warning(this, QStringLiteral("Создать форму в базе"),
                              toQString(failure));
         return;
-    }
-    if (dialog.applyImmediately()) {
-        v8::metadata::ApplyResult applied;
-        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure)) {
-            editor->discard();
-            reloadConfigurationSilently();
-            QMessageBox::warning(this, QStringLiteral("Создать форму в базе"),
-                                 QStringLiteral("Форма записана в CONFIGSAVE, но "
-                                                "применить не удалось:\n%1")
-                                     .arg(toQString(failure)));
-            return;
-        }
     }
     if (!editor->save(&failure)) {
         editor->discard();
@@ -5944,11 +5911,8 @@ void MainWindow::createExchangePlanForm(const QString& planName) {
     }
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
-    appendOutput(QStringLiteral("Форма «%1» плана обмена «%2» создана%3")
-                     .arg(dialog.formName(), planName,
-                          dialog.applyImmediately()
-                              ? QStringLiteral(" и применена в базе")
-                              : QStringLiteral(" в CONFIGSAVE")));
+    appendOutput(QStringLiteral("Форма «%1» плана обмена «%2» создана и применена без платформы")
+                     .arg(dialog.formName(), planName));
     statusBar()->showMessage(QStringLiteral("Форма создана: %1").arg(dialog.formName()),
                              8000);
 }

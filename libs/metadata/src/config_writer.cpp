@@ -6027,9 +6027,10 @@ bool skipComma(std::u16string_view text, std::size_t& i) {
 }
 
 /// `{guid,N,...}`: границы списка, число элементов и границы самого числа.
-bool findAttributeCollection(std::u16string_view text, ValueSpan* list, std::uint32_t* count,
-                             ValueSpan* countSpan) {
-    const std::u16string needle = u"{" + std::u16string(kAttributesCollection);
+bool findAttributeCollectionWith(std::u16string_view text, std::u16string_view collection,
+                                 ValueSpan* list, std::uint32_t* count,
+                                 ValueSpan* countSpan) {
+    const std::u16string needle = u"{" + std::u16string(collection);
     const std::size_t open = text.find(needle);
     if (open == std::u16string_view::npos) {
         return false;
@@ -6062,6 +6063,11 @@ bool findAttributeCollection(std::u16string_view text, ValueSpan* list, std::uin
     *count = parsed;
     *countSpan = *number;
     return true;
+}
+
+bool findAttributeCollection(std::u16string_view text, ValueSpan* list, std::uint32_t* count,
+                             ValueSpan* countSpan) {
+    return findAttributeCollectionWith(text, kAttributesCollection, list, count, countSpan);
 }
 
 /// Тип реквизита в тексте: `{"S",20,1}`, `{"N",10,2,0}`, `{"D"}`, `{"B"}`.
@@ -6137,7 +6143,15 @@ bool parseAttributeItem(std::u16string_view item, AttributeResult* out) {
     if (!cf::parseText(item, root, nullptr) || !root.isList() || root.children.empty()) {
         return false;
     }
-    const cf::TextNode* properties = root.children[0].isList() ? &root.children[0] : nullptr;
+    const cf::TextNode* properties = nullptr;
+    if (!root.children.empty() && root.children[0].isList()) {
+        properties = &root.children[0];
+    } else if (root.children.size() > 1 && root.children[1].isList()) {
+        // У плана обмена обёртка элемента — `{4,{27,…},0,1,1,0,{1,…}}`,
+        // свойства лежат во втором узле, а не в первом (в отличие от
+        // реквизита справочника `{3,{27,…},0,1,0,…}`).
+        properties = &root.children[1];
+    }
     if (properties == nullptr || properties->children.size() < 2) {
         return false;
     }
@@ -6210,11 +6224,12 @@ bool parseAttributeItem(std::u16string_view item, AttributeResult* out) {
 }
 
 /// Имена всех реквизитов справочника — для проверки занятости имени.
-bool collectAttributeItems(std::u16string_view text, std::vector<ValueSpan>* items) {
+bool collectAttributeItemsWith(std::u16string_view text, std::u16string_view collection,
+                              std::vector<ValueSpan>* items) {
     ValueSpan list;
     std::uint32_t count = 0;
     ValueSpan countSpan;
-    if (!findAttributeCollection(text, &list, &count, &countSpan)) {
+    if (!findAttributeCollectionWith(text, collection, &list, &count, &countSpan)) {
         return false;
     }
     // За идентификатором коллекции идёт число элементов, потом сами элементы.
@@ -6241,6 +6256,10 @@ bool collectAttributeItems(std::u16string_view text, std::vector<ValueSpan>* ite
         items->push_back(*span);
     }
     return true;
+}
+
+bool collectAttributeItems(std::u16string_view text, std::vector<ValueSpan>* items) {
+    return collectAttributeItemsWith(text, kAttributesCollection, items);
 }
 
 /// Таблица текущей конфигурации: неприменённая `CONFIGSAVE`, если в ней есть
@@ -6872,6 +6891,269 @@ bool resolveCatalogReference(const std::vector<FileRow>& rows, std::u16string_vi
 
 }  // namespace
 
+namespace {
+
+bool collectExchangePlanAttributeItems(std::u16string_view text,
+                                       std::vector<ValueSpan>* items);
+
+/// Применение реквизитов планов обмена (DBNames kind `Node`, таблица
+/// `_Node<NN>`) без платформы.  Структура элемента реквизита плана отличается
+/// от справочной обёрткой `{4,…}`; поля таблицы и `DBSCHEMA` перестраиваются
+/// тем же способом, что у справочников (ADR-0043).
+bool applyNodeAttributeChanges(DatabaseEditor& editor, const std::vector<FileRow>& stagedRows,
+                               const std::vector<FileRow>& appliedRows,
+                               const std::map<std::u16string, std::u16string>& referenceTables,
+                               std::vector<DbNameEntry>& names, std::u16string& dbNamesText,
+                               std::uint32_t dbNamesRecord, std::u16string& schemaText,
+                               std::uint32_t schemaRecord, std::uint32_t* maxField,
+                               std::size_t* attributesAdded, std::size_t* attributesRemoved,
+                               std::u16string* error) {
+    const auto withReference = [&](AttributeResult attribute) {
+        if (attribute.kind == AttributeKind::Reference && !isCompositeReference(attribute) &&
+            attribute.referenceTable.empty()) {
+            const auto found = referenceTables.find(attribute.referenceTypeUuid);
+            if (found != referenceTables.end()) {
+                attribute.referenceTable = found->second;
+            }
+        }
+        return attribute;
+    };
+    const auto tableDraft = [](const AttributeResult& attribute, const std::u16string& name) {
+        TableFieldDraft draft;
+        draft.name = name;
+        draft.compositeReference = isCompositeReference(attribute);
+        switch (attribute.kind) {
+        case AttributeKind::Number:
+            draft.type = u'N';
+            draft.digits = attribute.digits;
+            draft.fraction = attribute.fraction;
+            break;
+        case AttributeKind::Date:
+            draft.type = u'D';
+            break;
+        case AttributeKind::Boolean:
+            draft.type = u'B';
+            break;
+        case AttributeKind::Reference:
+            draft.type = u'R';
+            draft.referenceTable = attribute.referenceTable;
+            break;
+        case AttributeKind::String:
+        default:
+            draft.type = u'S';
+            draft.length = attribute.length;
+            break;
+        }
+        return draft;
+    };
+    for (const FileRow& staged : stagedRows) {
+        const DbNameEntry* nodeEntry = nullptr;
+        for (const DbNameEntry& entry : names) {
+            if (entry.guid == staged.name && entry.kind == u"Node") {
+                nodeEntry = &entry;
+                break;
+            }
+        }
+        if (nodeEntry == nullptr) {
+            continue;
+        }
+        const FileRow* applied = findFile(appliedRows, staged.name);
+        if (applied == nullptr || applied->stored == staged.stored) {
+            continue;
+        }
+        const std::optional<std::u16string> stagedText = decodePayload(staged.stored, error);
+        const std::optional<std::u16string> appliedText = decodePayload(applied->stored, error);
+        if (!stagedText.has_value() || !appliedText.has_value()) {
+            return false;
+        }
+        std::vector<ValueSpan> stagedItems;
+        std::vector<ValueSpan> appliedItems;
+        if (!collectExchangePlanAttributeItems(*stagedText, &stagedItems) ||
+            !collectExchangePlanAttributeItems(*appliedText, &appliedItems)) {
+            setError(error, u"Коллекция реквизитов плана обмена не опознана");
+            return false;
+        }
+        std::vector<AttributeResult> stagedAttributes;
+        std::vector<AttributeResult> appliedAttributes;
+        for (const ValueSpan& item : stagedItems) {
+            AttributeResult attribute;
+            if (parseAttributeItem(
+                    std::u16string_view(*stagedText).substr(item.start, item.end - item.start),
+                    &attribute)) {
+                stagedAttributes.push_back(std::move(attribute));
+            }
+        }
+        for (const ValueSpan& item : appliedItems) {
+            AttributeResult attribute;
+            if (parseAttributeItem(
+                    std::u16string_view(*appliedText).substr(item.start, item.end - item.start),
+                    &attribute)) {
+                appliedAttributes.push_back(std::move(attribute));
+            }
+        }
+        const std::u16string tableName = u"_Node" + numberText(nodeEntry->number);
+        const std::u16string schemaTableName = u"Node" + numberText(nodeEntry->number);
+        std::vector<std::u16string> fieldLines;
+        std::vector<std::u16string> removedFields;
+        std::vector<RetypePlan> retypePlans;
+        for (const AttributeResult& rawAttribute : stagedAttributes) {
+            const AttributeResult attribute = withReference(rawAttribute);
+            const auto old = std::find_if(appliedAttributes.begin(), appliedAttributes.end(),
+                                          [&](const AttributeResult& candidate) {
+                                              return candidate.uuid == attribute.uuid;
+                                          });
+            if (old == appliedAttributes.end()) {
+                if (attribute.kind == AttributeKind::Reference &&
+                    !isCompositeReference(attribute) && attribute.referenceTable.empty()) {
+                    setError(error, u"Не найден справочник для ссылочного реквизита плана «" +
+                                        attribute.name + u"»");
+                    return false;
+                }
+                const std::uint32_t fieldNumber = ++*maxField;
+                for (const std::u16string& line : attributeFieldLines(fieldNumber, attribute)) {
+                    fieldLines.push_back(line);
+                }
+                const std::optional<std::u16string> updatedSchema = addSchemaFieldByName(
+                    schemaText, schemaTableName,
+                    tableDraft(attribute, u"Fld" + numberText(fieldNumber)), error);
+                if (!updatedSchema.has_value()) {
+                    return false;
+                }
+                schemaText = *updatedSchema;
+                const std::optional<std::u16string> updatedNames =
+                    addDbNamesField(dbNamesText, attribute.uuid, fieldNumber, error);
+                if (!updatedNames.has_value()) {
+                    return false;
+                }
+                dbNamesText = *updatedNames;
+                names = parseDbNameEntries(dbNamesText);
+                continue;
+            }
+            if (old->kind == attribute.kind && old->length == attribute.length &&
+                old->digits == attribute.digits && old->fraction == attribute.fraction) {
+                continue;
+            }
+            if (old->kind == AttributeKind::Reference ||
+                attribute.kind == AttributeKind::Reference) {
+                setError(error, u"Смена типа реквизита плана «" + attribute.name +
+                                    u"» на ссылку и обратно — платформой");
+                return false;
+            }
+            const DbNameEntry* fieldEntry = nullptr;
+            for (const DbNameEntry& entry : names) {
+                if (entry.kind == u"Fld" && entry.guid == attribute.uuid) {
+                    fieldEntry = &entry;
+                    break;
+                }
+            }
+            if (fieldEntry == nullptr) {
+                setError(error, u"У реквизита плана «" + attribute.name +
+                                    u"» нет записи поля в DBNames");
+                return false;
+            }
+            const std::uint32_t fieldNumber = fieldEntry->number;
+            const std::u16string schemaName = u"Fld" + numberText(fieldNumber);
+            RetypePlan plan;
+            plan.field = attributeFieldName(fieldNumber, old->kind);
+            plan.from = *old;
+            plan.to = attribute;
+            if (const Table* source = editor.findTable(tableName)) {
+                const std::optional<std::size_t> index = fieldIndex(*source, plan.field);
+                if (index.has_value()) {
+                    for (std::uint32_t record = 0; record < source->recordCount(); ++record) {
+                        v8::storage::Record row;
+                        if (!source->readRecord(record, row, error)) {
+                            return false;
+                        }
+                        plan.values.emplace_back(
+                            row.deleted,
+                            row.deleted ? std::u16string() : row.values[*index].text);
+                    }
+                }
+            }
+            const std::optional<std::u16string> withoutSchema =
+                removeSchemaFieldByName(schemaText, schemaTableName, schemaName, error);
+            if (!withoutSchema.has_value()) {
+                return false;
+            }
+            schemaText = *withoutSchema;
+            const std::optional<std::u16string> withSchema =
+                addSchemaFieldByName(schemaText, schemaTableName,
+                               tableDraft(attribute, schemaName), error);
+            if (!withSchema.has_value()) {
+                return false;
+            }
+            schemaText = *withSchema;
+            fieldLines.push_back(attributeFieldLine(attributeFieldName(fieldNumber, attribute.kind),
+                                                   attribute));
+            removedFields.push_back(attributeFieldName(fieldNumber, old->kind));
+            retypePlans.push_back(std::move(plan));
+        }
+        for (const AttributeResult& attribute : appliedAttributes) {
+            const bool present = std::any_of(stagedAttributes.begin(), stagedAttributes.end(),
+                                             [&](const AttributeResult& candidate) {
+                                                 return candidate.uuid == attribute.uuid;
+                                             });
+            if (present) {
+                continue;
+            }
+            const DbNameEntry* fieldEntry = nullptr;
+            for (const DbNameEntry& entry : names) {
+                if (entry.kind == u"Fld" && entry.guid == attribute.uuid) {
+                    fieldEntry = &entry;
+                    break;
+                }
+            }
+            if (fieldEntry == nullptr) {
+                setError(error, u"У реквизита плана «" + attribute.name +
+                                    u"» нет записи поля в DBNames");
+                return false;
+            }
+            const std::u16string schemaName = u"Fld" + numberText(fieldEntry->number);
+            const std::optional<std::u16string> withoutSchema =
+                removeSchemaFieldByName(schemaText, schemaTableName, schemaName, error);
+            if (!withoutSchema.has_value()) {
+                return false;
+            }
+            schemaText = *withoutSchema;
+            removedFields.push_back(attributeFieldName(fieldEntry->number, attribute.kind));
+        }
+        if (!removedFields.empty()) {
+            if (!editor.removeTableFields(tableName, removedFields, error)) {
+                return false;
+            }
+            *attributesRemoved += removedFields.size();
+        }
+        if (!fieldLines.empty()) {
+            if (!editor.addTableFields(tableName, fieldLines, error)) {
+                return false;
+            }
+            *attributesAdded += fieldLines.size();
+        }
+        for (const RetypePlan& plan : retypePlans) {
+            for (std::size_t record = 0; record < plan.values.size(); ++record) {
+                if (plan.values[record].first || plan.values[record].second.empty()) {
+                    continue;
+                }
+                const std::u16string converted =
+                    convertAttributeValue(plan.from.kind, plan.to, plan.values[record].second);
+                if (converted.empty()) {
+                    continue;
+                }
+                if (!editor.setField(tableName, static_cast<std::uint32_t>(record), plan.field,
+                                     converted, error)) {
+                    return false;
+                }
+            }
+        }
+    }
+    (void)dbNamesRecord;
+    (void)schemaRecord;
+    return true;
+}
+
+}  // namespace
+
 bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::u16string* error) {
     if (result != nullptr) {
         *result = ApplyResult{};
@@ -7443,6 +7725,17 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
         }
     }
 
+    std::size_t nodeAttributesAdded = 0;
+    std::size_t nodeAttributesRemoved = 0;
+    if (!applyNodeAttributeChanges(editor, stagedRows, appliedRows, referenceTables, names,
+                                   dbNamesText, dbNamesRecord, schemaText, schemaRecord,
+                                   &maxField, &nodeAttributesAdded, &nodeAttributesRemoved,
+                                   error)) {
+        return false;
+    }
+    attributesAdded += nodeAttributesAdded;
+    attributesRemoved += nodeAttributesRemoved;
+
     // Табличные части (ADR-0044): новые получают таблицу и записи `VT`/
     // `LineNo`, существующие — правку полей реквизитов.  Таблица ТЧ состоит
     // из владельца, ключа строки, номера строки и реквизитов.
@@ -7730,8 +8023,8 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
     // пересобирает, а база со старыми кэшами не открывается.  Удаляем их до
     // записи схемы, как это делает создание справочника (ADR-0031).
     if (attributesAdded > 0 || attributesRemoved > 0 || catalogsAdded > 0 ||
-        tabularSectionsAdded > 0 || tabularAttributesAdded > 0 ||
-        tabularAttributesRemoved > 0) {
+        nodeAttributesAdded > 0 || nodeAttributesRemoved > 0 || tabularSectionsAdded > 0 ||
+        tabularAttributesAdded > 0 || tabularAttributesRemoved > 0) {
         std::size_t reset = 0;
         if (!resetDerivedCaches(editor, &reset, error)) {
             return false;
@@ -11621,6 +11914,24 @@ bool exchangePlanNameTaken(const std::vector<FileRow>& rows,
 
 }  // namespace
 
+/// Применяет CONFIGSAVE нативно, если в ней есть строки: работа с планом
+/// обмена не должна требовать платформы 1С.
+bool applyPendingConfigurationIfAny(DatabaseEditor& editor, std::u16string* error) {
+    const Table* staged = editor.findTable(kStagedTable);
+    if (staged == nullptr) {
+        return true;
+    }
+    std::vector<FileRow> stagedRows;
+    if (!readFileRows(*staged, stagedRows, error)) {
+        return false;
+    }
+    if (stagedRows.empty()) {
+        return true;
+    }
+    ApplyResult applied;
+    return applyStagedConfiguration(editor, &applied, error);
+}
+
 bool addExchangePlan(DatabaseEditor& editor, const ExchangePlanDraft& draft,
                      ExchangePlanResult* result, std::u16string* error) {
     const std::u16string name = v8::base::trim(draft.name);
@@ -11635,20 +11946,18 @@ bool addExchangePlan(DatabaseEditor& editor, const ExchangePlanDraft& draft,
         setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
         return false;
     }
+    if (!applyPendingConfigurationIfAny(editor, error)) {
+        return false;
+    }
+    // applyStagedConfiguration мог заменить рабочую копию — перечитываем.
+    table = editor.findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
     std::vector<FileRow> rows;
     if (!readFileRows(*table, rows, error)) {
         return false;
-    }
-    if (const Table* staged = editor.findTable(kStagedTable)) {
-        std::vector<FileRow> stagedRows;
-        if (!readFileRows(*staged, stagedRows, error)) {
-            return false;
-        }
-        if (!stagedRows.empty()) {
-            setError(error, u"В базе есть неприменённая конфигурация (CONFIGSAVE): примените её "
-                            u"платформой (1cv8 DESIGNER /UpdateDBCfg) или уберите, затем повторите");
-            return false;
-        }
     }
     bool configurationCreated = false;
     std::size_t bootstrappedCaches = 0;
@@ -11838,6 +12147,9 @@ bool listExchangePlans(const std::filesystem::path& databasePath,
 
 bool updateExchangePlan(DatabaseEditor& editor, const ExchangePlanUpdate& update,
                         ExchangePlanResult* result, std::u16string* error) {
+    if (!applyPendingConfigurationIfAny(editor, error)) {
+        return false;
+    }
     if (update.uuid.empty()) {
         setError(error, u"Не указан uuid плана обмена");
         return false;
@@ -12030,6 +12342,9 @@ bool updateExchangePlan(DatabaseEditor& editor, const ExchangePlanUpdate& update
 
 bool removeExchangePlan(DatabaseEditor& editor, std::u16string_view uuid,
                         std::u16string* error) {
+    if (!applyPendingConfigurationIfAny(editor, error)) {
+        return false;
+    }
     const std::u16string objectUuid = v8::base::trim(uuid);
     if (objectUuid.empty()) {
         setError(error, u"Не указан uuid плана обмена");
