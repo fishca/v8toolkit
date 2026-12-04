@@ -17,6 +17,7 @@ add_executable(v8_tests
     test_storage_container.cpp
     test_storage_1cd.cpp
     test_storage_1cd_free_pages.cpp
+    test_storage_database_create.cpp
     test_storage_index_keys.cpp
     test_storage_1cd_write.cpp)
 

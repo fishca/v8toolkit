@@ -613,7 +613,12 @@ bool Reader::load(const std::filesystem::path& path, std::u16string* error) {
             configuration_.kind = ConfigurationKind::Configuration;
             configuration_.kindTitle = configurationKindTitle(configuration_.kind);
         }
-        addWarning(u"В контейнере нет элемента «root» — метаданные не найдены");
+        // Пустая файловая база (1CD) конфигурации не содержит — это её обычное
+        // состояние: конфигурацию создаст первая правка (ADR-0033, ADR-0084).
+        // Для контейнеров (.cf, .cfe, .epf) отсутствие `root` — ошибка.
+        if (source_->formatVersion() != 0) {
+            addWarning(u"В контейнере нет элемента «root» — метаданные не найдены");
+        }
         return true;
     }
 

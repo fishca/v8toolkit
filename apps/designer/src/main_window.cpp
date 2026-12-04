@@ -39,6 +39,7 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStatusBar>
+#include <QStyle>
 #include <QStringList>
 #include <QStyledItemDelegate>
 #include <QTabBar>
@@ -82,6 +83,7 @@
 #include "v8/metadata/platform_cache.h"
 #include "v8/metadata/object_view.h"
 #include "v8/mxl/mxl_reader.h"
+#include "v8/storage/database_create.h"
 #include "v8/storage/database_writer.h"
 
 namespace {
@@ -106,7 +108,6 @@ public:
 enum TreeRole {
     NodeKindRole = Qt::UserRole,
     ObjectIndexRole,
-    AttributeIndexRole,
     CategoryIndexRole,
     SectionIndexRole,
     EntryIndexRole,
@@ -166,24 +167,6 @@ QString openModuleLabel(const std::u16string& title) {
         label[8] = label.at(8).toLower();
     }
     return label;
-}
-
-QString kindPlural(v8::metadata::ObjectKind kind) {
-    switch (kind) {
-    case v8::metadata::ObjectKind::Catalog:
-        return QStringLiteral("Справочники");
-    case v8::metadata::ObjectKind::Document:
-        return QStringLiteral("Документы");
-    case v8::metadata::ObjectKind::CommonModule:
-        return QStringLiteral("Общие модули");
-    case v8::metadata::ObjectKind::Enum:
-        return QStringLiteral("Перечисления");
-    }
-    return QStringLiteral("Объекты");
-}
-
-QString objectKindLabel(v8::metadata::ObjectKind kind) {
-    return toQString(v8::metadata::objectKindName(kind));
 }
 
 /// Иконка коллекции метаданных 1С по виду объекта: вид берётся из самой
@@ -297,8 +280,6 @@ QString ensureFormSuffix(QString path) {
 } // namespace
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
-    configuration_ = v8::metadata::demoConfiguration();
-
     setObjectName(QStringLiteral("mainWindow"));
     setWindowTitle(QStringLiteral("v8toolkit — Конфигуратор (M0)"));
     resize(1280, 840);
@@ -306,9 +287,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     buildMenu();
     buildCentralWidget();
     createObjectInspectorDock();
-    populateTree();
+    populateEmptyTree();
     loadDemoModule();
-    showProperties(-1);
     updateCommandHint();
     updateDesignerActions();
     updatePageChrome();
@@ -319,7 +299,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     statusBar()->addPermanentWidget(themeStatus_);
 
     applyAppearance(false);
-    statusBar()->showMessage(QStringLiteral("Готово. M0: подмножество BSL и демо-метаданные."));
+    statusBar()->showMessage(
+        QStringLiteral("Готово. База не открыта — откройте файл базы 1CD (Ctrl+O) "
+                       "или создайте новую (Ctrl+N)."));
     // QDockWidget, добавленный до первого show(), иногда остаётся свёрнутым;
     // после запуска цикла событий показываем панель сообщений внизу.
     QTimer::singleShot(0, this, [this] {
@@ -365,6 +347,12 @@ void MainWindow::buildMenu() {
     QAction* openFolderAction =
         fileMenu->addAction(QStringLiteral("Открыть папку файловой базы 1С…"));
     connect(openFolderAction, &QAction::triggered, this, [this] { openDatabaseFolder(); });
+    // Пустую файловую базу конфигуратор создаёт сам, без платформы 1С
+    // (ADR-0084): дальше в ней можно завести первый справочник или
+    // конфигурацию.
+    QAction* createAction = fileMenu->addAction(QStringLiteral("Создать базу…"));
+    createAction->setShortcut(QKeySequence::New);
+    connect(createAction, &QAction::triggered, this, [this] { createDatabase(); });
     fileMenu->addSeparator();
     QAction* exitAction = fileMenu->addAction(QStringLiteral("Выход"));
     connect(exitAction, &QAction::triggered, this, &QWidget::close);
@@ -562,6 +550,44 @@ void MainWindow::buildMenu() {
                            "Язык: C++20, Qt 6. Лицензия: MIT.")
                 .arg(QCoreApplication::applicationVersion()));
     });
+
+    // Классическое меню: открытый верхний пункт рисуется вкладкой, у которой
+    // нет нижней границы, — она сливается с выпадающим списком.  Состояние
+    // :selected QSS отдаёт и при простом наведении, поэтому открытость
+    // помечается свойством бара: только оно включает рамку «вкладки».
+    // При переключении между соседними меню aboutToHide старого приходит уже
+    // после aboutToShow нового, поэтому после скрытия состояние пересчитывается
+    // по видимости, а не просто сбрасывается.
+    const auto applyMenuOpen = [this](bool open) {
+        if (menuBar()->property("menuOpen").toBool() == open) {
+            return;
+        }
+        menuBar()->setProperty("menuOpen", open);
+        menuBar()->style()->unpolish(menuBar());
+        menuBar()->style()->polish(menuBar());
+        menuBar()->update();
+    };
+    const auto syncMenuOpen = [this, applyMenuOpen] {
+        bool open = false;
+        for (QAction* topLevel : menuBar()->actions()) {
+            if (QMenu* topLevelMenu = topLevel->menu()) {
+                if (topLevelMenu->isVisible()) {
+                    open = true;
+                    break;
+                }
+            }
+        }
+        applyMenuOpen(open);
+    };
+    for (QAction* topLevel : menuBar()->actions()) {
+        if (QMenu* topLevelMenu = topLevel->menu()) {
+            connect(topLevelMenu, &QMenu::aboutToShow, this,
+                    [applyMenuOpen] { applyMenuOpen(true); });
+            connect(topLevelMenu, &QMenu::aboutToHide, this, [this, syncMenuOpen] {
+                QTimer::singleShot(0, this, [syncMenuOpen] { syncMenuOpen(); });
+            });
+        }
+    }
 }
 
 void MainWindow::buildCentralWidget() {
@@ -854,22 +880,13 @@ void MainWindow::buildCentralWidget() {
     setCentralWidget(root);
 
     connect(tree_, &QTreeWidget::itemSelectionChanged, this, [this] {
-        QTreeWidgetItem* item = tree_->currentItem();
         if (cfReader_ != nullptr) {
-            showCfProperties(item);
+            showCfProperties(tree_->currentItem());
             return;
         }
-        if (item == nullptr) {
-            showProperties(-1);
-            return;
-        }
-        const QVariant objectData = item->data(0, ObjectIndexRole);
-        if (!objectData.isValid()) {
-            showProperties(-1);
-            return;
-        }
-        const QVariant attributeData = item->data(0, AttributeIndexRole);
-        showProperties(objectData.toInt(), attributeData.isValid() ? attributeData.toInt() : -1);
+        // База не открыта: корень, «Общие» и стандартные ветки показывают
+        // то, что известно без базы (ADR-0082).
+        showEmptyTreeProperties(tree_->currentItem());
     });
 
     connect(tree_, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem* item) {
@@ -1002,98 +1019,62 @@ void MainWindow::updateObjectInspectorForCurrentTab() {
     view->refreshInspector();
 }
 
-void MainWindow::populateTree() {
+void MainWindow::populateEmptyTree() {
     tree_->clear();
     tree_->setUpdatesEnabled(false);
 
+    // Запуск без базы: дерево как у пустой конфигурации в конфигураторе 1С —
+    // корень «Конфигурация» и стандартные ветки без объектов.  Набор и порядок
+    // веток задаёт тот же каталог CfCatalog, что раскладывает дерево открытой
+    // базы (ADR-0013), поэтому пустое дерево не отличается от 1С по составу.
+    // Демонстрационных объектов здесь нет: иначе пустая модель неотличима от
+    // открытой базы (ADR-0081, ADR-0082).
     auto* root = new QTreeWidgetItem(tree_);
-    root->setText(0, QStringLiteral("Конфигурация: ") + toQString(configuration_.name));
+    root->setText(0, QStringLiteral("Конфигурация"));
     root->setIcon(0, MetadataIcons::rootIcon());
     root->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Root));
-    root->setToolTip(0, QStringLiteral("Демонстрационная конфигурация M0\nОбъектов: %1")
-                            .arg(configuration_.objects.size()));
+    root->setToolTip(0, QStringLiteral("Конфигурация не открыта\n"
+                                       "Файл → Открыть файл базы 1CD… (Ctrl+O)\n"
+                                       "Файл → Создать базу… (Ctrl+N)"));
     QFont rootFont = root->font(0);
     rootFont.setBold(true);
     root->setFont(0, rootFont);
-    root->setExpanded(true);
 
-    const v8::metadata::ObjectKind kinds[] = {
-        v8::metadata::ObjectKind::Catalog,
-        v8::metadata::ObjectKind::Document,
-        v8::metadata::ObjectKind::CommonModule,
-        v8::metadata::ObjectKind::Enum,
-    };
-
-    for (const v8::metadata::ObjectKind kind : kinds) {
-        int count = 0;
-        for (const auto& object : configuration_.objects) {
-            if (object.kind == kind) {
-                ++count;
-            }
+    // «Общие» — отдельная группа, как в 1С: внутри неё подсистемы, модули,
+    // роли и прочие общие коллекции.  Пустые коллекции в конфигураторе видны
+    // всегда, поэтому у них нет объектов, но место в дереве они занимают.
+    QTreeWidgetItem* commonItem = addCommonGroupItem(root);
+    for (const QString& guid : CfCatalog::commonOrder()) {
+        if (CfCatalog::showsEmptyBranch(guid)) {
+            addCfPlaceholderItem(commonItem, guid);
         }
-        if (count == 0) {
-            continue;
-        }
-
-        auto* group = new QTreeWidgetItem(root);
-        group->setText(0, QStringLiteral("%1 (%2)").arg(kindPlural(kind)).arg(count));
-        group->setIcon(0, MetadataIcons::groupIcon());
-        group->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Group));
-        group->setToolTip(0, QStringLiteral("Вид объектов: %1").arg(objectKindLabel(kind)));
-        QFont groupFont = group->font(0);
-        groupFont.setBold(true);
-        group->setFont(0, groupFont);
-        group->setExpanded(true);
-
-        for (int index = 0; index < static_cast<int>(configuration_.objects.size()); ++index) {
-            const auto& object = configuration_.objects[static_cast<std::size_t>(index)];
-            if (object.kind != kind) {
-                continue;
-            }
-
-            const QString name = toQString(object.name);
-            const QString synonym = toQString(object.synonym);
-            auto* item = new QTreeWidgetItem(group);
-            item->setText(0, synonym.isEmpty() ? name : synonym);
-            item->setIcon(0, MetadataIcons::kindIcon(object.kind));
-            item->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Object));
-            item->setData(0, ObjectIndexRole, index);
-            item->setToolTip(0, QStringLiteral("%1\nСиноним: %2\nВид: %3")
-                                    .arg(name, synonym.isEmpty() ? QStringLiteral("—") : synonym,
-                                         objectKindLabel(object.kind)));
-
-            if (object.attributes.empty()) {
-                continue;
-            }
-
-            auto* section = new QTreeWidgetItem(item);
-            section->setText(
-                0,
-                QStringLiteral("Реквизиты (%1)").arg(static_cast<int>(object.attributes.size())));
-            section->setIcon(0, MetadataIcons::icon(QStringLiteral("column")));
-            section->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Section));
-            section->setData(0, ObjectIndexRole, index);
-            section->setToolTip(0, QStringLiteral("Реквизиты объекта «%1»").arg(name));
-
-            for (int attributeIndex = 0;
-                 attributeIndex < static_cast<int>(object.attributes.size()); ++attributeIndex) {
-                const auto& attribute = object.attributes[static_cast<std::size_t>(attributeIndex)];
-                auto* attributeItem = new QTreeWidgetItem(section);
-                attributeItem->setText(
-                    0, QStringLiteral("%1 (%2)").arg(toQString(attribute.name),
-                                                     toQString(attribute.typeName)));
-                attributeItem->setIcon(0, MetadataIcons::icon(QStringLiteral("column")));
-                attributeItem->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Attribute));
-                attributeItem->setData(0, ObjectIndexRole, index);
-                attributeItem->setData(0, AttributeIndexRole, attributeIndex);
-                attributeItem->setToolTip(
-                    0, QStringLiteral("Реквизит «%1»\nТип: %2")
-                           .arg(toQString(attribute.name), toQString(attribute.typeName)));
-            }
+    }
+    QTreeWidgetItem* documentsItem = nullptr;
+    for (const QString& guid : CfCatalog::topLevelOrder()) {
+        QTreeWidgetItem* item = addCfPlaceholderItem(root, guid);
+        if (CfCatalog::isDocuments(guid)) {
+            documentsItem = item;
         }
     }
 
+    // «Нумераторы» и «Последовательности» — подветки «Документов». В 1С они
+    // есть и у конфигурации без документов, поэтому без базы дерево повторяет
+    // их так же, как дерево открытой конфигурации (ADR-0013, ADR-0082).
+    if (documentsItem != nullptr) {
+        for (const QString& guid : CfCatalog::documentsChildOrder()) {
+            addCfPlaceholderItem(documentsItem, guid);
+        }
+    }
+
+    // Раскрыт корень, стандартные ветки — свёрнуты, как в конфигураторе 1С
+    // при открытии пустой конфигурации. Шеврон получают только ветки с
+    // детьми: «Общие» и «Документы».
+    root->setExpanded(true);
     tree_->setUpdatesEnabled(true);
+
+    // Корень выделен сразу: инспектор показывает сведения о конфигурации, а
+    // не «объект не выбран».
+    tree_->setCurrentItem(root);
     updateTreeHint();
 }
 
@@ -1116,6 +1097,55 @@ void MainWindow::openDatabaseFolder() {
         return;
     }
     openPath(path, FailureReport::Dialog);
+}
+
+void MainWindow::createDatabase() {
+    const QString parent = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("Создать базу: выберите каталог"), QString(),
+        QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+    if (parent.isEmpty()) {
+        return;
+    }
+    bool accepted = false;
+    const QString typed = QInputDialog::getText(
+        this, QStringLiteral("Создать базу"), QStringLiteral("Имя папки новой базы:"),
+        QLineEdit::Normal, QStringLiteral("Новая база"), &accepted);
+    if (!accepted) {
+        return;
+    }
+    const QString name = typed.trimmed();
+    if (name.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Создать базу"),
+                             QStringLiteral("Имя папки не может быть пустым."));
+        return;
+    }
+    const QString folder = QDir(parent).filePath(name);
+    if (QFileInfo::exists(folder)) {
+        QMessageBox::warning(
+            this, QStringLiteral("Создать базу"),
+            QStringLiteral("Папка уже существует:\n%1\n\nВыберите другое имя.").arg(folder));
+        return;
+    }
+    if (!QDir().mkpath(folder)) {
+        QMessageBox::critical(
+            this, QStringLiteral("Создать базу"),
+            QStringLiteral("Не удалось создать папку:\n%1").arg(folder));
+        return;
+    }
+    const QString databasePath = QDir(folder).filePath(QStringLiteral("1Cv8.1CD"));
+    std::u16string error;
+    if (!v8::storage::createEmptyDatabase(
+            std::filesystem::path(databasePath.toStdU16String()), &error)) {
+        // Папку создали мы сами и до файла базы дело не дошло: не оставляем её.
+        QDir().rmdir(folder);
+        QMessageBox::critical(
+            this, QStringLiteral("Создать базу"),
+            QStringLiteral("Не удалось создать базу:\n%1").arg(toQString(error)));
+        return;
+    }
+    appendOutput(QStringLiteral("Создана пустая база: %1").arg(databasePath));
+    statusBar()->showMessage(QStringLiteral("База создана: %1").arg(folder), 5000);
+    openPath(databasePath, FailureReport::Dialog);
 }
 
 bool MainWindow::openFile(const QString& path) {
@@ -1213,11 +1243,19 @@ bool MainWindow::openPath(const QString& path, FailureReport report) {
 
     setWindowTitle(QStringLiteral("v8toolkit — Конфигуратор — %1").arg(QFileInfo(path).fileName()));
     refreshUpdateAvailability();
+    updateOpenStatus();
+    return true;
+}
+
+void MainWindow::updateOpenStatus() {
+    if (cfReader_ == nullptr || cfPath_.isEmpty()) {
+        return;
+    }
+    const v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
     statusBar()->showMessage(
         QStringLiteral("Открыто: %1 — %2, объектов: %3")
-            .arg(QFileInfo(path).fileName(), toQString(configuration.formatLabel))
+            .arg(QFileInfo(cfPath_).fileName(), toQString(configuration.formatLabel))
             .arg(static_cast<qulonglong>(configuration.objectCount())));
-    return true;
 }
 
 void MainWindow::populateCfTree() {
@@ -1283,14 +1321,7 @@ void MainWindow::populateCfTree() {
 
     // «Общие» — первая группа: модули, формы, роли, языки.
     if (showEmptyBranches || hasCommon) {
-        auto* commonItem = new QTreeWidgetItem(root);
-        commonItem->setText(0, QStringLiteral("Общие"));
-        commonItem->setIcon(0, MetadataIcons::groupIcon());
-        commonItem->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Group));
-        commonItem->setToolTip(0, QStringLiteral("Общие объекты конфигурации"));
-        QFont commonFont = commonItem->font(0);
-        commonFont.setBold(true);
-        commonItem->setFont(0, commonFont);
+        QTreeWidgetItem* commonItem = addCommonGroupItem(root);
 
         // Состав «Общих» задаёт каталог, а не файл: устаревшие «Интерфейсы»
         // стоят там же, где их показывает 1С, — между формами и макетами.
@@ -1316,22 +1347,32 @@ void MainWindow::populateCfTree() {
                 documentsItem = categoryItem;
             }
         } else if (showEmptyBranches) {
-            addCfPlaceholderItem(root, guid);
+            QTreeWidgetItem* categoryItem = addCfPlaceholderItem(root, guid);
+            if (CfCatalog::isDocuments(guid)) {
+                documentsItem = categoryItem;
+            }
         }
     }
 
-    // Нумераторы и последовательности — первые подветки «Документов».
+    // Нумераторы и последовательности — первые подветки «Документов».  Если
+    // коллекции в файле нет, 1С всё равно показывает ветку, поэтому пустая
+    // конфигурация получает те же заглушки, что и пустое дерево без базы.
     if (documentsItem != nullptr) {
         int insertIndex = 0;
         for (const QString& guid : CfCatalog::documentsChildOrder()) {
+            QTreeWidgetItem* subItem = nullptr;
             const int index = categoryByGuid.value(guid, -1);
-            if (index < 0) {
+            if (index >= 0) {
+                subItem = addCfCategoryItem(documentsItem, index);
+                shown.insert(index);
+            } else if (showEmptyBranches) {
+                subItem = addCfPlaceholderItem(documentsItem, guid);
+            }
+            if (subItem == nullptr) {
                 continue;
             }
-            QTreeWidgetItem* subItem = addCfCategoryItem(documentsItem, index);
             subItem = documentsItem->takeChild(documentsItem->indexOfChild(subItem));
             documentsItem->insertChild(insertIndex++, subItem);
-            shown.insert(index);
         }
     }
 
@@ -1350,6 +1391,18 @@ void MainWindow::populateCfTree() {
     applyTreeFilter(treeFilter_ != nullptr ? treeFilter_->text() : QString());
     updateTreeHint();
     tree_->setCurrentItem(root);
+}
+
+QTreeWidgetItem* MainWindow::addCommonGroupItem(QTreeWidgetItem* root) {
+    auto* commonItem = new QTreeWidgetItem(root);
+    commonItem->setText(0, QStringLiteral("Общие"));
+    commonItem->setIcon(0, MetadataIcons::groupIcon());
+    commonItem->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Group));
+    commonItem->setToolTip(0, QStringLiteral("Общие объекты конфигурации"));
+    QFont commonFont = commonItem->font(0);
+    commonFont.setBold(true);
+    commonItem->setFont(0, commonFont);
+    return commonItem;
 }
 
 QTreeWidgetItem* MainWindow::addCfCategoryItem(QTreeWidgetItem* parent, int categoryIndex) {
@@ -1639,8 +1692,8 @@ void MainWindow::updateTreeHint() {
     }
 
     if (cfReader_ == nullptr) {
-        treeHint_->setText(QStringLiteral("Демонстрационная конфигурация M0\nОбъектов: %1")
-                               .arg(static_cast<qulonglong>(configuration_.objects.size())));
+        treeHint_->setText(QStringLiteral("Конфигурация не открыта\n"
+                                          "Файл → Открыть файл базы 1CD… (Ctrl+O)"));
         return;
     }
 
@@ -1721,7 +1774,7 @@ void MainWindow::checkModule() {
     statusBar()->showMessage(QStringLiteral("Проверка завершена"));
 }
 
-void MainWindow::showProperties(int objectIndex, int attributeIndex) {
+void MainWindow::showEmptyConfigurationProperties() {
     propertiesStack_->setCurrentWidget(properties_);
     showMetadataInspector();
     properties_->setRowCount(0);
@@ -1733,30 +1786,58 @@ void MainWindow::showProperties(int objectIndex, int attributeIndex) {
         properties_->setItem(row, 1, new QTableWidgetItem(value));
     };
 
-    if (objectIndex < 0 || objectIndex >= static_cast<int>(configuration_.objects.size())) {
-        addRow(QStringLiteral("Объект"), QStringLiteral("не выбран"));
+    // Показываем ровно то, что известно без базы: имя конфигурации по
+    // умолчанию и способ её открыть.  Никаких выдуманных объектов (ADR-0081).
+    addRow(QStringLiteral("Имя"), QStringLiteral("Конфигурация"));
+    addRow(QStringLiteral("База данных"), QStringLiteral("не открыта"));
+    addRow(QStringLiteral("Объектов"), QStringLiteral("0"));
+    addRow(QStringLiteral("Открыть"), QStringLiteral("Файл → Открыть файл базы 1CD… (Ctrl+O)"));
+    addRow(QStringLiteral("Создать"), QStringLiteral("Файл → Создать базу… (Ctrl+N)"));
+}
+
+void MainWindow::showEmptyTreeProperties(QTreeWidgetItem* item) {
+    const int kind = item == nullptr ? static_cast<int>(TreeNodeKind::Root)
+                                     : item->data(0, NodeKindRole).toInt();
+    if (kind == static_cast<int>(TreeNodeKind::Root)) {
+        showEmptyConfigurationProperties();
         return;
     }
 
-    const auto& object = configuration_.objects[static_cast<std::size_t>(objectIndex)];
-    addRow(QStringLiteral("Имя"), toQString(object.name));
-    addRow(QStringLiteral("Синоним"), toQString(object.synonym));
-    addRow(QStringLiteral("Вид"), objectKindLabel(object.kind));
-    addRow(QStringLiteral("UUID"), toQString(object.id.toString()));
+    propertiesStack_->setCurrentWidget(properties_);
+    properties_->setRowCount(0);
 
-    QStringList attributes;
-    for (const auto& attribute : object.attributes) {
-        attributes << QStringLiteral("%1 (%2)").arg(toQString(attribute.name),
-                                                    toQString(attribute.typeName));
-    }
-    addRow(QStringLiteral("Реквизиты"),
-           attributes.isEmpty() ? QStringLiteral("—") : attributes.join(QStringLiteral(", ")));
+    const auto addRow = [this](const QString& name, const QString& value) {
+        const int row = properties_->rowCount();
+        properties_->insertRow(row);
+        properties_->setItem(row, 0, new QTableWidgetItem(name));
+        properties_->setItem(row, 1, new QTableWidgetItem(value));
+    };
 
-    if (attributeIndex >= 0 && attributeIndex < static_cast<int>(object.attributes.size())) {
-        const auto& attribute = object.attributes[static_cast<std::size_t>(attributeIndex)];
-        addRow(QStringLiteral("Выбранный реквизит"), toQString(attribute.name));
-        addRow(QStringLiteral("Тип реквизита"), toQString(attribute.typeName));
+    // Группа «Общие»: без базы известен только состав каталога — сколько
+    // коллекций 1С показывает в этой ветке.
+    if (kind == static_cast<int>(TreeNodeKind::Group)) {
+        showMetadataInspector(QStringLiteral("Общие"));
+        addRow(QStringLiteral("Группа"), QStringLiteral("Общие"));
+        addRow(QStringLiteral("Коллекций"), QString::number(item->childCount()));
+        addRow(QStringLiteral("Объектов"), QStringLiteral("0"));
+        addRow(QStringLiteral("База данных"), QStringLiteral("не открыта"));
+        return;
     }
+
+    // Стандартная ветка без объектов: вид коллекции и её GUID берутся из
+    // каталога, объектов нет — база не открыта.
+    const CfCatalog::CategoryInfo* info =
+        CfCatalog::category(item->data(0, ItemGuidRole).toString());
+    if (info == nullptr) {
+        showEmptyConfigurationProperties();
+        return;
+    }
+    showMetadataInspector(info->title);
+    addRow(QStringLiteral("Коллекция"), info->title);
+    addRow(QStringLiteral("Вид объектов"), info->typeTitle);
+    addRow(QStringLiteral("Объектов"), QStringLiteral("0"));
+    addRow(QStringLiteral("GUID коллекции"), info->guid);
+    addRow(QStringLiteral("База данных"), QStringLiteral("не открыта"));
 }
 
 void MainWindow::showCfProperties(QTreeWidgetItem* item) {
@@ -2512,6 +2593,7 @@ bool MainWindow::addSessionParameterFromTree() {
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Параметр сеанса «%1» создан").arg(toQString(result.name)));
+    appendConfigurationBootstrapOutput(result.configurationCreated, result.cachesReset);
     return true;
 }
 
@@ -2651,6 +2733,7 @@ bool MainWindow::addSessionParameterByName(const QString& name, const QString& t
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Параметр сеанса «%1» создан").arg(toQString(result.name)));
+    appendConfigurationBootstrapOutput(result.configurationCreated, result.cachesReset);
     return true;
 }
 
@@ -2683,7 +2766,9 @@ bool MainWindow::addCommonModuleByName(const QString& name) {
     }
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
-    appendOutput(QStringLiteral("Общий модуль «%1» создан").arg(toQString(result.name)));
+    appendOutput(QStringLiteral("Общий модуль «%1» создан: файл модуля %2")
+                     .arg(toQString(result.name), toQString(result.moduleElement)));
+    appendConfigurationBootstrapOutput(result.configurationCreated, result.cachesReset);
     return true;
 }
 
@@ -2904,7 +2989,9 @@ void MainWindow::addCommonModuleFromTree() {
     }
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
-    appendOutput(QStringLiteral("Общий модуль «%1» создан").arg(toQString(result.name)));
+    appendOutput(QStringLiteral("Общий модуль «%1» создан: файл модуля %2")
+                     .arg(toQString(result.name), toQString(result.moduleElement)));
+    appendConfigurationBootstrapOutput(result.configurationCreated, result.cachesReset);
     statusBar()->showMessage(
         QStringLiteral("Общий модуль создан; текст модуля — правый клик → «Модуль»"));
 }
@@ -2919,10 +3006,9 @@ void MainWindow::addCatalogFromTree() {
         QMessageBox::information(
             this, QStringLiteral("Добавить справочник"),
             QStringLiteral("Запись пока поддерживается только для файловой базы 1CD.\n\n"
-                           "Открыто: %1\nКонтейнеры конфигурации (.cf, .cfe, .epf), как и "
-                           "демонстрационная конфигурация, остаются только для чтения (ADR-0032).")
-                .arg(cfPath_.isEmpty() ? QStringLiteral("демонстрационная конфигурация")
-                                       : QFileInfo(cfPath_).fileName()));
+                           "Открыто: %1\nКонтейнеры конфигурации (.cf, .cfe, .epf) "
+                           "остаются только для чтения (ADR-0032).")
+                .arg(QFileInfo(cfPath_).fileName()));
         return;
     }
 
@@ -3076,7 +3162,7 @@ void MainWindow::openRootModule(int moduleIndex) {
         }
     }
     openModuleTab(toQString(module.title), toQString(elementName), toQString(text),
-                  module.present, &binding);
+                  module.present, &binding, toQString(module.title));
 }
 
 void MainWindow::activateCfObject(QTreeWidgetItem* item) {
@@ -3298,11 +3384,9 @@ bool MainWindow::editCatalog(int categoryIndex, int objectIndex, bool interactiv
         QMessageBox::information(
             this, QStringLiteral("Свойства справочника"),
             QStringLiteral("Запись поддерживается только для файловой базы 1CD.\n\n"
-                           "Открыто: %1\nКонтейнеры конфигурации (.cf, .cfe, .epf), как и "
-                           "демонстрационная конфигурация, остаются только для чтения "
-                           "(ADR-0032).")
-                .arg(cfPath_.isEmpty() ? QStringLiteral("демонстрационная конфигурация")
-                                       : QFileInfo(cfPath_).fileName()));
+                           "Открыто: %1\nКонтейнеры конфигурации (.cf, .cfe, .epf) "
+                           "остаются только для чтения (ADR-0032).")
+                .arg(QFileInfo(cfPath_).fileName()));
         return false;
     }
 
@@ -5088,8 +5172,11 @@ void MainWindow::openObjectModule(int categoryIndex, int objectIndex, int module
 
 void MainWindow::openModuleTab(const QString& title, const QString& elementName,
                                const QString& text, bool present,
-                               const CatalogModuleBinding* binding) {
-    if (QWidget* existing = moduleTabs_.value(elementName)) {
+                               const CatalogModuleBinding* binding, const QString& tabKey) {
+    // У корневого модуля в базе без конфигурации имени ещё нет: ключом вкладки
+    // служит заголовок, иначе две вкладки «Создать: …» заняли бы один ключ.
+    const QString key = tabKey.isEmpty() ? elementName : tabKey;
+    if (QWidget* existing = moduleTabs_.value(key)) {
         lastModuleTab_ = existing;
         tabs_->setCurrentWidget(existing);
         statusBar()->showMessage(QStringLiteral("Открыт: ") + title);
@@ -5100,14 +5187,22 @@ void MainWindow::openModuleTab(const QString& title, const QString& elementName,
     auto* layout = new QVBoxLayout(tab);
     const QString hintText =
         present ? QStringLiteral("Только чтение: текст модуля из базы, элемент %1").arg(elementName)
-                : QStringLiteral("Модуль не заполнен: элемента %1 в файле нет").arg(elementName);
-    auto* hint = new QLabel(binding != nullptr
-                                ? QStringLiteral("Правка: Ctrl+S сохраняет модуль в базу (элемент %1)")
-                                      .arg(elementName)
-                                : hintText,
-                            tab);
-    hint->setObjectName(QStringLiteral("contentHint"));
-    hint->setTextInteractionFlags(Qt::TextSelectableByMouse);
+                : elementName.isEmpty()
+                      ? QStringLiteral("Модуль не заполнен")
+                      : QStringLiteral("Модуль не заполнен: элемента %1 в файле нет")
+                            .arg(elementName);
+    QString hint;
+    if (binding != nullptr) {
+        hint = elementName.isEmpty()
+                   ? QStringLiteral("Правка: Ctrl+S создаст конфигурацию и запишет модуль")
+                   : QStringLiteral("Правка: Ctrl+S сохраняет модуль в базу (элемент %1)")
+                         .arg(elementName);
+    } else {
+        hint = hintText;
+    }
+    auto* hintLabel = new QLabel(hint, tab);
+    hintLabel->setObjectName(QStringLiteral("contentHint"));
+    hintLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
     auto* editor = new QPlainTextEdit(tab);
     QFont editorFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
@@ -5121,12 +5216,16 @@ void MainWindow::openModuleTab(const QString& title, const QString& elementName,
     editor->setPlainText(text);
     (void)new BslHighlighter(editor->document());
 
-    layout->addWidget(hint);
+    layout->addWidget(hintLabel);
     layout->addWidget(editor);
 
     const int tabIndex = tabs_->addTab(tab, title);
-    tabs_->setTabToolTip(tabIndex, QStringLiteral("%1\nЭлемент: %2").arg(title, elementName));
-    moduleTabs_.insert(elementName, tab);
+    tabs_->setTabToolTip(
+        tabIndex,
+        QStringLiteral("%1\nЭлемент: %2")
+            .arg(title, elementName.isEmpty() ? QStringLiteral("появится при сохранении")
+                                              : elementName));
+    moduleTabs_.insert(key, tab);
     moduleTabEditors_.insert(tab, editor);
     if (binding != nullptr) {
         moduleBindings_.insert(tab, *binding);
@@ -5288,6 +5387,9 @@ bool MainWindow::reloadConfigurationSilently() {
     rootModulesLoaded_ = false;
     populateCfTree();
     refreshUpdateAvailability();
+    // После записи дерево и число объектов изменились: строка состояния
+    // должна показывать прочитанное состояние, а не открытое ранее.
+    updateOpenStatus();
     return true;
 }
 
@@ -6352,6 +6454,19 @@ void MainWindow::appendOutput(const QString& text) {
     output_->appendPlainText(text);
 }
 
+void MainWindow::appendConfigurationBootstrapOutput(bool configurationCreated,
+                                                    std::size_t cachesReset) {
+    if (configurationCreated) {
+        appendOutput(QStringLiteral("База была пустой: создана первая конфигурация — "
+                                    "«Конфигурация» с языком «Русский»; объект записан уже в неё."));
+    }
+    if (cachesReset != 0) {
+        appendOutput(QStringLiteral("Кэши метаданных PARAMS сброшены (%1): платформа соберёт их "
+                                    "заново при следующем изменении структуры базы.")
+                         .arg(static_cast<qulonglong>(cachesReset)));
+    }
+}
+
 void MainWindow::applyAppearance(bool rebuildViews, bool includeGallery) {
     v8::shell::apply();
     BslHighlighter::updatePaletteForAll();
@@ -6428,7 +6543,7 @@ void MainWindow::updateCommandHint() {
         return;
     }
     QWidget* current = tabs_->currentWidget();
-    QString hint = QStringLiteral("M0 · демо-конфигурация");
+    QString hint = QStringLiteral("Конфигурация");
     if (current == moduleTab_ || moduleTabEditors_.contains(current)) {
         hint = QStringLiteral("BSL · модуль");
     } else if (dynamic_cast<FormDesigner*>(current) != nullptr) {

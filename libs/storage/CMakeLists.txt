@@ -3,8 +3,10 @@ add_library(v8_storage STATIC
     src/container.cpp
     src/container_writer.cpp
     src/database.cpp
+    src/database_create.cpp
     src/database_writer.cpp
     src/deflate.cpp
+    src/empty_base_content.cpp
     src/free_page_space.cpp
     src/free_pages.cpp
     src/index_builder.cpp

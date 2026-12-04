@@ -3,8 +3,6 @@
 #include <QIcon>
 #include <QString>
 
-#include "v8/metadata/configuration.h"
-
 /// Иконки дерева метаданных (набор metadata-icons, MIT).
 ///
 /// Ресурсы лежат в `:/icons/<name>_<16|24|32>.png`. Иконки кэшируются:
@@ -15,5 +13,4 @@ public:
     static QIcon icon(const QString& name);
     static QIcon rootIcon();
     static QIcon groupIcon();
-    static QIcon kindIcon(v8::metadata::ObjectKind kind);
 };

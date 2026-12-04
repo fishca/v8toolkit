@@ -38,7 +38,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0030](0030-1cd-catalog-create.md) | Создание справочника в 1CD через неприменённую конфигурацию | accepted, дополнен [0031](0031-1cd-catalog-apply.md) |
 | [0031](0031-1cd-catalog-apply.md) | Создание справочника в 1CD целиком, без платформы | accepted, выполняет следующий шаг [0030](0030-1cd-catalog-create.md) |
 | [0032](0032-designer-catalog-create.md) | Создание справочника из Конфигуратора | accepted, использует [0031](0031-1cd-catalog-apply.md) |
-| [0033](0033-initial-configuration.md) | Первая конфигурация пустой базы без платформы | accepted, дополняет [0030](0030-1cd-catalog-create.md) и [0031](0031-1cd-catalog-apply.md) |
+| [0033](0033-initial-configuration.md) | Первая конфигурация пустой базы без платформы | accepted, дополняет [0030](0030-1cd-catalog-create.md) и [0031](0031-1cd-catalog-apply.md); первая правка распространена на любые объекты в [0085](0085-first-edit-any-object.md) |
 | [0034](0034-metadata-tree-branch-markers.md) | Маркеры раскрытия в дереве метаданных | accepted, уточняет [0013](0013-metadata-tree-layout.md) и [0022](0022-fluent-shell-and-dark-theme.md) |
 | [0036](0036-lossless-xml-tree.md) | Собственное lossless-дерево XML | accepted, развивает [0004](0004-edt-xml-lossless.md) |
 | [0043](0043-native-restructure.md) | Собственное перестроение таблиц при применении конфигурации | implemented |
@@ -46,9 +46,9 @@ ADR фиксирует **почему** решение принято, каки�
 | [0045](0045-reference-attributes.md) | Ссылочные реквизиты справочника и ТЧ | implemented |
 | [0046](0046-reserved-attribute-names.md) | Зарезервированные имена реквизитов | implemented |
 | [0047](0047-composite-reference-types.md) | Составные типы ссылок | implemented |
-| [0048](0048-common-modules.md) | Создание и правка общих модулей | implemented |
-| [0049](0049-root-modules.md) | Корневые модули конфигурации без платформы | implemented |
-| [0050](0050-session-parameters.md) | Создание и правка параметров сеанса | implemented |
+| [0048](0048-common-modules.md) | Создание и правка общих модулей | implemented, уточнён в [0085](0085-first-edit-any-object.md) |
+| [0049](0049-root-modules.md) | Корневые модули конфигурации без платформы | implemented, уточнён в [0085](0085-first-edit-any-object.md) |
+| [0050](0050-session-parameters.md) | Создание и правка параметров сеанса | implemented, уточнён в [0085](0085-first-edit-any-object.md) |
 | [0051](0051-form-xml-rendering.md) | XML-модель управляемой формы и отрисовка в духе 1С | начато |
 | [0052](0052-form-xml-save.md) | Сохранение правок элемента формы в Form.xml | implemented |
 | [0053](0053-form-structure-edit.md) | Структурные правки XML-формы: добавить/удалить поле | implemented |
@@ -79,6 +79,11 @@ ADR фиксирует **почему** решение принято, каки�
 | [0078](0078-dockable-metadata-tree.md) | Док-панели дерева, инспектора и сообщений, компактная оболочка | implemented |
 | [0079](0079-metadata-properties-inspector.md) | Свойства метаданных — в инспекторе объектов | implemented |
 | [0080](0080-command-toolbar.md) | Командная панель под основным меню | implemented |
+| [0081](0081-empty-tree-at-startup.md) | Пустое дерево при запуске без базы, корень «Конфигурация» | superseded by [0082](0082-empty-tree-standard-branches.md) в части веток |
+| [0082](0082-empty-tree-standard-branches.md) | Стандартные ветки 1С в дереве при запуске без базы | implemented |
+| [0083](0083-classic-menu-tab.md) | Классическое меню: вкладка верхнего пункта соединена с выпадающим списком | implemented |
+| [0084](0084-empty-database-creation.md) | Создание пустой файловой базы без платформы: `1cd createbase` и «Файл → Создать базу…» | implemented |
+| [0085](0085-first-edit-any-object.md) | Первая правка пустой базы — любой объект, а не только справочник | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

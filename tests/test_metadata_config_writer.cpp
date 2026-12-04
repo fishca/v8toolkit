@@ -8,6 +8,7 @@
 #include "1cd_fixture.h"
 #include "test_framework.h"
 #include "v8/base/string_utils.h"
+#include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/config_writer.h"
 #include "v8/metadata/db_schema.h"
 #include "v8/storage/database.h"
@@ -2923,6 +2924,136 @@ V8_TEST(metadata_remove_common_module) {
     v8::metadata::CommonModuleDraft properties;
     CHECK(!v8::metadata::readCommonModuleProperties(file.path(), u"Удаляемый", &properties,
                                                     &error));
+}
+
+/// Первая правка пустой базы — не только справочник: общий модуль создаёт
+/// первую конфигурацию сам (ADR-0033, ADR-0085).
+V8_TEST(metadata_common_module_creates_first_configuration) {
+    TempFile file("common-module-empty-base");
+    std::u16string error;
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+    {
+        // Пустая база открывается читателем без предупреждений: отсутствие
+        // конфигурации — её обычное состояние, а не ошибка (ADR-0084).
+        const std::unique_ptr<v8::metadata::cf::Reader> reader =
+            v8::metadata::cf::Reader::open(file.path(), &error);
+        CHECK(reader != nullptr);
+        if (reader != nullptr) {
+            CHECK(reader->configuration().configGuid.empty());
+            CHECK(reader->configuration().warnings.empty());
+        }
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CommonModuleDraft draft;
+        draft.name = u"ПервыйМодуль";
+        draft.moduleText = u"Процедура Тест() Экспорт\nКонецПроцедуры\n";
+        v8::metadata::CommonModuleResult created;
+        CHECK(v8::metadata::addCommonModule(*editor, draft, &created, &error));
+        CHECK(created.configurationCreated);
+        CHECK(!created.uuid.empty());
+        CHECK_EQ(created.moduleElement, created.uuid + u".0");
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::metadata::cf::Reader> reader =
+            v8::metadata::cf::Reader::open(file.path(), &error);
+        CHECK(reader != nullptr);
+        if (reader != nullptr) {
+            CHECK(!reader->configuration().configGuid.empty());
+            CHECK(reader->configuration().warnings.empty());
+            bool found = false;
+            for (const v8::metadata::cf::Category& category : reader->configuration().categories) {
+                for (const v8::metadata::cf::Object& object : category.objects) {
+                    if (object.name == u"ПервыйМодуль") {
+                        found = true;
+                    }
+                }
+            }
+            CHECK(found);
+        }
+        std::u16string text;
+        CHECK(v8::metadata::readCommonModule(file.path(), u"ПервыйМодуль", &text, &error));
+        CHECK(text.find(u"Процедура Тест()") != std::u16string::npos);
+    }
+}
+
+/// Параметр сеанса — такая же первая правка пустой базы (ADR-0033, ADR-0085).
+V8_TEST(metadata_session_parameter_creates_first_configuration) {
+    TempFile file("session-parameter-empty-base");
+    std::u16string error;
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::SessionParameterDraft draft;
+        draft.name = u"ТекущийПользователь";
+        v8::metadata::SessionParameterResult created;
+        CHECK(v8::metadata::addSessionParameter(*editor, draft, &created, &error));
+        CHECK(created.configurationCreated);
+        CHECK(!created.uuid.empty());
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::SessionParameterInfo> parameters;
+    CHECK(v8::metadata::listSessionParameters(file.path(), &parameters, &error));
+    CHECK_EQ(parameters.size(), std::size_t{1});
+    if (!parameters.empty()) {
+        CHECK_EQ(parameters.front().name, u"ТекущийПользователь");
+    }
+    const std::unique_ptr<v8::metadata::cf::Reader> reader =
+        v8::metadata::cf::Reader::open(file.path(), &error);
+    CHECK(reader != nullptr);
+    if (reader != nullptr) {
+        CHECK(!reader->configuration().configGuid.empty());
+        CHECK(reader->configuration().warnings.empty());
+    }
+}
+
+/// Корневой модуль тоже может быть первой правкой: в пустой базе чтение
+/// отвечает «модуля нет» без ошибки, запись создаёт конфигурацию (ADR-0085).
+V8_TEST(metadata_root_module_creates_first_configuration) {
+    TempFile file("root-module-empty-base");
+    std::u16string error;
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+    {
+        v8::metadata::RootModuleReadResult emptyRead;
+        CHECK(v8::metadata::readRootModule(file.path(),
+                                           v8::metadata::cf::RootModuleKind::ManagedApplication,
+                                           &emptyRead, &error));
+        CHECK(!emptyRead.present);
+        CHECK(emptyRead.elementName.empty());
+        CHECK(emptyRead.text.empty());
+    }
+    const std::u16string body = u"Процедура ПриСтарте() Экспорт\nКонецПроцедуры\n";
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::RootModuleWriteResult written;
+        CHECK(v8::metadata::updateRootModule(*editor,
+                                             v8::metadata::cf::RootModuleKind::ManagedApplication,
+                                             body, &written, &error));
+        CHECK(written.configurationCreated);
+        CHECK(written.created);
+        CHECK(!written.elementName.empty());
+        CHECK(editor->save(&error));
+    }
+    v8::metadata::RootModuleReadResult read;
+    CHECK(v8::metadata::readRootModule(file.path(),
+                                       v8::metadata::cf::RootModuleKind::ManagedApplication,
+                                       &read, &error));
+    CHECK(read.present);
+    CHECK_EQ(read.text, body);
+    const std::unique_ptr<v8::metadata::cf::Reader> reader =
+        v8::metadata::cf::Reader::open(file.path(), &error);
+    CHECK(reader != nullptr);
+    if (reader != nullptr) {
+        CHECK(!reader->configuration().configGuid.empty());
+        CHECK(reader->configuration().warnings.empty());
+    }
 }
 
 V8_TEST(metadata_root_modules_round_trip) {

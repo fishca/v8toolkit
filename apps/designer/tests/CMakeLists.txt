@@ -1,6 +1,7 @@
 add_executable(v8_designer_tests
     main.cpp
     test_catalog_create.cpp
+    test_database_create.cpp
     test_form_document_json.cpp
     ../src/catalog_create.cpp
     ../src/formdesign/form_document_json.cpp)

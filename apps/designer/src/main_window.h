@@ -12,7 +12,6 @@
 #include "catalog_edit.h"
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/config_writer.h"
-#include "v8/metadata/configuration.h"
 
 class QAction;
 class QCloseEvent;
@@ -193,6 +192,8 @@ private:
     void updateCommandHint();
     void openDatabase();
     void openDatabaseFolder();
+    /// Создаёт пустую файловую базу без платформы 1С (ADR-0084) и открывает её.
+    void createDatabase();
     bool openPath(const QString& path, FailureReport report);
     /// Открывает `.v8form` в конструкторе; при ошибке сообщает выбранным
     /// способом (диалог или панель «Сообщения»).
@@ -214,8 +215,14 @@ private:
     void showMetadataInspector(const QString& title = {});
     void updatePageChrome();
     void updateDesignerTabTitle(FormDesigner* designer);
-    void populateTree();
+    /// Дерево запуска без базы: корень «Конфигурация» и стандартные ветки 1С
+    /// без объектов (ADR-0081, ADR-0082).
+    void populateEmptyTree();
     void populateCfTree();
+    /// Группа «Общие» с иконкой и полужирным шрифтом: одинакова у дерева
+    /// открытой базы и у пустого дерева, чтобы пустой запуск не выглядел
+    /// другой моделью.
+    QTreeWidgetItem* addCommonGroupItem(QTreeWidgetItem* root);
     QTreeWidgetItem* addCfCategoryItem(QTreeWidgetItem* parent, int categoryIndex);
     QTreeWidgetItem* addCfPlaceholderItem(QTreeWidgetItem* parent, const QString& guid);
     QTreeWidgetItem* addCfObjectItem(QTreeWidgetItem* parent, int categoryIndex, int objectIndex);
@@ -226,7 +233,12 @@ private:
     void loadDemoModule();
     void runModule();
     void checkModule();
-    void showProperties(int objectIndex, int attributeIndex = -1);
+    /// Свойства корня, когда база не открыта: имя конфигурации и подсказка,
+    /// как открыть базу (ADR-0081).
+    void showEmptyConfigurationProperties();
+    /// Инспектор узла пустого дерева: корень, группа «Общие» или стандартная
+    /// ветка без объектов (ADR-0082).
+    void showEmptyTreeProperties(QTreeWidgetItem* item);
     void showCfProperties(QTreeWidgetItem* item);
     /// Double click / Enter on a tree object: a common module opens its own
     /// source, as in the 1C configurator; every other object keeps showing
@@ -261,6 +273,12 @@ private:
     /// opened or that a template holds binary data.
     void showContentMessage(const QString& key, const QString& title, const QString& text);
     void appendOutput(const QString& text);
+    /// Сообщает в «Сообщения» о первой конфигурации, созданной записью на
+    /// пустой базе, и о сброшенных кэшах (ADR-0033, ADR-0085).
+    void appendConfigurationBootstrapOutput(bool configurationCreated, std::size_t cachesReset);
+    /// Обновляет строку состояния «Открыто: …» по прочитанной конфигурации:
+    /// после записи число объектов меняется, и старое значение врёт.
+    void updateOpenStatus();
 
     /// Right-click menu of the tree: the root node opens the four root
     /// modules and a metadata object opens its own modules, exactly as the 1C
@@ -308,8 +326,6 @@ private:
     /// Opens one module of a metadata object («Модуль объекта», …) in its own
     /// read-only tab.
     void openObjectModule(int categoryIndex, int objectIndex, int moduleIndex);
-    /// Creates (or activates) the tab of a module; `elementName` identifies it,
-    /// so the same module never opens twice.
     /// Модуль справочника, привязанный к вкладке: правки пишутся в базу
     /// (ADR-0040).  Вкладки остальных объектов остаются «только чтение».
     struct CatalogModuleBinding {
@@ -323,8 +339,13 @@ private:
         v8::metadata::cf::RootModuleKind rootKind =
             v8::metadata::cf::RootModuleKind::ManagedApplication;
     };
+    /// Creates (or activates) the tab of a module; `elementName` identifies it,
+    /// so the same module never opens twice.  `tabKey` заменяет имя элемента в
+    /// качестве ключа вкладки, когда имени ещё нет: у пустой базы корневой
+    /// модуль получает имя только при сохранении (ADR-0085).
     void openModuleTab(const QString& title, const QString& elementName, const QString& text,
-                       bool present, const CatalogModuleBinding* binding = nullptr);
+                       bool present, const CatalogModuleBinding* binding = nullptr,
+                       const QString& tabKey = QString());
     /// Сохраняет текст текущей вкладки модуля справочника; false — нечего
     /// сохранять или запись отклонена.
     bool saveCurrentModule();
@@ -343,7 +364,6 @@ private:
     /// active, so the last module tab stays the source of the next run.
     QPlainTextEdit* currentModuleEditor() const;
 
-    v8::metadata::Configuration configuration_;
     std::unique_ptr<v8::metadata::cf::Reader> cfReader_;
     QString cfPath_;
     QTreeWidget* tree_ = nullptr;

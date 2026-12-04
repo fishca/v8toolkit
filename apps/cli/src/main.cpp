@@ -35,6 +35,7 @@
 #include "v8/storage/deflate.h"
 #include "v8/storage/container.h"
 #include "v8/storage/database.h"
+#include "v8/storage/database_create.h"
 #include "v8/storage/database_writer.h"
 #include "v8/storage/free_pages.h"
 #include "v8/storage/index.h"
@@ -173,6 +174,7 @@ void printUsage() {
     printLine(u"  v8tool 1cd initconfig <файл.1CD>        создать первую конфигурацию пустой базы");
     printLine(u"                                                (--name, --uuid, --dry-run, "
               u"--no-backup)");
+    printLine(u"  v8tool 1cd createbase <файл.1CD>        создать пустую базу без платформы");
     printLine(u"");
     printLine(u"  v8tool cf info <файл.cf|.cfe|.epf|.erf>     сведения о контейнере");
     printLine(u"  v8tool cf list <файл> [--limit N]           элементы контейнера");
@@ -3988,7 +3990,14 @@ int runOneCd(const std::vector<std::string>& args,
             printError(error);
             return 1;
         }
+        if (result.configurationCreated) {
+            printLine(u"Создана первая конфигурация базы: «Конфигурация», язык «Русский».");
+        }
         printLine(u"Общий модуль «" + result.name + u"» создан: " + result.moduleElement);
+        if (result.cachesReset != 0) {
+            printLine(u"Кэши метаданных PARAMS сброшены (" + u16Number(result.cachesReset) +
+                      u"): платформа пересоберёт их при следующем изменении структуры базы.");
+        }
         return 0;
     }
     if (subcommand == "setcommonprops") {
@@ -4173,8 +4182,14 @@ int runOneCd(const std::vector<std::string>& args,
             return 1;
         }
         if (out.empty()) {
-            printLine(u"Элемент: " + result.elementName +
-                      (result.present ? u" (есть)" : u" (нет)"));
+            if (result.elementName.empty()) {
+                // Пустая файловая база: конфигурации ещё нет, поэтому и имени
+                // элемента нет — его создаст первая запись (ADR-0085).
+                printLine(u"Корневого модуля нет: конфигурация в базе ещё не создана");
+            } else {
+                printLine(u"Элемент: " + result.elementName +
+                          (result.present ? u" (есть)" : u" (нет)"));
+            }
             if (result.present) {
                 printLine(u"--- текст ---");
                 printLine(result.text);
@@ -4249,8 +4264,15 @@ int runOneCd(const std::vector<std::string>& args,
             printError(error);
             return 1;
         }
+        if (result.configurationCreated) {
+            printLine(u"Создана первая конфигурация базы: «Конфигурация», язык «Русский».");
+        }
         printLine(u"Корневой модуль " + result.elementName +
                   (result.created ? u" создан" : u" сохранён"));
+        if (result.cachesReset != 0) {
+            printLine(u"Кэши метаданных PARAMS сброшены (" + u16Number(result.cachesReset) +
+                      u"): платформа пересоберёт их при следующем изменении структуры базы.");
+        }
         return 0;
     }
 
@@ -4369,7 +4391,14 @@ int runOneCd(const std::vector<std::string>& args,
             printError(error);
             return 1;
         }
+        if (result.configurationCreated) {
+            printLine(u"Создана первая конфигурация базы: «Конфигурация», язык «Русский».");
+        }
         printLine(u"Параметр сеанса «" + result.name + u"» создан: " + result.uuid);
+        if (result.cachesReset != 0) {
+            printLine(u"Кэши метаданных PARAMS сброшены (" + u16Number(result.cachesReset) +
+                      u"): платформа пересоберёт их при следующем изменении структуры базы.");
+        }
         return 0;
     }
 
@@ -4497,6 +4526,19 @@ int runOneCd(const std::vector<std::string>& args,
             return 2;
         }
         return runOneCdAddCatalog(paths[3], args[4], uuid, stage, options);
+    }
+    if (subcommand == "createbase") {
+        if (args.size() < 4) {
+            printError(u"Использование: v8tool 1cd createbase <файл.1CD>");
+            return 2;
+        }
+        std::u16string error;
+        if (!v8::storage::createEmptyDatabase(paths[3], &error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Создана пустая база: " + paths[3].u16string());
+        return 0;
     }
     if (subcommand == "initconfig") {
         if (args.size() < 4) {
@@ -5057,7 +5099,7 @@ int runOneCd(const std::vector<std::string>& args,
     }
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
                u". Доступны: info, tables, fields, index, record, dump, config, blobs, verify, "
-               u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, initconfig, update, "
+               u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, createbase, initconfig, update, "
                u"module, setmodule, attributes, tabulars, addtabsection, removetabsection, addtsattribute, removetsattribute, settsattribute, addattribute, setattribute, getblob, blobfield, addfield, apply, removeattribute, clearcaches, putraw, syncschema, purgecache.");
     return 2;
 }

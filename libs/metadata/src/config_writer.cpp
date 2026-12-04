@@ -9905,6 +9905,12 @@ bool readRootModule(const std::filesystem::path& databasePath, cf::RootModuleKin
     if (!readFileRows(*table, rows, error)) {
         return false;
     }
+    // Файловая база без конфигурации: корневых модулей ещё нет, но и ошибки
+    // чтения нет — элемент появится вместе с конфигурацией при первой записи
+    // (ADR-0033, ADR-0085).
+    if (findFile(rows, kRootFile) == nullptr) {
+        return true;
+    }
     const std::optional<std::u16string> elementName = rootModuleElementName(rows, kind, error);
     if (!elementName.has_value()) {
         return false;
@@ -9948,6 +9954,25 @@ bool updateRootModule(DatabaseEditor& editor, cf::RootModuleKind kind, std::u16s
         if (!stagedRows.empty()) {
             setError(error, u"В базе есть неприменённая конфигурация (CONFIGSAVE): примените её "
                             u"платформой (1cv8 DESIGNER /UpdateDBCfg) или уберите, затем повторите");
+            return false;
+        }
+    }
+    // Первая правка пустой базы создаёт конфигурацию (ADR-0033, ADR-0085):
+    // корневой модуль — часть объекта конфигурации, поэтому он тоже может быть
+    // первой записью; имя элемента считается уже по созданному root.
+    bool configurationCreated = false;
+    std::size_t bootstrappedCaches = 0;
+    if (findFile(rows, kRootFile) == nullptr) {
+        if (!ensureConfiguration(editor, &configurationCreated, &bootstrappedCaches, error)) {
+            return false;
+        }
+        const Table* updated = editor.findTable(kConfigTable);
+        if (updated == nullptr) {
+            setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+            return false;
+        }
+        rows.clear();
+        if (!readFileRows(*updated, rows, error)) {
             return false;
         }
     }
@@ -10013,6 +10038,8 @@ bool updateRootModule(DatabaseEditor& editor, cf::RootModuleKind kind, std::u16s
         result->elementName = *elementName;
         result->text = std::u16string(text);
         result->created = created;
+        result->configurationCreated = configurationCreated;
+        result->cachesReset = bootstrappedCaches;
     }
     return true;
 }
@@ -10283,6 +10310,25 @@ bool addSessionParameter(DatabaseEditor& editor, const SessionParameterDraft& dr
             return false;
         }
     }
+    // Первая правка пустой базы создаёт конфигурацию (ADR-0033, ADR-0085):
+    // параметр сеанса — такой же объект, как справочник.  После записи строки
+    // CONFIG перечитываются по свежему указателю таблицы.
+    bool configurationCreated = false;
+    std::size_t bootstrappedCaches = 0;
+    if (findFile(rows, kRootFile) == nullptr) {
+        if (!ensureConfiguration(editor, &configurationCreated, &bootstrappedCaches, error)) {
+            return false;
+        }
+        const Table* updated = editor.findTable(kConfigTable);
+        if (updated == nullptr) {
+            setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+            return false;
+        }
+        rows.clear();
+        if (!readFileRows(*updated, rows, error)) {
+            return false;
+        }
+    }
     std::u16string configText;
     const FileRow* configRow = nullptr;
     if (!loadConfigRowText(rows, &configText, &configRow, error)) {
@@ -10354,6 +10400,8 @@ bool addSessionParameter(DatabaseEditor& editor, const SessionParameterDraft& dr
     if (result != nullptr) {
         result->uuid = uuid;
         result->name = name;
+        result->configurationCreated = configurationCreated;
+        result->cachesReset = bootstrappedCaches;
     }
     return true;
 }
@@ -10648,6 +10696,26 @@ bool addCommonModule(DatabaseEditor& editor, const CommonModuleDraft& draft,
             return false;
         }
     }
+    // Пустая база без конфигурации получает её этой же записью: общий модуль —
+    // такая же первая правка, как справочник (ADR-0033, ADR-0085).  Строки
+    // CONFIG после записи перечитываются: создание конфигурации пересобирает
+    // представление таблиц, и указатель, взятый до неё, уже неверен.
+    bool configurationCreated = false;
+    std::size_t bootstrappedCaches = 0;
+    if (findFile(rows, kRootFile) == nullptr) {
+        if (!ensureConfiguration(editor, &configurationCreated, &bootstrappedCaches, error)) {
+            return false;
+        }
+        const Table* updated = editor.findTable(kConfigTable);
+        if (updated == nullptr) {
+            setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+            return false;
+        }
+        rows.clear();
+        if (!readFileRows(*updated, rows, error)) {
+            return false;
+        }
+    }
     for (const FileRow& row : rows) {
         if (!isBareGuidName(row.name)) {
             continue;
@@ -10744,6 +10812,8 @@ bool addCommonModule(DatabaseEditor& editor, const CommonModuleDraft& draft,
         result->uuid = uuid;
         result->name = name;
         result->moduleElement = moduleElement;
+        result->configurationCreated = configurationCreated;
+        result->cachesReset = bootstrappedCaches;
     }
     return true;
 }

@@ -45,17 +45,3 @@ QIcon MetadataIcons::rootIcon() {
 QIcon MetadataIcons::groupIcon() {
     return icon(QStringLiteral("group"));
 }
-
-QIcon MetadataIcons::kindIcon(v8::metadata::ObjectKind kind) {
-    switch (kind) {
-    case v8::metadata::ObjectKind::Catalog:
-        return icon(QStringLiteral("catalog"));
-    case v8::metadata::ObjectKind::Document:
-        return icon(QStringLiteral("document"));
-    case v8::metadata::ObjectKind::CommonModule:
-        return icon(QStringLiteral("commonModule"));
-    case v8::metadata::ObjectKind::Enum:
-        return icon(QStringLiteral("enum"));
-    }
-    return icon(QStringLiteral("common"));
-}

@@ -30,6 +30,10 @@ struct Tokens {
     QColor accentPressed;
     QColor onAccent;
     QColor selection;
+    /// «Вкладка» открытого верхнего пункта меню: заметнее selection (акцент
+    /// 28 % вместо 10 %), чтобы пункт читался как продолжение выпадающего
+    /// списка, а не как лёгкая подсветка наведения.
+    QColor menuActive;
     QColor danger;
     QColor success;
 };

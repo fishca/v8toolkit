@@ -259,8 +259,21 @@ SHA-256).
 создаёт её сама: `v8::metadata::createInitialConfiguration` пишет пять файлов
 платформенного вида (`root`, `version`, `versions`, объект конфигурации,
 язык), после чего работает обычный путь apply (ADR-0033). Отдельная команда —
-`v8tool 1cd initconfig`; `addcatalog` и кнопка «Добавить справочник…» вызывают
-её неявно, сообщая `configurationCreated`.
+`v8tool 1cd initconfig`; `addcatalog`/«Добавить справочник…», `addmodule`,
+`addsessionparam` и `setrootmodule` (и их пункты конфигуратора) вызывают её
+неявно, сообщая `configurationCreated` — первой правкой пустой базы может быть
+любой объект (ADR-0085).
+
+Создание файла с нуля — отдельный путь, он не пишет в чужую базу:
+`v8::storage::createEmptyDatabase` собирает каркас (заголовок, список свободных
+страниц, корневой объект с пустым каталогом), затем тем же `DatabaseEditor`
+создаёт 66 служебных таблиц из снятых дескрипторов и заполняет `IBVERSION`,
+`PARAMS`, `DBSCHEMA` и `SCHEMASTORAGE`. Содержимое — исходник
+`libs/storage/src/empty_base_content.cpp` (снят с базы платформы 8.3.27
+утилитой `tools/empty-base-content`; сама база в репозиторий не коммитится,
+ADR-0008). GUID'ы, которые платформа генерирует для каждой базы, создаются
+заново. CLI — `v8tool 1cd createbase`, конфигуратор — «Файл → Создать базу…»
+(ADR-0084).
 
 Правила:
 

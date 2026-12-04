@@ -370,10 +370,18 @@ struct CommonModuleResult {
     std::u16string uuid;
     std::u16string name;
     std::u16string moduleElement;  ///< `<uuid>.0`
+    /// Конфигурации в базе не было, и она создана этой же записью (ADR-0033).
+    bool configurationCreated = false;
+    /// Сколько производных кэшей `PARAMS` сброшено при создании конфигурации.
+    std::size_t cachesReset = 0;
 };
 
 /// Создаёт общий модуль в конфигурации: файл объекта, файл модуля `.0`,
 /// запись в списке класса `Общие модули` и версии обоих файлов.
+///
+/// Пустая база без конфигурации получает её этой же записью, как
+/// `addEmptyCatalog`: общий модуль — такая же первая правка, как справочник
+/// (ADR-0033).  `configurationCreated` сообщает, что база была инициализирована.
 bool addCommonModule(v8::storage::DatabaseEditor& editor, const CommonModuleDraft& draft,
                      CommonModuleResult* result, std::u16string* error);
 
@@ -395,7 +403,9 @@ bool removeCommonModule(v8::storage::DatabaseEditor& editor, std::u16string_view
 /// Чтение корневого модуля конфигурации («Модуль управляемого приложения»,
 /// «Модуль сеанса», «Модуль внешнего соединения», «Модуль обычного
 /// приложения»).  Элемент называется `<uuid конфигурации>.<слот>`; если его
-/// нет, `present` = false, но имя элемента всё равно заполняется.
+/// нет, `present` = false, но имя элемента всё равно заполняется.  В файловой
+/// базе без конфигурации вызов тоже успешен: `present` = false, а имя элемента
+/// пустое — оно появится вместе с конфигурацией при первой записи (ADR-0085).
 struct RootModuleReadResult {
     std::u16string elementName;
     std::u16string text;
@@ -406,10 +416,15 @@ bool readRootModule(const std::filesystem::path& databasePath, cf::RootModuleKin
 
 /// Запись корневого модуля: создаёт элемент `<uuid>.<слот>` с контейнером 1.5
 /// (`info` + `text`) и записью в `versions` либо обновляет существующий.
+/// Пустая база без конфигурации получает её этой же записью (ADR-0033).
 struct RootModuleWriteResult {
     std::u16string elementName;
     std::u16string text;
     bool created = false;
+    /// Конфигурации в базе не было, и она создана этой же записью.
+    bool configurationCreated = false;
+    /// Сколько производных кэшей `PARAMS` сброшено при создании конфигурации.
+    std::size_t cachesReset = 0;
 };
 bool updateRootModule(v8::storage::DatabaseEditor& editor, cf::RootModuleKind kind,
                       std::u16string_view text, RootModuleWriteResult* result,
@@ -447,8 +462,16 @@ struct SessionParameterInfo {
 struct SessionParameterResult {
     std::u16string uuid;
     std::u16string name;
+    /// Конфигурации в базе не было, и она создана этой же записью (ADR-0033).
+    bool configurationCreated = false;
+    /// Сколько производных кэшей `PARAMS` сброшено при создании конфигурации.
+    std::size_t cachesReset = 0;
 };
 
+/// Создаёт параметр сеанса в применённой конфигурации.
+///
+/// Пустая база без конфигурации получает её этой же записью, как
+/// `addEmptyCatalog` (ADR-0033).
 bool addSessionParameter(v8::storage::DatabaseEditor& editor,
                          const SessionParameterDraft& draft,
                          SessionParameterResult* result, std::u16string* error);

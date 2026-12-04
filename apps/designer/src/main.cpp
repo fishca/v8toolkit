@@ -7,6 +7,10 @@
 #include <QIcon>
 #include <QImageWriter>
 #include <QLibraryInfo>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMouseEvent>
+#include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
@@ -126,6 +130,10 @@ int main(int argc, char** argv) {
             argument == QStringLiteral("--gallery-screenshot") ||
             argument == QStringLiteral("--designer-select")) {
             ++i;
+            continue;
+        }
+        if (argument == QStringLiteral("--menu-screenshot")) {
+            i += 2;
             continue;
         }
         if (argument == QStringLiteral("--open-form") ||
@@ -468,7 +476,64 @@ int main(int argc, char** argv) {
     }
 
     const int screenshotIndex = arguments.indexOf(QStringLiteral("--screenshot"));
-    if (!galleryShotPath.isEmpty()) {
+    // `--menu-screenshot <пункт> <файл>` открывает выпадающее меню так же, как
+    // клик по верхнему пункту, и снимает окно вместе с ним.  QWidget::grab()
+    // отдельное окно-popup не захватывает, поэтому меню рисуется в снимок
+    // окна по своей геометрии: так проверяются и положение, и оформление.
+    const int menuShotIndex = arguments.indexOf(QStringLiteral("--menu-screenshot"));
+    if (menuShotIndex >= 0 && menuShotIndex + 2 < arguments.size()) {
+        const QString menuTitle = arguments.at(menuShotIndex + 1);
+        const QString path = arguments.at(menuShotIndex + 2);
+        QTimer::singleShot(600, &application, [&window, menuTitle, path] {
+            QString failure;
+            QMenuBar* bar = window.menuBar();
+            QAction* target = nullptr;
+            const QString needle = QString(menuTitle).remove(QLatin1Char('&'));
+            for (QAction* candidate : bar->actions()) {
+                if (QString(candidate->text()).remove(QLatin1Char('&')) == needle) {
+                    target = candidate;
+                    break;
+                }
+            }
+            if (target == nullptr || target->menu() == nullptr) {
+                failure = QStringLiteral("верхнее меню не найдено: %1").arg(menuTitle);
+            } else {
+                QMenu* menu = target->menu();
+                // Нажимаем на пункт тем же событием, что и пользователь: путь
+                // QMenuBar сам открывает меню, помечает пункт выбранным и
+                // ставит popup вплотную к бару.  Прямой menu->popup() этого
+                // состояния не даёт, и снимок был бы неверным.
+                const QRect itemRect = bar->actionGeometry(target);
+                const QPoint local = itemRect.center();
+                QMouseEvent press(QEvent::MouseButtonPress, local,
+                                  bar->mapToGlobal(local), Qt::LeftButton, Qt::LeftButton,
+                                  Qt::NoModifier);
+                QCoreApplication::sendEvent(bar, &press);
+                QCoreApplication::processEvents();
+                const QPixmap menuPixmap = menu->grab();
+                QPixmap shot = window.grab();
+                const QPoint topLeft =
+                    menu->mapToGlobal(QPoint(0, 0)) - window.mapToGlobal(QPoint(0, 0));
+                QPainter painter(&shot);
+                painter.drawPixmap(topLeft, menuPixmap);
+                painter.end();
+                menu->hide();
+                if (shot.isNull()) {
+                    failure = QStringLiteral("окно не отрисовано");
+                } else {
+                    QImageWriter writer(path);
+                    if (!writer.write(shot.toImage())) {
+                        failure = writer.errorString();
+                    }
+                }
+            }
+            if (!failure.isEmpty()) {
+                qWarning("v8designer: снимок меню не записан в %s: %s", qUtf8Printable(path),
+                         qUtf8Printable(failure));
+            }
+            QCoreApplication::quit();
+        });
+    } else if (!galleryShotPath.isEmpty()) {
         QTimer::singleShot(700, &application, [&window, galleryShotPath] {
             QString failure;
             if (auto* gallery = window.findChild<v8::formui::ControlGallery*>()) {

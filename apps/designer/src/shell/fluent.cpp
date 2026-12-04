@@ -80,6 +80,7 @@ Tokens buildTokens() {
             .accentPressed = mix(darkAccent, black, 0.10),
             .onAccent = bestTextOn(darkAccent),
             .selection = mix(darkAccent, rgb(0x272727), 0.82),
+            .menuActive = mix(darkAccent, rgb(0x272727), 0.62),
             .danger = mix(palette.danger, white, 0.35),
             .success = mix(palette.success, white, 0.35),
         };
@@ -93,8 +94,15 @@ Tokens buildTokens() {
         .secondary = rgb(0x5C5C5C),
         // 12-px подписи должны проходить 4,5:1; #7A7A7A давал 3,87:1.
         .tertiary = rgb(0x6B6B6B),
-        .stroke = rgb(0xE3E3E3),
-        .controlStroke = rgb(0xD6D6D6),
+        // Линии между областями (панели, закладки, сетка таблиц) остаются
+        // тише рамок контролов, но и они должны быть видны на белом слое:
+        // #E3E3E3 давал 1,28:1 и граница панели пропадала.
+        .stroke = rgb(0xD1D1D1),
+        // Рамки кнопок, полей и списков: #D6D6D6 давал 1,45:1 к белому и
+        // контролы сливались с подложкой.  #A6A6A6 — 2,44:1, тот же вес,
+        // что у рамки поля формы (fieldBorder светлой гаммы), так что
+        // оболочка и контролы формы читаются одинаково.
+        .controlStroke = rgb(0xA6A6A6),
         .controlFill = rgb(0xFFFFFF),
         .controlHover = rgb(0xF2F2F2),
         .accent = accent,
@@ -102,6 +110,7 @@ Tokens buildTokens() {
         .accentPressed = mix(accent, black, 0.16),
         .onAccent = bestTextOn(accent),
         .selection = mix(accent, rgb(0xFFFFFF), 0.90),
+        .menuActive = mix(accent, rgb(0xFFFFFF), 0.72),
         .danger = palette.danger,
         .success = palette.success,
     };
@@ -177,6 +186,7 @@ QString withTokens(QString sheet) {
     sheet.replace(QStringLiteral("@onAccent"), t.onAccent.name());
     sheet.replace(QStringLiteral("@accent"), t.accent.name());
     sheet.replace(QStringLiteral("@selection"), t.selection.name());
+    sheet.replace(QStringLiteral("@menuActive"), t.menuActive.name());
     sheet.replace(QStringLiteral("@stroke"), t.stroke.name());
     return sheet;
 }
@@ -186,15 +196,20 @@ QString withTokens(QString sheet) {
 /// светлую подложку с белым текстом — пункты не видны.
 QString popupStyleSheet() {
     return withTokens(QStringLiteral(R"(
-QMenuBar#mainMenuBar { background: @window; border-bottom: 1px solid @stroke; padding: 2px 6px; }
-QMenuBar#mainMenuBar::item { background: transparent; color: @text; padding: 6px 10px; border-radius: 4px; }
-QMenuBar#mainMenuBar::item:selected { background: @controlHover; }
-QMenuBar#mainMenuBar::item:pressed { background: @controlHover; }
-QMenu { background: @layer; color: @text; border: 1px solid @stroke; border-radius: 8px; padding: 4px; }
-QMenu::item { padding: 6px 28px 6px 12px; border-radius: 4px; }
+QMenuBar#mainMenuBar { background: @window; padding: 0 6px; }
+QMenuBar#mainMenuBar::item {
+    background: transparent; color: @text; padding: 0 12px;
+    border: 1px solid transparent; border-bottom: none;
+}
+QMenuBar#mainMenuBar::item:selected { background: @selection; }
+QMenuBar#mainMenuBar[menuOpen="true"]::item:selected {
+    background: @menuActive; border-color: @controlStroke;
+}
+QMenu { background: @layer; color: @text; border: 1px solid @stroke; padding: 4px; }
+QMenu::item { padding: 5px 26px 5px 12px; }
 QMenu::item:selected { background: @selection; color: @text; }
 QMenu::item:disabled { color: @tertiary; }
-QMenu::separator { height: 1px; background: @stroke; margin: 4px 8px; }
+QMenu::separator { height: 1px; background: @stroke; margin: 3px 8px; }
 QComboBox QAbstractItemView {
     background: @layer; color: @text; border: 1px solid @stroke;
     selection-background-color: @selection; selection-color: @text; outline: 0;
@@ -288,15 +303,20 @@ QLabel#statusTheme { font-size: 12px; color: @tertiary; padding-right: 10px; }
 QLabel#commandHint { font-size: 12px; color: @tertiary; }
 QLabel#contentHint { font-size: 12px; color: @secondary; }
 
-QMenuBar#mainMenuBar { background: @window; border-bottom: 1px solid @stroke; padding: 2px 6px; }
-QMenuBar#mainMenuBar::item { background: transparent; color: @text; padding: 6px 10px; border-radius: 4px; }
-QMenuBar#mainMenuBar::item:selected { background: @controlHover; }
-QMenuBar#mainMenuBar::item:pressed { background: @controlHover; }
-QMenu { background: @layer; color: @text; border: 1px solid @stroke; border-radius: 8px; padding: 4px; }
-QMenu::item { padding: 6px 28px 6px 12px; border-radius: 4px; }
+QMenuBar#mainMenuBar { background: @window; padding: 0 6px; }
+QMenuBar#mainMenuBar::item {
+    background: transparent; color: @text; padding: 0 12px;
+    border: 1px solid transparent; border-bottom: none;
+}
+QMenuBar#mainMenuBar::item:selected { background: @selection; }
+QMenuBar#mainMenuBar[menuOpen="true"]::item:selected {
+    background: @menuActive; border-color: @controlStroke;
+}
+QMenu { background: @layer; color: @text; border: 1px solid @stroke; padding: 4px; }
+QMenu::item { padding: 5px 26px 5px 12px; }
 QMenu::item:selected { background: @selection; color: @text; }
 QMenu::item:disabled { color: @tertiary; }
-QMenu::separator { height: 1px; background: @stroke; margin: 4px 8px; }
+QMenu::separator { height: 1px; background: @stroke; margin: 3px 8px; }
 
 QPushButton#primaryButton {
     background: @accent; color: @onAccent; border: 1px solid @accent;
@@ -346,7 +366,7 @@ QTabWidget#documentTabs::pane {
 QTabWidget#documentTabs QTabBar::tab {
     background: @layerAlt; color: @secondary; padding: 2px 10px; margin-right: 2px;
     font-size: 12px;
-    border: 1px solid @stroke; border-bottom: none;
+    border: 1px solid @controlStroke; border-bottom: none;
     border-top-left-radius: 6px; border-top-right-radius: 6px;
 }
 QTabWidget#documentTabs QTabBar::tab:hover { background: @controlHover; color: @text; }
@@ -358,7 +378,7 @@ QTabWidget#objectInspectorTabs::pane, QTabWidget#formLeftTabs::pane {
     border: 1px solid @stroke; border-radius: 4px; background: @layer;
 }
 QTabWidget#objectInspectorTabs QTabBar::tab, QTabWidget#formLeftTabs QTabBar::tab {
-    border: 1px solid @stroke; border-bottom: none; padding: 1px 7px;
+    border: 1px solid @controlStroke; border-bottom: none; padding: 1px 7px;
     font-size: 11px;
     background: @layerAlt; color: @secondary;
 }
