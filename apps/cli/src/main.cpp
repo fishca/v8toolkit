@@ -183,6 +183,11 @@ void printUsage() {
     printLine(u"  v8tool 1cd addplanform <файл.1CD> <план> <имя> [--synonym] [--from]");
     printLine(u"  v8tool 1cd setplanform <файл.1CD> <план> <имя> [--new-name|--synonym]");
     printLine(u"  v8tool 1cd removeplanform <файл.1CD> <план> <имя>  удалить форму плана");
+    printLine(u"  v8tool 1cd plantabulars <файл.1CD> <план>  табличные части плана");
+    printLine(u"  v8tool 1cd addplantabular <файл.1CD> <план> <имя> [--synonym]");
+    printLine(u"  v8tool 1cd removeplantabular <файл.1CD> <план> <имя>");
+    printLine(u"  v8tool 1cd addplantabattr <файл.1CD> <план> <ТЧ> <имя> [--type …]");
+    printLine(u"  v8tool 1cd removeplantabattr <файл.1CD> <план> <ТЧ> <имя>");
     printLine(u"  v8tool 1cd addcatalog <файл.1CD> <имя>   добавить справочник (--stage — только неприменённая)");
     printLine(u"                                                (--uuid, --dry-run, --no-backup)");
     printLine(u"                                                таблицы создаст платформа при "
@@ -5481,6 +5486,174 @@ int runOneCd(const std::vector<std::string>& args,
             return 1;
         }
         printLine(u"Параметр сеанса «" + result.name + u"» сохранён");
+        return 0;
+    }
+
+    if (subcommand == "plantabulars") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd plantabulars <база> <план>");
+            return 2;
+        }
+        std::vector<v8::metadata::ExchangePlanTabularSectionInfo> sections;
+        std::u16string error;
+        if (!v8::metadata::listExchangePlanTabularSections(paths[3], v8::base::fromUtf8(args[4]),
+                                                           &sections, &error)) {
+            printError(error);
+            return 1;
+        }
+        for (const auto& section : sections) {
+            printLine(section.uuid + u"\t" + section.name + u"\t" +
+                      u16Number(section.tableNumber) + u"\t" + section.tableName);
+        }
+        return 0;
+    }
+
+    if (subcommand == "addplantabular") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd addplantabular <база> <план> <имя> "
+                       u"[--synonym <текст>] [--comment <текст>]");
+            return 2;
+        }
+        v8::metadata::ExchangePlanTabularSectionDraft draft;
+        draft.plan = v8::base::fromUtf8(args[4]);
+        draft.name = v8::base::fromUtf8(args[5]);
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            if ((args[i] == "--synonym" || args[i] == "--comment") && i + 1 < args.size()) {
+                if (args[i] == "--synonym") {
+                    draft.synonym = v8::base::fromUtf8(args[++i]);
+                } else {
+                    draft.comment = v8::base::fromUtf8(args[++i]);
+                }
+            }
+        }
+        std::u16string error;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::ExchangePlanTabularSectionInfo result;
+        if (!v8::metadata::addExchangePlanTabularSection(*editor, draft, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Табличная часть плана «" + draft.name + u"» создана: " + result.uuid);
+        return 0;
+    }
+
+    if (subcommand == "removeplantabular") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd removeplantabular <база> <план> <ТЧ>");
+            return 2;
+        }
+        std::u16string error;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (!v8::metadata::removeExchangePlanTabularSection(
+                *editor, v8::base::fromUtf8(args[4]), v8::base::fromUtf8(args[5]), &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Табличная часть плана «" + v8::base::fromUtf8(args[5]) + u"» удалена");
+        return 0;
+    }
+
+    if (subcommand == "addplantabattr") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool 1cd addplantabattr <база> <план> <ТЧ> <имя> "
+                       u"[--type …] [--synonym] [--comment]");
+            return 2;
+        }
+        v8::metadata::CatalogAttributeDraft draft;
+        draft.name = v8::base::fromUtf8(args[6]);
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            if (args[i] == "--type" && i + 1 < args.size()) {
+                const std::string type = args[++i];
+                if (type.rfind("string", 0) == 0) {
+                    draft.kind = v8::metadata::AttributeKind::String;
+                    const std::size_t colon = type.find(':');
+                    draft.length = colon == std::string::npos ? 20 : static_cast<std::uint32_t>(
+                                                                       std::strtoul(type.c_str() + colon + 1,
+                                                                                    nullptr, 10));
+                } else if (type.rfind("number", 0) == 0) {
+                    draft.kind = v8::metadata::AttributeKind::Number;
+                    const std::size_t colon = type.find(':');
+                    if (colon != std::string::npos) {
+                        const std::string q = type.substr(colon + 1);
+                        const std::size_t dot = q.find('.');
+                        draft.digits = static_cast<std::uint32_t>(
+                            std::strtoul(q.substr(0, dot).c_str(), nullptr, 10));
+                        if (dot != std::string::npos) {
+                            draft.fraction = static_cast<std::uint32_t>(
+                                std::strtoul(q.c_str() + dot + 1, nullptr, 10));
+                        }
+                    }
+                } else if (type == "date") {
+                    draft.kind = v8::metadata::AttributeKind::Date;
+                } else if (type == "bool") {
+                    draft.kind = v8::metadata::AttributeKind::Boolean;
+                } else if (type.rfind("ref:", 0) == 0) {
+                    draft.kind = v8::metadata::AttributeKind::Reference;
+                    draft.referenceName = v8::base::fromUtf8(type.substr(4));
+                }
+            } else if ((args[i] == "--synonym" || args[i] == "--comment") && i + 1 < args.size()) {
+                if (args[i] == "--synonym") {
+                    draft.synonym = v8::base::fromUtf8(args[++i]);
+                } else {
+                    draft.comment = v8::base::fromUtf8(args[++i]);
+                }
+            }
+        }
+        std::u16string error;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::AttributeResult result;
+        if (!v8::metadata::addExchangePlanTabularAttribute(
+                *editor, v8::base::fromUtf8(args[4]), v8::base::fromUtf8(args[5]), draft, &result,
+                &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Реквизит ТЧ плана «" + result.name + u"» создан: " + result.uuid);
+        return 0;
+    }
+
+    if (subcommand == "removeplantabattr") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool 1cd removeplantabattr <база> <план> <ТЧ> <имя>");
+            return 2;
+        }
+        std::u16string error;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (!v8::metadata::removeExchangePlanTabularAttribute(
+                *editor, v8::base::fromUtf8(args[4]), v8::base::fromUtf8(args[5]),
+                v8::base::fromUtf8(args[6]), &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Реквизит ТЧ плана «" + v8::base::fromUtf8(args[6]) + u"» удалён");
         return 0;
     }
 

@@ -731,7 +731,7 @@ struct ExchangePlanFormUpdate {
     bool updateSynonym = true;
 };
 
-/// Пустые формы плана обмена создаются в `CONFIGSAVE`; применяет платформа.
+/// Пустые формы плана обмена сразу применяются нативно (ADR-0095).
 bool addExchangePlanForm(v8::storage::DatabaseEditor& editor,
                          const ExchangePlanFormDraft& draft, std::u16string* uuid,
                          std::u16string* error);
@@ -741,6 +741,48 @@ bool updateExchangePlanForm(v8::storage::DatabaseEditor& editor,
                             const ExchangePlanFormUpdate& update, std::u16string* error);
 bool removeExchangePlanForm(v8::storage::DatabaseEditor& editor, std::u16string_view plan,
                             std::u16string_view name, std::u16string* error);
+
+struct ExchangePlanTabularSectionInfo {
+    std::u16string uuid;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    std::uint32_t tableNumber = 0;
+    std::u16string tableName;
+    std::vector<AttributeResult> attributes;
+};
+
+struct ExchangePlanTabularSectionDraft {
+    std::u16string plan;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+};
+
+/// Создаёт пустую табличную часть плана обмена сразу в применённой
+/// конфигурации, вместе с физической таблицей и `DBSCHEMA`/`DBNames`.
+bool addExchangePlanTabularSection(v8::storage::DatabaseEditor& editor,
+                                   const ExchangePlanTabularSectionDraft& draft,
+                                   ExchangePlanTabularSectionInfo* result,
+                                   std::u16string* error);
+bool listExchangePlanTabularSections(const std::filesystem::path& databasePath,
+                                     std::u16string_view plan,
+                                     std::vector<ExchangePlanTabularSectionInfo>* sections,
+                                     std::u16string* error);
+bool removeExchangePlanTabularSection(v8::storage::DatabaseEditor& editor,
+                                      std::u16string_view plan, std::u16string_view section,
+                                      std::u16string* error);
+
+/// Добавляет реквизит в табличную часть плана обмена; поле, `DBSCHEMA` и
+/// `DBNames` перестраиваются нативно.
+bool addExchangePlanTabularAttribute(v8::storage::DatabaseEditor& editor,
+                                     std::u16string_view plan, std::u16string_view section,
+                                     const CatalogAttributeDraft& draft,
+                                     AttributeResult* result, std::u16string* error);
+bool removeExchangePlanTabularAttribute(v8::storage::DatabaseEditor& editor,
+                                        std::u16string_view plan, std::u16string_view section,
+                                        std::u16string_view attributeName,
+                                        std::u16string* error);
 
 /// Читает свойства общего модуля (имя, синоним, комментарий, флаги).
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,

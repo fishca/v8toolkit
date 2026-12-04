@@ -130,6 +130,13 @@ public:
                                    bool interactive);
     bool removeExchangePlanAttribute(int categoryIndex, int objectIndex, int entryIndex,
                                      bool interactive);
+    bool addExchangePlanTabularSection(int categoryIndex, int objectIndex, bool interactive);
+    bool addExchangePlanTabularAttribute(int categoryIndex, int objectIndex, int sectionIndex,
+                                         bool interactive);
+    bool removeExchangePlanTabularSection(int categoryIndex, int objectIndex, int sectionIndex,
+                                          bool interactive);
+    bool removeExchangePlanTabularAttribute(int categoryIndex, int objectIndex, int sectionIndex,
+                                            int entryIndex, bool interactive);
     /// Создание без диалога для smoke: `--add-session-param <имя> <тип>`.
     bool addSessionParameterByName(const QString& name, const QString& typeSpec);
     bool removeTabularSectionByName(const QString& catalog, const QString& section);

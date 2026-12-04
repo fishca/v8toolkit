@@ -3369,6 +3369,48 @@ V8_TEST(metadata_exchange_plan_forms_round_trip) {
     CHECK(forms.empty());
 }
 
+V8_TEST(metadata_exchange_plan_form_section_visible) {
+    TempFile file("exchange-plan-form-section");
+    std::u16string error;
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ExchangePlanDraft plan;
+        plan.name = u"ПланОбмена1";
+        v8::metadata::ExchangePlanResult created;
+        CHECK(v8::metadata::addExchangePlan(*editor, plan, &created, &error));
+        v8::metadata::ExchangePlanFormDraft form;
+        form.plan = u"ПланОбмена1";
+        form.name = u"ФормаОбмена";
+        std::u16string uuid;
+        CHECK(v8::metadata::addExchangePlanForm(*editor, form, &uuid, &error));
+        CHECK(editor->save(&error));
+    }
+    const std::unique_ptr<v8::metadata::cf::Reader> reader =
+        v8::metadata::cf::Reader::open(file.path(), &error);
+    CHECK(reader != nullptr);
+    if (reader != nullptr) {
+        const v8::metadata::cf::Section* forms = nullptr;
+        for (const v8::metadata::cf::Category& category : reader->configuration().categories) {
+            for (const v8::metadata::cf::Object& object : category.objects) {
+                if (object.typeTitle == u"План обмена" && object.name == u"ПланОбмена1") {
+                    CHECK(reader->loadSections(const_cast<v8::metadata::cf::Object&>(object)));
+                    forms = object.section(v8::metadata::cf::SectionKind::Forms);
+                }
+            }
+        }
+        CHECK(forms != nullptr);
+        if (forms != nullptr) {
+            CHECK_EQ(forms->entries.size(), 1u);
+            if (!forms->entries.empty()) {
+                CHECK_EQ(forms->entries.front().name, u"ФормаОбмена");
+            }
+        }
+    }
+}
+
 /// Корневой модуль тоже может быть первой правкой: в пустой базе чтение
 /// отвечает «модуля нет» без ошибки, запись создаёт конфигурацию (ADR-0085).
 V8_TEST(metadata_root_module_creates_first_configuration) {

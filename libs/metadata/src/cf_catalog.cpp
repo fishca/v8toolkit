@@ -87,6 +87,11 @@ const TableGuidDefinition kSectionTableGuids[] = {
     // Common.
     {u"3daea016-69b7-4ed4-9453-127911372fe6", SectionKind::Templates},
 
+    // Exchange plans: own tables for attributes, tabular sections and forms.
+    {u"1a1b4fea-e093-470d-94ff-1d2f16cda2ab", SectionKind::Attributes},
+    {u"52293f4b-f98c-43ea-a80f-41047ae7ab58", SectionKind::TabularSections},
+    {u"87c509ab-3d38-4d67-b379-aca796298578", SectionKind::Forms},
+
     // Catalogs (and related objects in format 1.5).
     {u"4fe87c89-9ad4-43f6-9fdb-9dc83b3879c6", SectionKind::Commands},
     {u"932159f9-95b2-4e76-a8dd-8849fe5c5ded", SectionKind::TabularSections},

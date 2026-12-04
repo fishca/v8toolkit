@@ -2520,6 +2520,42 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                         formMenu.exec(tree_->viewport()->mapToGlobal(anchor));
                         return;
                     }
+                    const QVariant childData = item->data(0, ChildEntryIndexRole);
+                    if (sectionIndex >= 0 &&
+                        sectionIndex < static_cast<int>(object.sections.size()) &&
+                        object.sections[sectionIndex].kind ==
+                            v8::metadata::cf::SectionKind::TabularSections &&
+                        object.typeTitle == u"План обмена") {
+                        QMenu tabularMenu(this);
+                        if (childData.isValid()) {
+                            QAction* removeAttribute =
+                                tabularMenu.addAction(QStringLiteral("Удалить реквизит ТЧ…"));
+                            connect(removeAttribute, &QAction::triggered, this,
+                                    [this, categoryIndex, objectIndex, entryData, childData] {
+                                        removeExchangePlanTabularAttribute(
+                                            categoryIndex, objectIndex, entryData.toInt(),
+                                            childData.toInt(), true);
+                                    });
+                        } else {
+                            QAction* addAttribute = tabularMenu.addAction(
+                                QStringLiteral("Добавить реквизит ТЧ…"));
+                            connect(addAttribute, &QAction::triggered, this,
+                                    [this, categoryIndex, objectIndex, entryData] {
+                                        addExchangePlanTabularAttribute(
+                                            categoryIndex, objectIndex, entryData.toInt(), true);
+                                    });
+                            tabularMenu.addSeparator();
+                            QAction* removeSection = tabularMenu.addAction(
+                                QStringLiteral("Удалить табличную часть…"));
+                            connect(removeSection, &QAction::triggered, this,
+                                    [this, categoryIndex, objectIndex, entryData] {
+                                        removeExchangePlanTabularSection(
+                                            categoryIndex, objectIndex, entryData.toInt(), true);
+                                    });
+                        }
+                        tabularMenu.exec(tree_->viewport()->mapToGlobal(anchor));
+                        return;
+                    }
                     if (sectionIndex >= 0 &&
                         sectionIndex < static_cast<int>(object.sections.size()) &&
                         object.sections[sectionIndex].kind ==
@@ -2654,6 +2690,11 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
             menu.addAction(QStringLiteral("Создать форму в базе…"));
         connect(createForm, &QAction::triggered, this,
                 [this, planName] { createExchangePlanForm(planName); });
+        QAction* addTabular =
+            menu.addAction(QStringLiteral("Добавить табличную часть…"));
+        connect(addTabular, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            addExchangePlanTabularSection(categoryIndex, objectIndex, true);
+        });
         QAction* remove = menu.addAction(QStringLiteral("Удалить план обмена…"));
         connect(remove, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             removeExchangePlan(categoryIndex, objectIndex, true);
@@ -3595,6 +3636,279 @@ bool MainWindow::removeExchangePlanAttribute(int categoryIndex, int objectIndex,
     }
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Реквизит плана «%1» удалён.").arg(toQString(name)));
+    return true;
+}
+
+bool MainWindow::addExchangePlanTabularSection(int categoryIndex, int objectIndex,
+                                               bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"План обмена") {
+        return false;
+    }
+    bool accepted = false;
+    const QString name = QInputDialog::getText(
+        this, QStringLiteral("Новая табличная часть"), QStringLiteral("Имя:"),
+        QLineEdit::Normal, QString(), &accepted).trimmed();
+    if (!accepted || name.isEmpty()) {
+        return false;
+    }
+    const std::u16string planName = object.name;
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Табличная часть"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::ExchangePlanTabularSectionDraft draft;
+    draft.plan = planName;
+    draft.name = name.toStdU16String();
+    draft.synonym = draft.name;
+    v8::metadata::ExchangePlanTabularSectionInfo result;
+    if (!v8::metadata::addExchangePlanTabularSection(*editor, draft, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Табличная часть"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Табличная часть «%1» добавлена в план обмена «%2» "
+                                "и применена без платформы")
+                     .arg(name, toQString(planName)));
+    return true;
+}
+
+bool MainWindow::addExchangePlanTabularAttribute(int categoryIndex, int objectIndex,
+                                                 int sectionIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"План обмена") {
+        return false;
+    }
+    const v8::metadata::cf::Section* sections =
+        object.section(v8::metadata::cf::SectionKind::TabularSections);
+    if (sections == nullptr || sectionIndex < 0 ||
+        sectionIndex >= static_cast<int>(sections->entries.size())) {
+        return false;
+    }
+    const QString sectionName = toQString(sections->entries[sectionIndex].name);
+    CatalogAttributeDialog dialog(this);
+    dialog.setReferenceTargets(catalogTargets(configuration));
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::CatalogAttributeDraft draft;
+    draft.name = dialog.name().toStdU16String();
+    draft.synonym = dialog.synonym().toStdU16String();
+    draft.comment = dialog.comment().toStdU16String();
+    draft.kind = dialog.kind();
+    draft.length = static_cast<std::uint32_t>(dialog.length());
+    draft.digits = static_cast<std::uint32_t>(dialog.digits());
+    draft.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    if (dialog.kind() == v8::metadata::AttributeKind::Reference) {
+        draft.referenceName = dialog.referenceName().toStdU16String();
+    }
+    const std::u16string planName = object.name;
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит табличной части"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::AttributeResult result;
+    if (!v8::metadata::addExchangePlanTabularAttribute(
+            *editor, planName, sectionName.toStdU16String(), draft, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит табличной части"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Реквизит ТЧ «%1» добавлен в «%2» и применён без платформы")
+                     .arg(toQString(result.name), sectionName));
+    return true;
+}
+
+bool MainWindow::removeExchangePlanTabularSection(int categoryIndex, int objectIndex,
+                                                  int sectionIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"План обмена") {
+        return false;
+    }
+    const v8::metadata::cf::Section* sections =
+        object.section(v8::metadata::cf::SectionKind::TabularSections);
+    if (sections == nullptr || sectionIndex < 0 ||
+        sectionIndex >= static_cast<int>(sections->entries.size())) {
+        return false;
+    }
+    const QString sectionName = toQString(sections->entries[sectionIndex].name);
+    if (interactive &&
+        QMessageBox::question(this, QStringLiteral("Удалить табличную часть"),
+                              QStringLiteral("Удалить «%1»?").arg(sectionName)) !=
+            QMessageBox::Yes) {
+        return false;
+    }
+    const std::u16string planName = object.name;
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        return false;
+    }
+    if (!v8::metadata::removeExchangePlanTabularSection(
+            *editor, planName, sectionName.toStdU16String(), &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Табличная часть"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Табличная часть «%1» удалена").arg(sectionName));
+    return true;
+}
+
+bool MainWindow::removeExchangePlanTabularAttribute(int categoryIndex, int objectIndex,
+                                                    int sectionIndex, int entryIndex,
+                                                    bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"План обмена") {
+        return false;
+    }
+    const v8::metadata::cf::Section* sections =
+        object.section(v8::metadata::cf::SectionKind::TabularSections);
+    if (sections == nullptr || sectionIndex < 0 ||
+        sectionIndex >= static_cast<int>(sections->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Section& section = *sections;
+    const v8::metadata::cf::Entry& entry = sections->entries[sectionIndex];
+    if (entryIndex < 0 || entryIndex >= static_cast<int>(entry.children.size())) {
+        return false;
+    }
+    const QString sectionName = toQString(entry.name);
+    const QString attributeName = toQString(entry.children[entryIndex].name);
+    (void)section;
+    if (interactive &&
+        QMessageBox::question(this, QStringLiteral("Удалить реквизит ТЧ"),
+                              QStringLiteral("Удалить «%1»?").arg(attributeName)) !=
+            QMessageBox::Yes) {
+        return false;
+    }
+    const std::u16string planName = object.name;
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        return false;
+    }
+    if (!v8::metadata::removeExchangePlanTabularAttribute(
+            *editor, planName, sectionName.toStdU16String(), attributeName.toStdU16String(),
+            &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит ТЧ"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Реквизит ТЧ «%1» удалён").arg(attributeName));
     return true;
 }
 
