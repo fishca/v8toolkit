@@ -362,7 +362,6 @@ std::optional<std::u16string> addToClassList(std::u16string_view configText,
         return std::nullopt;
     }
     entries.push_back(uuid);
-    std::sort(entries.begin(), entries.end());
 
     std::u16string list =
         u"{" + std::u16string(classId) + u"," + numberText(entries.size()) + u",";
@@ -1531,6 +1530,62 @@ bool resetDerivedCaches(DatabaseEditor& editor, std::size_t* removed, std::u16st
     }
     if (removed != nullptr) {
         *removed = doomed.size();
+    }
+    return true;
+}
+
+/// Кэши состава (`siVersions`, `*.si`, `*.ui`) описывают классы и версии
+/// объектов.  После правки списка классов платформа на них падает, поэтому
+/// структурные изменения (общие реквизиты, классы) сбрасывают их вместе с
+/// производными кэшами.  Платформа сама пересоберёт кэш при следующем
+/// открытии; до этого конфигурация читается.
+bool resetStructuralCaches(DatabaseEditor& editor, std::size_t* removed, std::u16string* error) {
+    std::size_t count = 0;
+    if (!resetDerivedCaches(editor, &count, error)) {
+        return false;
+    }
+    const Table* params = editor.findTable(kParamsTable);
+    if (params == nullptr) {
+        if (removed != nullptr) {
+            *removed = count;
+        }
+        return true;
+    }
+    std::size_t nameIndex = params->fields().size();
+    for (std::size_t i = 0; i < params->fields().size(); ++i) {
+        if (v8::base::equalsIgnoreCase(params->fields()[i].name, u"FILENAME")) {
+            nameIndex = i;
+        }
+    }
+    if (nameIndex == params->fields().size()) {
+        if (removed != nullptr) {
+            *removed = count;
+        }
+        return true;
+    }
+    std::vector<std::uint32_t> doomed;
+    for (std::uint32_t row = 0; row < params->recordCount(); ++row) {
+        v8::storage::Record values;
+        if (!params->readRecord(row, values, error)) {
+            return false;
+        }
+        if (values.deleted) {
+            continue;
+        }
+        const std::u16string& name = values.values[nameIndex].text;
+        const bool si = name.size() > 3 && name.compare(name.size() - 3, 3, u".si") == 0;
+        const bool ui = name.size() > 3 && name.compare(name.size() - 3, 3, u".ui") == 0;
+        if (si || ui || name == u"siVersions") {
+            doomed.push_back(row);
+        }
+    }
+    for (const std::uint32_t row : doomed) {
+        if (!editor.deleteRecord(kParamsTable, row, error)) {
+            return false;
+        }
+    }
+    if (removed != nullptr) {
+        *removed = count + doomed.size();
     }
     return true;
 }
@@ -10284,6 +10339,255 @@ void fillReferenceNames(const std::vector<FileRow>& rows, SessionParameterInfo* 
 
 }  // namespace
 
+namespace {
+
+constexpr char16_t kCommonAttributesClass[] = u"15794563-ccec-41f6-a83c-ec5f7b9a5bc1";
+
+/// Тип общего реквизита: для строки длина важна (в отличие от параметра
+/// сеанса), для ссылки цели разрешаются по имени справочника.
+std::optional<std::u16string> commonAttributePattern(const std::vector<FileRow>& rows,
+                                                     const CommonAttributeDraft& draft,
+                                                     std::u16string* error) {
+    if (draft.kind == AttributeKind::Reference) {
+        std::vector<std::u16string> targets;
+        std::size_t start = 0;
+        while (start <= draft.referenceName.size()) {
+            const std::size_t comma = draft.referenceName.find(u',', start);
+            const std::u16string part =
+                v8::base::trim(std::u16string_view(draft.referenceName)
+                                   .substr(start, comma == std::u16string::npos
+                                                      ? std::u16string::npos
+                                                      : comma - start));
+            if (!part.empty()) {
+                targets.push_back(part);
+            }
+            if (comma == std::u16string::npos) {
+                break;
+            }
+            start = comma + 1;
+        }
+        AttributeResult resolved;
+        if (!resolveReferenceTargets(rows, targets, &resolved, error)) {
+            return std::nullopt;
+        }
+        return attributePattern(AttributeKind::Reference, 0, 0, 0,
+                                resolved.referenceTypeUuids);
+    }
+    return attributePattern(draft.kind, draft.length, draft.digits, draft.fraction);
+}
+
+std::u16string buildCommonAttributeContent(const std::vector<std::u16string>& uuids) {
+    if (uuids.empty()) {
+        return u"{3,0}";
+    }
+    std::u16string text = u"{3," + numberText(uuids.size());
+    for (const std::u16string& uuid : uuids) {
+        text += u",\r\n";
+        text += uuid;
+        text += u",\r\n{2,1,00000000-0000-0000-0000-000000000000}\r\n";
+    }
+    text += u"}";
+    return text;
+}
+
+bool resolveContentTargets(const std::vector<FileRow>& rows,
+                           const std::vector<std::u16string>& names,
+                           std::vector<std::u16string>* uuids, std::u16string* error) {
+    uuids->clear();
+    for (const std::u16string& raw : names) {
+        std::u16string name = v8::base::trim(raw);
+        if (name.empty()) {
+            continue;
+        }
+        if (name.rfind(u"Catalog.", 0) == 0) {
+            name = name.substr(8);
+        }
+        std::u16string objectUuid;
+        std::u16string typeUuid;
+        std::u16string canonical;
+        if (!resolveCatalogReference(rows, name, &objectUuid, &typeUuid, &canonical, error)) {
+            return false;
+        }
+        uuids->push_back(objectUuid);
+    }
+    return true;
+}
+
+std::optional<std::u16string> catalogNameByObjectUuid(const std::vector<FileRow>& rows,
+                                                      std::u16string_view uuid) {
+    const FileRow* rootRow = findFile(rows, kRootFile);
+    if (rootRow == nullptr) {
+        return std::nullopt;
+    }
+    const std::optional<std::u16string> rootText = decodePayload(rootRow->stored, nullptr);
+    if (!rootText.has_value()) {
+        return std::nullopt;
+    }
+    const std::optional<std::u16string> configUuid = rootObjectUuid(*rootText);
+    if (!configUuid.has_value()) {
+        return std::nullopt;
+    }
+    const FileRow* configRow = findFile(rows, *configUuid);
+    if (configRow == nullptr) {
+        return std::nullopt;
+    }
+    const std::optional<std::u16string> configText = decodePayload(configRow->stored, nullptr);
+    if (!configText.has_value()) {
+        return std::nullopt;
+    }
+    std::vector<std::u16string> catalogUuids;
+    if (!readCatalogUuids(*configText, catalogUuids, nullptr)) {
+        return std::nullopt;
+    }
+    for (const std::u16string& candidate : catalogUuids) {
+        if (!v8::base::equalsIgnoreCase(candidate, uuid)) {
+            continue;
+        }
+        const FileRow* row = findFile(rows, candidate);
+        if (row == nullptr) {
+            continue;
+        }
+        const std::optional<std::u16string> text = decodePayload(row->stored, nullptr);
+        if (!text.has_value()) {
+            continue;
+        }
+        DescriptorSpans spans;
+        if (locateDescriptor(*text, candidate, spans, nullptr)) {
+            return spans.name;
+        }
+    }
+    return std::nullopt;
+}
+
+std::u16string buildCommonAttributeText(const std::u16string& uuid,
+                                        const std::u16string& name,
+                                        const std::u16string& synonym,
+                                        const std::u16string& comment,
+                                        const std::u16string& pattern,
+                                        const std::u16string& content, bool autoUse) {
+    std::u16string text = u"{1,\r\n{5,\r\n{27,\r\n{2,\r\n{3,\r\n{1,0,";
+    text += uuid;
+    text += u"},";
+    text += quoteString(name);
+    text += u",\r\n";
+    text += localizedList(synonym);
+    text += u",";
+    text += quoteString(comment);
+    text += u",0,0,00000000-0000-0000-0000-000000000000,0},\r\n{\"Pattern\",\r\n";
+    text += pattern;
+    text += u"\r\n}\r\n},0,\r\n{0},\r\n{0},0,\"\",0,\r\n{\"U\"},\r\n{\"U\"},0,";
+    text += u"00000000-0000-0000-0000-000000000000,2,0,\r\n{5006,0},\r\n{3,0,0},\r\n";
+    text += u"{0,0},0,\r\n{0},\r\n{\"S\",\"\"},0,0,0},\r\n";
+    text += content;
+    text += autoUse ? u",0,1,1,0,\r\n{1,00000000-0000-0000-0000-000000000000},\r\n"
+                    : u",0,1,1,1,\r\n{1,00000000-0000-0000-0000-000000000000},\r\n";
+    text += u"{1,00000000-0000-0000-0000-000000000000},\r\n";
+    text += u"{1,00000000-0000-0000-0000-000000000000},0,0,0,0,1},0}";
+    return text;
+}
+
+bool parseCommonAttributeText(std::u16string_view text, CommonAttributeInfo* info,
+                              std::u16string* error) {
+    cf::TextNode root;
+    if (!cf::parseText(text, root, nullptr) || !root.isList() || root.children.size() < 2) {
+        setError(error, u"Не удалось разобрать описатель общего реквизита");
+        return false;
+    }
+    const cf::TextNode* outer = &root.children[1];
+    if (!outer->isList() || outer->children.size() < 2) {
+        setError(error, u"Неожиданная структура общего реквизита");
+        return false;
+    }
+    const cf::TextNode* properties = &outer->children[1];
+    if (!properties->isList() || properties->children.size() < 2) {
+        setError(error, u"Неожиданная структура свойств общего реквизита");
+        return false;
+    }
+    const cf::TextNode* inner = &properties->children[1];
+    if (!inner->isList() || inner->children.size() < 3) {
+        setError(error, u"Неожиданная структура полей общего реквизита");
+        return false;
+    }
+    const cf::TextNode* fields = &inner->children[1];
+    if (!fields->isList() || fields->children.size() < 5) {
+        setError(error, u"Неожиданная структура полей общего реквизита");
+        return false;
+    }
+    info->name = fields->children[2].scalar();
+    info->synonym.clear();
+    if (fields->children[3].isList()) {
+        for (const cf::TextNode& part : fields->children[3].children) {
+            if (part.isString() && part.value != u"ru") {
+                info->synonym = part.value;
+            }
+        }
+    }
+    info->comment = fields->children[4].scalar();
+    const cf::TextNode* pattern = &inner->children[2];
+    if (!pattern->isList() || pattern->children.size() < 2 || !pattern->children[1].isList()) {
+        setError(error, u"В общем реквизите нет шаблона типа");
+        return false;
+    }
+    const cf::TextNode& typeNode = pattern->children[1];
+    if (typeNode.children.empty()) {
+        setError(error, u"Пустой шаблон типа общего реквизита");
+        return false;
+    }
+    const std::u16string kind = typeNode.children[0].scalar();
+    if (kind == u"S") {
+        info->kind = AttributeKind::String;
+        info->length = static_cast<std::uint32_t>(typeNode.children.size() > 1
+                                                       ? typeNode.children[1].toInteger()
+                                                       : 0);
+        info->typeText = attributeTypeText(info->kind, info->length, 0, 0);
+    } else if (kind == u"N") {
+        info->kind = AttributeKind::Number;
+        info->digits = static_cast<std::uint32_t>(typeNode.children.size() > 1
+                                                       ? typeNode.children[1].toInteger()
+                                                       : 10);
+        info->fraction = static_cast<std::uint32_t>(typeNode.children.size() > 2
+                                                         ? typeNode.children[2].toInteger()
+                                                         : 0);
+        info->typeText = attributeTypeText(info->kind, 0, info->digits, info->fraction);
+    } else if (kind == u"D") {
+        info->kind = AttributeKind::Date;
+        info->typeText = u"Дата";
+    } else if (kind == u"B") {
+        info->kind = AttributeKind::Boolean;
+        info->typeText = u"Булево";
+    } else if (kind == u"#") {
+        info->kind = AttributeKind::Reference;
+        for (std::size_t t = 1; t < pattern->children.size(); ++t) {
+            const cf::TextNode& typeNodeRef = pattern->children[t];
+            if (typeNodeRef.isList() && typeNodeRef.children.size() >= 2 &&
+                typeNodeRef.children[0].scalar() == u"#") {
+                info->referenceTypeUuids.push_back(typeNodeRef.children[1].scalar());
+            }
+        }
+        info->typeText = u"СправочникСсылка";
+    } else {
+        setError(error, u"Неизвестный шаблон типа общего реквизита: " + kind);
+        return false;
+    }
+    info->contentUuids.clear();
+    if (outer->children.size() > 2 && outer->children[2].isList() &&
+        outer->children[2].children.size() >= 2 &&
+        outer->children[2].children[0].toInteger() == 3) {
+        const std::uint64_t count = outer->children[2].children[1].toInteger();
+        for (std::uint64_t i = 0; i < count; ++i) {
+            const std::size_t index = 2 + static_cast<std::size_t>(i) * 2;
+            if (index < outer->children[2].children.size()) {
+                info->contentUuids.push_back(outer->children[2].children[index].scalar());
+            }
+        }
+    }
+    info->autoUse = outer->children.size() <= 6 ||
+                    outer->children[6].toInteger() == 0;
+    return true;
+}
+
+}  // namespace
+
 bool addSessionParameter(DatabaseEditor& editor, const SessionParameterDraft& draft,
                          SessionParameterResult* result, std::u16string* error) {
     const std::u16string name = v8::base::trim(draft.name);
@@ -10397,11 +10701,15 @@ bool addSessionParameter(DatabaseEditor& editor, const SessionParameterDraft& dr
                        u"0", v8::storage::deflateStored(descriptorPayload), error)) {
         return false;
     }
+    std::size_t removedCaches = bootstrappedCaches;
+    if (!resetDerivedCaches(editor, &removedCaches, error)) {
+        return false;
+    }
     if (result != nullptr) {
         result->uuid = uuid;
         result->name = name;
         result->configurationCreated = configurationCreated;
-        result->cachesReset = bootstrappedCaches;
+        result->cachesReset = removedCaches;
     }
     return true;
 }
@@ -10533,6 +10841,298 @@ bool updateSessionParameter(DatabaseEditor& editor, const SessionParameterUpdate
     if (result != nullptr) {
         result->uuid = update.uuid;
         result->name = name;
+    }
+    return true;
+}
+
+bool addCommonAttribute(DatabaseEditor& editor, const CommonAttributeDraft& draft,
+                        CommonAttributeResult* result, std::u16string* error) {
+    const std::u16string name = v8::base::trim(draft.name);
+    if (!isValidCatalogName(name, error)) {
+        return false;
+    }
+    const Table* table = editor.findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    if (const Table* staged = editor.findTable(kStagedTable)) {
+        std::vector<FileRow> stagedRows;
+        if (!readFileRows(*staged, stagedRows, error)) {
+            return false;
+        }
+        if (!stagedRows.empty()) {
+            setError(error, u"В базе есть неприменённая конфигурация (CONFIGSAVE): примените её "
+                            u"платформой (1cv8 DESIGNER /UpdateDBCfg) или уберите, затем повторите");
+            return false;
+        }
+    }
+    bool configurationCreated = false;
+    std::size_t bootstrappedCaches = 0;
+    if (findFile(rows, kRootFile) == nullptr) {
+        if (!ensureConfiguration(editor, &configurationCreated, &bootstrappedCaches, error)) {
+            return false;
+        }
+        const Table* updated = editor.findTable(kConfigTable);
+        if (updated == nullptr) {
+            setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+            return false;
+        }
+        rows.clear();
+        if (!readFileRows(*updated, rows, error)) {
+            return false;
+        }
+    }
+    std::u16string configText;
+    const FileRow* configRow = nullptr;
+    if (!loadConfigRowText(rows, &configText, &configRow, error)) {
+        return false;
+    }
+    std::u16string listError;
+    const std::vector<std::u16string> existing =
+        classListUuids(configText, kCommonAttributesClass, &listError);
+    if (!listError.empty()) {
+        setError(error, listError);
+        return false;
+    }
+    for (const std::u16string& uuid : existing) {
+        const FileRow* row = findFile(rows, uuid);
+        if (row == nullptr) {
+            continue;
+        }
+        const std::optional<std::u16string> text = decodePayload(row->stored, nullptr);
+        CommonAttributeInfo info;
+        if (text.has_value() && parseCommonAttributeText(*text, &info, nullptr) &&
+            v8::base::equalsIgnoreCase(info.name, name)) {
+            setError(error, u"Общий реквизит «" + name + u"» уже есть в конфигурации");
+            return false;
+        }
+    }
+    const std::optional<std::u16string> pattern =
+        commonAttributePattern(rows, draft, error);
+    if (!pattern.has_value()) {
+        return false;
+    }
+    std::vector<std::u16string> contentUuids;
+    if (!resolveContentTargets(rows, draft.content, &contentUuids, error)) {
+        return false;
+    }
+    const std::u16string uuid = v8::base::Guid::generate().toString();
+    const std::u16string descriptor =
+        buildCommonAttributeText(uuid, name, draft.synonym, draft.comment, *pattern,
+                                 buildCommonAttributeContent(contentUuids), draft.autoUse);
+    const std::optional<std::u16string> updatedConfig =
+        addToClassList(configText, kCommonAttributesClass, uuid, error);
+    if (!updatedConfig.has_value()) {
+        return false;
+    }
+    const FileRow* versionsRow = findFile(rows, kVersionsFile);
+    if (versionsRow == nullptr) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(versionsRow->stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedVersions =
+        addVersionEntry(*versionsText, uuid, v8::base::Guid::generate().toString(), error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> configPayload = encodePayload(*updatedConfig);
+    if (!replaceFileRow(editor, kConfigTable, *configRow,
+                        v8::storage::deflateStored(configPayload), configPayload.size(), error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    if (!replaceFileRow(editor, kConfigTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(), error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> descriptorPayload = encodePayload(descriptor);
+    if (!appendFileRow(editor, kConfigTable, uuid, u"0", numberText(descriptorPayload.size()),
+                       u"0", v8::storage::deflateStored(descriptorPayload), error)) {
+        return false;
+    }
+    std::size_t removedCaches = bootstrappedCaches;
+    if (!resetStructuralCaches(editor, &removedCaches, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = uuid;
+        result->name = name;
+        result->configurationCreated = configurationCreated;
+        result->cachesReset = removedCaches;
+    }
+    return true;
+}
+
+bool listCommonAttributes(const std::filesystem::path& databasePath,
+                          std::vector<CommonAttributeInfo>* attributes,
+                          std::u16string* error) {
+    attributes->clear();
+    const std::unique_ptr<Database> database = Database::open(databasePath, error);
+    if (database == nullptr) {
+        return false;
+    }
+    const Table* table = database->findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    std::u16string configText;
+    if (!loadConfigRowText(rows, &configText, nullptr, error)) {
+        return false;
+    }
+    std::u16string listError;
+    const std::vector<std::u16string> uuids =
+        classListUuids(configText, kCommonAttributesClass, &listError);
+    if (!listError.empty()) {
+        setError(error, listError);
+        return false;
+    }
+    for (const std::u16string& uuid : uuids) {
+        const FileRow* row = findFile(rows, uuid);
+        if (row == nullptr) {
+            continue;
+        }
+        const std::optional<std::u16string> text = decodePayload(row->stored, error);
+        if (!text.has_value()) {
+            return false;
+        }
+        CommonAttributeInfo info;
+        info.uuid = uuid;
+        if (!parseCommonAttributeText(*text, &info, error)) {
+            return false;
+        }
+        for (const std::u16string& contentUuid : info.contentUuids) {
+            const std::optional<std::u16string> contentName =
+                catalogNameByObjectUuid(rows, contentUuid);
+            info.contentNames.push_back(contentName.value_or(contentUuid));
+        }
+        attributes->push_back(std::move(info));
+    }
+    return true;
+}
+
+bool updateCommonAttribute(DatabaseEditor& editor, const CommonAttributeUpdate& update,
+                           CommonAttributeResult* result, std::u16string* error) {
+    if (update.uuid.empty()) {
+        setError(error, u"Не указан uuid общего реквизита");
+        return false;
+    }
+    const Table* table = editor.findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    const FileRow* row = findFile(rows, update.uuid);
+    if (row == nullptr) {
+        setError(error, u"Общий реквизит с uuid " + update.uuid + u" не найден");
+        return false;
+    }
+    const std::optional<std::u16string> text = decodePayload(row->stored, error);
+    if (!text.has_value()) {
+        return false;
+    }
+    CommonAttributeInfo existing;
+    existing.uuid = update.uuid;
+    if (!parseCommonAttributeText(*text, &existing, error)) {
+        return false;
+    }
+    CommonAttributeDraft next;
+    next.name = update.newName.empty() ? existing.name : v8::base::trim(update.newName);
+    if (!isValidCatalogName(next.name, error)) {
+        return false;
+    }
+    next.synonym = update.synonym;
+    next.comment = update.comment;
+    next.kind = update.kind.value_or(existing.kind);
+    next.length = update.length.value_or(existing.length);
+    next.digits = update.digits.value_or(existing.digits);
+    next.fraction = update.fraction.value_or(existing.fraction);
+    next.referenceName = update.referenceName;
+    next.autoUse = update.autoUse.value_or(existing.autoUse);
+    std::optional<std::u16string> pattern;
+    if (next.kind == AttributeKind::Reference && next.referenceName.empty()) {
+        const std::vector<std::u16string>& refs = update.referenceTypeUuids.empty()
+                                                      ? existing.referenceTypeUuids
+                                                      : update.referenceTypeUuids;
+        if (refs.empty()) {
+            setError(error, u"Для ссылочного общего реквизита укажите справочник");
+            return false;
+        }
+        pattern = attributePattern(AttributeKind::Reference, 0, 0, 0, refs);
+    } else {
+        pattern = commonAttributePattern(rows, next, error);
+    }
+    if (!pattern.has_value()) {
+        return false;
+    }
+    std::vector<std::u16string> contentUuids = existing.contentUuids;
+    if (update.content.has_value()) {
+        if (!resolveContentTargets(rows, *update.content, &contentUuids, error)) {
+            return false;
+        }
+    }
+    const std::u16string descriptor =
+        buildCommonAttributeText(update.uuid, next.name, next.synonym, next.comment, *pattern,
+                                 buildCommonAttributeContent(contentUuids), next.autoUse);
+    const FileRow* versionsRow = findFile(rows, kVersionsFile);
+    if (versionsRow == nullptr) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(versionsRow->stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    VersionsFile versions;
+    const bool haveVersion = readVersions(*versionsText, versions, nullptr) &&
+                             std::any_of(versions.files.begin(), versions.files.end(),
+                                         [&](const auto& entry) {
+                                             return v8::base::equalsIgnoreCase(entry.first,
+                                                                               update.uuid);
+                                         });
+    const std::optional<std::u16string> updatedVersions =
+        haveVersion ? bumpVersionEntry(*versionsText, update.uuid, error)
+                    : addVersionEntry(*versionsText, update.uuid,
+                                      v8::base::Guid::generate().toString(), error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> descriptorPayload = encodePayload(descriptor);
+    if (!replaceFileRow(editor, kConfigTable, *row,
+                        v8::storage::deflateStored(descriptorPayload), descriptorPayload.size(),
+                        error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    if (!replaceFileRow(editor, kConfigTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(), error)) {
+        return false;
+    }
+    std::size_t removedCaches = 0;
+    if (!resetStructuralCaches(editor, &removedCaches, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = update.uuid;
+        result->name = next.name;
+        result->cachesReset = removedCaches;
     }
     return true;
 }

@@ -3027,6 +3027,67 @@ V8_TEST(metadata_session_parameter_creates_first_configuration) {
     }
 }
 
+/// Общий реквизит — ещё один объект без физической таблицы: проверяем
+/// создание, чтение и правку свойств на первой конфигурации (ADR-0089).
+V8_TEST(metadata_common_attributes_round_trip) {
+    TempFile file("common-attributes");
+    std::u16string error;
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CommonAttributeDraft draft;
+        draft.name = u"ОбщийРеквизит1";
+        draft.synonym = u"Общий реквизит 1";
+        draft.length = 80;
+        draft.autoUse = false;
+        v8::metadata::CommonAttributeResult created;
+        CHECK(v8::metadata::addCommonAttribute(*editor, draft, &created, &error));
+        CHECK(created.configurationCreated);
+        CHECK(!created.uuid.empty());
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::CommonAttributeInfo> attributes;
+    CHECK(v8::metadata::listCommonAttributes(file.path(), &attributes, &error));
+    CHECK_EQ(attributes.size(), 1u);
+    if (!attributes.empty()) {
+        CHECK_EQ(attributes.front().name, u"ОбщийРеквизит1");
+        CHECK_EQ(attributes.front().synonym, u"Общий реквизит 1");
+        CHECK(attributes.front().kind == v8::metadata::AttributeKind::String);
+        CHECK_EQ(attributes.front().length, 80u);
+        CHECK(!attributes.front().autoUse);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CommonAttributeUpdate update;
+        update.uuid = attributes.front().uuid;
+        update.newName = u"ОбщийРеквизит2";
+        update.synonym = u"Новый синоним";
+        update.comment = u"Комментарий";
+        update.kind = v8::metadata::AttributeKind::Number;
+        update.digits = 12;
+        update.fraction = 3;
+        update.autoUse = true;
+        v8::metadata::CommonAttributeResult saved;
+        CHECK(v8::metadata::updateCommonAttribute(*editor, update, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listCommonAttributes(file.path(), &attributes, &error));
+    CHECK_EQ(attributes.size(), 1u);
+    if (!attributes.empty()) {
+        CHECK_EQ(attributes.front().name, u"ОбщийРеквизит2");
+        CHECK_EQ(attributes.front().synonym, u"Новый синоним");
+        CHECK_EQ(attributes.front().comment, u"Комментарий");
+        CHECK(attributes.front().kind == v8::metadata::AttributeKind::Number);
+        CHECK_EQ(attributes.front().digits, 12u);
+        CHECK_EQ(attributes.front().fraction, 3u);
+        CHECK(attributes.front().autoUse);
+    }
+}
+
 /// Корневой модуль тоже может быть первой правкой: в пустой базе чтение
 /// отвечает «модуля нет» без ошибки, запись создаёт конфигурацию (ADR-0085).
 V8_TEST(metadata_root_module_creates_first_configuration) {

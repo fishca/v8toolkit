@@ -167,6 +167,9 @@ void printUsage() {
     printLine(u"  v8tool 1cd sessionparams <файл.1CD>  параметры сеанса");
     printLine(u"  v8tool 1cd addsessionparam <файл.1CD> <имя> [--type …] [--synonym]");
     printLine(u"  v8tool 1cd setsessionparam <файл.1CD> <имя> [--new-name|--type|…]");
+    printLine(u"  v8tool 1cd commonattrs <файл.1CD>  общие реквизиты");
+    printLine(u"  v8tool 1cd addcommonattr <файл.1CD> <имя> [--type …] [--synonym]");
+    printLine(u"  v8tool 1cd setcommonattr <файл.1CD> <имя|uuid> [--new-name|--type|…]");
     printLine(u"  v8tool 1cd addcatalog <файл.1CD> <имя>   добавить справочник (--stage — только неприменённая)");
     printLine(u"                                                (--uuid, --dry-run, --no-backup)");
     printLine(u"                                                таблицы создаст платформа при "
@@ -4315,6 +4318,276 @@ int runOneCd(const std::vector<std::string>& args,
         }
         return false;
     };
+
+    const auto splitCommaList = [](const std::string& text) {
+        std::vector<std::string> result;
+        std::size_t start = 0;
+        while (start <= text.size()) {
+            const std::size_t comma = text.find(',', start);
+            std::string part = text.substr(start, comma == std::string::npos
+                                                       ? std::string::npos
+                                                       : comma - start);
+            const std::size_t first = part.find_first_not_of(" \t");
+            const std::size_t last = part.find_last_not_of(" \t");
+            if (first != std::string::npos) {
+                result.push_back(part.substr(first, last - first + 1));
+            }
+            if (comma == std::string::npos) {
+                break;
+            }
+            start = comma + 1;
+        }
+        return result;
+    };
+
+    const auto parseCommonType = [](const std::string& spec,
+                                    v8::metadata::CommonAttributeDraft* draft) {
+        const std::u16string type = v8::base::fromUtf8(spec);
+        if (type.rfind(u"ref:", 0) == 0) {
+            draft->kind = v8::metadata::AttributeKind::Reference;
+            draft->referenceName = type.substr(4);
+            return true;
+        }
+        if (type == u"date") {
+            draft->kind = v8::metadata::AttributeKind::Date;
+            return true;
+        }
+        if (type == u"bool") {
+            draft->kind = v8::metadata::AttributeKind::Boolean;
+            return true;
+        }
+        if (type.rfind(u"number", 0) == 0) {
+            draft->kind = v8::metadata::AttributeKind::Number;
+            draft->digits = 10;
+            draft->fraction = 2;
+            const std::size_t colon = type.find(u':');
+            if (colon != std::u16string::npos) {
+                const std::u16string qualifiers = type.substr(colon + 1);
+                const std::size_t dot = qualifiers.find(u'.');
+                draft->digits = static_cast<std::uint32_t>(
+                    std::stoul(v8::base::toUtf8(qualifiers.substr(0, dot))));
+                if (dot != std::u16string::npos) {
+                    draft->fraction = static_cast<std::uint32_t>(
+                        std::stoul(v8::base::toUtf8(qualifiers.substr(dot + 1))));
+                }
+            }
+            return true;
+        }
+        if (type.rfind(u"string", 0) == 0) {
+            draft->kind = v8::metadata::AttributeKind::String;
+            const std::size_t colon = type.find(u':');
+            if (colon != std::u16string::npos) {
+                draft->length = static_cast<std::uint32_t>(
+                    std::stoul(v8::base::toUtf8(type.substr(colon + 1))));
+            }
+            return true;
+        }
+        return false;
+    };
+
+    if (subcommand == "commonattrs") {
+        if (args.size() < 4) {
+            printError(u"Использование: v8tool 1cd commonattrs <база>");
+            return 2;
+        }
+        std::vector<v8::metadata::CommonAttributeInfo> attributes;
+        std::u16string error;
+        if (!v8::metadata::listCommonAttributes(paths[3], &attributes, &error)) {
+            printError(error);
+            return 1;
+        }
+        for (const auto& attribute : attributes) {
+            std::u16string content;
+            for (const std::u16string& item : attribute.contentNames) {
+                if (!content.empty()) {
+                    content += u",";
+                }
+                content += item;
+            }
+            printLine(attribute.uuid + u"\t" + attribute.name + u"\t" +
+                      attribute.typeText + u"\t" + attribute.synonym + u"\t" + content);
+        }
+        return 0;
+    }
+
+    if (subcommand == "addcommonattr") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd addcommonattr <база> <имя> "
+                       u"[--type string[:N]|number[:D.F]|date|bool|ref:<Справочник>] "
+                       u"[--synonym <текст>] [--comment <текст>] [--content <Справочники>] "
+                       u"[--no-auto-use] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::metadata::CommonAttributeDraft draft;
+        draft.name = v8::base::fromUtf8(args[4]);
+        std::string synonym;
+        std::string comment;
+        std::string content;
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string key(flag);
+                if (args[i] == key && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (args[i].rfind(key + "=", 0) == 0) {
+                    value = args[i].substr(key.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            std::string type;
+            if (takeValue("--type", type)) {
+                if (!parseCommonType(type, &draft)) {
+                    printError(u"Неизвестный тип: " + v8::base::fromUtf8(type));
+                    return 2;
+                }
+            } else if (takeValue("--synonym", synonym)) {
+            } else if (takeValue("--comment", comment)) {
+            } else if (takeValue("--content", content)) {
+            } else if (args[i] == "--no-auto-use") {
+                draft.autoUse = false;
+            } else if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        draft.synonym = v8::base::fromUtf8(synonym);
+        draft.comment = v8::base::fromUtf8(comment);
+        for (const std::string& part : splitCommaList(content)) {
+            draft.content.push_back(v8::base::fromUtf8(part));
+        }
+        std::u16string error;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::CommonAttributeResult result;
+        if (!v8::metadata::addCommonAttribute(*editor, draft, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        if (result.configurationCreated) {
+            printLine(u"Создана первая конфигурация базы: «Конфигурация», язык «Русский».");
+        }
+        printLine(u"Общий реквизит «" + result.name + u"» создан: " + result.uuid);
+        if (result.cachesReset != 0) {
+            printLine(u"Кэши состава PARAMS сброшены (" + u16Number(result.cachesReset) + u").");
+        }
+        return 0;
+    }
+
+    if (subcommand == "setcommonattr") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd setcommonattr <база> <имя|uuid> "
+                       u"[--new-name <имя>] [--type ...] [--synonym <текст>] "
+                       u"[--comment <текст>] [--content <Справочники>] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        const std::u16string target = v8::base::fromUtf8(args[4]);
+        std::vector<v8::metadata::CommonAttributeInfo> attributes;
+        std::u16string error;
+        if (!v8::metadata::listCommonAttributes(paths[3], &attributes, &error)) {
+            printError(error);
+            return 1;
+        }
+        const v8::metadata::CommonAttributeInfo* found = nullptr;
+        for (const auto& attribute : attributes) {
+            if (v8::base::equalsIgnoreCase(attribute.uuid, target) ||
+                v8::base::equalsIgnoreCase(attribute.name, target)) {
+                found = &attribute;
+                break;
+            }
+        }
+        if (found == nullptr) {
+            printError(u"Общий реквизит не найден: " + target);
+            return 1;
+        }
+        v8::metadata::CommonAttributeUpdate update;
+        update.uuid = found->uuid;
+        update.referenceTypeUuids = found->referenceTypeUuids;
+        v8::metadata::CommonAttributeDraft parsed;
+        parsed.kind = found->kind;
+        parsed.length = found->length;
+        parsed.digits = found->digits;
+        parsed.fraction = found->fraction;
+        std::string synonym = v8::base::toUtf8(found->synonym);
+        std::string comment = v8::base::toUtf8(found->comment);
+        std::string content;
+        bool contentGiven = false;
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string key(flag);
+                if (args[i] == key && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (args[i].rfind(key + "=", 0) == 0) {
+                    value = args[i].substr(key.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            std::string value;
+            if (takeValue("--new-name", value)) {
+                update.newName = v8::base::fromUtf8(value);
+            } else if (takeValue("--type", value)) {
+                if (!parseCommonType(value, &parsed)) {
+                    printError(u"Неизвестный тип: " + v8::base::fromUtf8(value));
+                    return 2;
+                }
+                update.kind = parsed.kind;
+                update.length = parsed.length;
+                update.digits = parsed.digits;
+                update.fraction = parsed.fraction;
+                if (parsed.kind == v8::metadata::AttributeKind::Reference) {
+                    update.referenceName = parsed.referenceName;
+                }
+            } else if (takeValue("--synonym", synonym)) {
+            } else if (takeValue("--comment", comment)) {
+            } else if (takeValue("--content", content)) {
+                contentGiven = true;
+            } else if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        update.synonym = v8::base::fromUtf8(synonym);
+        update.comment = v8::base::fromUtf8(comment);
+        if (contentGiven) {
+            update.content.emplace();
+            for (const std::string& part : splitCommaList(content)) {
+                update.content->push_back(v8::base::fromUtf8(part));
+            }
+        }
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::CommonAttributeResult result;
+        if (!v8::metadata::updateCommonAttribute(*editor, update, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Общий реквизит «" + result.name + u"» сохранён");
+        return 0;
+    }
 
     if (subcommand == "sessionparams") {
         if (args.size() < 4) {

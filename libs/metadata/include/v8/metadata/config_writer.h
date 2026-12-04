@@ -502,6 +502,85 @@ bool updateSessionParameter(v8::storage::DatabaseEditor& editor,
                             const SessionParameterUpdate& update,
                             SessionParameterResult* result, std::u16string* error);
 
+/// Общий реквизит: коллекция `15794563-ccec-41f6-a83c-ec5f7b9a5bc1`.
+/// Физической таблицы у самого объекта нет — его поля добавляются в таблицы
+/// объектов состава при применении конфигурации.
+struct CommonAttributeDraft {
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    AttributeKind kind = AttributeKind::String;
+    std::uint32_t length = 50;
+    std::uint32_t digits = 10;
+    std::uint32_t fraction = 2;
+    /// Для `Reference`: имя справочника-цели (допускается список через запятую).
+    std::u16string referenceName;
+    /// Состав: имена справочников, в таблицы которых добавляется реквизит.
+    std::vector<std::u16string> content;
+    /// Автоиспользование в объектах состава.
+    bool autoUse = true;
+};
+
+struct CommonAttributeInfo {
+    std::u16string uuid;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    AttributeKind kind = AttributeKind::String;
+    std::uint32_t length = 0;
+    std::uint32_t digits = 0;
+    std::uint32_t fraction = 0;
+    std::u16string typeText;
+    /// UUID типов ссылки (для диалога правки).
+    std::vector<std::u16string> referenceTypeUuids;
+    /// Состав: UUID объектов и их имена (справочники).
+    std::vector<std::u16string> contentUuids;
+    std::vector<std::u16string> contentNames;
+    bool autoUse = true;
+};
+
+struct CommonAttributeResult {
+    std::u16string uuid;
+    std::u16string name;
+    bool configurationCreated = false;
+    std::size_t cachesReset = 0;
+};
+
+/// Создаёт общий реквизит в применённой конфигурации.  Пустая база получает
+/// первую конфигурацию этой же записью, как остальные объекты (ADR-0033).
+bool addCommonAttribute(v8::storage::DatabaseEditor& editor,
+                        const CommonAttributeDraft& draft,
+                        CommonAttributeResult* result, std::u16string* error);
+
+/// Все общие реквизиты применённой конфигурации.
+bool listCommonAttributes(const std::filesystem::path& databasePath,
+                          std::vector<CommonAttributeInfo>* attributes,
+                          std::u16string* error);
+
+struct CommonAttributeUpdate {
+    std::u16string uuid;
+    std::u16string newName;
+    std::u16string synonym;
+    std::u16string comment;
+    std::optional<AttributeKind> kind;
+    std::optional<std::uint32_t> length;
+    std::optional<std::uint32_t> digits;
+    std::optional<std::uint32_t> fraction;
+    std::u16string referenceName;
+    /// Сохранённые UUID типов ссылки: позволяют менять синоним/комментарий,
+    /// не выбирая справочник заново.
+    std::vector<std::u16string> referenceTypeUuids;
+    /// Новый состав; `std::nullopt` — не менять существующий.
+    std::optional<std::vector<std::u16string>> content;
+    std::optional<bool> autoUse;
+};
+
+/// Меняет имя, синоним, комментарий, тип или состав (Content) общего
+/// реквизита.  В составе пока поддерживаются справочники целиком.
+bool updateCommonAttribute(v8::storage::DatabaseEditor& editor,
+                           const CommonAttributeUpdate& update,
+                           CommonAttributeResult* result, std::u16string* error);
+
 /// Читает свойства общего модуля (имя, синоним, комментарий, флаги).
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,
                                 std::u16string_view name, CommonModuleDraft* properties,
