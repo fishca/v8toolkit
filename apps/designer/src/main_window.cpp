@@ -2306,6 +2306,37 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         return;
     }
 
+    if (kind == static_cast<int>(TreeNodeKind::Section) && cfReader_ != nullptr) {
+        const QVariant categoryData = item->data(0, CategoryIndexRole);
+        const QVariant objectData = item->data(0, ObjectIndexRole);
+        const QVariant sectionData = item->data(0, SectionIndexRole);
+        if (categoryData.isValid() && objectData.isValid() && sectionData.isValid()) {
+            v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+            const int categoryIndex = categoryData.toInt();
+            const int objectIndex = objectData.toInt();
+            if (categoryIndex >= 0 &&
+                categoryIndex < static_cast<int>(configuration.categories.size()) &&
+                objectIndex >= 0 &&
+                objectIndex < static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+                const v8::metadata::cf::Object& object =
+                    configuration.categories[categoryIndex].objects[objectIndex];
+                const int sectionIndex = sectionData.toInt();
+                if (object.typeTitle == u"План обмена" && sectionIndex >= 0 &&
+                    sectionIndex < static_cast<int>(object.sections.size()) &&
+                    object.sections[sectionIndex].kind ==
+                        v8::metadata::cf::SectionKind::TabularSections) {
+                    QMenu menu(this);
+                    QAction* add = menu.addAction(QStringLiteral("Добавить табличную часть…"));
+                    connect(add, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+                        addExchangePlanTabularSection(categoryIndex, objectIndex, true);
+                    });
+                    menu.exec(tree_->viewport()->mapToGlobal(anchor));
+                    return;
+                }
+            }
+        }
+    }
+
     if (kind != static_cast<int>(TreeNodeKind::Object) &&
         kind != static_cast<int>(TreeNodeKind::Attribute)) {
         return;
@@ -2324,8 +2355,13 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                 categoryIndex < static_cast<int>(configuration.categories.size())) {
                 v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
                 const int objectIndex = objectData.toInt();
+                const int sectionIndex = sectionData.toInt();
                 if (objectIndex >= 0 && objectIndex < static_cast<int>(category.objects.size()) &&
-                    category.objects[objectIndex].typeTitle == u"План обмена") {
+                    category.objects[objectIndex].typeTitle == u"План обмена" &&
+                    sectionIndex >= 0 &&
+                    sectionIndex < static_cast<int>(category.objects[objectIndex].sections.size()) &&
+                    category.objects[objectIndex].sections[sectionIndex].kind ==
+                        v8::metadata::cf::SectionKind::Attributes) {
                     QMenu menu(this);
                     QAction* properties =
                         menu.addAction(QStringLiteral("Свойства реквизита…"));
