@@ -18,6 +18,7 @@ class QCloseEvent;
 class QDockWidget;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QPlainTextEdit;
 class QPoint;
 class QPushButton;
@@ -188,6 +189,9 @@ private:
     enum class FailureReport { Dialog, Output };
 
     void buildMenu();
+    /// Подменю «Сервис → Версия 1С»: автоматический выбор или конкретная
+    /// установленная версия; выбор сохраняется в QSettings (ADR-0091).
+    void buildPlatformVersionMenu(QMenu* menu);
     void buildCentralWidget();
     /// Перекрашивает оболочку и (при rebuildViews) пересобирает открытые
     /// формы и галерею: их палитры читаются при создании контролов.

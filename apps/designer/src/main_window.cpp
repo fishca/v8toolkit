@@ -32,6 +32,7 @@
 #include <QDockWidget>
 #include <QVersionNumber>
 #include <QProcess>
+#include <QSettings>
 #include <QPushButton>
 #include <QSet>
 #include <QSize>
@@ -561,6 +562,9 @@ void MainWindow::buildMenu() {
     connect(launchThickClient, &QAction::triggered, this, [this] {
         launchPlatform(PlatformLaunch::ThickClient);
     });
+    serviceMenu->addSeparator();
+    QMenu* versionMenu = serviceMenu->addMenu(QStringLiteral("Версия 1С"));
+    buildPlatformVersionMenu(versionMenu);
     connect(serviceMenu, &QMenu::aboutToShow, this,
             [this, launchConfigurator, launchThinClient, launchThickClient] {
                 const bool hasBase =
@@ -6569,18 +6573,18 @@ bool MainWindow::addTabularSectionAttributeByName(const QString& catalog, const 
 
 namespace {
 
-/// Путь к 1cv8.exe: переменная V8_1CV8_EXE, иначе самая свежая из обычных
-/// установок.  Платформа нужна только для применения конфигурации: таблицы
-/// перестраивает она (ADR-0042).
-QString findPlatformExecutable() {
-    const QString override = qEnvironmentVariable("V8_1CV8_EXE");
-    if (!override.isEmpty() && QFileInfo::exists(override)) {
-        return override;
-    }
+/// Установленная платформа: версия, путь к толстому клиенту/конфигуратору и
+/// разрядность.  Один каталог версии может быть установлен и в x86, и в x64.
+struct PlatformInstallation {
+    QVersionNumber version;
+    QString executable;
+    QString architecture;
+};
+
+std::vector<PlatformInstallation> installedPlatforms() {
     const QStringList roots = {QStringLiteral("C:/Program Files/1cv8"),
                                QStringLiteral("C:/Program Files (x86)/1cv8")};
-    QString best;
-    QVersionNumber bestVersion;
+    std::vector<PlatformInstallation> result;
     for (const QString& root : roots) {
         QDir dir(root);
         if (!dir.exists()) {
@@ -6592,13 +6596,74 @@ QString findPlatformExecutable() {
             if (version.isNull() || !QFileInfo::exists(candidate)) {
                 continue;
             }
-            if (best.isEmpty() || version > bestVersion) {
-                best = candidate;
-                bestVersion = version;
-            }
+            result.push_back(PlatformInstallation{
+                version, candidate,
+                root.contains(QStringLiteral("(x86)")) ? QStringLiteral("x86")
+                                                       : QStringLiteral("x64")});
         }
     }
-    return best;
+    std::sort(result.begin(), result.end(), [](const PlatformInstallation& lhs,
+                                               const PlatformInstallation& rhs) {
+        if (lhs.version != rhs.version) {
+            return lhs.version > rhs.version;
+        }
+        // При равной версии предпочитаем x64, как старый поиск (он обходил
+        // C:/Program Files раньше x86).
+        return lhs.architecture == QStringLiteral("x64") &&
+               rhs.architecture == QStringLiteral("x86");
+    });
+    return result;
+}
+
+/// Путь к 1cv8.exe: переменная V8_1CV8_EXE, иначе самая свежая из обычных
+/// установок.  Без явного выбора эта версия используется и для запуска
+/// клиентов, и для применения конфигурации.
+QString findPlatformExecutable() {
+    const QString override = qEnvironmentVariable("V8_1CV8_EXE");
+    if (!override.isEmpty() && QFileInfo::exists(override)) {
+        return override;
+    }
+    const std::vector<PlatformInstallation> platforms = installedPlatforms();
+    return platforms.empty() ? QString() : platforms.front().executable;
+}
+
+/// Выбор версии из меню «Сервис», сохранённый в QSettings.  Пустое значение —
+/// автоматический выбор последней установленной версии.
+QString rawPlatformPreference() {
+    QSettings stored(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("v8toolkit"),
+                     QStringLiteral("v8designer"));
+    // Пустое значение — это осознанный выбор «Автоматически»; отличаем его от
+    // отсутствия ключа, иначе портативная настройка вернула бы старую версию.
+    if (stored.contains(QStringLiteral("service/platformExecutable"))) {
+        return stored.value(QStringLiteral("service/platformExecutable")).toString();
+    }
+    QSettings portable(QCoreApplication::applicationDirPath() +
+                           QStringLiteral("/v8designer.ini"),
+                       QSettings::IniFormat);
+    return portable.value(QStringLiteral("service/platformExecutable")).toString();
+}
+
+void savePlatformPreference(const QString& executable) {
+    QSettings stored(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("v8toolkit"),
+                     QStringLiteral("v8designer"));
+    stored.setValue(QStringLiteral("service/platformExecutable"), executable);
+    stored.sync();
+    // Портативный файл тоже обновляем: при смене режима хранения настройка не
+    // должна «воскресать» старой версией.
+    QSettings portable(QCoreApplication::applicationDirPath() +
+                           QStringLiteral("/v8designer.ini"),
+                       QSettings::IniFormat);
+    portable.setValue(QStringLiteral("service/platformExecutable"), executable);
+    portable.sync();
+}
+
+/// Явно выбранная версия, если её файл ещё существует; иначе автоматическая.
+QString selectedPlatformExecutable() {
+    const QString saved = rawPlatformPreference();
+    if (!saved.isEmpty() && QFileInfo::exists(saved)) {
+        return saved;
+    }
+    return findPlatformExecutable();
 }
 
 /// Клиентский исполняемый файл: тонкий клиент лежит рядом с `1cv8.exe`
@@ -6609,15 +6674,14 @@ QString findPlatformClientExecutable(bool thin) {
         if (!override.isEmpty() && QFileInfo::exists(override)) {
             return override;
         }
-        const QString thick = findPlatformExecutable();
-        if (thick.isEmpty()) {
-            return {};
-        }
-        const QString candidate =
-            QFileInfo(thick).absolutePath() + QStringLiteral("/1cv8c.exe");
-        return QFileInfo::exists(candidate) ? candidate : QString();
     }
-    return findPlatformExecutable();
+    const QString base = selectedPlatformExecutable();
+    if (!thin || base.isEmpty()) {
+        return base;
+    }
+    const QString candidate =
+        QFileInfo(base).absolutePath() + QStringLiteral("/1cv8c.exe");
+    return QFileInfo::exists(candidate) ? candidate : QString();
 }
 
 } // namespace
@@ -6738,7 +6802,7 @@ bool MainWindow::updateDatabaseConfiguration(QString* error) {
         }
     }
 
-    const QString executable = findPlatformExecutable();
+    const QString executable = findPlatformClientExecutable(false);
     if (executable.isEmpty()) {
         reloadConfigurationSilently();
         *error = nativeError.isEmpty()
@@ -6846,6 +6910,56 @@ void MainWindow::launchPlatform(PlatformLaunch mode) {
             : (thin ? QStringLiteral("Тонкий клиент 1С") : QStringLiteral("Толстый клиент 1С"));
     appendOutput(QStringLiteral("Запущен %1: %2").arg(title, executable));
     statusBar()->showMessage(QStringLiteral("Запущен %1").arg(title), 5000);
+}
+
+void MainWindow::buildPlatformVersionMenu(QMenu* menu) {
+    auto* group = new QActionGroup(menu);
+    group->setExclusive(true);
+    const std::vector<PlatformInstallation> platforms = installedPlatforms();
+    const QString saved = rawPlatformPreference();
+    const bool savedExists = !saved.isEmpty() && QFileInfo::exists(saved);
+    QString automatic = QStringLiteral("Автоматически (последняя установленная)");
+    if (!platforms.empty()) {
+        automatic += QStringLiteral(" — %1 (%2)")
+                         .arg(platforms.front().version.toString(), platforms.front().architecture);
+    }
+    QAction* autoAction = menu->addAction(automatic);
+    autoAction->setCheckable(true);
+    autoAction->setChecked(!savedExists);
+    autoAction->setToolTip(QStringLiteral("Выбирать самую свежую установленную версию 1С"));
+    bool matchedSaved = false;
+    group->addAction(autoAction);
+    connect(autoAction, &QAction::triggered, this, [this] {
+        savePlatformPreference(QString());
+        appendOutput(QStringLiteral("Версия 1С: автоматический выбор последней установленной"));
+    });
+    menu->addSeparator();
+    if (platforms.empty()) {
+        QAction* none = menu->addAction(QStringLiteral("Установленные версии не найдены"));
+        none->setEnabled(false);
+        return;
+    }
+    for (const PlatformInstallation& platform : platforms) {
+        QAction* action = menu->addAction(
+            QStringLiteral("%1 (%2)").arg(platform.version.toString(), platform.architecture));
+        action->setCheckable(true);
+        action->setToolTip(platform.executable);
+        const bool checked =
+            savedExists &&
+            QFileInfo(platform.executable).canonicalFilePath() ==
+                QFileInfo(saved).canonicalFilePath();
+        action->setChecked(checked);
+        matchedSaved = matchedSaved || checked;
+        group->addAction(action);
+        const QString executable = platform.executable;
+        connect(action, &QAction::triggered, this, [this, executable] {
+            savePlatformPreference(executable);
+            appendOutput(QStringLiteral("Версия 1С для запуска: %1").arg(executable));
+        });
+    }
+    if (!matchedSaved) {
+        autoAction->setChecked(true);
+    }
 }
 
 void MainWindow::appendOutput(const QString& text) {
