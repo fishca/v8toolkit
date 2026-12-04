@@ -3442,6 +3442,28 @@ V8_TEST(metadata_exchange_plan_tabular_sections_round_trip) {
                                                         u"ПланОбмена1", &sections, &error));
     CHECK_EQ(sections.size(), 1u);
     {
+        const std::unique_ptr<v8::metadata::cf::Reader> reader =
+            v8::metadata::cf::Reader::open(file.path(), &error);
+        CHECK(reader != nullptr);
+        if (reader != nullptr) {
+            const v8::metadata::cf::Section* tabular = nullptr;
+            for (const v8::metadata::cf::Category& category : reader->configuration().categories) {
+                for (const v8::metadata::cf::Object& object : category.objects) {
+                    if (object.typeTitle == u"План обмена" && object.name == u"ПланОбмена1") {
+                        CHECK(reader->loadSections(
+                            const_cast<v8::metadata::cf::Object&>(object)));
+                        tabular = object.section(
+                            v8::metadata::cf::SectionKind::TabularSections);
+                    }
+                }
+            }
+            CHECK(tabular != nullptr);
+            if (tabular != nullptr) {
+                CHECK_EQ(tabular->entries.size(), 1u);
+            }
+        }
+    }
+    {
         const std::unique_ptr<v8::storage::DatabaseEditor> editor =
             v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
         CHECK(editor != nullptr);
