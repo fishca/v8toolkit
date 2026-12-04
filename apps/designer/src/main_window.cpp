@@ -2330,6 +2330,20 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                     connect(add, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
                         addExchangePlanTabularSection(categoryIndex, objectIndex, true);
                     });
+                    const auto& sectionEntries = object.sections[sectionIndex].entries;
+                    if (!sectionEntries.empty()) {
+                        QMenu* attributes =
+                            menu.addMenu(QStringLiteral("Добавить реквизит ТЧ…"));
+                        for (int i = 0; i < static_cast<int>(sectionEntries.size()); ++i) {
+                            const QString tabularName = toQString(sectionEntries[i].name);
+                            QAction* action = attributes->addAction(tabularName);
+                            connect(action, &QAction::triggered, this,
+                                    [this, categoryIndex, objectIndex, i] {
+                                        addExchangePlanTabularAttribute(
+                                            categoryIndex, objectIndex, i, true);
+                                    });
+                        }
+                    }
                     menu.exec(tree_->viewport()->mapToGlobal(anchor));
                     return;
                 }
@@ -6239,18 +6253,6 @@ void MainWindow::createExchangePlanForm(const QString& planName) {
         QMessageBox::warning(this, QStringLiteral("Создать форму в базе"),
                              toQString(failure));
         return;
-    }
-    if (dialog.applyImmediately()) {
-        v8::metadata::ApplyResult applied;
-        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure)) {
-            editor->discard();
-            reloadConfigurationSilently();
-            QMessageBox::warning(this, QStringLiteral("Создать форму в базе"),
-                                 QStringLiteral("Форма записана в CONFIGSAVE, но "
-                                                "применить не удалось:\n%1")
-                                     .arg(toQString(failure)));
-            return;
-        }
     }
     if (!editor->save(&failure)) {
         editor->discard();
