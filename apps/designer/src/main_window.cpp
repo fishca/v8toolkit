@@ -538,6 +538,41 @@ void MainWindow::buildMenu() {
     checkAction->setShortcut(QKeySequence(Qt::Key_F7));
     connect(checkAction, &QAction::triggered, this, [this] { checkModule(); });
 
+    QMenu* serviceMenu = menuBar()->addMenu(QStringLiteral("&Сервис"));
+    serviceMenu->setToolTipsVisible(true);
+    QAction* launchConfigurator =
+        serviceMenu->addAction(QStringLiteral("Запустить Конфигуратор 1С"));
+    QAction* launchThinClient =
+        serviceMenu->addAction(QStringLiteral("Запустить Тонкий клиент"));
+    QAction* launchThickClient =
+        serviceMenu->addAction(QStringLiteral("Запустить Толстый клиент"));
+    launchConfigurator->setToolTip(
+        QStringLiteral("1cv8.exe DESIGNER /F <открытая база>"));
+    launchThinClient->setToolTip(
+        QStringLiteral("1cv8c.exe ENTERPRISE /F <открытая база>"));
+    launchThickClient->setToolTip(
+        QStringLiteral("1cv8.exe ENTERPRISE /F <открытая база>"));
+    connect(launchConfigurator, &QAction::triggered, this, [this] {
+        launchPlatform(PlatformLaunch::Configurator);
+    });
+    connect(launchThinClient, &QAction::triggered, this, [this] {
+        launchPlatform(PlatformLaunch::ThinClient);
+    });
+    connect(launchThickClient, &QAction::triggered, this, [this] {
+        launchPlatform(PlatformLaunch::ThickClient);
+    });
+    connect(serviceMenu, &QMenu::aboutToShow, this,
+            [this, launchConfigurator, launchThinClient, launchThickClient] {
+                const bool hasBase =
+                    !cfPath_.isEmpty() &&
+                    !CatalogCreate::databasePath(
+                         std::filesystem::path(cfPath_.toStdU16String()))
+                         .empty();
+                launchConfigurator->setEnabled(hasBase);
+                launchThinClient->setEnabled(hasBase);
+                launchThickClient->setEnabled(hasBase);
+            });
+
     QMenu* windowMenu = menuBar()->addMenu(QStringLiteral("&Окно"));
     QAction* cascadeAction = windowMenu->addAction(QStringLiteral("Каскадом"));
     connect(cascadeAction, &QAction::triggered, this, [this] {
@@ -6566,6 +6601,25 @@ QString findPlatformExecutable() {
     return best;
 }
 
+/// Клиентский исполняемый файл: тонкий клиент лежит рядом с `1cv8.exe`
+/// (`1cv8c.exe`), толстый и конфигуратор — это сам `1cv8.exe`.
+QString findPlatformClientExecutable(bool thin) {
+    if (thin) {
+        const QString override = qEnvironmentVariable("V8_1CV8C_EXE");
+        if (!override.isEmpty() && QFileInfo::exists(override)) {
+            return override;
+        }
+        const QString thick = findPlatformExecutable();
+        if (thick.isEmpty()) {
+            return {};
+        }
+        const QString candidate =
+            QFileInfo(thick).absolutePath() + QStringLiteral("/1cv8c.exe");
+        return QFileInfo::exists(candidate) ? candidate : QString();
+    }
+    return findPlatformExecutable();
+}
+
 } // namespace
 
 void MainWindow::refreshUpdateAvailability() {
@@ -6745,6 +6799,53 @@ bool MainWindow::updateDatabaseConfiguration(QString* error) {
         updateDbButton_->setEnabled(false);
     }
     return true;
+}
+
+void MainWindow::launchPlatform(PlatformLaunch mode) {
+    if (cfPath_.isEmpty()) {
+        QMessageBox::information(
+            this, QStringLiteral("Сервис"),
+            QStringLiteral("Сначала откройте файловую базу 1С или создайте новую."));
+        return;
+    }
+    const bool thin = mode == PlatformLaunch::ThinClient;
+    const QString executable = findPlatformClientExecutable(thin);
+    if (executable.isEmpty()) {
+        const QString expected = thin ? QStringLiteral("1cv8c.exe (тонкий клиент)")
+                                      : QStringLiteral("1cv8.exe");
+        QMessageBox::warning(
+            this, QStringLiteral("Сервис"),
+            QStringLiteral("Не найден %1. Укажите путь в переменной %2 "
+                           "или установите платформу 1С.")
+                .arg(expected,
+                     thin ? QStringLiteral("V8_1CV8C_EXE") : QStringLiteral("V8_1CV8_EXE")));
+        return;
+    }
+    const std::filesystem::path databaseFile =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (databaseFile.empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("Сервис"),
+            QStringLiteral("Запуск 1С поддерживается только для файловой базы 1CD."));
+        return;
+    }
+    const QString databasePath = QFileInfo(toQString(databaseFile.u16string())).absolutePath();
+    QStringList arguments;
+    arguments << (mode == PlatformLaunch::Configurator ? QStringLiteral("DESIGNER")
+                                                       : QStringLiteral("ENTERPRISE"));
+    arguments << QStringLiteral("/F") << databasePath;
+    if (!QProcess::startDetached(executable, arguments, databasePath)) {
+        appendOutput(QStringLiteral("Не удалось запустить 1С: %1").arg(executable));
+        QMessageBox::warning(this, QStringLiteral("Сервис"),
+                             QStringLiteral("Не удалось запустить %1.").arg(executable));
+        return;
+    }
+    const QString title =
+        mode == PlatformLaunch::Configurator
+            ? QStringLiteral("Конфигуратор 1С")
+            : (thin ? QStringLiteral("Тонкий клиент 1С") : QStringLiteral("Толстый клиент 1С"));
+    appendOutput(QStringLiteral("Запущен %1: %2").arg(title, executable));
+    statusBar()->showMessage(QStringLiteral("Запущен %1").arg(title), 5000);
 }
 
 void MainWindow::appendOutput(const QString& text) {
