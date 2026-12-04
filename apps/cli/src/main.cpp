@@ -179,6 +179,10 @@ void printUsage() {
     printLine(u"  v8tool 1cd addplanattr <файл.1CD> <план> <имя> [--type …] [--synonym]");
     printLine(u"  v8tool 1cd setplanattr <файл.1CD> <план> <имя> [--new-name|--type|…]");
     printLine(u"  v8tool 1cd removeplanattr <файл.1CD> <план> <имя>  удалить реквизит плана");
+    printLine(u"  v8tool 1cd planforms <файл.1CD> <план>  формы плана обмена");
+    printLine(u"  v8tool 1cd addplanform <файл.1CD> <план> <имя> [--synonym] [--from]");
+    printLine(u"  v8tool 1cd setplanform <файл.1CD> <план> <имя> [--new-name|--synonym]");
+    printLine(u"  v8tool 1cd removeplanform <файл.1CD> <план> <имя>  удалить форму плана");
     printLine(u"  v8tool 1cd addcatalog <файл.1CD> <имя>   добавить справочник (--stage — только неприменённая)");
     printLine(u"                                                (--uuid, --dry-run, --no-backup)");
     printLine(u"                                                таблицы создаст платформа при "
@@ -5146,6 +5150,162 @@ int runOneCd(const std::vector<std::string>& args,
             return 1;
         }
         printLine(u"Реквизит плана «" + v8::base::fromUtf8(args[5]) + u"» удалён");
+        return 0;
+    }
+
+    if (subcommand == "planforms") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd planforms <база> <план>");
+            return 2;
+        }
+        std::vector<v8::metadata::ExchangePlanFormInfo> forms;
+        std::u16string error;
+        if (!v8::metadata::listExchangePlanForms(paths[3], v8::base::fromUtf8(args[4]), &forms,
+                                                &error)) {
+            printError(error);
+            return 1;
+        }
+        for (const auto& form : forms) {
+            printLine(form.uuid + u"\t" + form.name + u"\t" + form.synonym);
+        }
+        return 0;
+    }
+
+    if (subcommand == "addplanform") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd addplanform <база> <план> <имя> "
+                       u"[--synonym <текст>] [--from <форма>] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::metadata::ExchangePlanFormDraft draft;
+        draft.plan = v8::base::fromUtf8(args[4]);
+        draft.name = v8::base::fromUtf8(args[5]);
+        std::string synonym;
+        std::string source;
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string key(flag);
+                if (args[i] == key && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (args[i].rfind(key + "=", 0) == 0) {
+                    value = args[i].substr(key.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            if (takeValue("--synonym", synonym)) {
+            } else if (takeValue("--from", source)) {
+            } else if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        draft.synonym = v8::base::fromUtf8(synonym);
+        draft.sourceForm = v8::base::fromUtf8(source);
+        std::u16string error;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        std::u16string uuid;
+        if (!v8::metadata::addExchangePlanForm(*editor, draft, &uuid, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Форма плана «" + draft.name + u"» создана: " + uuid);
+        return 0;
+    }
+
+    if (subcommand == "setplanform") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd setplanform <база> <план> <имя> "
+                       u"[--new-name <имя>] [--synonym <текст>] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::metadata::ExchangePlanFormUpdate update;
+        update.plan = v8::base::fromUtf8(args[4]);
+        update.name = v8::base::fromUtf8(args[5]);
+        std::string synonym;
+        bool synonymGiven = false;
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string key(flag);
+                if (args[i] == key && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (args[i].rfind(key + "=", 0) == 0) {
+                    value = args[i].substr(key.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            std::string value;
+            if (takeValue("--new-name", value)) {
+                update.newName = v8::base::fromUtf8(value);
+            } else if (takeValue("--synonym", synonym)) {
+                synonymGiven = true;
+            } else if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        if (synonymGiven) {
+            update.synonym = v8::base::fromUtf8(synonym);
+        } else {
+            update.updateSynonym = false;
+        }
+        std::u16string error;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (!v8::metadata::updateExchangePlanForm(*editor, update, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Форма плана «" + update.name + u"» сохранена");
+        return 0;
+    }
+
+    if (subcommand == "removeplanform") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd removeplanform <база> <план> <имя>");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        std::u16string error;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (!v8::metadata::removeExchangePlanForm(*editor, v8::base::fromUtf8(args[4]),
+                                                  v8::base::fromUtf8(args[5]), &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Форма плана «" + v8::base::fromUtf8(args[5]) + u"» удалена");
         return 0;
     }
 

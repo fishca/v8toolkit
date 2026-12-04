@@ -317,6 +317,9 @@ private:
     void createFormInDatabase(const QString& catalogName);
     void renameFormInDatabase(const QString& catalogName, const QString& formName);
     void deleteFormInDatabase(const QString& catalogName, const QString& formName);
+    void createExchangePlanForm(const QString& planName);
+    void renameExchangePlanForm(const QString& planName, const QString& formName);
+    void deleteExchangePlanForm(const QString& planName, const QString& formName);
     void addFieldToFormInDatabase(const QString& catalogName, const QString& formName,
                                   const QString& suggestedGroup = QString());
     /// Сохраняет свойства элемента формы, изменённые Object Inspector, в

@@ -25,11 +25,11 @@ FormCreateDialog::FormCreateDialog(const QString& catalogName, bool databaseMode
     auto* hint = new QLabel(
         databaseMode
             ? QStringLiteral("Пустая управляемая форма создаётся прямо в базе, "
-                             "без Конфигуратора и без выгрузки. Справочник: %1.")
+                             "без Конфигуратора и без выгрузки. Объект: %1.")
                   .arg(catalogName)
             : QStringLiteral("Форма создаётся в платформенной выгрузке конфигурации "
                              "(«Конфигурация → Выгрузить конфигурацию в файлы»), "
-                             "затем её можно загрузить в базу. Справочник: %1.")
+                             "затем её можно загрузить в базу. Объект: %1.")
                   .arg(catalogName),
         this);
     hint->setWordWrap(true);

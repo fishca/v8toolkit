@@ -3272,6 +3272,69 @@ V8_TEST(metadata_exchange_plan_attributes_round_trip) {
     CHECK(attributes.empty());
 }
 
+V8_TEST(metadata_exchange_plan_forms_round_trip) {
+    TempFile file("exchange-plan-forms");
+    std::u16string error;
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ExchangePlanDraft plan;
+        plan.name = u"ПланОбмена1";
+        v8::metadata::ExchangePlanResult created;
+        CHECK(v8::metadata::addExchangePlan(*editor, plan, &created, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string formUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ExchangePlanFormDraft form;
+        form.plan = u"ПланОбмена1";
+        form.name = u"ФормаОбмена";
+        form.synonym = u"Форма обмена";
+        CHECK(v8::metadata::addExchangePlanForm(*editor, form, &formUuid, &error));
+        CHECK(!formUuid.empty());
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::ExchangePlanFormInfo> forms;
+    CHECK(v8::metadata::listExchangePlanForms(file.path(), u"ПланОбмена1", &forms, &error));
+    CHECK_EQ(forms.size(), 1u);
+    if (!forms.empty()) {
+        CHECK_EQ(forms.front().uuid, formUuid);
+        CHECK_EQ(forms.front().name, u"ФормаОбмена");
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ExchangePlanFormUpdate update;
+        update.plan = u"ПланОбмена1";
+        update.name = u"ФормаОбмена";
+        update.newName = u"ФормаОбмена2";
+        update.synonym = u"Форма обмена 2";
+        CHECK(v8::metadata::updateExchangePlanForm(*editor, update, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listExchangePlanForms(file.path(), u"ПланОбмена1", &forms, &error));
+    CHECK_EQ(forms.size(), 1u);
+    if (!forms.empty()) {
+        CHECK_EQ(forms.front().name, u"ФормаОбмена2");
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeExchangePlanForm(*editor, u"ПланОбмена1", u"ФормаОбмена2",
+                                                   &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listExchangePlanForms(file.path(), u"ПланОбмена1", &forms, &error));
+    CHECK(forms.empty());
+}
+
 /// Корневой модуль тоже может быть первой правкой: в пустой базе чтение
 /// отвечает «модуля нет» без ошибки, запись создаёт конфигурацию (ADR-0085).
 V8_TEST(metadata_root_module_creates_first_configuration) {

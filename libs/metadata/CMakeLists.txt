@@ -5,6 +5,7 @@ add_library(v8_metadata STATIC
     src/cf_text.cpp
     src/config_writer.cpp
     src/exchange_plan_attributes.inc
+    src/exchange_plan_forms.inc
     src/db_schema.cpp
     src/platform_cache.cpp
     src/configuration.cpp

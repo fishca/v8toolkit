@@ -88,8 +88,10 @@
       (`addexchangeplan`/`setexchangeplan`/`removeexchangeplan`, меню и
       диалог), длины кода/наименования, РИБ, регистрация расширений и состав
       `Ext/Content.xml` с `AutoRecord`; реквизиты плана — `planattrs`/
-      `addplanattr`/`setplanattr`/`removeplanattr` через `CONFIGSAVE`;
-      формы плана — следующий шаг (ADR-0092, ADR-0093);
+      `addplanattr`/`setplanattr`/`removeplanattr` через `CONFIGSAVE`; пустые
+      формы — `planforms`/`addplanform`/`setplanform`/`removeplanform` и меню
+      плана/формы; поля форм плана — следующий шаг (ADR-0092, ADR-0093,
+      ADR-0094);
 - [x] меню «Сервис»: запуск Конфигуратора 1С, тонкого и толстого клиента
       для открытой файловой базы (ADR-0090);
 - [x] выбор установленной версии 1С в «Сервис → Версия 1С»; выбор

@@ -708,6 +708,40 @@ bool updateExchangePlanAttribute(v8::storage::DatabaseEditor& editor,
 bool removeExchangePlanAttribute(v8::storage::DatabaseEditor& editor, std::u16string_view plan,
                                  std::u16string_view attributeName, std::u16string* error);
 
+/// Форма плана обмена: коллекция `87c509ab-3d38-4d67-b379-aca796298578`.
+struct ExchangePlanFormDraft {
+    std::u16string plan;
+    std::u16string name;
+    std::u16string synonym;
+    /// Необязательная форма этого же плана, раскладка которой копируется.
+    std::u16string sourceForm;
+};
+
+struct ExchangePlanFormInfo {
+    std::u16string uuid;
+    std::u16string name;
+    std::u16string synonym;
+};
+
+struct ExchangePlanFormUpdate {
+    std::u16string plan;
+    std::u16string name;
+    std::u16string newName;
+    std::u16string synonym;
+    bool updateSynonym = true;
+};
+
+/// Пустые формы плана обмена создаются в `CONFIGSAVE`; применяет платформа.
+bool addExchangePlanForm(v8::storage::DatabaseEditor& editor,
+                         const ExchangePlanFormDraft& draft, std::u16string* uuid,
+                         std::u16string* error);
+bool listExchangePlanForms(const std::filesystem::path& databasePath, std::u16string_view plan,
+                           std::vector<ExchangePlanFormInfo>* forms, std::u16string* error);
+bool updateExchangePlanForm(v8::storage::DatabaseEditor& editor,
+                            const ExchangePlanFormUpdate& update, std::u16string* error);
+bool removeExchangePlanForm(v8::storage::DatabaseEditor& editor, std::u16string_view plan,
+                            std::u16string_view name, std::u16string* error);
+
 /// Читает свойства общего модуля (имя, синоним, комментарий, флаги).
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,
                                 std::u16string_view name, CommonModuleDraft* properties,

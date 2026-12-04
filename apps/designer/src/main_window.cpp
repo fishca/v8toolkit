@@ -2348,6 +2348,59 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         }
     }
 
+    // Формы плана обмена: пока пустые, поля не редактируются через этот путь.
+    if (kind == static_cast<int>(TreeNodeKind::Attribute)) {
+        const QVariant categoryData = item->data(0, CategoryIndexRole);
+        const QVariant objectData = item->data(0, ObjectIndexRole);
+        const QVariant sectionData = item->data(0, SectionIndexRole);
+        const QVariant entryData = item->data(0, EntryIndexRole);
+        if (categoryData.isValid() && objectData.isValid() && sectionData.isValid() &&
+            entryData.isValid() && cfReader_ != nullptr) {
+            v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+            const int categoryIndex = categoryData.toInt();
+            if (categoryIndex >= 0 &&
+                categoryIndex < static_cast<int>(configuration.categories.size())) {
+                v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+                const int objectIndex = objectData.toInt();
+                if (objectIndex >= 0 && objectIndex < static_cast<int>(category.objects.size()) &&
+                    category.objects[objectIndex].typeTitle == u"План обмена") {
+                    v8::metadata::cf::Object& object = category.objects[objectIndex];
+                    const int sectionIndex = sectionData.toInt();
+                    if (sectionIndex >= 0 &&
+                        sectionIndex < static_cast<int>(object.sections.size()) &&
+                        object.sections[sectionIndex].kind ==
+                            v8::metadata::cf::SectionKind::Forms) {
+                        const int formIndex = entryData.toInt();
+                        if (formIndex < 0 ||
+                            formIndex >= static_cast<int>(
+                                             object.sections[sectionIndex].entries.size())) {
+                            return;
+                        }
+                        const QString planName = toQString(object.name);
+                        const QString formName =
+                            toQString(object.sections[sectionIndex].entries[formIndex].name);
+                        QMenu formMenu(this);
+                        QAction* open = formMenu.addAction(QStringLiteral("Открыть форму"));
+                        connect(open, &QAction::triggered, this, [this, item] { openCfEntry(item); });
+                        formMenu.addSeparator();
+                        QAction* rename = formMenu.addAction(QStringLiteral("Переименовать форму…"));
+                        connect(rename, &QAction::triggered, this,
+                                [this, planName, formName] {
+                                    renameExchangePlanForm(planName, formName);
+                                });
+                        QAction* remove = formMenu.addAction(QStringLiteral("Удалить форму…"));
+                        connect(remove, &QAction::triggered, this,
+                                [this, planName, formName] {
+                                    deleteExchangePlanForm(planName, formName);
+                                });
+                        formMenu.exec(tree_->viewport()->mapToGlobal(anchor));
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     // Реквизит справочника: своя палитра, как «Свойства» у реквизита в 1С.
     if (kind == static_cast<int>(TreeNodeKind::Attribute)) {
         const QVariant categoryData = item->data(0, CategoryIndexRole);
@@ -2596,6 +2649,11 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         connect(addAttribute, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             addExchangePlanAttribute(categoryIndex, objectIndex, true);
         });
+        const QString planName = toQString(object.name);
+        QAction* createForm =
+            menu.addAction(QStringLiteral("Создать форму в базе…"));
+        connect(createForm, &QAction::triggered, this,
+                [this, planName] { createExchangePlanForm(planName); });
         QAction* remove = menu.addAction(QStringLiteral("Удалить план обмена…"));
         connect(remove, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             removeExchangePlan(categoryIndex, objectIndex, true);
@@ -5824,6 +5882,174 @@ void MainWindow::createFormInDatabase(const QString& catalogName) {
                               : QStringLiteral(" в CONFIGSAVE")));
     statusBar()->showMessage(QStringLiteral("Форма создана: %1").arg(dialog.formName()),
                              8000);
+}
+
+void MainWindow::createExchangePlanForm(const QString& planName) {
+    if (cfPath_.isEmpty()) {
+        return;
+    }
+    FormCreateDialog dialog(planName, true, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        QMessageBox::warning(this, QStringLiteral("Создать форму в базе"),
+                             QStringLiteral("Не удалось определить файл базы."));
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Создать форму в базе"),
+                             toQString(failure));
+        return;
+    }
+    v8::metadata::ExchangePlanFormDraft draft;
+    draft.plan = planName.toStdU16String();
+    draft.name = dialog.formName().toStdU16String();
+    draft.synonym = dialog.synonym().toStdU16String();
+    draft.sourceForm = dialog.sourceForm().toStdU16String();
+    std::u16string uuid;
+    if (!v8::metadata::addExchangePlanForm(*editor, draft, &uuid, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Создать форму в базе"),
+                             toQString(failure));
+        return;
+    }
+    if (dialog.applyImmediately()) {
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure)) {
+            editor->discard();
+            reloadConfigurationSilently();
+            QMessageBox::warning(this, QStringLiteral("Создать форму в базе"),
+                                 QStringLiteral("Форма записана в CONFIGSAVE, но "
+                                                "применить не удалось:\n%1")
+                                     .arg(toQString(failure)));
+            return;
+        }
+    }
+    if (!editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Создать форму в базе"),
+                             toQString(failure));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Форма «%1» плана обмена «%2» создана%3")
+                     .arg(dialog.formName(), planName,
+                          dialog.applyImmediately()
+                              ? QStringLiteral(" и применена в базе")
+                              : QStringLiteral(" в CONFIGSAVE")));
+    statusBar()->showMessage(QStringLiteral("Форма создана: %1").arg(dialog.formName()),
+                             8000);
+}
+
+void MainWindow::renameExchangePlanForm(const QString& planName, const QString& formName) {
+    if (cfPath_.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const QString newName = QInputDialog::getText(
+        this, QStringLiteral("Переименовать форму"), QStringLiteral("Новое имя формы:"),
+        QLineEdit::Normal, formName, &ok);
+    if (!ok || newName.trimmed().isEmpty() || newName.trimmed() == formName) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Переименовать форму"), toQString(failure));
+        return;
+    }
+    v8::metadata::ExchangePlanFormUpdate update;
+    update.plan = planName.toStdU16String();
+    update.name = formName.toStdU16String();
+    update.newName = newName.trimmed().toStdU16String();
+    update.updateSynonym = false;
+    if (!v8::metadata::updateExchangePlanForm(*editor, update, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Переименовать форму"), toQString(failure));
+        return;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Переименовать форму"),
+                             QStringLiteral("Не удалось применить изменение:\n%1")
+                                 .arg(toQString(failure)));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Форма «%1» плана обмена «%2» переименована в «%3»")
+                     .arg(formName, planName, newName.trimmed()));
+}
+
+void MainWindow::deleteExchangePlanForm(const QString& planName, const QString& formName) {
+    if (cfPath_.isEmpty()) {
+        return;
+    }
+    if (QMessageBox::question(this, QStringLiteral("Удалить форму"),
+                              QStringLiteral("Удалить форму «%1» плана обмена «%2»?")
+                                  .arg(formName, planName)) != QMessageBox::Yes) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Удалить форму"), toQString(failure));
+        return;
+    }
+    if (!v8::metadata::removeExchangePlanForm(*editor, planName.toStdU16String(),
+                                              formName.toStdU16String(), &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Удалить форму"), toQString(failure));
+        return;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Удалить форму"),
+                             QStringLiteral("Не удалось применить изменение:\n%1")
+                                 .arg(toQString(failure)));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Форма «%1» плана обмена «%2» удалена").arg(formName, planName));
 }
 
 void MainWindow::createFormFromDump(const QString& catalogName) {
