@@ -589,6 +589,15 @@ bool removeCommonAttribute(v8::storage::DatabaseEditor& editor, std::u16string_v
 /// План обмена: коллекция `857c4a91-e5f4-4fac-86ec-787626f1c108`.  Это
 /// самостоятельный объект метаданных: у него есть собственные узлы и
 /// реквизиты, но физическая таблица создаётся платформой при применении.
+/// Один объект состава плана обмена.  `metadata` — путь вида
+/// `Catalog.Номенклатура`; `uuid` заполняется при чтении и позволяет сохранить
+/// состав, даже если объект не удалось распознать по имени.
+struct ExchangePlanContentItem {
+    std::u16string metadata;
+    std::u16string uuid;
+    bool autoRecord = false;
+};
+
 struct ExchangePlanDraft {
     std::u16string name;
     std::u16string synonym;
@@ -599,6 +608,8 @@ struct ExchangePlanDraft {
     bool distributedInfoBase = false;
     /// Регистрировать изменения конфигурации в плане обмена.
     bool includeConfigurationExtensions = false;
+    /// Состав: объекты-участники обмена.
+    std::vector<ExchangePlanContentItem> content;
 };
 
 struct ExchangePlanInfo {
@@ -610,6 +621,7 @@ struct ExchangePlanInfo {
     std::uint32_t descriptionLength = 150;
     bool distributedInfoBase = false;
     bool includeConfigurationExtensions = false;
+    std::vector<ExchangePlanContentItem> content;
 };
 
 struct ExchangePlanResult {
@@ -637,6 +649,8 @@ struct ExchangePlanUpdate {
     std::optional<std::uint32_t> descriptionLength;
     std::optional<bool> distributedInfoBase;
     std::optional<bool> includeConfigurationExtensions;
+    /// Новый состав; `std::nullopt` — не менять существующий.
+    std::optional<std::vector<ExchangePlanContentItem>> content;
 };
 
 /// Меняет свойства плана обмена, не затрагивая его состав.

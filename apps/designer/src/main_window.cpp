@@ -3069,6 +3069,11 @@ bool MainWindow::addExchangePlanFromTree() {
     draft.descriptionLength = static_cast<std::uint32_t>(dialog.descriptionLength());
     draft.distributedInfoBase = dialog.distributedInfoBase();
     draft.includeConfigurationExtensions = dialog.includeConfigurationExtensions();
+    for (const QString& item : dialog.content()) {
+        v8::metadata::ExchangePlanContentItem content;
+        content.metadata = item.toStdU16String();
+        draft.content.push_back(std::move(content));
+    }
     const std::filesystem::path database =
         CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
     if (database.empty()) {
@@ -3139,10 +3144,18 @@ bool MainWindow::editExchangePlan(int categoryIndex, int objectIndex, bool inter
         return false;
     }
     ExchangePlanDialog dialog(this);
+    QStringList content;
+    for (const auto& item : found->content) {
+        QString text = toQString(item.metadata);
+        if (item.autoRecord) {
+            text += QStringLiteral(": allow");
+        }
+        content << text;
+    }
     dialog.setValues(toQString(found->name), toQString(found->synonym),
                      toQString(found->comment), static_cast<int>(found->codeLength),
                      static_cast<int>(found->descriptionLength), found->distributedInfoBase,
-                     found->includeConfigurationExtensions);
+                     found->includeConfigurationExtensions, content);
     if (dialog.exec() != QDialog::Accepted) {
         return false;
     }
@@ -3155,6 +3168,12 @@ bool MainWindow::editExchangePlan(int categoryIndex, int objectIndex, bool inter
     update.descriptionLength = static_cast<std::uint32_t>(dialog.descriptionLength());
     update.distributedInfoBase = dialog.distributedInfoBase();
     update.includeConfigurationExtensions = dialog.includeConfigurationExtensions();
+    update.content.emplace();
+    for (const QString& item : dialog.content()) {
+        v8::metadata::ExchangePlanContentItem contentItem;
+        contentItem.metadata = item.toStdU16String();
+        update.content->push_back(std::move(contentItem));
+    }
     cfReader_.reset();
     v8::storage::WriteOptions options;
     const std::unique_ptr<v8::storage::DatabaseEditor> editor =

@@ -26,18 +26,22 @@ ExchangePlanDialog::ExchangePlanDialog(QWidget* parent) : QDialog(parent) {
         new QCheckBox(QStringLiteral("Распределённая информационная база (РИБ)"), this);
     includeConfigurationExtensions_ =
         new QCheckBox(QStringLiteral("Регистрировать изменения конфигурации"), this);
+    content_ = new QLineEdit(this);
+    content_->setPlaceholderText(QStringLiteral("Catalog.Номенклатура, Catalog.Организации: allow"));
     fields->addRow(QStringLiteral("Имя:"), name_);
     fields->addRow(QStringLiteral("Синоним:"), synonym_);
     fields->addRow(QStringLiteral("Комментарий:"), comment_);
     fields->addRow(QStringLiteral("Длина кода:"), codeLength_);
     fields->addRow(QStringLiteral("Длина наименования:"), descriptionLength_);
+    fields->addRow(QStringLiteral("Состав:"), content_);
     fields->addRow(QString(), distributedInfoBase_);
     fields->addRow(QString(), includeConfigurationExtensions_);
     layout->addLayout(fields);
     auto* hint = new QLabel(
-        QStringLiteral("Состав плана обмена хранится в отдельном файле Ext/Content.xml и "
-                       "в этом срезе не редактируется. Изменения конфигурации можно "
-                       "регистрировать только для распределённой ИБ."),
+        QStringLiteral("Состав — объекты через запятую: Catalog.Номенклатура, "
+                       "Document.Заказ. Суффикс «: allow» включает авторегистрацию "
+                       "изменений для объекта. Форматы реквизитов и форм плана в этом "
+                       "срезе не редактируются."),
         this);
     hint->setWordWrap(true);
     layout->addWidget(hint);
@@ -60,7 +64,8 @@ void ExchangePlanDialog::updateEnabled() {
 void ExchangePlanDialog::setValues(const QString& name, const QString& synonym,
                                    const QString& comment, int codeLength,
                                    int descriptionLength, bool distributedInfoBase,
-                                   bool includeConfigurationExtensions) {
+                                   bool includeConfigurationExtensions,
+                                   const QStringList& content) {
     name_->setText(name);
     synonym_->setText(synonym);
     comment_->setText(comment);
@@ -68,6 +73,7 @@ void ExchangePlanDialog::setValues(const QString& name, const QString& synonym,
     descriptionLength_->setValue(descriptionLength);
     distributedInfoBase_->setChecked(distributedInfoBase);
     includeConfigurationExtensions_->setChecked(includeConfigurationExtensions);
+    content_->setText(content.join(QStringLiteral(", ")));
     updateEnabled();
 }
 
@@ -101,4 +107,15 @@ bool ExchangePlanDialog::distributedInfoBase() const {
 
 bool ExchangePlanDialog::includeConfigurationExtensions() const {
     return includeConfigurationExtensions_->isChecked();
+}
+
+QStringList ExchangePlanDialog::content() const {
+    QStringList result;
+    for (const QString& part : content_->text().split(QStringLiteral(","), Qt::SkipEmptyParts)) {
+        const QString trimmed = part.trimmed();
+        if (!trimmed.isEmpty()) {
+            result << trimmed;
+        }
+    }
+    return result;
 }

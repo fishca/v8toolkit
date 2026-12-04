@@ -172,7 +172,7 @@ void printUsage() {
     printLine(u"  v8tool 1cd setcommonattr <файл.1CD> <имя|uuid> [--new-name|--type|…]");
     printLine(u"  v8tool 1cd removecommonattr <файл.1CD> <имя|uuid>  удалить общий реквизит");
     printLine(u"  v8tool 1cd exchangeplans <файл.1CD>  планы обмена");
-    printLine(u"  v8tool 1cd addexchangeplan <файл.1CD> <имя> [--synonym|--comment|…]");
+    printLine(u"  v8tool 1cd addexchangeplan <файл.1CD> <имя> [--synonym|--comment|--content|…]");
     printLine(u"  v8tool 1cd setexchangeplan <файл.1CD> <имя|uuid> [--new-name|…]");
     printLine(u"  v8tool 1cd removeexchangeplan <файл.1CD> <имя|uuid>  удалить план обмена");
     printLine(u"  v8tool 1cd addcatalog <файл.1CD> <имя>   добавить справочник (--stage — только неприменённая)");
@@ -4648,10 +4648,21 @@ int runOneCd(const std::vector<std::string>& args,
             return 1;
         }
         for (const auto& plan : plans) {
+            std::u16string content;
+            for (const auto& item : plan.content) {
+                if (!content.empty()) {
+                    content += u", ";
+                }
+                content += item.metadata;
+                if (item.autoRecord) {
+                    content += u": allow";
+                }
+            }
             printLine(plan.uuid + u"\t" + plan.name + u"\t" + plan.synonym + u"\t" +
                       u16Number(plan.codeLength) + u"/" + u16Number(plan.descriptionLength) +
                       u"\t" + (plan.distributedInfoBase ? u"РИБ" : u"") +
-                      (plan.includeConfigurationExtensions ? u" расширения" : u""));
+                      (plan.includeConfigurationExtensions ? u" расширения" : u"") +
+                      u"\t" + content);
         }
         return 0;
     }
@@ -4659,15 +4670,16 @@ int runOneCd(const std::vector<std::string>& args,
     if (subcommand == "addexchangeplan") {
         if (args.size() < 5) {
             printError(u"Использование: v8tool 1cd addexchangeplan <база> <имя> "
-                       u"[--synonym <текст>] [--comment <текст>] [--code-length N] "
-                       u"[--description-length N] [--distributed] [--include-extensions] "
-                       u"[--dry-run] [--no-backup]");
+                       u"[--synonym <текст>] [--comment <текст>] [--content <объекты>] "
+                       u"[--code-length N] [--description-length N] [--distributed] "
+                       u"[--include-extensions] [--dry-run] [--no-backup]");
             return 2;
         }
         v8::metadata::ExchangePlanDraft draft;
         draft.name = v8::base::fromUtf8(args[4]);
         std::string synonym;
         std::string comment;
+        std::string content;
         v8::storage::WriteOptions options;
         for (std::size_t i = 5; i < args.size(); ++i) {
             const auto takeValue = [&](const char* flag, std::string& value) {
@@ -4685,6 +4697,7 @@ int runOneCd(const std::vector<std::string>& args,
             std::string value;
             if (takeValue("--synonym", synonym)) {
             } else if (takeValue("--comment", comment)) {
+            } else if (takeValue("--content", content)) {
             } else if (takeValue("--code-length", value)) {
                 draft.codeLength = static_cast<std::uint32_t>(std::stoul(value));
             } else if (takeValue("--description-length", value)) {
@@ -4704,6 +4717,11 @@ int runOneCd(const std::vector<std::string>& args,
         }
         draft.synonym = v8::base::fromUtf8(synonym);
         draft.comment = v8::base::fromUtf8(comment);
+        for (const std::string& part : splitCommaList(content)) {
+            v8::metadata::ExchangePlanContentItem item;
+            item.metadata = v8::base::fromUtf8(part);
+            draft.content.push_back(std::move(item));
+        }
         std::u16string error;
         const std::unique_ptr<v8::storage::DatabaseEditor> editor =
             v8::storage::DatabaseEditor::open(paths[3], options, &error);
@@ -4731,7 +4749,8 @@ int runOneCd(const std::vector<std::string>& args,
         if (args.size() < 5) {
             printError(u"Использование: v8tool 1cd setexchangeplan <база> <имя|uuid> "
                        u"[--new-name <имя>] [--synonym <текст>] [--comment <текст>] "
-                       u"[--code-length N] [--description-length N] [--distributed|--no-distributed] "
+                       u"[--content <объекты>] [--code-length N] [--description-length N] "
+                       u"[--distributed|--no-distributed] "
                        u"[--include-extensions|--no-include-extensions] [--dry-run] [--no-backup]");
             return 2;
         }
@@ -4758,6 +4777,8 @@ int runOneCd(const std::vector<std::string>& args,
         update.uuid = found->uuid;
         std::string synonym = v8::base::toUtf8(found->synonym);
         std::string comment = v8::base::toUtf8(found->comment);
+        std::string content;
+        bool contentGiven = false;
         v8::storage::WriteOptions options;
         for (std::size_t i = 5; i < args.size(); ++i) {
             const auto takeValue = [&](const char* flag, std::string& value) {
@@ -4777,6 +4798,8 @@ int runOneCd(const std::vector<std::string>& args,
                 update.name = v8::base::fromUtf8(value);
             } else if (takeValue("--synonym", synonym)) {
             } else if (takeValue("--comment", comment)) {
+            } else if (takeValue("--content", content)) {
+                contentGiven = true;
             } else if (takeValue("--code-length", value)) {
                 update.codeLength = static_cast<std::uint32_t>(std::stoul(value));
             } else if (takeValue("--description-length", value)) {
@@ -4800,6 +4823,14 @@ int runOneCd(const std::vector<std::string>& args,
         }
         update.synonym = v8::base::fromUtf8(synonym);
         update.comment = v8::base::fromUtf8(comment);
+        if (contentGiven) {
+            update.content.emplace();
+            for (const std::string& part : splitCommaList(content)) {
+                v8::metadata::ExchangePlanContentItem item;
+                item.metadata = v8::base::fromUtf8(part);
+                update.content->push_back(std::move(item));
+            }
+        }
         const std::unique_ptr<v8::storage::DatabaseEditor> editor =
             v8::storage::DatabaseEditor::open(paths[3], options, &error);
         if (editor == nullptr) {

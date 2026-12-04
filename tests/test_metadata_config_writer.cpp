@@ -3120,6 +3120,11 @@ V8_TEST(metadata_exchange_plans_round_trip) {
         draft.codeLength = 9;
         draft.descriptionLength = 100;
         draft.distributedInfoBase = true;
+        v8::metadata::ExchangePlanContentItem contentItem;
+        contentItem.metadata = u"Catalog.Номенклатура";
+        contentItem.uuid = u"11111111-1111-1111-1111-111111111111";
+        contentItem.autoRecord = true;
+        draft.content.push_back(contentItem);
         v8::metadata::ExchangePlanResult created;
         CHECK(v8::metadata::addExchangePlan(*editor, draft, &created, &error));
         CHECK(created.configurationCreated);
@@ -3137,6 +3142,12 @@ V8_TEST(metadata_exchange_plans_round_trip) {
         CHECK_EQ(plans.front().descriptionLength, 100u);
         CHECK(plans.front().distributedInfoBase);
         CHECK(!plans.front().includeConfigurationExtensions);
+        CHECK_EQ(plans.front().content.size(), 1u);
+        if (!plans.front().content.empty()) {
+            CHECK_EQ(plans.front().content.front().uuid,
+                     u"11111111-1111-1111-1111-111111111111");
+            CHECK(plans.front().content.front().autoRecord);
+        }
     }
     {
         const std::unique_ptr<v8::storage::DatabaseEditor> editor =
@@ -3150,6 +3161,7 @@ V8_TEST(metadata_exchange_plans_round_trip) {
         update.codeLength = 7;
         update.descriptionLength = 150;
         update.includeConfigurationExtensions = true;
+        update.content.emplace();
         v8::metadata::ExchangePlanResult saved;
         CHECK(v8::metadata::updateExchangePlan(*editor, update, &saved, &error));
         CHECK_EQ(saved.name, u"ПланОбмена2");
@@ -3165,6 +3177,7 @@ V8_TEST(metadata_exchange_plans_round_trip) {
         CHECK_EQ(plans.front().descriptionLength, 150u);
         CHECK(plans.front().distributedInfoBase);
         CHECK(plans.front().includeConfigurationExtensions);
+        CHECK(plans.front().content.empty());
     }
     {
         const std::unique_ptr<v8::storage::DatabaseEditor> editor =
