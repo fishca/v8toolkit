@@ -59,6 +59,7 @@
 #include "catalog_create.h"
 #include "common_module_dialog.h"
 #include "common_attribute_dialog.h"
+#include "exchange_plan_dialog.h"
 #include "session_parameter_dialog.h"
 #include "catalog_edit.h"
 #include "catalog_attribute_dialog.h"
@@ -2278,6 +2279,16 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
 
     if (kind == static_cast<int>(TreeNodeKind::Category) &&
         item->data(0, ItemGuidRole).toString() ==
+            QStringLiteral("857c4a91-e5f4-4fac-86ec-787626f1c108")) {
+        QMenu menu(this);
+        QAction* action = menu.addAction(QStringLiteral("Добавить план обмена…"));
+        connect(action, &QAction::triggered, this, [this] { addExchangePlanFromTree(); });
+        menu.exec(tree_->viewport()->mapToGlobal(anchor));
+        return;
+    }
+
+    if (kind == static_cast<int>(TreeNodeKind::Category) &&
+        item->data(0, ItemGuidRole).toString() ==
             QStringLiteral("24c43748-c938-45d0-8d14-01424a72b11e")) {
         QMenu menu(this);
         QAction* action = menu.addAction(QStringLiteral("Добавить параметр сеанса…"));
@@ -2494,8 +2505,9 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
     const bool isCatalog = object.typeTitle == u"Справочник";
     const bool isSessionParameter = object.typeTitle == u"Параметр сеанса";
     const bool isCommonAttribute = object.typeTitle == u"Общий реквизит";
+    const bool isExchangePlan = object.typeTitle == u"План обмена";
     if (modules.empty() && !opensBody && !isCatalog && !isSessionParameter &&
-        !isCommonAttribute) {
+        !isCommonAttribute && !isExchangePlan) {
         return;
     }
 
@@ -2533,6 +2545,19 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
             menu.addAction(QStringLiteral("Удалить общий реквизит…"));
         connect(remove, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             removeCommonAttribute(categoryIndex, objectIndex, true);
+        });
+        if (!modules.empty()) {
+            menu.addSeparator();
+        }
+    }
+    if (isExchangePlan) {
+        QAction* properties = menu.addAction(QStringLiteral("Свойства плана обмена…"));
+        connect(properties, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            editExchangePlan(categoryIndex, objectIndex, true);
+        });
+        QAction* remove = menu.addAction(QStringLiteral("Удалить план обмена…"));
+        connect(remove, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            removeExchangePlan(categoryIndex, objectIndex, true);
         });
         if (!modules.empty()) {
             menu.addSeparator();
@@ -3025,6 +3050,195 @@ bool MainWindow::removeCommonAttribute(int categoryIndex, int objectIndex, bool 
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Общий реквизит «%1» удалён").arg(toQString(name)));
+    return true;
+}
+
+bool MainWindow::addExchangePlanFromTree() {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    ExchangePlanDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::ExchangePlanDraft draft;
+    draft.name = dialog.name().toStdU16String();
+    draft.synonym = dialog.synonym().toStdU16String();
+    draft.comment = dialog.comment().toStdU16String();
+    draft.codeLength = static_cast<std::uint32_t>(dialog.codeLength());
+    draft.descriptionLength = static_cast<std::uint32_t>(dialog.descriptionLength());
+    draft.distributedInfoBase = dialog.distributedInfoBase();
+    draft.includeConfigurationExtensions = dialog.includeConfigurationExtensions();
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("План обмена"), toQString(failure));
+        return false;
+    }
+    v8::metadata::ExchangePlanResult result;
+    if (!v8::metadata::addExchangePlan(*editor, draft, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("План обмена"), toQString(failure));
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("План обмена «%1» создан").arg(toQString(result.name)));
+    appendConfigurationBootstrapOutput(result.configurationCreated, result.cachesReset);
+    return true;
+}
+
+bool MainWindow::editExchangePlan(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"План обмена") {
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    std::vector<v8::metadata::ExchangePlanInfo> plans;
+    std::u16string failure;
+    if (!v8::metadata::listExchangePlans(database, &plans, &failure)) {
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("План обмена"), toQString(failure));
+        }
+        return false;
+    }
+    const auto found = std::find_if(plans.begin(), plans.end(), [&](const auto& item) {
+        return v8::base::equalsIgnoreCase(item.uuid, object.guid);
+    });
+    if (found == plans.end()) {
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("План обмена"),
+                                 QStringLiteral("План обмена не найден в конфигурации"));
+        }
+        return false;
+    }
+    ExchangePlanDialog dialog(this);
+    dialog.setValues(toQString(found->name), toQString(found->synonym),
+                     toQString(found->comment), static_cast<int>(found->codeLength),
+                     static_cast<int>(found->descriptionLength), found->distributedInfoBase,
+                     found->includeConfigurationExtensions);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::ExchangePlanUpdate update;
+    update.uuid = found->uuid;
+    update.name = dialog.name().toStdU16String();
+    update.synonym = dialog.synonym().toStdU16String();
+    update.comment = dialog.comment().toStdU16String();
+    update.codeLength = static_cast<std::uint32_t>(dialog.codeLength());
+    update.descriptionLength = static_cast<std::uint32_t>(dialog.descriptionLength());
+    update.distributedInfoBase = dialog.distributedInfoBase();
+    update.includeConfigurationExtensions = dialog.includeConfigurationExtensions();
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("План обмена"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::ExchangePlanResult result;
+    if (!v8::metadata::updateExchangePlan(*editor, update, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("План обмена"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("План обмена «%1» сохранён").arg(toQString(result.name)));
+    return true;
+}
+
+bool MainWindow::removeExchangePlan(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"План обмена") {
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    if (interactive) {
+        const QString question =
+            QStringLiteral("Удалить план обмена «%1» из конфигурации?")
+                .arg(toQString(object.name));
+        if (QMessageBox::question(this, QStringLiteral("Удалить план обмена"), question,
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) !=
+            QMessageBox::Yes) {
+            return false;
+        }
+    }
+    const std::u16string uuid = object.guid;
+    const std::u16string name = object.name;
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("План обмена"), toQString(failure));
+        }
+        return false;
+    }
+    if (!v8::metadata::removeExchangePlan(*editor, uuid, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("План обмена"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("План обмена «%1» удалён").arg(toQString(name)));
     return true;
 }
 

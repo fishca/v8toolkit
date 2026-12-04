@@ -11225,6 +11225,612 @@ bool removeCommonAttribute(DatabaseEditor& editor, std::u16string_view uuid,
     return resetStructuralCaches(editor, &removedCaches, error);
 }
 
+namespace {
+
+constexpr char16_t kExchangePlansClass[] = u"857c4a91-e5f4-4fac-86ec-787626f1c108";
+
+/// Пустой описатель плана обмена, снятый с платформы 8.3.27.  Внутренние
+/// идентификаторы, UUID объекта и свойства подставляются при создании; при
+/// правке дерево читается из базы и меняются только нужные узлы.
+constexpr char16_t kExchangePlanTemplate[] = uR"V8({1,
+{37,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,
+{3,
+{1,0,00000000-0000-0000-0000-000000000000},"",
+{0},"",0,0,00000000-0000-0000-0000-000000000000,0},1,00000000-0000-0000-0000-000000000000,9,0,25,0,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,1,2,0,
+{0,0},1,0,
+{1,
+{0,2,
+{"#",60ea359f-3a6e-48bb-8e71-d2a457572918,
+{-3}
+},
+{"#",60ea359f-3a6e-48bb-8e71-d2a457572918,
+{-2}
+}
+}
+},1,1,
+{0},00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,00000000-0000-0000-0000-000000000000,
+{0},
+{0},
+{0},
+{0},
+{0},1,
+{0,
+{0}
+},1,
+{1,
+{0,0}
+},
+{1,2,0},0,0,0,0,0,0,1},5,
+{1a1b4fea-e093-470d-94ff-1d2f16cda2ab,0},
+{3daea016-69b7-4ed4-9453-127911372fe6,0},
+{52293f4b-f98c-43ea-a80f-41047ae7ab58,0},
+{87c509ab-3d38-4d67-b379-aca796298578,0},
+{d5207c64-11d5-4d46-bba2-55b7b07ff4eb,0}
+})V8";
+
+void renderTextNode(const cf::TextNode& node, std::u16string& out) {
+    if (node.isList()) {
+        out += u'{';
+        for (std::size_t i = 0; i < node.children.size(); ++i) {
+            if (i != 0) {
+                out += u',';
+            }
+            renderTextNode(node.children[i], out);
+        }
+        out += u'}';
+        return;
+    }
+    if (node.isString()) {
+        out += quoteString(node.value);
+    } else {
+        out += node.value;
+    }
+}
+
+void setScalar(cf::TextNode& node, std::u16string_view value) {
+    node.kind = cf::TextNode::Kind::Value;
+    node.value = std::u16string(value);
+    node.children.clear();
+}
+
+void setString(cf::TextNode& node, std::u16string_view value) {
+    node.kind = cf::TextNode::Kind::String;
+    node.value = std::u16string(value);
+    node.children.clear();
+}
+
+void setLocalized(cf::TextNode& node, std::u16string_view value) {
+    cf::TextNode parsed;
+    const bool ok = cf::parseText(localizedList(value), parsed, nullptr);
+    if (ok) {
+        node = std::move(parsed);
+    }
+}
+
+/// Индексы полей описателя, проверенные на 8.3.27.  После `{37,` идут
+/// одиннадцать внутренних UUID, затем блок свойств `{3,...}`; номер длины
+/// кода и описания — 15 и 17, флаги РИБ и расширений — 26 и 45.
+constexpr std::size_t kExchangePropertiesIndex = 12;
+constexpr std::size_t kExchangeCodeLengthIndex = 15;
+constexpr std::size_t kExchangeDescriptionLengthIndex = 17;
+constexpr std::size_t kExchangeDistributedIndex = 26;
+constexpr std::size_t kExchangeExtensionsIndex = 45;
+
+bool parseExchangePlanText(std::u16string_view text, ExchangePlanInfo* info, std::u16string* error) {
+    cf::TextNode root;
+    if (!cf::parseText(text, root, nullptr) || !root.isList() || root.children.size() < 2) {
+        setError(error, u"Не удалось разобрать описатель плана обмена");
+        return false;
+    }
+    const cf::TextNode* object = &root.children[1];
+    if (!object->isList() || object->children.size() <= kExchangeExtensionsIndex) {
+        setError(error, u"Неожиданная структура плана обмена");
+        return false;
+    }
+    const cf::TextNode* properties = &object->children[kExchangePropertiesIndex];
+    if (!properties->isList() || properties->children.size() < 5) {
+        setError(error, u"Неожиданная структура свойств плана обмена");
+        return false;
+    }
+    info->name = properties->children[2].scalar();
+    info->synonym.clear();
+    if (properties->children[3].isList()) {
+        for (const cf::TextNode& part : properties->children[3].children) {
+            if (part.isString() && part.value != u"ru") {
+                info->synonym = part.value;
+            }
+        }
+    }
+    info->comment = properties->children[4].scalar();
+    info->codeLength = static_cast<std::uint32_t>(
+        std::max<std::int64_t>(0, object->children[kExchangeCodeLengthIndex].toInteger()));
+    info->descriptionLength = static_cast<std::uint32_t>(
+        std::max<std::int64_t>(0, object->children[kExchangeDescriptionLengthIndex].toInteger()));
+    info->distributedInfoBase = object->children[kExchangeDistributedIndex].toInteger() != 0;
+    info->includeConfigurationExtensions =
+        object->children[kExchangeExtensionsIndex].toInteger() != 0;
+    return true;
+}
+
+void setExchangePlanProperties(cf::TextNode& root, const ExchangePlanInfo& info) {
+    cf::TextNode* object = &root.children[1];
+    cf::TextNode* properties = &object->children[kExchangePropertiesIndex];
+    setString(properties->children[2], info.name);
+    setLocalized(properties->children[3], info.synonym);
+    setString(properties->children[4], info.comment);
+    setScalar(object->children[kExchangeCodeLengthIndex], numberText(info.codeLength));
+    setScalar(object->children[kExchangeDescriptionLengthIndex], numberText(info.descriptionLength));
+    setScalar(object->children[kExchangeDistributedIndex], info.distributedInfoBase ? u"1" : u"0");
+    setScalar(object->children[kExchangeExtensionsIndex],
+              info.includeConfigurationExtensions ? u"1" : u"0");
+}
+
+bool validateExchangePlanLengths(const ExchangePlanDraft& draft, std::u16string* error) {
+    if (draft.codeLength > 10) {
+        setError(error, u"Длина кода плана обмена должна быть от 0 до 10");
+        return false;
+    }
+    if (draft.descriptionLength > 150) {
+        setError(error, u"Длина наименования плана обмена должна быть от 0 до 150");
+        return false;
+    }
+    if (draft.includeConfigurationExtensions && !draft.distributedInfoBase) {
+        setError(error, u"Регистрация изменений конфигурации доступна только для "
+                        u"распределённой информационной базы");
+        return false;
+    }
+    return true;
+}
+
+/// Имена всех планов обмена из списка класса; описатели, которые не удалось
+/// разобрать, пропускаются — они не должны блокировать создание нового.
+bool exchangePlanNameTaken(const std::vector<FileRow>& rows,
+                           const std::vector<std::u16string>& uuids,
+                           std::u16string_view name, std::u16string_view exceptUuid) {
+    for (const std::u16string& uuid : uuids) {
+        if (!exceptUuid.empty() && v8::base::equalsIgnoreCase(uuid, exceptUuid)) {
+            continue;
+        }
+        const FileRow* row = findFile(rows, uuid);
+        if (row == nullptr) {
+            continue;
+        }
+        const std::optional<std::u16string> text = decodePayload(row->stored, nullptr);
+        ExchangePlanInfo info;
+        if (text.has_value() && parseExchangePlanText(*text, &info, nullptr) &&
+            v8::base::equalsIgnoreCase(info.name, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+bool addExchangePlan(DatabaseEditor& editor, const ExchangePlanDraft& draft,
+                     ExchangePlanResult* result, std::u16string* error) {
+    const std::u16string name = v8::base::trim(draft.name);
+    if (!isValidCatalogName(name, error)) {
+        return false;
+    }
+    if (!validateExchangePlanLengths(draft, error)) {
+        return false;
+    }
+    const Table* table = editor.findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    if (const Table* staged = editor.findTable(kStagedTable)) {
+        std::vector<FileRow> stagedRows;
+        if (!readFileRows(*staged, stagedRows, error)) {
+            return false;
+        }
+        if (!stagedRows.empty()) {
+            setError(error, u"В базе есть неприменённая конфигурация (CONFIGSAVE): примените её "
+                            u"платформой (1cv8 DESIGNER /UpdateDBCfg) или уберите, затем повторите");
+            return false;
+        }
+    }
+    bool configurationCreated = false;
+    std::size_t bootstrappedCaches = 0;
+    if (findFile(rows, kRootFile) == nullptr) {
+        if (!ensureConfiguration(editor, &configurationCreated, &bootstrappedCaches, error)) {
+            return false;
+        }
+        const Table* updated = editor.findTable(kConfigTable);
+        if (updated == nullptr) {
+            setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+            return false;
+        }
+        rows.clear();
+        if (!readFileRows(*updated, rows, error)) {
+            return false;
+        }
+    }
+    std::u16string configText;
+    const FileRow* configRow = nullptr;
+    if (!loadConfigRowText(rows, &configText, &configRow, error)) {
+        return false;
+    }
+    std::u16string listError;
+    const std::vector<std::u16string> existing =
+        classListUuids(configText, kExchangePlansClass, &listError);
+    if (!listError.empty()) {
+        setError(error, listError);
+        return false;
+    }
+    if (exchangePlanNameTaken(rows, existing, name, {})) {
+        setError(error, u"План обмена «" + name + u"» уже есть в конфигурации");
+        return false;
+    }
+
+    ExchangePlanInfo info;
+    info.name = name;
+    info.synonym = draft.synonym;
+    info.comment = draft.comment;
+    info.codeLength = draft.codeLength;
+    info.descriptionLength = draft.descriptionLength;
+    info.distributedInfoBase = draft.distributedInfoBase;
+    info.includeConfigurationExtensions = draft.includeConfigurationExtensions;
+
+    cf::TextNode root;
+    if (!cf::parseText(kExchangePlanTemplate, root, nullptr)) {
+        setError(error, u"Не удалось разобрать шаблон плана обмена");
+        return false;
+    }
+    const std::u16string uuid = v8::base::Guid::generate().toString();
+    cf::TextNode* object = &root.children[1];
+    // Одиннадцать UUID внутренней информации: пять пар типов и узел обмена.
+    for (std::size_t i = 1; i <= 11; ++i) {
+        setScalar(object->children[i], v8::base::Guid::generate().toString());
+    }
+    cf::TextNode* header = &object->children[kExchangePropertiesIndex].children[1];
+    setScalar(header->children[2], uuid);
+    setExchangePlanProperties(root, info);
+    std::u16string descriptor;
+    renderTextNode(root, descriptor);
+
+    const std::optional<std::u16string> updatedConfig =
+        addToClassList(configText, kExchangePlansClass, uuid, error);
+    if (!updatedConfig.has_value()) {
+        return false;
+    }
+    const FileRow* versionsRow = findFile(rows, kVersionsFile);
+    if (versionsRow == nullptr) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(versionsRow->stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedVersions =
+        addVersionEntry(*versionsText, uuid, v8::base::Guid::generate().toString(), error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> configPayload = encodePayload(*updatedConfig);
+    if (!replaceFileRow(editor, kConfigTable, *configRow,
+                        v8::storage::deflateStored(configPayload), configPayload.size(), error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    if (!replaceFileRow(editor, kConfigTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(), error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> descriptorPayload = encodePayload(descriptor);
+    if (!appendFileRow(editor, kConfigTable, uuid, u"0", numberText(descriptorPayload.size()),
+                       u"0", v8::storage::deflateStored(descriptorPayload), error)) {
+        return false;
+    }
+    std::size_t removedCaches = bootstrappedCaches;
+    if (!resetStructuralCaches(editor, &removedCaches, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = uuid;
+        result->name = name;
+        result->configurationCreated = configurationCreated;
+        result->cachesReset = removedCaches;
+    }
+    return true;
+}
+
+bool listExchangePlans(const std::filesystem::path& databasePath,
+                       std::vector<ExchangePlanInfo>* plans, std::u16string* error) {
+    plans->clear();
+    const std::unique_ptr<Database> database = Database::open(databasePath, error);
+    if (database == nullptr) {
+        return false;
+    }
+    const Table* table = database->findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    std::u16string configText;
+    if (!loadConfigRowText(rows, &configText, nullptr, error)) {
+        return false;
+    }
+    std::u16string listError;
+    const std::vector<std::u16string> uuids =
+        classListUuids(configText, kExchangePlansClass, &listError);
+    if (!listError.empty()) {
+        setError(error, listError);
+        return false;
+    }
+    for (const std::u16string& uuid : uuids) {
+        const FileRow* row = findFile(rows, uuid);
+        if (row == nullptr) {
+            continue;
+        }
+        const std::optional<std::u16string> text = decodePayload(row->stored, error);
+        if (!text.has_value()) {
+            return false;
+        }
+        ExchangePlanInfo info;
+        info.uuid = uuid;
+        if (!parseExchangePlanText(*text, &info, error)) {
+            return false;
+        }
+        plans->push_back(std::move(info));
+    }
+    return true;
+}
+
+bool updateExchangePlan(DatabaseEditor& editor, const ExchangePlanUpdate& update,
+                        ExchangePlanResult* result, std::u16string* error) {
+    if (update.uuid.empty()) {
+        setError(error, u"Не указан uuid плана обмена");
+        return false;
+    }
+    const Table* table = editor.findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    const FileRow* row = findFile(rows, update.uuid);
+    if (row == nullptr) {
+        setError(error, u"План обмена с uuid " + update.uuid + u" не найден");
+        return false;
+    }
+    const std::optional<std::u16string> text = decodePayload(row->stored, error);
+    if (!text.has_value()) {
+        return false;
+    }
+    ExchangePlanInfo existing;
+    existing.uuid = update.uuid;
+    if (!parseExchangePlanText(*text, &existing, error)) {
+        return false;
+    }
+    ExchangePlanInfo next = existing;
+    if (update.name.has_value()) {
+        next.name = v8::base::trim(*update.name);
+        if (!isValidCatalogName(next.name, error)) {
+            return false;
+        }
+        if (!v8::base::equalsIgnoreCase(next.name, existing.name)) {
+            const FileRow* versionsRow = findFile(rows, kVersionsFile);
+            if (versionsRow == nullptr) {
+                setError(error, u"В конфигурации нет файла versions");
+                return false;
+            }
+            const FileRow* rootRow = findFile(rows, kRootFile);
+            if (rootRow == nullptr) {
+                setError(error, u"В конфигурации нет файла root");
+                return false;
+            }
+            const std::optional<std::u16string> rootText =
+                decodePayload(rootRow->stored, error);
+            const std::optional<std::u16string> configRowText =
+                (rootText.has_value() ? rootObjectUuid(*rootText) : std::nullopt);
+            if (!configRowText.has_value()) {
+                setError(error, u"Файл root не содержит идентификатор конфигурации");
+                return false;
+            }
+            const FileRow* configRow = findFile(rows, *configRowText);
+            if (configRow == nullptr) {
+                setError(error, u"В конфигурации нет файла " + *configRowText);
+                return false;
+            }
+            const std::optional<std::u16string> configText =
+                decodePayload(configRow->stored, error);
+            if (!configText.has_value()) {
+                return false;
+            }
+            std::u16string listError;
+            const std::vector<std::u16string> existingUuids =
+                classListUuids(*configText, kExchangePlansClass, &listError);
+            if (!listError.empty()) {
+                setError(error, listError);
+                return false;
+            }
+            if (exchangePlanNameTaken(rows, existingUuids, next.name, update.uuid)) {
+                setError(error, u"План обмена «" + next.name + u"» уже есть в конфигурации");
+                return false;
+            }
+        }
+    }
+    if (update.synonym.has_value()) {
+        next.synonym = *update.synonym;
+    }
+    if (update.comment.has_value()) {
+        next.comment = *update.comment;
+    }
+    if (update.codeLength.has_value()) {
+        next.codeLength = *update.codeLength;
+    }
+    if (update.descriptionLength.has_value()) {
+        next.descriptionLength = *update.descriptionLength;
+    }
+    if (update.distributedInfoBase.has_value()) {
+        next.distributedInfoBase = *update.distributedInfoBase;
+    }
+    if (update.includeConfigurationExtensions.has_value()) {
+        next.includeConfigurationExtensions = *update.includeConfigurationExtensions;
+    }
+    const ExchangePlanDraft draft{next.name, next.synonym, next.comment, next.codeLength,
+                                  next.descriptionLength, next.distributedInfoBase,
+                                  next.includeConfigurationExtensions};
+    if (!validateExchangePlanLengths(draft, error)) {
+        return false;
+    }
+    cf::TextNode root;
+    if (!cf::parseText(*text, root, nullptr)) {
+        setError(error, u"Не удалось разобрать описатель плана обмена");
+        return false;
+    }
+    setExchangePlanProperties(root, next);
+    std::u16string descriptor;
+    renderTextNode(root, descriptor);
+    const FileRow* versionsRow = findFile(rows, kVersionsFile);
+    if (versionsRow == nullptr) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(versionsRow->stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    VersionsFile versions;
+    const bool haveVersion = readVersions(*versionsText, versions, nullptr) &&
+                             std::any_of(versions.files.begin(), versions.files.end(),
+                                         [&](const auto& entry) {
+                                             return v8::base::equalsIgnoreCase(entry.first,
+                                                                               update.uuid);
+                                         });
+    const std::optional<std::u16string> updatedVersions =
+        haveVersion ? bumpVersionEntry(*versionsText, update.uuid, error)
+                    : addVersionEntry(*versionsText, update.uuid,
+                                      v8::base::Guid::generate().toString(), error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> descriptorPayload = encodePayload(descriptor);
+    if (!replaceFileRow(editor, kConfigTable, *row,
+                        v8::storage::deflateStored(descriptorPayload), descriptorPayload.size(),
+                        error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    if (!replaceFileRow(editor, kConfigTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(), error)) {
+        return false;
+    }
+    std::size_t removedCaches = 0;
+    if (!resetStructuralCaches(editor, &removedCaches, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = update.uuid;
+        result->name = next.name;
+        result->cachesReset = removedCaches;
+    }
+    return true;
+}
+
+bool removeExchangePlan(DatabaseEditor& editor, std::u16string_view uuid,
+                        std::u16string* error) {
+    const std::u16string objectUuid = v8::base::trim(uuid);
+    if (objectUuid.empty()) {
+        setError(error, u"Не указан uuid плана обмена");
+        return false;
+    }
+    const Table* table = editor.findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    const FileRow* objectRow = findFile(rows, objectUuid);
+    if (objectRow == nullptr) {
+        setError(error, u"План обмена с uuid " + objectUuid + u" не найден");
+        return false;
+    }
+    const std::optional<std::u16string> descriptor = decodePayload(objectRow->stored, error);
+    if (!descriptor.has_value()) {
+        return false;
+    }
+    ExchangePlanInfo info;
+    info.uuid = objectUuid;
+    if (!parseExchangePlanText(*descriptor, &info, error)) {
+        return false;
+    }
+    const FileRow* rootRow = findFile(rows, kRootFile);
+    const FileRow* versionsRow = findFile(rows, kVersionsFile);
+    if (rootRow == nullptr || versionsRow == nullptr) {
+        setError(error, u"В конфигурации нет файла root или versions");
+        return false;
+    }
+    const std::optional<std::u16string> rootText = decodePayload(rootRow->stored, error);
+    const std::optional<std::u16string> versionsText = decodePayload(versionsRow->stored, error);
+    if (!rootText.has_value() || !versionsText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> configUuid = rootObjectUuid(*rootText);
+    if (!configUuid.has_value()) {
+        setError(error, u"Файл root не содержит идентификатор конфигурации");
+        return false;
+    }
+    const FileRow* configRow = findFile(rows, *configUuid);
+    if (configRow == nullptr) {
+        setError(error, u"В конфигурации нет файла " + *configUuid);
+        return false;
+    }
+    const std::optional<std::u16string> configText = decodePayload(configRow->stored, error);
+    if (!configText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedConfig =
+        removeFromClassList(*configText, kExchangePlansClass, objectUuid, error);
+    if (!updatedConfig.has_value()) {
+        return false;
+    }
+    VersionsFile versions;
+    if (!readVersions(*versionsText, versions, error)) {
+        return false;
+    }
+    versions.files.erase(
+        std::remove_if(versions.files.begin(), versions.files.end(),
+                       [&](const std::pair<std::u16string, std::u16string>& entry) {
+                           return v8::base::equalsIgnoreCase(entry.first, objectUuid);
+                       }),
+        versions.files.end());
+    const std::u16string newVersions = writeVersions(versions);
+    const std::vector<std::uint8_t> configPayload = encodePayload(*updatedConfig);
+    if (!replaceFileRow(editor, kConfigTable, *configRow,
+                        v8::storage::deflateStored(configPayload), configPayload.size(), error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(newVersions);
+    if (!replaceFileRow(editor, kConfigTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(), error)) {
+        return false;
+    }
+    if (!editor.deleteRecord(kConfigTable, objectRow->record, error)) {
+        return false;
+    }
+    std::size_t removedCaches = 0;
+    return resetStructuralCaches(editor, &removedCaches, error);
+}
+
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,
                                 std::u16string_view name, CommonModuleDraft* properties,
                                 std::u16string* error) {

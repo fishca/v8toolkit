@@ -122,6 +122,9 @@ public:
     bool addCommonAttributeFromTree();
     bool editCommonAttribute(int categoryIndex, int objectIndex, bool interactive);
     bool removeCommonAttribute(int categoryIndex, int objectIndex, bool interactive);
+    bool addExchangePlanFromTree();
+    bool editExchangePlan(int categoryIndex, int objectIndex, bool interactive);
+    bool removeExchangePlan(int categoryIndex, int objectIndex, bool interactive);
     /// Создание без диалога для smoke: `--add-session-param <имя> <тип>`.
     bool addSessionParameterByName(const QString& name, const QString& typeSpec);
     bool removeTabularSectionByName(const QString& catalog, const QString& section);

@@ -586,6 +586,67 @@ bool updateCommonAttribute(v8::storage::DatabaseEditor& editor,
 bool removeCommonAttribute(v8::storage::DatabaseEditor& editor, std::u16string_view uuid,
                            std::u16string* error);
 
+/// План обмена: коллекция `857c4a91-e5f4-4fac-86ec-787626f1c108`.  Это
+/// самостоятельный объект метаданных: у него есть собственные узлы и
+/// реквизиты, но физическая таблица создаётся платформой при применении.
+struct ExchangePlanDraft {
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    std::uint32_t codeLength = 9;
+    std::uint32_t descriptionLength = 150;
+    /// План обмена для распределённой информационной базы.
+    bool distributedInfoBase = false;
+    /// Регистрировать изменения конфигурации в плане обмена.
+    bool includeConfigurationExtensions = false;
+};
+
+struct ExchangePlanInfo {
+    std::u16string uuid;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    std::uint32_t codeLength = 9;
+    std::uint32_t descriptionLength = 150;
+    bool distributedInfoBase = false;
+    bool includeConfigurationExtensions = false;
+};
+
+struct ExchangePlanResult {
+    std::u16string uuid;
+    std::u16string name;
+    bool configurationCreated = false;
+    std::size_t cachesReset = 0;
+};
+
+/// Создаёт план обмена в применённой конфигурации.
+bool addExchangePlan(v8::storage::DatabaseEditor& editor, const ExchangePlanDraft& draft,
+                     ExchangePlanResult* result, std::u16string* error);
+
+/// Все планы обмена применённой конфигурации.
+bool listExchangePlans(const std::filesystem::path& databasePath,
+                       std::vector<ExchangePlanInfo>* plans, std::u16string* error);
+
+/// Правка свойств плана обмена; пустые optionals оставляют значение как есть.
+struct ExchangePlanUpdate {
+    std::u16string uuid;
+    std::optional<std::u16string> name;
+    std::optional<std::u16string> synonym;
+    std::optional<std::u16string> comment;
+    std::optional<std::uint32_t> codeLength;
+    std::optional<std::uint32_t> descriptionLength;
+    std::optional<bool> distributedInfoBase;
+    std::optional<bool> includeConfigurationExtensions;
+};
+
+/// Меняет свойства плана обмена, не затрагивая его состав.
+bool updateExchangePlan(v8::storage::DatabaseEditor& editor, const ExchangePlanUpdate& update,
+                        ExchangePlanResult* result, std::u16string* error);
+
+/// Удаляет план обмена: описатель, запись в списке класса и `versions`.
+bool removeExchangePlan(v8::storage::DatabaseEditor& editor, std::u16string_view uuid,
+                        std::u16string* error);
+
 /// Читает свойства общего модуля (имя, синоним, комментарий, флаги).
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,
                                 std::u16string_view name, CommonModuleDraft* properties,

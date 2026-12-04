@@ -3103,6 +3103,86 @@ V8_TEST(metadata_common_attributes_round_trip) {
     }
 }
 
+/// План обмена — самостоятельный объект без физической таблицы: проверяем
+/// создание, чтение, правку свойств и удаление на первой конфигурации.
+V8_TEST(metadata_exchange_plans_round_trip) {
+    TempFile file("exchange-plans");
+    std::u16string error;
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ExchangePlanDraft draft;
+        draft.name = u"ПланОбмена1";
+        draft.synonym = u"План обмена 1";
+        draft.comment = u"Основной план";
+        draft.codeLength = 9;
+        draft.descriptionLength = 100;
+        draft.distributedInfoBase = true;
+        v8::metadata::ExchangePlanResult created;
+        CHECK(v8::metadata::addExchangePlan(*editor, draft, &created, &error));
+        CHECK(created.configurationCreated);
+        CHECK(!created.uuid.empty());
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::ExchangePlanInfo> plans;
+    CHECK(v8::metadata::listExchangePlans(file.path(), &plans, &error));
+    CHECK_EQ(plans.size(), 1u);
+    if (!plans.empty()) {
+        CHECK_EQ(plans.front().name, u"ПланОбмена1");
+        CHECK_EQ(plans.front().synonym, u"План обмена 1");
+        CHECK_EQ(plans.front().comment, u"Основной план");
+        CHECK_EQ(plans.front().codeLength, 9u);
+        CHECK_EQ(plans.front().descriptionLength, 100u);
+        CHECK(plans.front().distributedInfoBase);
+        CHECK(!plans.front().includeConfigurationExtensions);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ExchangePlanUpdate update;
+        update.uuid = plans.front().uuid;
+        update.name = u"ПланОбмена2";
+        update.synonym = u"Новый план";
+        update.comment = u"После правки";
+        update.codeLength = 7;
+        update.descriptionLength = 150;
+        update.includeConfigurationExtensions = true;
+        v8::metadata::ExchangePlanResult saved;
+        CHECK(v8::metadata::updateExchangePlan(*editor, update, &saved, &error));
+        CHECK_EQ(saved.name, u"ПланОбмена2");
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listExchangePlans(file.path(), &plans, &error));
+    CHECK_EQ(plans.size(), 1u);
+    if (!plans.empty()) {
+        CHECK_EQ(plans.front().name, u"ПланОбмена2");
+        CHECK_EQ(plans.front().synonym, u"Новый план");
+        CHECK_EQ(plans.front().comment, u"После правки");
+        CHECK_EQ(plans.front().codeLength, 7u);
+        CHECK_EQ(plans.front().descriptionLength, 150u);
+        CHECK(plans.front().distributedInfoBase);
+        CHECK(plans.front().includeConfigurationExtensions);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeExchangePlan(*editor, plans.front().uuid, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listExchangePlans(file.path(), &plans, &error));
+    CHECK(plans.empty());
+    const std::unique_ptr<v8::metadata::cf::Reader> reader =
+        v8::metadata::cf::Reader::open(file.path(), &error);
+    CHECK(reader != nullptr);
+    if (reader != nullptr) {
+        CHECK(reader->configuration().warnings.empty());
+    }
+}
+
 /// Корневой модуль тоже может быть первой правкой: в пустой базе чтение
 /// отвечает «модуля нет» без ошибки, запись создаёт конфигурацию (ADR-0085).
 V8_TEST(metadata_root_module_creates_first_configuration) {

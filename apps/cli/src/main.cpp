@@ -171,6 +171,10 @@ void printUsage() {
     printLine(u"  v8tool 1cd addcommonattr <файл.1CD> <имя> [--type …] [--synonym]");
     printLine(u"  v8tool 1cd setcommonattr <файл.1CD> <имя|uuid> [--new-name|--type|…]");
     printLine(u"  v8tool 1cd removecommonattr <файл.1CD> <имя|uuid>  удалить общий реквизит");
+    printLine(u"  v8tool 1cd exchangeplans <файл.1CD>  планы обмена");
+    printLine(u"  v8tool 1cd addexchangeplan <файл.1CD> <имя> [--synonym|--comment|…]");
+    printLine(u"  v8tool 1cd setexchangeplan <файл.1CD> <имя|uuid> [--new-name|…]");
+    printLine(u"  v8tool 1cd removeexchangeplan <файл.1CD> <имя|uuid>  удалить план обмена");
     printLine(u"  v8tool 1cd addcatalog <файл.1CD> <имя>   добавить справочник (--stage — только неприменённая)");
     printLine(u"                                                (--uuid, --dry-run, --no-backup)");
     printLine(u"                                                таблицы создаст платформа при "
@@ -4629,6 +4633,228 @@ int runOneCd(const std::vector<std::string>& args,
             return 1;
         }
         printLine(u"Общий реквизит «" + name + u"» удалён");
+        return 0;
+    }
+
+    if (subcommand == "exchangeplans") {
+        if (args.size() < 4) {
+            printError(u"Использование: v8tool 1cd exchangeplans <база>");
+            return 2;
+        }
+        std::vector<v8::metadata::ExchangePlanInfo> plans;
+        std::u16string error;
+        if (!v8::metadata::listExchangePlans(paths[3], &plans, &error)) {
+            printError(error);
+            return 1;
+        }
+        for (const auto& plan : plans) {
+            printLine(plan.uuid + u"\t" + plan.name + u"\t" + plan.synonym + u"\t" +
+                      u16Number(plan.codeLength) + u"/" + u16Number(plan.descriptionLength) +
+                      u"\t" + (plan.distributedInfoBase ? u"РИБ" : u"") +
+                      (plan.includeConfigurationExtensions ? u" расширения" : u""));
+        }
+        return 0;
+    }
+
+    if (subcommand == "addexchangeplan") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd addexchangeplan <база> <имя> "
+                       u"[--synonym <текст>] [--comment <текст>] [--code-length N] "
+                       u"[--description-length N] [--distributed] [--include-extensions] "
+                       u"[--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::metadata::ExchangePlanDraft draft;
+        draft.name = v8::base::fromUtf8(args[4]);
+        std::string synonym;
+        std::string comment;
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string key(flag);
+                if (args[i] == key && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (args[i].rfind(key + "=", 0) == 0) {
+                    value = args[i].substr(key.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            std::string value;
+            if (takeValue("--synonym", synonym)) {
+            } else if (takeValue("--comment", comment)) {
+            } else if (takeValue("--code-length", value)) {
+                draft.codeLength = static_cast<std::uint32_t>(std::stoul(value));
+            } else if (takeValue("--description-length", value)) {
+                draft.descriptionLength = static_cast<std::uint32_t>(std::stoul(value));
+            } else if (args[i] == "--distributed") {
+                draft.distributedInfoBase = true;
+            } else if (args[i] == "--include-extensions") {
+                draft.includeConfigurationExtensions = true;
+            } else if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        draft.synonym = v8::base::fromUtf8(synonym);
+        draft.comment = v8::base::fromUtf8(comment);
+        std::u16string error;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::ExchangePlanResult result;
+        if (!v8::metadata::addExchangePlan(*editor, draft, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        if (result.configurationCreated) {
+            printLine(u"Создана первая конфигурация базы: «Конфигурация», язык «Русский».");
+        }
+        printLine(u"План обмена «" + result.name + u"» создан: " + result.uuid);
+        if (result.cachesReset != 0) {
+            printLine(u"Кэши состава PARAMS сброшены (" + u16Number(result.cachesReset) + u").");
+        }
+        return 0;
+    }
+
+    if (subcommand == "setexchangeplan") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd setexchangeplan <база> <имя|uuid> "
+                       u"[--new-name <имя>] [--synonym <текст>] [--comment <текст>] "
+                       u"[--code-length N] [--description-length N] [--distributed|--no-distributed] "
+                       u"[--include-extensions|--no-include-extensions] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        const std::u16string target = v8::base::fromUtf8(args[4]);
+        std::vector<v8::metadata::ExchangePlanInfo> plans;
+        std::u16string error;
+        if (!v8::metadata::listExchangePlans(paths[3], &plans, &error)) {
+            printError(error);
+            return 1;
+        }
+        const v8::metadata::ExchangePlanInfo* found = nullptr;
+        for (const auto& plan : plans) {
+            if (v8::base::equalsIgnoreCase(plan.uuid, target) ||
+                v8::base::equalsIgnoreCase(plan.name, target)) {
+                found = &plan;
+                break;
+            }
+        }
+        if (found == nullptr) {
+            printError(u"План обмена не найден: " + target);
+            return 1;
+        }
+        v8::metadata::ExchangePlanUpdate update;
+        update.uuid = found->uuid;
+        std::string synonym = v8::base::toUtf8(found->synonym);
+        std::string comment = v8::base::toUtf8(found->comment);
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string key(flag);
+                if (args[i] == key && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (args[i].rfind(key + "=", 0) == 0) {
+                    value = args[i].substr(key.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            std::string value;
+            if (takeValue("--new-name", value)) {
+                update.name = v8::base::fromUtf8(value);
+            } else if (takeValue("--synonym", synonym)) {
+            } else if (takeValue("--comment", comment)) {
+            } else if (takeValue("--code-length", value)) {
+                update.codeLength = static_cast<std::uint32_t>(std::stoul(value));
+            } else if (takeValue("--description-length", value)) {
+                update.descriptionLength = static_cast<std::uint32_t>(std::stoul(value));
+            } else if (args[i] == "--distributed") {
+                update.distributedInfoBase = true;
+            } else if (args[i] == "--no-distributed") {
+                update.distributedInfoBase = false;
+            } else if (args[i] == "--include-extensions") {
+                update.includeConfigurationExtensions = true;
+            } else if (args[i] == "--no-include-extensions") {
+                update.includeConfigurationExtensions = false;
+            } else if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        update.synonym = v8::base::fromUtf8(synonym);
+        update.comment = v8::base::fromUtf8(comment);
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::ExchangePlanResult result;
+        if (!v8::metadata::updateExchangePlan(*editor, update, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"План обмена «" + result.name + u"» сохранён");
+        return 0;
+    }
+
+    if (subcommand == "removeexchangeplan") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd removeexchangeplan <база> <имя|uuid>");
+            return 2;
+        }
+        const std::u16string target = v8::base::fromUtf8(args[4]);
+        std::vector<v8::metadata::ExchangePlanInfo> plans;
+        std::u16string error;
+        if (!v8::metadata::listExchangePlans(paths[3], &plans, &error)) {
+            printError(error);
+            return 1;
+        }
+        const v8::metadata::ExchangePlanInfo* found = nullptr;
+        for (const auto& plan : plans) {
+            if (v8::base::equalsIgnoreCase(plan.uuid, target) ||
+                v8::base::equalsIgnoreCase(plan.name, target)) {
+                found = &plan;
+                break;
+            }
+        }
+        if (found == nullptr) {
+            printError(u"План обмена не найден: " + target);
+            return 1;
+        }
+        const std::u16string uuid = found->uuid;
+        const std::u16string name = found->name;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (!v8::metadata::removeExchangePlan(*editor, uuid, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"План обмена «" + name + u"» удалён");
         return 0;
     }
 
