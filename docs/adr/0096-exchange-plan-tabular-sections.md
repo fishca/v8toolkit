@@ -18,8 +18,10 @@
    `listExchangePlanTabularSections`, `removeExchangePlanTabularSection`.
 2. Пустая ТЧ пишется прямо в `CONFIG`: элемент коллекции `{1,{11,…},5}`;
    физическая таблица создаётся через `createTable`, запись `DBSCHEMA` —
-   через `addSchemaEntryText`, `VT`/`LineNo` — в `DBNames`. Платформа не
-   запускается.
+   через `addSchemaEntryText`, `VT`/`LineNo` — в `DBNames`. Если у плана
+   ещё нет физической таблицы (план создан нашим писателем и не применялся
+   платформой), она создаётся здесь же: `_NodeNN` и `NodeNN` в `DBSCHEMA`,
+   после чего появляется `VT`. Платформа не запускается.
 3. Добавлены `addExchangePlanTabularAttribute` и
    `removeExchangePlanTabularAttribute`: реквизит ТЧ — тот же элемент
    `{8,{27,…}}`, что у справочника; поле добавляется в `_Node<NN>_VT<MM>`,
@@ -44,7 +46,9 @@
 - `removeplantabattr` — поле и реквизит исчезают; `removeplantabular` —
   коллекция пуста, dump — 0.
 - `v8_tests`: `metadata_exchange_plan_form_section_visible` проверяет, что
-  форма плана видна через `cf::Reader` (коллекция `87c509ab`); `231/231`.
+  форма плана видна через `cf::Reader` (коллекция `87c509ab`), а
+  `metadata_exchange_plan_tabular_sections_round_trip` — создание ТЧ/реквизита
+  и удаление; `232/232`.
 - UI: `build-ui` — 0, `v8_designer_tests` — `12/12`.
 
 ## Последствия

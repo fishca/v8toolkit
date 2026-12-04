@@ -3411,6 +3411,70 @@ V8_TEST(metadata_exchange_plan_form_section_visible) {
     }
 }
 
+V8_TEST(metadata_exchange_plan_tabular_sections_round_trip) {
+    TempFile file("exchange-plan-tabulars");
+    std::u16string error;
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ExchangePlanDraft plan;
+        plan.name = u"ПланОбмена1";
+        v8::metadata::ExchangePlanResult created;
+        CHECK(v8::metadata::addExchangePlan(*editor, plan, &created, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ExchangePlanTabularSectionDraft section;
+        section.plan = u"ПланОбмена1";
+        section.name = u"Таблица1";
+        v8::metadata::ExchangePlanTabularSectionInfo result;
+        CHECK(v8::metadata::addExchangePlanTabularSection(*editor, section, &result, &error));
+        CHECK(!result.tableName.empty());
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::ExchangePlanTabularSectionInfo> sections;
+    CHECK(v8::metadata::listExchangePlanTabularSections(file.path(),
+                                                        u"ПланОбмена1", &sections, &error));
+    CHECK_EQ(sections.size(), 1u);
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CatalogAttributeDraft attribute;
+        attribute.name = u"Колонка1";
+        attribute.kind = v8::metadata::AttributeKind::String;
+        attribute.length = 20;
+        v8::metadata::AttributeResult result;
+        CHECK(v8::metadata::addExchangePlanTabularAttribute(
+            *editor, u"ПланОбмена1", u"Таблица1", attribute, &result, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listExchangePlanTabularSections(file.path(),
+                                                        u"ПланОбмена1", &sections, &error));
+    CHECK_EQ(sections.size(), 1u);
+    if (!sections.empty()) {
+        CHECK_EQ(sections.front().attributes.size(), 1u);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeExchangePlanTabularAttribute(
+            *editor, u"ПланОбмена1", u"Таблица1", u"Колонка1", &error));
+        CHECK(v8::metadata::removeExchangePlanTabularSection(
+            *editor, u"ПланОбмена1", u"Таблица1", &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listExchangePlanTabularSections(file.path(),
+                                                        u"ПланОбмена1", &sections, &error));
+    CHECK(sections.empty());
+}
+
 /// Корневой модуль тоже может быть первой правкой: в пустой базе чтение
 /// отвечает «модуля нет» без ошибки, запись создаёт конфигурацию (ADR-0085).
 V8_TEST(metadata_root_module_creates_first_configuration) {
