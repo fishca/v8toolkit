@@ -581,6 +581,11 @@ bool updateCommonAttribute(v8::storage::DatabaseEditor& editor,
                            const CommonAttributeUpdate& update,
                            CommonAttributeResult* result, std::u16string* error);
 
+/// Удаляет общий реквизит: описатель, запись в списке класса и `versions`.
+/// Кэши состава сбрасываются, как при создании.
+bool removeCommonAttribute(v8::storage::DatabaseEditor& editor, std::u16string_view uuid,
+                           std::u16string* error);
+
 /// Читает свойства общего модуля (имя, синоним, комментарий, флаги).
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,
                                 std::u16string_view name, CommonModuleDraft* properties,

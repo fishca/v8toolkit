@@ -2490,6 +2490,11 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         connect(properties, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             editCommonAttribute(categoryIndex, objectIndex, true);
         });
+        QAction* remove =
+            menu.addAction(QStringLiteral("Удалить общий реквизит…"));
+        connect(remove, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            removeCommonAttribute(categoryIndex, objectIndex, true);
+        });
         if (!modules.empty()) {
             menu.addSeparator();
         }
@@ -2921,6 +2926,66 @@ bool MainWindow::editCommonAttribute(int categoryIndex, int objectIndex, bool in
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Общий реквизит «%1» сохранён").arg(toQString(result.name)));
+    return true;
+}
+
+bool MainWindow::removeCommonAttribute(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Общий реквизит") {
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    if (interactive) {
+        const QString question =
+            QStringLiteral("Удалить общий реквизит «%1» из конфигурации?")
+                .arg(toQString(object.name));
+        if (QMessageBox::question(this, QStringLiteral("Удалить общий реквизит"), question,
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) !=
+            QMessageBox::Yes) {
+            return false;
+        }
+    }
+    const std::u16string uuid = object.guid;
+    const std::u16string name = object.name;
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Общий реквизит"), toQString(failure));
+        }
+        return false;
+    }
+    if (!v8::metadata::removeCommonAttribute(*editor, uuid, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Общий реквизит"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Общий реквизит «%1» удалён").arg(toQString(name)));
     return true;
 }
 

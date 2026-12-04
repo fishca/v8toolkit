@@ -170,6 +170,7 @@ void printUsage() {
     printLine(u"  v8tool 1cd commonattrs <файл.1CD>  общие реквизиты");
     printLine(u"  v8tool 1cd addcommonattr <файл.1CD> <имя> [--type …] [--synonym]");
     printLine(u"  v8tool 1cd setcommonattr <файл.1CD> <имя|uuid> [--new-name|--type|…]");
+    printLine(u"  v8tool 1cd removecommonattr <файл.1CD> <имя|uuid>  удалить общий реквизит");
     printLine(u"  v8tool 1cd addcatalog <файл.1CD> <имя>   добавить справочник (--stage — только неприменённая)");
     printLine(u"                                                (--uuid, --dry-run, --no-backup)");
     printLine(u"                                                таблицы создаст платформа при "
@@ -4586,6 +4587,48 @@ int runOneCd(const std::vector<std::string>& args,
             return 1;
         }
         printLine(u"Общий реквизит «" + result.name + u"» сохранён");
+        return 0;
+    }
+
+    if (subcommand == "removecommonattr") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd removecommonattr <база> <имя|uuid>");
+            return 2;
+        }
+        const std::u16string target = v8::base::fromUtf8(args[4]);
+        std::vector<v8::metadata::CommonAttributeInfo> attributes;
+        std::u16string error;
+        if (!v8::metadata::listCommonAttributes(paths[3], &attributes, &error)) {
+            printError(error);
+            return 1;
+        }
+        const v8::metadata::CommonAttributeInfo* found = nullptr;
+        for (const auto& attribute : attributes) {
+            if (v8::base::equalsIgnoreCase(attribute.uuid, target) ||
+                v8::base::equalsIgnoreCase(attribute.name, target)) {
+                found = &attribute;
+                break;
+            }
+        }
+        if (found == nullptr) {
+            printError(u"Общий реквизит не найден: " + target);
+            return 1;
+        }
+        const std::u16string uuid = found->uuid;
+        const std::u16string name = found->name;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (!v8::metadata::removeCommonAttribute(*editor, uuid, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Общий реквизит «" + name + u"» удалён");
         return 0;
     }
 

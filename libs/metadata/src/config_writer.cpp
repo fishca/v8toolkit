@@ -11137,6 +11137,94 @@ bool updateCommonAttribute(DatabaseEditor& editor, const CommonAttributeUpdate& 
     return true;
 }
 
+bool removeCommonAttribute(DatabaseEditor& editor, std::u16string_view uuid,
+                           std::u16string* error) {
+    const std::u16string objectUuid = v8::base::trim(uuid);
+    if (objectUuid.empty()) {
+        setError(error, u"Не указан uuid общего реквизита");
+        return false;
+    }
+    const Table* table = editor.findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    const FileRow* objectRow = findFile(rows, objectUuid);
+    if (objectRow == nullptr) {
+        setError(error, u"Общий реквизит с uuid " + objectUuid + u" не найден");
+        return false;
+    }
+    const std::optional<std::u16string> descriptor = decodePayload(objectRow->stored, error);
+    if (!descriptor.has_value()) {
+        return false;
+    }
+    CommonAttributeInfo info;
+    info.uuid = objectUuid;
+    if (!parseCommonAttributeText(*descriptor, &info, error)) {
+        return false;
+    }
+    const FileRow* rootRow = findFile(rows, kRootFile);
+    const FileRow* versionsRow = findFile(rows, kVersionsFile);
+    if (rootRow == nullptr || versionsRow == nullptr) {
+        setError(error, u"В конфигурации нет файла root или versions");
+        return false;
+    }
+    const std::optional<std::u16string> rootText = decodePayload(rootRow->stored, error);
+    const std::optional<std::u16string> versionsText = decodePayload(versionsRow->stored, error);
+    if (!rootText.has_value() || !versionsText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> configUuid = rootObjectUuid(*rootText);
+    if (!configUuid.has_value()) {
+        setError(error, u"Файл root не содержит идентификатор конфигурации");
+        return false;
+    }
+    const FileRow* configRow = findFile(rows, *configUuid);
+    if (configRow == nullptr) {
+        setError(error, u"В конфигурации нет файла " + *configUuid);
+        return false;
+    }
+    const std::optional<std::u16string> configText = decodePayload(configRow->stored, error);
+    if (!configText.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedConfig =
+        removeFromClassList(*configText, kCommonAttributesClass, objectUuid, error);
+    if (!updatedConfig.has_value()) {
+        return false;
+    }
+    VersionsFile versions;
+    if (!readVersions(*versionsText, versions, error)) {
+        return false;
+    }
+    versions.files.erase(
+        std::remove_if(versions.files.begin(), versions.files.end(),
+                       [&](const std::pair<std::u16string, std::u16string>& entry) {
+                           return v8::base::equalsIgnoreCase(entry.first, objectUuid);
+                       }),
+        versions.files.end());
+    const std::u16string newVersions = writeVersions(versions);
+    const std::vector<std::uint8_t> configPayload = encodePayload(*updatedConfig);
+    if (!replaceFileRow(editor, kConfigTable, *configRow,
+                        v8::storage::deflateStored(configPayload), configPayload.size(), error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(newVersions);
+    if (!replaceFileRow(editor, kConfigTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(), error)) {
+        return false;
+    }
+    if (!editor.deleteRecord(kConfigTable, objectRow->record, error)) {
+        return false;
+    }
+    std::size_t removedCaches = 0;
+    return resetStructuralCaches(editor, &removedCaches, error);
+}
+
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,
                                 std::u16string_view name, CommonModuleDraft* properties,
                                 std::u16string* error) {

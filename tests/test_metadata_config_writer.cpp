@@ -3086,6 +3086,21 @@ V8_TEST(metadata_common_attributes_round_trip) {
         CHECK_EQ(attributes.front().fraction, 3u);
         CHECK(attributes.front().autoUse);
     }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeCommonAttribute(*editor, attributes.front().uuid, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listCommonAttributes(file.path(), &attributes, &error));
+    CHECK(attributes.empty());
+    const std::unique_ptr<v8::metadata::cf::Reader> reader =
+        v8::metadata::cf::Reader::open(file.path(), &error);
+    CHECK(reader != nullptr);
+    if (reader != nullptr) {
+        CHECK(reader->configuration().warnings.empty());
+    }
 }
 
 /// Корневой модуль тоже может быть первой правкой: в пустой базе чтение
