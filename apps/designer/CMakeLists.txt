@@ -99,8 +99,6 @@ if(WIN32)
     target_link_libraries(v8designer PRIVATE dwmapi)
 endif()
 
-target_compile_definitions(v8designer PRIVATE
-    V8_EXAMPLE_DIR="${CMAKE_SOURCE_DIR}/examples")
 
 if(V8_BUILD_TESTS)
     add_subdirectory(tests)

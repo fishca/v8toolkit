@@ -289,7 +289,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     buildCentralWidget();
     createObjectInspectorDock();
     populateEmptyTree();
-    loadDemoModule();
     updateCommandHint();
     updateDesignerActions();
     updatePageChrome();
@@ -831,6 +830,7 @@ void MainWindow::buildCentralWidget() {
     editor_->setFont(editorFont);
     editor_->setTabStopDistance(QFontMetricsF(editorFont).horizontalAdvance(QLatin1Char(' ')) * 4);
     editor_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    editor_->setPlaceholderText(QStringLiteral("Модуль не открыт"));
     (void)new BslHighlighter(editor_->document());
     moduleLayout->addWidget(editor_);
 
@@ -1775,17 +1775,6 @@ void MainWindow::updateTreeHint() {
                     .arg(static_cast<qulonglong>(configuration.warnings.size()));
     }
     treeHint_->setText(text);
-}
-
-void MainWindow::loadDemoModule() {
-    const QString path = QString::fromUtf8(V8_EXAMPLE_DIR) + QStringLiteral("/demo-module.bsl");
-    QFile file(path);
-    if (file.open(QIODevice::ReadOnly)) {
-        editor_->setPlainText(QString::fromUtf8(file.readAll()));
-        return;
-    }
-    editor_->setPlainText(QStringLiteral("// Не удалось прочитать examples/demo-module.bsl\n"
-                                         "Сообщить(\"Привет из встроенного примера!\");\n"));
 }
 
 void MainWindow::runModule() {

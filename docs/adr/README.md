@@ -86,6 +86,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0085](0085-first-edit-any-object.md) | Первая правка пустой базы — любой объект, а не только справочник | implemented |
 | [0086](0086-initial-config-format-1989.md) | Первая конфигурация: шаблон 8.3.27.1989 и DATASIZE BLOB | implemented |
 | [0087](0087-mdi-workspace.md) | Рабочая область документов в MDI-стиле | implemented |
+| [0088](0088-dock-titles-and-empty-start.md) | Заголовки док-панелей в теме и пустой стартовый модуль | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

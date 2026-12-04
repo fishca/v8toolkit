@@ -231,7 +231,6 @@ private:
     void applyTreeFilter(const QString& text);
     bool filterTreeItem(QTreeWidgetItem* item, const QString& needle);
     void updateTreeHint();
-    void loadDemoModule();
     void runModule();
     void checkModule();
     /// Свойства корня, когда база не открыта: имя конфигурации и подсказка,

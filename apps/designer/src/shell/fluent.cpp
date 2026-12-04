@@ -366,9 +366,17 @@ QMdiSubWindow {
 }
 QDockWidget { color: @text; font-weight: 600; }
 QDockWidget::title {
-    background: @layerAlt; color: @text; padding: 4px 8px;
-    border: 1px solid @stroke; border-bottom: none;
-    border-top-left-radius: 6px; border-top-right-radius: 6px;
+    background: @layerAlt; color: @text; padding: 3px 8px;
+    border: 1px solid @stroke; border-left: 3px solid @accent;
+    border-bottom: 2px solid @accent;
+    border-top-left-radius: 4px; border-top-right-radius: 4px;
+    font-size: 12px;
+}
+QDockWidget::close-button, QDockWidget::float-button {
+    background: transparent; border: none; padding: 2px;
+}
+QDockWidget::close-button:hover, QDockWidget::float-button:hover {
+    background: @controlHover; border-radius: 3px;
 }
 QDockWidget > QWidget { background: @window; }
 QTabWidget#documentTabs::pane {
