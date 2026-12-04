@@ -125,6 +125,11 @@ public:
     bool addExchangePlanFromTree();
     bool editExchangePlan(int categoryIndex, int objectIndex, bool interactive);
     bool removeExchangePlan(int categoryIndex, int objectIndex, bool interactive);
+    bool addExchangePlanAttribute(int categoryIndex, int objectIndex, bool interactive);
+    bool editExchangePlanAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                   bool interactive);
+    bool removeExchangePlanAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                     bool interactive);
     /// Создание без диалога для smoke: `--add-session-param <имя> <тип>`.
     bool addSessionParameterByName(const QString& name, const QString& typeSpec);
     bool removeTabularSectionByName(const QString& catalog, const QString& section);

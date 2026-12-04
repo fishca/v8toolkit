@@ -175,6 +175,10 @@ void printUsage() {
     printLine(u"  v8tool 1cd addexchangeplan <файл.1CD> <имя> [--synonym|--comment|--content|…]");
     printLine(u"  v8tool 1cd setexchangeplan <файл.1CD> <имя|uuid> [--new-name|…]");
     printLine(u"  v8tool 1cd removeexchangeplan <файл.1CD> <имя|uuid>  удалить план обмена");
+    printLine(u"  v8tool 1cd planattrs <файл.1CD> <план>  реквизиты плана обмена");
+    printLine(u"  v8tool 1cd addplanattr <файл.1CD> <план> <имя> [--type …] [--synonym]");
+    printLine(u"  v8tool 1cd setplanattr <файл.1CD> <план> <имя> [--new-name|--type|…]");
+    printLine(u"  v8tool 1cd removeplanattr <файл.1CD> <план> <имя>  удалить реквизит плана");
     printLine(u"  v8tool 1cd addcatalog <файл.1CD> <имя>   добавить справочник (--stage — только неприменённая)");
     printLine(u"                                                (--uuid, --dry-run, --no-backup)");
     printLine(u"                                                таблицы создаст платформа при "
@@ -4886,6 +4890,262 @@ int runOneCd(const std::vector<std::string>& args,
             return 1;
         }
         printLine(u"План обмена «" + name + u"» удалён");
+        return 0;
+    }
+
+    if (subcommand == "planattrs") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd planattrs <база> <план>");
+            return 2;
+        }
+        std::vector<v8::metadata::AttributeResult> attributes;
+        std::u16string error;
+        if (!v8::metadata::listExchangePlanAttributes(paths[3], v8::base::fromUtf8(args[4]),
+                                                      &attributes, &error)) {
+            printError(error);
+            return 1;
+        }
+        for (const auto& attribute : attributes) {
+            printLine(attribute.name + u"\t" + attribute.typeText + u"\t" +
+                      attribute.synonym + u"\t" + attribute.comment);
+        }
+        return 0;
+    }
+
+    if (subcommand == "addplanattr") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd addplanattr <база> <план> <имя> "
+                       u"[--type string[:N]|number[:D.F]|date|bool|ref:<Справочник>] "
+                       u"[--synonym <текст>] [--comment <текст>] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::metadata::ExchangePlanAttributeDraft draft;
+        draft.plan = v8::base::fromUtf8(args[4]);
+        draft.name = v8::base::fromUtf8(args[5]);
+        std::string synonym;
+        std::string comment;
+        const auto parseType = [](const std::string& spec,
+                                  v8::metadata::ExchangePlanAttributeDraft* target) {
+            const std::u16string type = v8::base::fromUtf8(spec);
+            if (type.rfind(u"ref:", 0) == 0) {
+                target->kind = v8::metadata::AttributeKind::Reference;
+                target->referenceName = type.substr(4);
+                return true;
+            }
+            if (type == u"date") {
+                target->kind = v8::metadata::AttributeKind::Date;
+                return true;
+            }
+            if (type == u"bool") {
+                target->kind = v8::metadata::AttributeKind::Boolean;
+                return true;
+            }
+            if (type.rfind(u"number", 0) == 0) {
+                target->kind = v8::metadata::AttributeKind::Number;
+                const std::size_t colon = type.find(u':');
+                if (colon != std::u16string::npos) {
+                    const std::u16string qualifiers = type.substr(colon + 1);
+                    const std::size_t dot = qualifiers.find(u'.');
+                    target->digits = static_cast<std::uint32_t>(
+                        std::stoul(v8::base::toUtf8(qualifiers.substr(0, dot))));
+                    if (dot != std::u16string::npos) {
+                        target->fraction = static_cast<std::uint32_t>(
+                            std::stoul(v8::base::toUtf8(qualifiers.substr(dot + 1))));
+                    }
+                }
+                return true;
+            }
+            if (type.rfind(u"string", 0) == 0) {
+                target->kind = v8::metadata::AttributeKind::String;
+                const std::size_t colon = type.find(u':');
+                if (colon != std::u16string::npos) {
+                    target->length = static_cast<std::uint32_t>(
+                        std::stoul(v8::base::toUtf8(type.substr(colon + 1))));
+                }
+                return true;
+            }
+            return false;
+        };
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string key(flag);
+                if (args[i] == key && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (args[i].rfind(key + "=", 0) == 0) {
+                    value = args[i].substr(key.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            std::string value;
+            if (takeValue("--type", value)) {
+                if (!parseType(value, &draft)) {
+                    printError(u"Неизвестный тип: " + v8::base::fromUtf8(value));
+                    return 2;
+                }
+            } else if (takeValue("--synonym", synonym)) {
+            } else if (takeValue("--comment", comment)) {
+            } else if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        draft.synonym = v8::base::fromUtf8(synonym);
+        draft.comment = v8::base::fromUtf8(comment);
+        std::u16string error;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::AttributeResult result;
+        if (!v8::metadata::addExchangePlanAttribute(*editor, draft, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Реквизит плана «" + result.name + u"» создан: " + result.uuid);
+        return 0;
+    }
+
+    if (subcommand == "setplanattr") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd setplanattr <база> <план> <имя> "
+                       u"[--new-name <имя>] [--type …] [--synonym <текст>] "
+                       u"[--comment <текст>] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        const std::u16string plan = v8::base::fromUtf8(args[4]);
+        const std::u16string name = v8::base::fromUtf8(args[5]);
+        std::vector<v8::metadata::AttributeResult> attributes;
+        std::u16string error;
+        if (!v8::metadata::listExchangePlanAttributes(paths[3], plan, &attributes, &error)) {
+            printError(error);
+            return 1;
+        }
+        const v8::metadata::AttributeResult* found = nullptr;
+        for (const auto& attribute : attributes) {
+            if (v8::base::equalsIgnoreCase(attribute.name, name)) {
+                found = &attribute;
+                break;
+            }
+        }
+        if (found == nullptr) {
+            printError(u"Реквизит плана не найден: " + name);
+            return 1;
+        }
+        v8::metadata::ExchangePlanAttributeUpdate update;
+        update.plan = plan;
+        update.name = found->name;
+        std::string synonym = v8::base::toUtf8(found->synonym);
+        std::string comment = v8::base::toUtf8(found->comment);
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string key(flag);
+                if (args[i] == key && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (args[i].rfind(key + "=", 0) == 0) {
+                    value = args[i].substr(key.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            std::string value;
+            if (takeValue("--new-name", value)) {
+                update.newName = v8::base::fromUtf8(value);
+            } else if (takeValue("--type", value)) {
+                const std::u16string type = v8::base::fromUtf8(value);
+                if (type.rfind(u"ref:", 0) == 0) {
+                    update.kind = v8::metadata::AttributeKind::Reference;
+                    update.referenceName = type.substr(4);
+                } else if (type == u"date") {
+                    update.kind = v8::metadata::AttributeKind::Date;
+                } else if (type == u"bool") {
+                    update.kind = v8::metadata::AttributeKind::Boolean;
+                } else if (type.rfind(u"number", 0) == 0) {
+                    update.kind = v8::metadata::AttributeKind::Number;
+                    const std::size_t colon = type.find(u':');
+                    if (colon != std::u16string::npos) {
+                        const std::u16string qualifiers = type.substr(colon + 1);
+                        const std::size_t dot = qualifiers.find(u'.');
+                        update.digits = static_cast<std::uint32_t>(
+                            std::stoul(v8::base::toUtf8(qualifiers.substr(0, dot))));
+                        if (dot != std::u16string::npos) {
+                            update.fraction = static_cast<std::uint32_t>(
+                                std::stoul(v8::base::toUtf8(qualifiers.substr(dot + 1))));
+                        }
+                    }
+                } else if (type.rfind(u"string", 0) == 0) {
+                    update.kind = v8::metadata::AttributeKind::String;
+                    const std::size_t colon = type.find(u':');
+                    if (colon != std::u16string::npos) {
+                        update.length = static_cast<std::uint32_t>(
+                            std::stoul(v8::base::toUtf8(type.substr(colon + 1))));
+                    }
+                } else {
+                    printError(u"Неизвестный тип: " + v8::base::fromUtf8(value));
+                    return 2;
+                }
+            } else if (takeValue("--synonym", synonym)) {
+            } else if (takeValue("--comment", comment)) {
+            } else if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        update.synonym = v8::base::fromUtf8(synonym);
+        update.comment = v8::base::fromUtf8(comment);
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::AttributeResult result;
+        if (!v8::metadata::updateExchangePlanAttribute(*editor, update, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Реквизит плана «" + result.name + u"» сохранён");
+        return 0;
+    }
+
+    if (subcommand == "removeplanattr") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd removeplanattr <база> <план> <имя>");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        std::u16string error;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (!v8::metadata::removeExchangePlanAttribute(*editor, v8::base::fromUtf8(args[4]),
+                                                       v8::base::fromUtf8(args[5]), &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Реквизит плана «" + v8::base::fromUtf8(args[5]) + u"» удалён");
         return 0;
     }
 

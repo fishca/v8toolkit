@@ -661,6 +661,53 @@ bool updateExchangePlan(v8::storage::DatabaseEditor& editor, const ExchangePlanU
 bool removeExchangePlan(v8::storage::DatabaseEditor& editor, std::u16string_view uuid,
                         std::u16string* error);
 
+/// Реквизит плана обмена: коллекция `1a1b4fea-e093-470d-94ff-1d2f16cda2ab`.
+struct ExchangePlanAttributeDraft {
+    std::u16string plan;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    AttributeKind kind = AttributeKind::String;
+    std::uint32_t length = 20;
+    std::uint32_t digits = 10;
+    std::uint32_t fraction = 2;
+    std::u16string referenceName;
+    std::vector<std::u16string> referenceNames;
+};
+
+struct ExchangePlanAttributeUpdate {
+    std::u16string plan;
+    std::u16string name;
+    std::optional<std::u16string> newName;
+    std::optional<std::u16string> synonym;
+    std::optional<std::u16string> comment;
+    std::optional<AttributeKind> kind;
+    std::optional<std::uint32_t> length;
+    std::optional<std::uint32_t> digits;
+    std::optional<std::uint32_t> fraction;
+    std::optional<std::u16string> referenceName;
+};
+
+/// Реквизиты плана обмена из текущей конфигурации (CONFIGSAVE или CONFIG).
+bool listExchangePlanAttributes(const std::filesystem::path& databasePath,
+                                std::u16string_view plan,
+                                std::vector<AttributeResult>* attributes, std::u16string* error);
+
+/// Добавляет реквизит в неприменённую конфигурацию; структуру таблицы узлов
+/// создаёт платформа при применении конфигурации.
+bool addExchangePlanAttribute(v8::storage::DatabaseEditor& editor,
+                              const ExchangePlanAttributeDraft& draft,
+                              AttributeResult* result, std::u16string* error);
+
+/// Меняет имя, синоним, комментарий или тип реквизита плана обмена.
+bool updateExchangePlanAttribute(v8::storage::DatabaseEditor& editor,
+                                 const ExchangePlanAttributeUpdate& update,
+                                 AttributeResult* result, std::u16string* error);
+
+/// Удаляет реквизит плана обмена из неприменённой конфигурации.
+bool removeExchangePlanAttribute(v8::storage::DatabaseEditor& editor, std::u16string_view plan,
+                                 std::u16string_view attributeName, std::u16string* error);
+
 /// Читает свойства общего модуля (имя, синоним, комментарий, флаги).
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,
                                 std::u16string_view name, CommonModuleDraft* properties,

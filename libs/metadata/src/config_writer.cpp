@@ -12121,6 +12121,8 @@ bool removeExchangePlan(DatabaseEditor& editor, std::u16string_view uuid,
     return resetStructuralCaches(editor, &removedCaches, error);
 }
 
+#include "exchange_plan_attributes.inc"
+
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,
                                 std::u16string_view name, CommonModuleDraft* properties,
                                 std::u16string* error) {

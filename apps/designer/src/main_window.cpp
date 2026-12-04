@@ -2311,6 +2311,43 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         return;
     }
 
+    if (kind == static_cast<int>(TreeNodeKind::Attribute)) {
+        const QVariant categoryData = item->data(0, CategoryIndexRole);
+        const QVariant objectData = item->data(0, ObjectIndexRole);
+        const QVariant sectionData = item->data(0, SectionIndexRole);
+        const QVariant entryData = item->data(0, EntryIndexRole);
+        if (categoryData.isValid() && objectData.isValid() && sectionData.isValid() &&
+            entryData.isValid() && cfReader_ != nullptr) {
+            v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+            const int categoryIndex = categoryData.toInt();
+            if (categoryIndex >= 0 &&
+                categoryIndex < static_cast<int>(configuration.categories.size())) {
+                v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+                const int objectIndex = objectData.toInt();
+                if (objectIndex >= 0 && objectIndex < static_cast<int>(category.objects.size()) &&
+                    category.objects[objectIndex].typeTitle == u"План обмена") {
+                    QMenu menu(this);
+                    QAction* properties =
+                        menu.addAction(QStringLiteral("Свойства реквизита…"));
+                    connect(properties, &QAction::triggered, this,
+                            [this, categoryIndex, objectIndex, entryData] {
+                                editExchangePlanAttribute(categoryIndex, objectIndex,
+                                                          entryData.toInt(), true);
+                            });
+                    QAction* remove =
+                        menu.addAction(QStringLiteral("Удалить реквизит…"));
+                    connect(remove, &QAction::triggered, this,
+                            [this, categoryIndex, objectIndex, entryData] {
+                                removeExchangePlanAttribute(categoryIndex, objectIndex,
+                                                            entryData.toInt(), true);
+                            });
+                    menu.exec(tree_->viewport()->mapToGlobal(anchor));
+                    return;
+                }
+            }
+        }
+    }
+
     // Реквизит справочника: своя палитра, как «Свойства» у реквизита в 1С.
     if (kind == static_cast<int>(TreeNodeKind::Attribute)) {
         const QVariant categoryData = item->data(0, CategoryIndexRole);
@@ -2554,6 +2591,10 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         QAction* properties = menu.addAction(QStringLiteral("Свойства плана обмена…"));
         connect(properties, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             editExchangePlan(categoryIndex, objectIndex, true);
+        });
+        QAction* addAttribute = menu.addAction(QStringLiteral("Добавить реквизит…"));
+        connect(addAttribute, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            addExchangePlanAttribute(categoryIndex, objectIndex, true);
         });
         QAction* remove = menu.addAction(QStringLiteral("Удалить план обмена…"));
         connect(remove, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
@@ -3258,6 +3299,257 @@ bool MainWindow::removeExchangePlan(int categoryIndex, int objectIndex, bool int
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("План обмена «%1» удалён").arg(toQString(name)));
+    return true;
+}
+
+namespace {
+QStringList catalogTargets(const v8::metadata::cf::Configuration& configuration);
+bool parseTypeText(const QString& text, v8::metadata::AttributeKind* kind, int* length, int* digits,
+                   int* fraction);
+}  // namespace
+
+bool MainWindow::addExchangePlanAttribute(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"План обмена") {
+        return false;
+    }
+    CatalogAttributeDialog dialog(this);
+    dialog.setReferenceTargets(catalogTargets(configuration));
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::ExchangePlanAttributeDraft draft;
+    draft.plan = object.name;
+    draft.name = dialog.name().toStdU16String();
+    draft.synonym = dialog.synonym().toStdU16String();
+    draft.comment = dialog.comment().toStdU16String();
+    draft.kind = dialog.kind();
+    draft.length = static_cast<std::uint32_t>(dialog.length());
+    draft.digits = static_cast<std::uint32_t>(dialog.digits());
+    draft.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    if (dialog.kind() == v8::metadata::AttributeKind::Reference) {
+        draft.referenceName = dialog.referenceName().toStdU16String();
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит плана"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::AttributeResult result;
+    if (!v8::metadata::addExchangePlanAttribute(*editor, draft, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит плана"), toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Реквизит плана «%1» (%2) записан в неприменённую конфигурацию.")
+                     .arg(toQString(result.name), toQString(result.typeText)));
+    if (interactive) {
+        const QString question =
+            QStringLiteral("Обновить конфигурацию базы данных сейчас?");
+        if (QMessageBox::question(this, QStringLiteral("Реквизит плана"), question,
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) ==
+            QMessageBox::Yes) {
+            QString updateError;
+            if (!updateDatabaseConfiguration(&updateError)) {
+                QMessageBox::warning(this, QStringLiteral("Обновление конфигурации"),
+                                     updateError);
+            }
+        }
+    }
+    return true;
+}
+
+bool MainWindow::editExchangePlanAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                           bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"План обмена") {
+        return false;
+    }
+    const v8::metadata::cf::Section* attributes =
+        object.section(v8::metadata::cf::SectionKind::Attributes);
+    if (attributes == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(attributes->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& entry = attributes->entries[entryIndex];
+    v8::metadata::AttributeKind kind = v8::metadata::AttributeKind::String;
+    int length = 20;
+    int digits = 10;
+    int fraction = 2;
+    if (!parseTypeText(toQString(entry.typeText), &kind, &length, &digits, &fraction)) {
+        QMessageBox::warning(this, QStringLiteral("Реквизит плана"),
+                             QStringLiteral("Тип реквизита «%1» не поддерживается правкой.")
+                                 .arg(toQString(entry.typeText)));
+        return false;
+    }
+    CatalogAttributeDialog dialog(this);
+    dialog.setReferenceTargets(catalogTargets(configuration));
+    const QString existingReference =
+        kind == v8::metadata::AttributeKind::Reference
+            ? toQString(entry.typeText).section(QLatin1Char('.'), 1, 1)
+            : QString();
+    dialog.setExisting(toQString(entry.name), kind, length, digits, fraction,
+                       toQString(entry.synonym), toQString(entry.comment), existingReference);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::ExchangePlanAttributeUpdate update;
+    update.plan = object.name;
+    update.name = entry.name;
+    if (dialog.name().toStdU16String() != entry.name) {
+        update.newName = dialog.name().toStdU16String();
+    }
+    if (dialog.synonym().toStdU16String() != entry.synonym) {
+        update.synonym = dialog.synonym().toStdU16String();
+    }
+    if (dialog.comment().toStdU16String() != entry.comment) {
+        update.comment = dialog.comment().toStdU16String();
+    }
+    if (dialog.kind() != kind || dialog.length() != length || dialog.digits() != digits ||
+        dialog.fraction() != fraction) {
+        update.kind = dialog.kind();
+        update.length = static_cast<std::uint32_t>(dialog.length());
+        update.digits = static_cast<std::uint32_t>(dialog.digits());
+        update.fraction = static_cast<std::uint32_t>(dialog.fraction());
+        if (dialog.kind() == v8::metadata::AttributeKind::Reference) {
+            update.referenceName = dialog.referenceName().toStdU16String();
+        }
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит плана"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::AttributeResult result;
+    if (!v8::metadata::updateExchangePlanAttribute(*editor, update, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит плана"), toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Реквизит плана «%1» сохранён.").arg(toQString(result.name)));
+    return true;
+}
+
+bool MainWindow::removeExchangePlanAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                             bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"План обмена") {
+        return false;
+    }
+    const v8::metadata::cf::Section* attributes =
+        object.section(v8::metadata::cf::SectionKind::Attributes);
+    if (attributes == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(attributes->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& entry = attributes->entries[entryIndex];
+    if (interactive) {
+        const QString question =
+            QStringLiteral("Удалить реквизит «%1» из плана обмена?")
+                .arg(toQString(entry.name));
+        if (QMessageBox::question(this, QStringLiteral("Удалить реквизит плана"), question,
+                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) !=
+            QMessageBox::Yes) {
+            return false;
+        }
+    }
+    const std::u16string plan = object.name;
+    const std::u16string name = entry.name;
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит плана"), toQString(failure));
+        }
+        return false;
+    }
+    if (!v8::metadata::removeExchangePlanAttribute(*editor, plan, name, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит плана"), toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Реквизит плана «%1» удалён.").arg(toQString(name)));
     return true;
 }
 
