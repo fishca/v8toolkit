@@ -64,18 +64,24 @@ private:
 struct FileRecord {
     std::u16string name;
     std::vector<std::uint8_t> payload;
+    std::size_t storedSize = 0;
+    std::u16string dataSize;
 };
 
 bool readFiles(const v8::storage::Table& table, std::vector<FileRecord>& rows,
                std::u16string* error) {
     std::size_t nameIndex = table.fields().size();
     std::size_t dataIndex = table.fields().size();
+    std::size_t dataSizeIndex = table.fields().size();
     for (std::size_t i = 0; i < table.fields().size(); ++i) {
         if (v8::base::equalsIgnoreCase(table.fields()[i].name, u"FILENAME")) {
             nameIndex = i;
         }
         if (v8::base::equalsIgnoreCase(table.fields()[i].name, u"BINARYDATA")) {
             dataIndex = i;
+        }
+        if (v8::base::equalsIgnoreCase(table.fields()[i].name, u"DATASIZE")) {
+            dataSizeIndex = i;
         }
     }
     if (nameIndex == table.fields().size() || dataIndex == table.fields().size()) {
@@ -92,10 +98,14 @@ bool readFiles(const v8::storage::Table& table, std::vector<FileRecord>& rows,
         }
         FileRecord file;
         file.name = row.values[nameIndex].text;
+        if (dataSizeIndex < table.fields().size()) {
+            file.dataSize = row.values[dataSizeIndex].text;
+        }
         std::vector<std::uint8_t> stored;
         if (!table.readBlob(row.values[dataIndex].blob, stored, error)) {
             return false;
         }
+        file.storedSize = stored.size();
         const std::optional<std::vector<std::uint8_t>> inflated =
             v8::storage::inflateRaw(stored, v8::storage::kDefaultInflateLimit, error);
         if (!inflated.has_value()) {
@@ -896,6 +906,11 @@ V8_TEST(metadata_create_initial_configuration_writes_configuration) {
     CHECK(readFiles(*config, rows, &error));
     // root, version, versions, the configuration object and the language.
     CHECK_EQ(rows.size(), 5u);
+    // `DATASIZE` — размер сохранённого BLOB, а не распакованного текста:
+    // платформа сверяет эти числа и иначе отвечает «Ошибка формата потока».
+    for (const FileRecord& row : rows) {
+        CHECK(row.dataSize == v8::base::fromUtf8(std::to_string(row.storedSize)));
+    }
 
     std::string rootText;
     std::string configurationText;

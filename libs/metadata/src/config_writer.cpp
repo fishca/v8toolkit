@@ -11041,8 +11041,11 @@ bool createInitialConfiguration(DatabaseEditor& editor, const ConfigurationDraft
     const auto writeFile = [&](std::u16string_view fileName, std::u16string_view text) {
         const std::vector<std::uint8_t> payload = encodePayload(text);
         const std::vector<std::uint8_t> packed = v8::storage::deflateStored(payload);
+        // `DATASIZE` в CONFIG — длина именно сохранённого BLOB (deflate-потока),
+        // а не распакованного текста.  Платформа сверяет её с BLOB и на
+        // расхождении отвечает «Ошибка формата потока» (см. ADR-0086).
         return appendFileRow(editor, kConfigTable, std::u16string(fileName), u"0",
-                             numberText(payload.size()), u"0", packed, error);
+                             numberText(packed.size()), u"0", packed, error);
     };
     if (!writeFile(uuid, configurationText) || !writeFile(languageUuid, languageText) ||
         !writeFile(kRootFile, rootText) || !writeFile(kVersionFile, versionText) ||
