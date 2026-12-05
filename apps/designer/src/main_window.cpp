@@ -2323,26 +2323,38 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                 const int sectionIndex = sectionData.toInt();
                 if (object.typeTitle == u"План обмена" && sectionIndex >= 0 &&
                     sectionIndex < static_cast<int>(object.sections.size()) &&
-                    object.sections[sectionIndex].kind ==
-                        v8::metadata::cf::SectionKind::TabularSections) {
+                    (object.sections[sectionIndex].kind ==
+                         v8::metadata::cf::SectionKind::TabularSections ||
+                     object.sections[sectionIndex].kind ==
+                         v8::metadata::cf::SectionKind::Commands)) {
                     QMenu menu(this);
-                    QAction* add = menu.addAction(QStringLiteral("Добавить табличную часть…"));
-                    connect(add, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
-                        addExchangePlanTabularSection(categoryIndex, objectIndex, true);
-                    });
-                    const auto& sectionEntries = object.sections[sectionIndex].entries;
-                    if (!sectionEntries.empty()) {
-                        QMenu* attributes =
-                            menu.addMenu(QStringLiteral("Добавить реквизит ТЧ…"));
-                        for (int i = 0; i < static_cast<int>(sectionEntries.size()); ++i) {
-                            const QString tabularName = toQString(sectionEntries[i].name);
-                            QAction* action = attributes->addAction(tabularName);
-                            connect(action, &QAction::triggered, this,
-                                    [this, categoryIndex, objectIndex, i] {
-                                        addExchangePlanTabularAttribute(
-                                            categoryIndex, objectIndex, i, true);
-                                    });
+                    if (object.sections[sectionIndex].kind ==
+                        v8::metadata::cf::SectionKind::TabularSections) {
+                        QAction* add = menu.addAction(QStringLiteral("Добавить табличную часть…"));
+                        connect(add, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex] {
+                                    addExchangePlanTabularSection(categoryIndex, objectIndex, true);
+                                });
+                        const auto& sectionEntries = object.sections[sectionIndex].entries;
+                        if (!sectionEntries.empty()) {
+                            QMenu* attributes =
+                                menu.addMenu(QStringLiteral("Добавить реквизит ТЧ…"));
+                            for (int i = 0; i < static_cast<int>(sectionEntries.size()); ++i) {
+                                const QString tabularName = toQString(sectionEntries[i].name);
+                                QAction* action = attributes->addAction(tabularName);
+                                connect(action, &QAction::triggered, this,
+                                        [this, categoryIndex, objectIndex, i] {
+                                            addExchangePlanTabularAttribute(
+                                                categoryIndex, objectIndex, i, true);
+                                        });
+                            }
                         }
+                    } else {
+                        QAction* command = menu.addAction(QStringLiteral("Добавить команду…"));
+                        connect(command, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex] {
+                                    addExchangePlanCommand(categoryIndex, objectIndex, true);
+                                });
                     }
                     menu.exec(tree_->viewport()->mapToGlobal(anchor));
                     return;
@@ -2393,6 +2405,61 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                             });
                     menu.exec(tree_->viewport()->mapToGlobal(anchor));
                     return;
+                }
+            }
+        }
+    }
+
+    // Команды плана обмена.
+    if (kind == static_cast<int>(TreeNodeKind::Attribute)) {
+        const QVariant categoryData = item->data(0, CategoryIndexRole);
+        const QVariant objectData = item->data(0, ObjectIndexRole);
+        const QVariant sectionData = item->data(0, SectionIndexRole);
+        const QVariant entryData = item->data(0, EntryIndexRole);
+        if (categoryData.isValid() && objectData.isValid() && sectionData.isValid() &&
+            entryData.isValid() && cfReader_ != nullptr) {
+            v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+            const int categoryIndex = categoryData.toInt();
+            const int objectIndex = objectData.toInt();
+            if (categoryIndex >= 0 &&
+                categoryIndex < static_cast<int>(configuration.categories.size()) &&
+                objectIndex >= 0 &&
+                objectIndex < static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+                const v8::metadata::cf::Object& object =
+                    configuration.categories[categoryIndex].objects[objectIndex];
+                const int sectionIndex = sectionData.toInt();
+                if (object.typeTitle == u"План обмена" && sectionIndex >= 0 &&
+                    sectionIndex < static_cast<int>(object.sections.size()) &&
+                    object.sections[sectionIndex].kind ==
+                        v8::metadata::cf::SectionKind::Commands) {
+                    const int commandIndex = entryData.toInt();
+                    if (commandIndex >= 0 &&
+                        commandIndex < static_cast<int>(
+                                            object.sections[sectionIndex].entries.size())) {
+                        const QString name = toQString(
+                            object.sections[sectionIndex].entries[commandIndex].name);
+                        QMenu menu(this);
+                        QAction* edit = menu.addAction(QStringLiteral("Свойства команды…"));
+                        connect(edit, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex, commandIndex] {
+                                    editExchangePlanCommand(categoryIndex, objectIndex,
+                                                            commandIndex, true);
+                                });
+                        QAction* remove = menu.addAction(QStringLiteral("Удалить команду…"));
+                        connect(remove, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex, commandIndex] {
+                                    removeExchangePlanCommand(categoryIndex, objectIndex,
+                                                              commandIndex, true);
+                                });
+                        menu.addSeparator();
+                        QAction* add = menu.addAction(QStringLiteral("Добавить команду…"));
+                        connect(add, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex] {
+                                    addExchangePlanCommand(categoryIndex, objectIndex, true);
+                                });
+                        menu.exec(tree_->viewport()->mapToGlobal(anchor));
+                        return;
+                    }
                 }
             }
         }
@@ -2744,6 +2811,11 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
             menu.addAction(QStringLiteral("Добавить табличную часть…"));
         connect(addTabular, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             addExchangePlanTabularSection(categoryIndex, objectIndex, true);
+        });
+        QAction* addCommand =
+            menu.addAction(QStringLiteral("Добавить команду…"));
+        connect(addCommand, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            addExchangePlanCommand(categoryIndex, objectIndex, true);
         });
         QAction* remove = menu.addAction(QStringLiteral("Удалить план обмена…"));
         connect(remove, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
@@ -3959,6 +4031,231 @@ bool MainWindow::removeExchangePlanTabularAttribute(int categoryIndex, int objec
     }
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Реквизит ТЧ «%1» удалён").arg(attributeName));
+    return true;
+}
+
+bool MainWindow::addExchangePlanCommand(int categoryIndex, int objectIndex,
+                                        bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"План обмена") {
+        return false;
+    }
+    bool accepted = false;
+    const QString name = QInputDialog::getText(
+        this, QStringLiteral("Новая команда"), QStringLiteral("Имя команды:"),
+        QLineEdit::Normal, QString(), &accepted).trimmed();
+    if (!accepted || name.isEmpty()) {
+        return false;
+    }
+    const QString synonym = QInputDialog::getText(
+        this, QStringLiteral("Новая команда"), QStringLiteral("Синоним:"),
+        QLineEdit::Normal, name, &accepted).trimmed();
+    if (!accepted) {
+        return false;
+    }
+    const QString comment = QInputDialog::getText(
+        this, QStringLiteral("Новая команда"), QStringLiteral("Комментарий:"),
+        QLineEdit::Normal, QString(), &accepted).trimmed();
+    if (!accepted) {
+        return false;
+    }
+    const std::u16string planName = object.name;
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Команда"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::ExchangePlanCommandDraft draft;
+    draft.plan = planName;
+    draft.name = name.toStdU16String();
+    draft.synonym = synonym.toStdU16String();
+    draft.comment = comment.toStdU16String();
+    std::u16string uuid;
+    if (!v8::metadata::addExchangePlanCommand(*editor, draft, &uuid, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Команда"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Команда плана «%1» создана и применена без платформы")
+                     .arg(name));
+    return true;
+}
+
+bool MainWindow::editExchangePlanCommand(int categoryIndex, int objectIndex,
+                                         int entryIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"План обмена") {
+        return false;
+    }
+    const v8::metadata::cf::Section* commands =
+        object.section(v8::metadata::cf::SectionKind::Commands);
+    if (commands == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(commands->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& entry = commands->entries[entryIndex];
+    const QString oldName = toQString(entry.name);
+    bool accepted = false;
+    const QString name = QInputDialog::getText(
+        this, QStringLiteral("Свойства команды"), QStringLiteral("Новое имя:"),
+        QLineEdit::Normal, oldName, &accepted).trimmed();
+    if (!accepted || name.isEmpty()) {
+        return false;
+    }
+    QString synonym = toQString(entry.synonym);
+    if (!accepted) {
+        return false;
+    }
+    synonym = QInputDialog::getText(
+        this, QStringLiteral("Свойства команды"), QStringLiteral("Синоним:"),
+        QLineEdit::Normal, synonym, &accepted).trimmed();
+    if (!accepted) {
+        return false;
+    }
+    const QString comment = QInputDialog::getText(
+        this, QStringLiteral("Свойства команды"), QStringLiteral("Комментарий:"),
+        QLineEdit::Normal, toQString(entry.comment), &accepted).trimmed();
+    if (!accepted) {
+        return false;
+    }
+    const std::u16string planName = object.name;
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        return false;
+    }
+    v8::metadata::ExchangePlanCommandUpdate update;
+    update.plan = planName;
+    update.name = entry.name;
+    update.newName = name.toStdU16String();
+    update.synonym = synonym.toStdU16String();
+    update.comment = comment.toStdU16String();
+    if (!v8::metadata::updateExchangePlanCommand(*editor, update, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Команда"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Команда плана «%1» сохранена").arg(name));
+    return true;
+}
+
+bool MainWindow::removeExchangePlanCommand(int categoryIndex, int objectIndex,
+                                           int entryIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"План обмена") {
+        return false;
+    }
+    const v8::metadata::cf::Section* commands =
+        object.section(v8::metadata::cf::SectionKind::Commands);
+    if (commands == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(commands->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& entry = commands->entries[entryIndex];
+    const QString name = toQString(entry.name);
+    if (interactive &&
+        QMessageBox::question(this, QStringLiteral("Удалить команду"),
+                              QStringLiteral("Удалить команду «%1»?").arg(name)) !=
+            QMessageBox::Yes) {
+        return false;
+    }
+    const std::u16string planName = object.name;
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        return false;
+    }
+    if (!v8::metadata::removeExchangePlanCommand(*editor, planName, entry.name, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Команда"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Команда плана «%1» удалена").arg(name));
     return true;
 }
 

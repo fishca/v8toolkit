@@ -1356,9 +1356,50 @@ bool Reader::sectionFromTable(const TextNode& table, SectionKind kind, Section* 
     return true;
 }
 
+const TextNode* findCommandDescriptor(const TextNode& node, int depth) {
+    if (depth > kMaxSearchDepth || !node.isList()) {
+        return nullptr;
+    }
+    if (node.children.size() >= 4 && node.children[0].scalar() == u"3" &&
+        node.children[1].isList() && node.children[1].children.size() >= 3 &&
+        node.children[1].children[0].scalar() == u"1" &&
+        node.children[1].children[1].scalar() == u"0") {
+        return &node;
+    }
+    for (const TextNode& child : node.children) {
+        if (const TextNode* found = findCommandDescriptor(child, depth + 1)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
 Entry Reader::entryFromItem(const TextNode& item, SectionKind kind) {
     Entry entry;
     entry.typeTitle = sectionEntryTitle(kind);
+
+    // Команды плана обмена лежат не в обёртке `{0,{3,…}}`, а прямо в
+    // `{3,{1,0,uuid},"Имя",…}`.  Разбираем их отдельно, иначе дерево
+    // показывает UUID вместо имени команды.
+    if (kind == SectionKind::Commands) {
+        if (const TextNode* command = findCommandDescriptor(item, 0)) {
+            if (command->children.size() >= 5 && command->children[1].isList() &&
+                command->children[1].children.size() >= 3) {
+                entry.guid = command->children[1].children[2].scalar();
+                entry.name = command->children[2].scalar();
+                const TextNode& synonym = command->children[3];
+                if (synonym.isList()) {
+                    for (const TextNode& part : synonym.children) {
+                        if (part.isString() && part.value != u"ru") {
+                            entry.synonym = part.value;
+                        }
+                    }
+                }
+                entry.comment = command->children[4].scalar();
+                return entry;
+            }
+        }
+    }
 
     const DescriptorInfo descriptor = descriptorFor(item);
     if (descriptor.found) {

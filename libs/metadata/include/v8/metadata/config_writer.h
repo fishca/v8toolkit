@@ -784,6 +784,44 @@ bool removeExchangePlanTabularAttribute(v8::storage::DatabaseEditor& editor,
                                         std::u16string_view attributeName,
                                         std::u16string* error);
 
+struct ExchangePlanCommandInfo {
+    std::u16string uuid;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+};
+
+struct ExchangePlanCommandDraft {
+    std::u16string plan;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+};
+
+struct ExchangePlanCommandUpdate {
+    std::u16string plan;
+    std::u16string name;
+    std::u16string newName;
+    std::u16string synonym;
+    std::u16string comment;
+    bool updateSynonym = true;
+    bool updateComment = true;
+};
+
+/// Команды плана обмена: коллекция `d5207c64-11d5-4d46-bba2-55b7b07ff4eb`,
+/// запись сразу в применённую конфигурацию (ADR-0097).
+bool addExchangePlanCommand(v8::storage::DatabaseEditor& editor,
+                            const ExchangePlanCommandDraft& draft, std::u16string* uuid,
+                            std::u16string* error);
+bool listExchangePlanCommands(const std::filesystem::path& databasePath,
+                              std::u16string_view plan,
+                              std::vector<ExchangePlanCommandInfo>* commands,
+                              std::u16string* error);
+bool updateExchangePlanCommand(v8::storage::DatabaseEditor& editor,
+                               const ExchangePlanCommandUpdate& update, std::u16string* error);
+bool removeExchangePlanCommand(v8::storage::DatabaseEditor& editor, std::u16string_view plan,
+                               std::u16string_view name, std::u16string* error);
+
 /// Читает свойства общего модуля (имя, синоним, комментарий, флаги).
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,
                                 std::u16string_view name, CommonModuleDraft* properties,

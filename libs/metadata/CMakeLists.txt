@@ -7,6 +7,7 @@ add_library(v8_metadata STATIC
     src/exchange_plan_attributes.inc
     src/exchange_plan_forms.inc
     src/exchange_plan_tabulars.inc
+    src/exchange_plan_commands.inc
     src/db_schema.cpp
     src/platform_cache.cpp
     src/configuration.cpp

@@ -184,6 +184,10 @@ void printUsage() {
     printLine(u"  v8tool 1cd setplanform <файл.1CD> <план> <имя> [--new-name|--synonym]");
     printLine(u"  v8tool 1cd removeplanform <файл.1CD> <план> <имя>  удалить форму плана");
     printLine(u"  v8tool 1cd plantabulars <файл.1CD> <план>  табличные части плана");
+    printLine(u"  v8tool 1cd plancommands <файл.1CD> <план>  команды плана");
+    printLine(u"  v8tool 1cd addplancommand <файл.1CD> <план> <имя> [--synonym] [--comment]");
+    printLine(u"  v8tool 1cd setplancommand <файл.1CD> <план> <имя> [--new-name|--synonym|--comment]");
+    printLine(u"  v8tool 1cd removeplancommand <файл.1CD> <план> <имя>");
     printLine(u"  v8tool 1cd addplantabular <файл.1CD> <план> <имя> [--synonym]");
     printLine(u"  v8tool 1cd removeplantabular <файл.1CD> <план> <имя>");
     printLine(u"  v8tool 1cd addplantabattr <файл.1CD> <план> <ТЧ> <имя> [--type …]");
@@ -5486,6 +5490,123 @@ int runOneCd(const std::vector<std::string>& args,
             return 1;
         }
         printLine(u"Параметр сеанса «" + result.name + u"» сохранён");
+        return 0;
+    }
+
+    if (subcommand == "plancommands") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd plancommands <база> <план>");
+            return 2;
+        }
+        std::vector<v8::metadata::ExchangePlanCommandInfo> commands;
+        std::u16string error;
+        if (!v8::metadata::listExchangePlanCommands(paths[3], v8::base::fromUtf8(args[4]),
+                                                    &commands, &error)) {
+            printError(error);
+            return 1;
+        }
+        for (const auto& command : commands) {
+            printLine(command.uuid + u"\t" + command.name + u"\t" + command.synonym);
+        }
+        return 0;
+    }
+
+    if (subcommand == "addplancommand") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd addplancommand <база> <план> <имя> "
+                       u"[--synonym <текст>] [--comment <текст>]");
+            return 2;
+        }
+        v8::metadata::ExchangePlanCommandDraft draft;
+        draft.plan = v8::base::fromUtf8(args[4]);
+        draft.name = v8::base::fromUtf8(args[5]);
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            if ((args[i] == "--synonym" || args[i] == "--comment") && i + 1 < args.size()) {
+                if (args[i] == "--synonym") {
+                    draft.synonym = v8::base::fromUtf8(args[++i]);
+                } else {
+                    draft.comment = v8::base::fromUtf8(args[++i]);
+                }
+            }
+        }
+        std::u16string error;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        std::u16string uuid;
+        if (!v8::metadata::addExchangePlanCommand(*editor, draft, &uuid, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Команда плана «" + draft.name + u"» создана: " + uuid);
+        return 0;
+    }
+
+    if (subcommand == "setplancommand") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd setplancommand <база> <план> <имя> "
+                       u"[--new-name <имя>] [--synonym <текст>] [--comment <текст>]");
+            return 2;
+        }
+        v8::metadata::ExchangePlanCommandUpdate update;
+        update.plan = v8::base::fromUtf8(args[4]);
+        update.name = v8::base::fromUtf8(args[5]);
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            if ((args[i] == "--new-name" || args[i] == "--synonym" || args[i] == "--comment") &&
+                i + 1 < args.size()) {
+                const std::string key = args[i];
+                const std::u16string value = v8::base::fromUtf8(args[++i]);
+                if (key == "--new-name") {
+                    update.newName = value;
+                } else if (key == "--synonym") {
+                    update.synonym = value;
+                } else {
+                    update.comment = value;
+                }
+            }
+        }
+        std::u16string error;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (!v8::metadata::updateExchangePlanCommand(*editor, update, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Команда плана «" + update.name + u"» сохранена");
+        return 0;
+    }
+
+    if (subcommand == "removeplancommand") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd removeplancommand <база> <план> <имя>");
+            return 2;
+        }
+        std::u16string error;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (!v8::metadata::removeExchangePlanCommand(*editor, v8::base::fromUtf8(args[4]),
+                                                     v8::base::fromUtf8(args[5]), &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Команда плана «" + v8::base::fromUtf8(args[5]) + u"» удалена");
         return 0;
     }
 

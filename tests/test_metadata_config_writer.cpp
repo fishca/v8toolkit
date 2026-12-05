@@ -3497,6 +3497,90 @@ V8_TEST(metadata_exchange_plan_tabular_sections_round_trip) {
     CHECK(sections.empty());
 }
 
+V8_TEST(metadata_exchange_plan_commands_round_trip) {
+    TempFile file("exchange-plan-commands");
+    std::u16string error;
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ExchangePlanDraft plan;
+        plan.name = u"ПланОбмена1";
+        v8::metadata::ExchangePlanResult created;
+        CHECK(v8::metadata::addExchangePlan(*editor, plan, &created, &error));
+        v8::metadata::ExchangePlanCommandDraft command;
+        command.plan = u"ПланОбмена1";
+        command.name = u"Команда1";
+        command.synonym = u"Команда один";
+        std::u16string uuid;
+        CHECK(v8::metadata::addExchangePlanCommand(*editor, command, &uuid, &error));
+        CHECK(!uuid.empty());
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::ExchangePlanCommandInfo> commands;
+    CHECK(v8::metadata::listExchangePlanCommands(file.path(), u"ПланОбмена1", &commands, &error));
+    CHECK_EQ(commands.size(), 1u);
+    if (!commands.empty()) {
+        CHECK_EQ(commands.front().name, u"Команда1");
+        CHECK_EQ(commands.front().synonym, u"Команда один");
+    }
+    {
+        const std::unique_ptr<v8::metadata::cf::Reader> reader =
+            v8::metadata::cf::Reader::open(file.path(), &error);
+        CHECK(reader != nullptr);
+        if (reader != nullptr) {
+            const v8::metadata::cf::Section* commandSection = nullptr;
+            for (const v8::metadata::cf::Category& category : reader->configuration().categories) {
+                for (const v8::metadata::cf::Object& object : category.objects) {
+                    if (object.typeTitle == u"План обмена" && object.name == u"ПланОбмена1") {
+                        CHECK(reader->loadSections(
+                            const_cast<v8::metadata::cf::Object&>(object)));
+                        commandSection = object.section(
+                            v8::metadata::cf::SectionKind::Commands);
+                    }
+                }
+            }
+            CHECK(commandSection != nullptr);
+            if (commandSection != nullptr) {
+                CHECK_EQ(commandSection->entries.size(), 1u);
+                if (!commandSection->entries.empty()) {
+                    CHECK_EQ(commandSection->entries.front().name, u"Команда1");
+                }
+            }
+        }
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ExchangePlanCommandUpdate update;
+        update.plan = u"ПланОбмена1";
+        update.name = u"Команда1";
+        update.newName = u"Команда2";
+        update.synonym = u"Команда два";
+        update.comment = u"Изменено";
+        CHECK(v8::metadata::updateExchangePlanCommand(*editor, update, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listExchangePlanCommands(file.path(), u"ПланОбмена1", &commands, &error));
+    CHECK_EQ(commands.size(), 1u);
+    if (!commands.empty()) {
+        CHECK_EQ(commands.front().name, u"Команда2");
+        CHECK_EQ(commands.front().comment, u"Изменено");
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeExchangePlanCommand(*editor, u"ПланОбмена1", u"Команда2",
+                                                      &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listExchangePlanCommands(file.path(), u"ПланОбмена1", &commands, &error));
+    CHECK(commands.empty());
+}
+
 /// Корневой модуль тоже может быть первой правкой: в пустой базе чтение
 /// отвечает «модуля нет» без ошибки, запись создаёт конфигурацию (ADR-0085).
 V8_TEST(metadata_root_module_creates_first_configuration) {

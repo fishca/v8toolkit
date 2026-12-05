@@ -90,9 +90,11 @@
       `Ext/Content.xml` с `AutoRecord`; реквизиты плана — `planattrs`/
       `addplanattr`/`setplanattr`/`removeplanattr`, табличные части
       `plantabulars`/`addplantabular`/`removeplantabular`/`addplantabattr`/
-      `removeplantabattr` и пустые формы `planforms`/`addplanform`/
-      `setplanform`/`removeplanform` — всё сразу применяется нативно, без
-      платформы; поля форм плана — следующий шаг (ADR-0092…0096);
+      `removeplantabattr`, команды `plancommands`/`addplancommand`/
+      `setplancommand`/`removeplancommand` и пустые формы `planforms`/
+      `addplanform`/`setplanform`/`removeplanform` — всё сразу применяется
+      нативно, без платформы; поля форм плана — следующий шаг
+      (ADR-0092…0097);
 - [x] меню «Сервис»: запуск Конфигуратора 1С, тонкого и толстого клиента
       для открытой файловой базы (ADR-0090);
 - [x] выбор установленной версии 1С в «Сервис → Версия 1С»; выбор
