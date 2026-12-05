@@ -1343,6 +1343,123 @@ V8_TEST(metadata_filter_criteria_round_trip) {
     CHECK(criteria.empty());
 }
 
+/// Подписка на событие: источник-объект, набор типов, событие и обработчик.
+V8_TEST(metadata_event_subscription_round_trip) {
+    TempFile file("event-subscription");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        v8::metadata::CatalogWriteResult catalogResult;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, &catalogResult, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ApplyResult applied;
+        CHECK(v8::metadata::applyStagedConfiguration(*editor, &applied, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CommonModuleDraft module;
+        module.name = u"ОбщийМодуль1";
+        v8::metadata::CommonModuleResult moduleResult;
+        CHECK(v8::metadata::addCommonModule(*editor, module, &moduleResult, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::EventSubscriptionDraft draft;
+        draft.name = u"Подписка1";
+        draft.synonym = u"Подписка один";
+        draft.comment = u"Для проверки";
+        draft.sources.push_back(u"Catalog.Справочник1");
+        draft.event = u"BeforeWrite";
+        draft.handler = u"CommonModule.ОбщийМодуль1.Тест";
+        v8::metadata::EventSubscriptionResult created;
+        CHECK(v8::metadata::addEventSubscription(*editor, draft, &created, &error));
+        CHECK(!created.uuid.empty());
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::EventSubscriptionInfo> subscriptions;
+    CHECK(v8::metadata::listEventSubscriptions(file.path(), &subscriptions, &error));
+    CHECK_EQ(subscriptions.size(), 1u);
+    if (!subscriptions.empty()) {
+        CHECK_EQ(subscriptions.front().name, u"Подписка1");
+        CHECK_EQ(subscriptions.front().synonym, u"Подписка один");
+        CHECK_EQ(subscriptions.front().event, u"BeforeWrite");
+        CHECK_EQ(subscriptions.front().handler, u"CommonModule.ОбщийМодуль1.Тест");
+        CHECK_EQ(subscriptions.front().sources.size(), 1u);
+        if (!subscriptions.front().sources.empty()) {
+            CHECK_EQ(subscriptions.front().sources.front(), u"Catalog.Справочник1");
+        }
+    }
+    {
+        v8::metadata::EventSubscriptionInfo info;
+        CHECK(v8::metadata::readEventSubscription(file.path(), u"Подписка1", &info, &error));
+        CHECK_EQ(info.event, u"BeforeWrite");
+        CHECK_EQ(info.comment, u"Для проверки");
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::EventSubscriptionUpdate update;
+        update.name = u"Подписка1";
+        update.newName = u"Подписка2";
+        update.synonym = u"Подписка два";
+        update.comment = u"После правки";
+        update.sources.push_back(u"CatalogObject");
+        update.sources.push_back(u"Catalog.Справочник1");
+        update.event = u"OnWrite";
+        update.handler = u"CommonModule.ОбщийМодуль1.Метод2";
+        update.updateSources = true;
+        update.updateEvent = true;
+        update.updateHandler = true;
+        v8::metadata::EventSubscriptionResult saved;
+        CHECK(v8::metadata::updateEventSubscription(*editor, update, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        v8::metadata::EventSubscriptionInfo info;
+        CHECK(v8::metadata::readEventSubscription(file.path(), u"Подписка2", &info, &error));
+        CHECK_EQ(info.synonym, u"Подписка два");
+        CHECK_EQ(info.event, u"OnWrite");
+        CHECK_EQ(info.handler, u"CommonModule.ОбщийМодуль1.Метод2");
+        CHECK_EQ(info.sources.size(), 2u);
+        if (!info.sources.empty()) {
+            CHECK_EQ(info.sources.front(), u"CatalogObject");
+        }
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeEventSubscription(*editor, u"Подписка2", &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listEventSubscriptions(file.path(), &subscriptions, &error));
+    CHECK(subscriptions.empty());
+}
+
 } // namespace
 
 V8_TEST(metadata_update_catalog_renames_and_edits_text) {

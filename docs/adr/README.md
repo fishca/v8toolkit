@@ -99,6 +99,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0098](0098-exchange-plan-command-module.md) | Модуль команды плана обмена | implemented |
 | [0099](0099-bsl-folding.md) | Сворачивание блоков BSL в редакторе модуля | implemented |
 | [0100](0100-filter-criteria.md) | Критерии отбора: создание и правка без платформы | implemented |
+| [0101](0101-event-subscriptions.md) | Подписки на события: создание и правка без платформы | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

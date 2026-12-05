@@ -12442,6 +12442,7 @@ bool removeExchangePlan(DatabaseEditor& editor, std::u16string_view uuid,
 #include "exchange_plan_commands.inc"
 
 #include "filter_criteria.inc"
+#include "event_subscriptions.inc"
 
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,
                                 std::u16string_view name, CommonModuleDraft* properties,

@@ -102,6 +102,10 @@
       типа и состава без Конфигуратора (`filtercriteria`,
       `addfiltercriterion`, `setfiltercriterion`, `removefiltercriterion`,
       меню и диалог; ADR-0100);
+- [x] подписки на события: создание, чтение, правка источников, события и
+      обработчика без Конфигуратора (`eventsubscriptions`,
+      `addeventsubscription`, `seteventsubscription`,
+      `removeeventsubscription`, меню и диалог; ADR-0101);
 - [x] редактор модуля BSL: номера строк и сворачивание комментариев,
       процедур, функций, циклов, условий и областей `#Область`
       (ADR-0099); текст модуля не меняется, состояние хранится в редакторе;

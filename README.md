@@ -242,7 +242,11 @@
   правятся из ветки «Критерии отбора» и CLI `filtercriteria`/
   `addfiltercriterion`/`setfiltercriterion`/`removefiltercriterion`: имя,
   синоним, комментарий, тип-справочник и состав из ссылочных реквизитов
-  (ADR-0100). В меню «Сервис» открытую
+  (ADR-0100). Подписки на события создаются и правятся из ветки «Подписки
+  на события» и CLI `eventsubscriptions`/`addeventsubscription`/
+  `seteventsubscription`/`removeeventsubscription`: источники-объекты и
+  наборы типов, событие и обработчик существующего общего модуля (ADR-0101).
+  В меню «Сервис» открытую
   файловую базу можно запустить штатной платформой: Конфигуратором, тонким
   (`1cv8c.exe`) или толстым клиентом (`1cv8.exe ENTERPRISE`) — ADR-0090. В подменю «Версия 1С» можно
   выбрать автоматический выбор последней установленной версии или конкретную
@@ -402,7 +406,7 @@
   `xml check`; `form set`; `1cd
   info/tables/fields/index/record/dump/config/verify/set/putblob/addrow/delrow/repack/createbase/addcatalog/initconfig/update`;
   `cf info/list/extract/config/tree/object/modules/form/mxl`.
-- **Тесты:** 234 unit-теста (GUID, Decimal, UTF-16/UTF-8, лексер, парсер,
+- **Тесты:** 235 unit-тестов (GUID, Decimal, UTF-16/UTF-8, лексер, парсер,
   интерпретатор, метаданные, текст 1С и категории `.cf`, DEFLATE, страницы,
   синтетические базы 1CD двух раскладок и конфигурация в таблице `CONFIG`,
   контейнеры 1.5/1.6, вложенность и цепочки блоков, управляемые формы, MXL,

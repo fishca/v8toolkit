@@ -195,6 +195,10 @@ void printUsage() {
     printLine(u"  v8tool 1cd addfiltercriterion <файл.1CD> <имя> --type Catalog.<справочник> [--synonym <текст>] [--comment <текст>] [--content <пути>]");
     printLine(u"  v8tool 1cd setfiltercriterion <файл.1CD> <имя> [--new-name <имя>] [--type ...] [--synonym <текст>] [--comment <текст>] [--content <пути>]");
     printLine(u"  v8tool 1cd removefiltercriterion <файл.1CD> <имя>");
+    printLine(u"  v8tool 1cd eventsubscriptions <файл.1CD>  подписки на события");
+    printLine(u"  v8tool 1cd addeventsubscription <файл.1CD> <имя> --source Catalog.<имя> --event BeforeWrite --handler CommonModule.<модуль>.<метод> [--source ...] [--synonym <текст>] [--comment <текст>]");
+    printLine(u"  v8tool 1cd seteventsubscription <файл.1CD> <имя> [--new-name <имя>] [--source ...] [--event <событие>] [--handler <модуль>.<метод>] [--synonym <текст>] [--comment <текст>]");
+    printLine(u"  v8tool 1cd removeeventsubscription <файл.1CD> <имя>");
     printLine(u"  v8tool 1cd addplantabular <файл.1CD> <план> <имя> [--synonym]");
     printLine(u"  v8tool 1cd removeplantabular <файл.1CD> <план> <имя>");
     printLine(u"  v8tool 1cd addplantabattr <файл.1CD> <план> <ТЧ> <имя> [--type …]");
@@ -5744,6 +5748,186 @@ int runOneCd(const std::vector<std::string>& args,
             return 1;
         }
         printLine(u"Критерий отбора «" + v8::base::fromUtf8(args[4]) + u"» удалён");
+        return 0;
+    }
+
+    if (subcommand == "eventsubscriptions") {
+        if (args.size() < 4) {
+            printError(u"Использование: v8tool 1cd eventsubscriptions <база>");
+            return 2;
+        }
+        std::vector<v8::metadata::EventSubscriptionInfo> subscriptions;
+        std::u16string error;
+        if (!v8::metadata::listEventSubscriptions(paths[3], &subscriptions, &error)) {
+            printError(error);
+            return 1;
+        }
+        for (const auto& subscription : subscriptions) {
+            std::u16string line = subscription.uuid + u"\t" + subscription.name + u"\t" +
+                                  subscription.synonym + u"\t" + subscription.event + u"\t" +
+                                  subscription.handler + u"\tисточники: ";
+            for (std::size_t i = 0; i < subscription.sources.size(); ++i) {
+                if (i != 0) {
+                    line += u",";
+                }
+                line += subscription.sources[i];
+            }
+            printLine(line);
+        }
+        return 0;
+    }
+
+    if (subcommand == "addeventsubscription") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd addeventsubscription <база> <имя> "
+                       u"--source Catalog.<имя> --event BeforeWrite "
+                       u"--handler CommonModule.<модуль>.<метод> [--synonym <текст>] "
+                       u"[--comment <текст>]");
+            return 2;
+        }
+        v8::metadata::EventSubscriptionDraft draft;
+        draft.name = v8::base::fromUtf8(args[4]);
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            if ((args[i] == "--source" || args[i] == "--sources" || args[i] == "--event" ||
+                 args[i] == "--handler" || args[i] == "--synonym" || args[i] == "--comment") &&
+                i + 1 < args.size()) {
+                const std::string key = args[i];
+                const std::u16string value = v8::base::fromUtf8(args[++i]);
+                if (key == "--source") {
+                    draft.sources.push_back(value);
+                } else if (key == "--sources") {
+                    std::size_t start = 0;
+                    while (start <= value.size()) {
+                        const std::size_t comma = value.find(u',', start);
+                        const std::u16string part = v8::base::trim(
+                            std::u16string_view(value).substr(
+                                start, comma == std::u16string::npos ? std::u16string::npos
+                                                                    : comma - start));
+                        if (!part.empty()) {
+                            draft.sources.push_back(part);
+                        }
+                        if (comma == std::u16string::npos) {
+                            break;
+                        }
+                        start = comma + 1;
+                    }
+                } else if (key == "--event") {
+                    draft.event = value;
+                } else if (key == "--handler") {
+                    draft.handler = value;
+                } else if (key == "--synonym") {
+                    draft.synonym = value;
+                } else {
+                    draft.comment = value;
+                }
+            }
+        }
+        std::u16string error;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::EventSubscriptionResult result;
+        if (!v8::metadata::addEventSubscription(*editor, draft, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Подписка на событие «" + draft.name + u"» создана: " + result.uuid);
+        return 0;
+    }
+
+    if (subcommand == "seteventsubscription") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd seteventsubscription <база> <имя> "
+                       u"[--new-name <имя>] [--source ...] [--event <событие>] "
+                       u"[--handler <модуль>.<метод>] [--synonym <текст>] [--comment <текст>]");
+            return 2;
+        }
+        v8::metadata::EventSubscriptionUpdate update;
+        update.name = v8::base::fromUtf8(args[4]);
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            if ((args[i] == "--new-name" || args[i] == "--source" || args[i] == "--sources" ||
+                 args[i] == "--event" || args[i] == "--handler" || args[i] == "--synonym" ||
+                 args[i] == "--comment") &&
+                i + 1 < args.size()) {
+                const std::string key = args[i];
+                const std::u16string value = v8::base::fromUtf8(args[++i]);
+                if (key == "--new-name") {
+                    update.newName = value;
+                } else if (key == "--source") {
+                    update.updateSources = true;
+                    update.sources.push_back(value);
+                } else if (key == "--sources") {
+                    update.updateSources = true;
+                    std::size_t start = 0;
+                    while (start <= value.size()) {
+                        const std::size_t comma = value.find(u',', start);
+                        const std::u16string part = v8::base::trim(
+                            std::u16string_view(value).substr(
+                                start, comma == std::u16string::npos ? std::u16string::npos
+                                                                    : comma - start));
+                        if (!part.empty()) {
+                            update.sources.push_back(part);
+                        }
+                        if (comma == std::u16string::npos) {
+                            break;
+                        }
+                        start = comma + 1;
+                    }
+                } else if (key == "--event") {
+                    update.updateEvent = true;
+                    update.event = value;
+                } else if (key == "--handler") {
+                    update.updateHandler = true;
+                    update.handler = value;
+                } else if (key == "--synonym") {
+                    update.synonym = value;
+                } else {
+                    update.comment = value;
+                }
+            }
+        }
+        std::u16string error;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::EventSubscriptionResult result;
+        if (!v8::metadata::updateEventSubscription(*editor, update, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Подписка на событие «" + result.name + u"» сохранена");
+        return 0;
+    }
+
+    if (subcommand == "removeeventsubscription") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd removeeventsubscription <база> <имя>");
+            return 2;
+        }
+        std::u16string error;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (!v8::metadata::removeEventSubscription(*editor, v8::base::fromUtf8(args[4]), &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Подписка на событие «" + v8::base::fromUtf8(args[4]) + u"» удалена");
         return 0;
     }
 

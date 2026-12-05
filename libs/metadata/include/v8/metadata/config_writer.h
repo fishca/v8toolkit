@@ -880,6 +880,65 @@ bool updateFilterCriterion(v8::storage::DatabaseEditor& editor,
                            std::u16string* error);
 bool removeFilterCriterion(v8::storage::DatabaseEditor& editor, std::u16string_view name,
                            std::u16string* error);
+
+/// Подписка на событие: объект `4e828da6-…` с источниками и обработчиком.
+/// Источники задаются как `Catalog.<Имя>`, `Document.<Имя>` или набор типов
+/// (`CatalogObject` и т. п.); обработчик — `CommonModule.<Имя>.<Метод>`.
+struct EventSubscriptionInfo {
+    std::u16string uuid;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    std::vector<std::u16string> sources;
+    std::u16string event;
+    std::u16string handler;
+};
+
+struct EventSubscriptionDraft {
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    std::vector<std::u16string> sources;
+    std::u16string event;
+    std::u16string handler;
+};
+
+struct EventSubscriptionUpdate {
+    std::u16string name;
+    std::u16string newName;
+    std::u16string synonym;
+    std::u16string comment;
+    std::vector<std::u16string> sources;
+    std::u16string event;
+    std::u16string handler;
+    bool updateSynonym = true;
+    bool updateComment = true;
+    bool updateSources = false;
+    bool updateEvent = false;
+    bool updateHandler = false;
+};
+
+struct EventSubscriptionResult {
+    std::u16string uuid;
+    std::u16string name;
+    bool configurationCreated = false;
+    std::size_t cachesReset = 0;
+};
+
+bool addEventSubscription(v8::storage::DatabaseEditor& editor,
+                          const EventSubscriptionDraft& draft,
+                          EventSubscriptionResult* result, std::u16string* error);
+bool readEventSubscription(const std::filesystem::path& databasePath,
+                           std::u16string_view name, EventSubscriptionInfo* info,
+                           std::u16string* error);
+bool listEventSubscriptions(const std::filesystem::path& databasePath,
+                            std::vector<EventSubscriptionInfo>* subscriptions,
+                            std::u16string* error);
+bool updateEventSubscription(v8::storage::DatabaseEditor& editor,
+                             const EventSubscriptionUpdate& update,
+                             EventSubscriptionResult* result, std::u16string* error);
+bool removeEventSubscription(v8::storage::DatabaseEditor& editor, std::u16string_view name,
+                             std::u16string* error);
 bool removeExchangePlanCommand(v8::storage::DatabaseEditor& editor, std::u16string_view plan,
                                std::u16string_view name, std::u16string* error);
 

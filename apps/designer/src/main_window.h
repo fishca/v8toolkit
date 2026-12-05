@@ -125,6 +125,9 @@ public:
     bool addFilterCriterionFromTree();
     bool editFilterCriterion(int categoryIndex, int objectIndex, bool interactive);
     bool removeFilterCriterion(int categoryIndex, int objectIndex, bool interactive);
+    bool addEventSubscriptionFromTree();
+    bool editEventSubscription(int categoryIndex, int objectIndex, bool interactive);
+    bool removeEventSubscription(int categoryIndex, int objectIndex, bool interactive);
     bool addExchangePlanFromTree();
     bool editExchangePlan(int categoryIndex, int objectIndex, bool interactive);
     bool removeExchangePlan(int categoryIndex, int objectIndex, bool interactive);

@@ -36,6 +36,8 @@ qt_add_executable(v8designer
     src/exchange_plan_dialog.cpp
     src/filter_criterion_dialog.cpp
     src/filter_criterion_dialog.h
+    src/event_subscription_dialog.cpp
+    src/event_subscription_dialog.h
     src/catalog_edit.cpp
     src/catalog_edit.h
     src/catalog_edit_dialog.cpp

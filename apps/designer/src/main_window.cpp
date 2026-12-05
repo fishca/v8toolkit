@@ -62,6 +62,7 @@
 #include "common_attribute_dialog.h"
 #include "exchange_plan_dialog.h"
 #include "filter_criterion_dialog.h"
+#include "event_subscription_dialog.h"
 #include "session_parameter_dialog.h"
 #include "catalog_edit.h"
 #include "catalog_attribute_dialog.h"
@@ -2300,6 +2301,16 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
 
     if (kind == static_cast<int>(TreeNodeKind::Category) &&
         item->data(0, ItemGuidRole).toString() ==
+            QStringLiteral("4e828da6-0f44-4b5b-b1c0-a2b3cfe7bdcc")) {
+        QMenu menu(this);
+        QAction* action = menu.addAction(QStringLiteral("Добавить подписку на событие…"));
+        connect(action, &QAction::triggered, this, [this] { addEventSubscriptionFromTree(); });
+        menu.exec(tree_->viewport()->mapToGlobal(anchor));
+        return;
+    }
+
+    if (kind == static_cast<int>(TreeNodeKind::Category) &&
+        item->data(0, ItemGuidRole).toString() ==
             QStringLiteral("24c43748-c938-45d0-8d14-01424a72b11e")) {
         QMenu menu(this);
         QAction* action = menu.addAction(QStringLiteral("Добавить параметр сеанса…"));
@@ -2767,8 +2778,9 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
     const bool isCommonAttribute = object.typeTitle == u"Общий реквизит";
     const bool isExchangePlan = object.typeTitle == u"План обмена";
     const bool isFilterCriterion = object.typeTitle == u"Критерий отбора";
+    const bool isEventSubscription = object.typeTitle == u"Подписка на событие";
     if (modules.empty() && !opensBody && !isCatalog && !isSessionParameter &&
-        !isCommonAttribute && !isExchangePlan && !isFilterCriterion) {
+        !isCommonAttribute && !isExchangePlan && !isFilterCriterion && !isEventSubscription) {
         return;
     }
 
@@ -2851,6 +2863,21 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         QAction* remove = menu.addAction(QStringLiteral("Удалить критерий отбора…"));
         connect(remove, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             removeFilterCriterion(categoryIndex, objectIndex, true);
+        });
+        if (!modules.empty()) {
+            menu.addSeparator();
+        }
+    }
+    if (isEventSubscription) {
+        QAction* properties =
+            menu.addAction(QStringLiteral("Свойства подписки на событие…"));
+        connect(properties, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            editEventSubscription(categoryIndex, objectIndex, true);
+        });
+        QAction* remove =
+            menu.addAction(QStringLiteral("Удалить подписку на событие…"));
+        connect(remove, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            removeEventSubscription(categoryIndex, objectIndex, true);
         });
         if (!modules.empty()) {
             menu.addSeparator();
@@ -3307,6 +3334,201 @@ bool MainWindow::removeFilterCriterion(int categoryIndex, int objectIndex, bool 
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Критерий отбора «%1» удалён").arg(name));
+    return true;
+}
+
+bool MainWindow::addEventSubscriptionFromTree() {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    const QString categoryGuid = QStringLiteral("4e828da6-0f44-4b5b-b1c0-a2b3cfe7bdcc");
+    int categoryIndex = -1;
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    for (int i = 0; i < static_cast<int>(configuration.categories.size()); ++i) {
+        if (toQString(configuration.categories[i].guid) == categoryGuid) {
+            categoryIndex = i;
+            break;
+        }
+    }
+    if (categoryIndex < 0) {
+        return false;
+    }
+    EventSubscriptionDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::EventSubscriptionDraft draft;
+    draft.name = dialog.name().toStdU16String();
+    draft.synonym = dialog.synonym().toStdU16String();
+    draft.comment = dialog.comment().toStdU16String();
+    for (const QString& source : dialog.sources()) {
+        draft.sources.push_back(source.toStdU16String());
+    }
+    draft.event = dialog.event().toStdU16String();
+    draft.handler = dialog.handler().toStdU16String();
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Подписка на событие"), toQString(failure));
+        return false;
+    }
+    v8::metadata::EventSubscriptionResult result;
+    if (!v8::metadata::addEventSubscription(*editor, draft, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Подписка на событие"), toQString(failure));
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Подписка на событие «%1» создана").arg(toQString(result.name)));
+    appendConfigurationBootstrapOutput(result.configurationCreated, result.cachesReset);
+    return true;
+}
+
+bool MainWindow::editEventSubscription(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Подписка на событие") {
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    v8::metadata::EventSubscriptionInfo info;
+    std::u16string failure;
+    if (!v8::metadata::readEventSubscription(database, object.name, &info, &failure)) {
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Подписка на событие"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    QStringList sources;
+    for (const std::u16string& source : info.sources) {
+        sources << toQString(source);
+    }
+    EventSubscriptionDialog dialog(this);
+    dialog.setValues(toQString(info.name), toQString(info.synonym), toQString(info.comment),
+                     sources, toQString(info.event), toQString(info.handler));
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::EventSubscriptionUpdate update;
+    update.name = info.name;
+    update.newName = dialog.name().toStdU16String();
+    update.synonym = dialog.synonym().toStdU16String();
+    update.comment = dialog.comment().toStdU16String();
+    for (const QString& source : dialog.sources()) {
+        update.sources.push_back(source.toStdU16String());
+    }
+    update.event = dialog.event().toStdU16String();
+    update.handler = dialog.handler().toStdU16String();
+    update.updateSources = true;
+    update.updateEvent = true;
+    update.updateHandler = true;
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Подписка на событие"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::EventSubscriptionResult result;
+    if (!v8::metadata::updateEventSubscription(*editor, update, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Подписка на событие"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Подписка на событие «%1» сохранена").arg(toQString(result.name)));
+    return true;
+}
+
+bool MainWindow::removeEventSubscription(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Подписка на событие") {
+        return false;
+    }
+    const QString name = toQString(object.name);
+    const std::u16string objectName = object.name;
+    if (interactive &&
+        QMessageBox::question(this, QStringLiteral("Удалить подписку на событие"),
+                              QStringLiteral("Удалить подписку «%1»?").arg(name)) !=
+            QMessageBox::Yes) {
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        return false;
+    }
+    if (!v8::metadata::removeEventSubscription(*editor, objectName, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Подписка на событие"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Подписка на событие «%1» удалена").arg(name));
     return true;
 }
 
