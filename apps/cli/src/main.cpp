@@ -152,6 +152,17 @@ void printUsage() {
     printLine(u"                                                 --dry-run, --no-backup)");
     printLine(u"  v8tool 1cd setattribute <файл.1CD> <справочник> --name <имя> [--new-name|--type]");
     printLine(u"                                                 правка реквизита");
+    printLine(u"  v8tool 1cd removeattribute <файл.1CD> <справочник> <имя>  удалить реквизит");
+    printLine(u"  v8tool 1cd tabulars <файл.1CD> <справочник>  табличные части справочника");
+    printLine(u"  v8tool 1cd addtabsection <файл.1CD> <справочник> <имя> "
+              u"[--attribute <имя:тип>]…");
+    printLine(u"                                                 (--synonym, --comment, "
+              u"--dry-run, --no-backup)");
+    printLine(u"  v8tool 1cd removetabsection <файл.1CD> <справочник> <ТЧ>  удалить табличную часть");
+    printLine(u"  v8tool 1cd addtsattribute|removetsattribute|settsattribute <файл.1CD> "
+              u"<справочник> <ТЧ>");
+    printLine(u"                                                 --name <имя> [--type …] "
+              u"[--new-name …]");
     printLine(u"  v8tool 1cd module <файл.1CD> <справочник> <object|manager> [--out <файл>]");
     printLine(u"                                                 прочитать модуль объекта или менеджера");
     printLine(u"  v8tool 1cd setmodule <файл.1CD> <справочник> <object|manager> --file <файл.bsl>");
@@ -188,7 +199,6 @@ void printUsage() {
     printLine(u"  v8tool 1cd addplancommand <файл.1CD> <план> <имя> [--synonym] [--comment]");
     printLine(u"  v8tool 1cd setplancommand <файл.1CD> <план> <имя> [--new-name|--synonym|--comment]");
     printLine(u"  v8tool 1cd removeplancommand <файл.1CD> <план> <имя>");
-    printLine(u"  v8tool 1cd removeplancommand <файл.1CD> <план> <имя>");
     printLine(u"  v8tool 1cd plancommandmodule <файл.1CD> <план> <команда> [--out <файл>]");
     printLine(u"  v8tool 1cd setplancommandmodule <файл.1CD> <план> <команда> --file <модуль.bsl>");
     printLine(u"  v8tool 1cd filtercriteria <файл.1CD>  критерии отбора");
@@ -211,6 +221,11 @@ void printUsage() {
     printLine(u"                                                (--name, --uuid, --dry-run, "
               u"--no-backup)");
     printLine(u"  v8tool 1cd createbase <файл.1CD>        создать пустую базу без платформы");
+    printLine(u"  v8tool 1cd apply <файл.1CD>             применить неприменённую конфигурацию");
+    printLine(u"  v8tool 1cd syncschema <файл.1CD>        дописать недостающие поля в схему");
+    printLine(u"  v8tool 1cd clearcaches|purgecache <файл.1CD>  сбросить кэши 1С (--all)");
+    printLine(u"  v8tool 1cd getblob|putraw|blobfield|addfield <файл.1CD> …  "
+              u"низкоуровневые BLOB и поля");
     printLine(u"");
     printLine(u"  v8tool cf info <файл.cf|.cfe|.epf|.erf>     сведения о контейнере");
     printLine(u"  v8tool cf list <файл> [--limit N]           элементы контейнера");
@@ -6824,7 +6839,7 @@ int runOneCd(const std::vector<std::string>& args,
     }
     printError(u"Неизвестная подкоманда 1cd: " + v8::base::fromUtf8(subcommand) +
                u". Доступны: info, tables, fields, index, record, dump, config, blobs, verify, "
-               u"fields, desc, set, putblob, addrow, delrow, repack, addcatalog, createbase, initconfig, update, "
+               u"desc, set, putblob, addrow, delrow, repack, addcatalog, createbase, initconfig, update, "
                u"module, setmodule, attributes, tabulars, addtabsection, removetabsection, addtsattribute, removetsattribute, settsattribute, addattribute, setattribute, getblob, blobfield, addfield, apply, removeattribute, clearcaches, putraw, syncschema, purgecache.");
     return 2;
 }

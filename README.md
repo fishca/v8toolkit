@@ -2,9 +2,11 @@
 
 Открытое ядро среды разработки «в духе 1С:Предприятие»: C++20, Qt 6, MIT.
 
-> **Статус: ранний M0.** Это каркас платформы и сквозной вертикальный срез
-> «модуль на BSL → интерпретатор → сообщения → конфигуратор», а не готовая
-> замена 1С. Уровни совместимости и честные границы описаны в
+> **Статус: M0 завершён.** Это каркас платформы и сквозной вертикальный срез
+> «модуль на BSL → интерпретатор → сообщения → конфигуратор» плюс запись
+> объектов в файловую базу `.1CD` без платформы, а не готовая замена 1С.
+> Направление EDT приостановлено, следующий рабочий поток — M2 (данные и
+> рантайм). Уровни совместимости и честные границы описаны в
 > [docs/compatibility.md](docs/compatibility.md) и [docs/roadmap.md](docs/roadmap.md).
 
 ## Что уже работает
@@ -342,8 +344,9 @@
   управления» (Ctrl+G) или `v8designer --gallery` показывает собственную
   библиотеку: поля, список и дата, флажки, кнопки, командная панель, таблица,
   группы и закладки нарисованы вручную по метрикам 1С 8.3. Сверху
-  переключаются светлая/тёмная половина и шесть гамм — Индиго, Аква
-  (Pantone 14-4812 TCX Aqua Splash), Бирюза, Изумруд, Янтарь и Бордо;
+  переключаются светлая/тёмная половина и семь гамм — «1С» (нейтральная, как
+  в Конфигураторе), Индиго, Аква (Pantone 14-4812 TCX Aqua Splash), Бирюза,
+  Изумруд, Янтарь и Бордо;
   «Сделать основной» запоминает выбранную,
   `--theme <id>` задаёт её на один запуск. Внутри метрик 1С контролы получили
   Fluent-облик: радиусы 4 px, плоские кнопки, подчёркнутые закладки,
@@ -403,9 +406,26 @@
   разработчика нет, на пустой конфигурации остальное не проверить.
 
 - **CLI `v8tool`:** `version`, `check`, `lex`, `run`; `inspect`;
-  `xml check`; `form set`; `1cd
-  info/tables/fields/index/record/dump/config/verify/set/putblob/addrow/delrow/repack/createbase/addcatalog/initconfig/update`;
-  `cf info/list/extract/config/tree/object/modules/form/mxl`.
+  `xml check`; `form …` (правка формы в XML и прямо в `.1CD`);
+  `cf info/list/extract/config/tree/object/modules/form/mxl`; `1cd …` —
+  чтение базы (`info/tables/fields/desc/index/record/dump/config/blobs/verify`)
+  и запись (`set/putblob/addrow/delrow/repack`), объекты без платформы:
+  `createbase`, `initconfig`, `addcatalog`, `update`, `attributes`,
+  `addattribute`, `setattribute`, `removeattribute`, `tabulars`,
+  `addtabsection`, `removetabsection`, `addtsattribute`, `removetsattribute`,
+  `settsattribute`, `module`, `setmodule`, `addmodule`, `setcommonmodule`,
+  `setcommonprops`, `removecommonmodule`, `rootmodule`, `setrootmodule`,
+  `sessionparams`, `addsessionparam`, `setsessionparam`, `commonattrs`,
+  `addcommonattr`, `setcommonattr`, `removecommonattr`, `exchangeplans`,
+  `addexchangeplan`, `setexchangeplan`, `removeexchangeplan`, `planattrs`,
+  `addplanattr`, `setplanattr`, `removeplanattr`, `plantabulars`,
+  `addplantabular`, `removeplantabular`, `addplantabattr`, `removeplantabattr`,
+  `plancommands`, `addplancommand`, `setplancommand`, `removeplancommand`,
+  `plancommandmodule`, `setplancommandmodule`, `planforms`, `addplanform`,
+  `setplanform`, `removeplanform`, `filtercriteria`, `addfiltercriterion`,
+  `setfiltercriterion`, `removefiltercriterion`, `eventsubscriptions`,
+  `addeventsubscription`, `seteventsubscription`, `removeeventsubscription`;
+  полный список — `v8tool help`.
 - **Тесты:** 235 unit-тестов (GUID, Decimal, UTF-16/UTF-8, лексер, парсер,
   интерпретатор, метаданные, текст 1С и категории `.cf`, DEFLATE, страницы,
   синтетические базы 1CD двух раскладок и конфигурация в таблице `CONFIG`,
