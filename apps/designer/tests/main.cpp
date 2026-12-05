@@ -1,11 +1,15 @@
-#include <QCoreApplication>
+#include <QApplication>
+#include <QByteArray>
 
 #include <iostream>
 
 #include "test_framework.h"
 
 int main(int argc, char** argv) {
-    QCoreApplication application(argc, argv);
+    // Тесты BslEditor создают виджеты; на CI дисплея нет, поэтому Qt должен
+    // использовать offscreen-платформу.
+    qputenv("QT_QPA_PLATFORM", QByteArray("offscreen"));
+    QApplication application(argc, argv);
     int failedTests = 0;
     for (const v8::test::TestCase& testCase : v8::test::registry()) {
         const int before = v8::test::failureCount();

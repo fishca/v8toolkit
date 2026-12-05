@@ -19,6 +19,10 @@ qt_add_executable(v8designer
     src/document_area.h
     src/bsl_highlighter.cpp
     src/bsl_highlighter.h
+    src/bsl_folding.cpp
+    src/bsl_folding.h
+    src/bsl_editor.cpp
+    src/bsl_editor.h
     src/catalog_create.cpp
     src/catalog_create.h
     src/catalog_attribute_dialog.cpp

@@ -55,6 +55,7 @@
 #include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
 
+#include "bsl_editor.h"
 #include "bsl_highlighter.h"
 #include "catalog_create.h"
 #include "common_module_dialog.h"
@@ -864,7 +865,7 @@ void MainWindow::buildCentralWidget() {
     moduleLayout->setContentsMargins(0, 0, 0, 0);
     moduleLayout->setSpacing(0);
 
-    editor_ = new QPlainTextEdit(moduleTab_);
+    editor_ = new BslEditor(moduleTab_);
     editor_->setObjectName(QStringLiteral("moduleEditor"));
     QFont editorFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     editorFont.setPointSize(11);
@@ -872,7 +873,6 @@ void MainWindow::buildCentralWidget() {
     editor_->setTabStopDistance(QFontMetricsF(editorFont).horizontalAdvance(QLatin1Char(' ')) * 4);
     editor_->setLineWrapMode(QPlainTextEdit::NoWrap);
     editor_->setPlaceholderText(QStringLiteral("Модуль не открыт"));
-    (void)new BslHighlighter(editor_->document());
     moduleLayout->addWidget(editor_);
 
     propertiesStack_ = new QStackedWidget(this);
@@ -6954,7 +6954,7 @@ void MainWindow::openModuleTab(const QString& title, const QString& elementName,
     hintLabel->setObjectName(QStringLiteral("contentHint"));
     hintLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
-    auto* editor = new QPlainTextEdit(tab);
+    auto* editor = new BslEditor(tab);
     QFont editorFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     editorFont.setPointSize(11);
     editor->setFont(editorFont);
@@ -6964,7 +6964,6 @@ void MainWindow::openModuleTab(const QString& title, const QString& elementName,
     // остаётся только для чтения: записывать его пока некуда.
     editor->setReadOnly(binding == nullptr);
     editor->setPlainText(text);
-    (void)new BslHighlighter(editor->document());
 
     layout->addWidget(hintLabel);
     layout->addWidget(editor);

@@ -44,7 +44,7 @@
 
 #include <filesystem>
 
-#include "bsl_highlighter.h"
+#include "bsl_editor.h"
 #include "v8/base/string_utils.h"
 #include "formui/form_buttons.h"
 #include "formui/form_containers.h"
@@ -451,13 +451,12 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
     auto* modulePage = new QWidget(tabs_);
     auto* moduleLayout = new QVBoxLayout(modulePage);
     moduleLayout->setContentsMargins(0, 0, 0, 0);
-    module_ = new QPlainTextEdit(modulePage);
+    module_ = new BslEditor(modulePage);
     QFont moduleFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     moduleFont.setPointSize(11);
     module_->setFont(moduleFont);
     module_->setLineWrapMode(QPlainTextEdit::NoWrap);
     module_->setReadOnly(true);
-    (void)new BslHighlighter(module_->document());
     moduleLayout->addWidget(module_);
     tabs_->addTab(modulePage, QStringLiteral("Модуль"));
 

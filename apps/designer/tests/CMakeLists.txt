@@ -3,6 +3,12 @@ add_executable(v8_designer_tests
     test_catalog_create.cpp
     test_database_create.cpp
     test_form_document_json.cpp
+    test_bsl_folding.cpp
+    test_bsl_editor.cpp
+    ../src/bsl_editor.cpp
+    ../src/bsl_folding.cpp
+    ../src/bsl_highlighter.cpp
+    ../src/formui/form_theme.cpp
     ../src/catalog_create.cpp
     ../src/formdesign/form_document_json.cpp)
 
@@ -10,6 +16,6 @@ target_include_directories(v8_designer_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/tests
     ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 
-target_link_libraries(v8_designer_tests PRIVATE v8::formdesign v8::metadata Qt6::Core)
+target_link_libraries(v8_designer_tests PRIVATE v8::formdesign v8::metadata Qt6::Widgets)
 
 add_test(NAME v8_designer_tests COMMAND v8_designer_tests)
