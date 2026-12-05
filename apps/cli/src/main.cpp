@@ -191,6 +191,10 @@ void printUsage() {
     printLine(u"  v8tool 1cd removeplancommand <файл.1CD> <план> <имя>");
     printLine(u"  v8tool 1cd plancommandmodule <файл.1CD> <план> <команда> [--out <файл>]");
     printLine(u"  v8tool 1cd setplancommandmodule <файл.1CD> <план> <команда> --file <модуль.bsl>");
+    printLine(u"  v8tool 1cd filtercriteria <файл.1CD>  критерии отбора");
+    printLine(u"  v8tool 1cd addfiltercriterion <файл.1CD> <имя> --type Catalog.<справочник> [--synonym <текст>] [--comment <текст>] [--content <пути>]");
+    printLine(u"  v8tool 1cd setfiltercriterion <файл.1CD> <имя> [--new-name <имя>] [--type ...] [--synonym <текст>] [--comment <текст>] [--content <пути>]");
+    printLine(u"  v8tool 1cd removefiltercriterion <файл.1CD> <имя>");
     printLine(u"  v8tool 1cd addplantabular <файл.1CD> <план> <имя> [--synonym]");
     printLine(u"  v8tool 1cd removeplantabular <файл.1CD> <план> <имя>");
     printLine(u"  v8tool 1cd addplantabattr <файл.1CD> <план> <ТЧ> <имя> [--type …]");
@@ -5564,6 +5568,182 @@ int runOneCd(const std::vector<std::string>& args,
         }
         printLine(result.created ? u"Модуль команды создан: " + result.elementName
                                  : u"Модуль команды сохранён: " + result.elementName);
+        return 0;
+    }
+
+    if (subcommand == "filtercriteria") {
+        if (args.size() < 4) {
+            printError(u"Использование: v8tool 1cd filtercriteria <база>");
+            return 2;
+        }
+        std::vector<v8::metadata::FilterCriterionInfo> criteria;
+        std::u16string error;
+        if (!v8::metadata::listFilterCriteria(paths[3], &criteria, &error)) {
+            printError(error);
+            return 1;
+        }
+        for (const auto& criterion : criteria) {
+            std::u16string line = criterion.uuid + u"\t" + criterion.name + u"\t" + criterion.synonym;
+            line += u"\tтипы: ";
+            for (std::size_t i = 0; i < criterion.types.size(); ++i) {
+                if (i != 0) {
+                    line += u",";
+                }
+                line += criterion.types[i];
+            }
+            if (!criterion.content.empty()) {
+                line += u"\tсостав: ";
+                for (std::size_t i = 0; i < criterion.content.size(); ++i) {
+                    if (i != 0) {
+                        line += u",";
+                    }
+                    line += criterion.content[i];
+                }
+            }
+            printLine(line);
+        }
+        return 0;
+    }
+
+    if (subcommand == "addfiltercriterion") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd addfiltercriterion <база> <имя> "
+                       u"--type Catalog.<справочник> [--synonym <текст>] [--comment <текст>] "
+                       u"[--content <пути>]");
+            return 2;
+        }
+        v8::metadata::FilterCriterionDraft draft;
+        draft.name = v8::base::fromUtf8(args[4]);
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            if ((args[i] == "--type" || args[i] == "--synonym" || args[i] == "--comment" ||
+                 args[i] == "--content") &&
+                i + 1 < args.size()) {
+                const std::string key = args[i];
+                const std::u16string value = v8::base::fromUtf8(args[++i]);
+                if (key == "--type") {
+                    draft.types.push_back(value);
+                } else if (key == "--synonym") {
+                    draft.synonym = value;
+                } else if (key == "--comment") {
+                    draft.comment = value;
+                } else {
+                    std::size_t start = 0;
+                    while (start <= value.size()) {
+                        const std::size_t comma = value.find(u',', start);
+                        const std::u16string part = v8::base::trim(
+                            std::u16string_view(value).substr(
+                                start, comma == std::u16string::npos ? std::u16string::npos
+                                                                    : comma - start));
+                        if (!part.empty()) {
+                            draft.content.push_back(part);
+                        }
+                        if (comma == std::u16string::npos) {
+                            break;
+                        }
+                        start = comma + 1;
+                    }
+                }
+            }
+        }
+        std::u16string error;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::FilterCriterionResult result;
+        if (!v8::metadata::addFilterCriterion(*editor, draft, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Критерий отбора «" + draft.name + u"» создан: " + result.uuid);
+        return 0;
+    }
+
+    if (subcommand == "setfiltercriterion") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd setfiltercriterion <база> <имя> "
+                       u"[--new-name <имя>] [--type ...] [--synonym <текст>] [--comment <текст>] "
+                       u"[--content <пути>]");
+            return 2;
+        }
+        v8::metadata::FilterCriterionUpdate update;
+        update.name = v8::base::fromUtf8(args[4]);
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            if ((args[i] == "--new-name" || args[i] == "--type" || args[i] == "--synonym" ||
+                 args[i] == "--comment" || args[i] == "--content") &&
+                i + 1 < args.size()) {
+                const std::string key = args[i];
+                const std::u16string value = v8::base::fromUtf8(args[++i]);
+                if (key == "--new-name") {
+                    update.newName = value;
+                } else if (key == "--type") {
+                    update.types.push_back(value);
+                    update.updateTypes = true;
+                } else if (key == "--synonym") {
+                    update.synonym = value;
+                } else if (key == "--comment") {
+                    update.comment = value;
+                } else {
+                    update.updateContent = true;
+                    std::size_t start = 0;
+                    while (start <= value.size()) {
+                        const std::size_t comma = value.find(u',', start);
+                        const std::u16string part = v8::base::trim(
+                            std::u16string_view(value).substr(
+                                start, comma == std::u16string::npos ? std::u16string::npos
+                                                                    : comma - start));
+                        if (!part.empty()) {
+                            update.content.push_back(part);
+                        }
+                        if (comma == std::u16string::npos) {
+                            break;
+                        }
+                        start = comma + 1;
+                    }
+                }
+            }
+        }
+        std::u16string error;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::FilterCriterionResult result;
+        if (!v8::metadata::updateFilterCriterion(*editor, update, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Критерий отбора «" + result.name + u"» сохранён");
+        return 0;
+    }
+
+    if (subcommand == "removefiltercriterion") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd removefiltercriterion <база> <имя>");
+            return 2;
+        }
+        std::u16string error;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (!v8::metadata::removeFilterCriterion(*editor, v8::base::fromUtf8(args[4]), &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Критерий отбора «" + v8::base::fromUtf8(args[4]) + u"» удалён");
         return 0;
     }
 

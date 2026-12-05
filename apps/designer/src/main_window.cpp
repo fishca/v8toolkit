@@ -61,6 +61,7 @@
 #include "common_module_dialog.h"
 #include "common_attribute_dialog.h"
 #include "exchange_plan_dialog.h"
+#include "filter_criterion_dialog.h"
 #include "session_parameter_dialog.h"
 #include "catalog_edit.h"
 #include "catalog_attribute_dialog.h"
@@ -2289,6 +2290,16 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
 
     if (kind == static_cast<int>(TreeNodeKind::Category) &&
         item->data(0, ItemGuidRole).toString() ==
+            QStringLiteral("3e7bfcc0-067d-11d6-a3c7-0050bae0a776")) {
+        QMenu menu(this);
+        QAction* action = menu.addAction(QStringLiteral("Добавить критерий отбора…"));
+        connect(action, &QAction::triggered, this, [this] { addFilterCriterionFromTree(); });
+        menu.exec(tree_->viewport()->mapToGlobal(anchor));
+        return;
+    }
+
+    if (kind == static_cast<int>(TreeNodeKind::Category) &&
+        item->data(0, ItemGuidRole).toString() ==
             QStringLiteral("24c43748-c938-45d0-8d14-01424a72b11e")) {
         QMenu menu(this);
         QAction* action = menu.addAction(QStringLiteral("Добавить параметр сеанса…"));
@@ -2755,8 +2766,9 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
     const bool isSessionParameter = object.typeTitle == u"Параметр сеанса";
     const bool isCommonAttribute = object.typeTitle == u"Общий реквизит";
     const bool isExchangePlan = object.typeTitle == u"План обмена";
+    const bool isFilterCriterion = object.typeTitle == u"Критерий отбора";
     if (modules.empty() && !opensBody && !isCatalog && !isSessionParameter &&
-        !isCommonAttribute && !isExchangePlan) {
+        !isCommonAttribute && !isExchangePlan && !isFilterCriterion) {
         return;
     }
 
@@ -2826,6 +2838,19 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         QAction* remove = menu.addAction(QStringLiteral("Удалить план обмена…"));
         connect(remove, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             removeExchangePlan(categoryIndex, objectIndex, true);
+        });
+        if (!modules.empty()) {
+            menu.addSeparator();
+        }
+    }
+    if (isFilterCriterion) {
+        QAction* properties = menu.addAction(QStringLiteral("Свойства критерия отбора…"));
+        connect(properties, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            editFilterCriterion(categoryIndex, objectIndex, true);
+        });
+        QAction* remove = menu.addAction(QStringLiteral("Удалить критерий отбора…"));
+        connect(remove, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            removeFilterCriterion(categoryIndex, objectIndex, true);
         });
         if (!modules.empty()) {
             menu.addSeparator();
@@ -3090,6 +3115,198 @@ bool MainWindow::editSessionParameter(int categoryIndex, int objectIndex, bool i
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Параметр сеанса «%1» сохранён").arg(toQString(result.name)));
+    return true;
+}
+
+bool MainWindow::addFilterCriterionFromTree() {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    const QString categoryGuid = QStringLiteral("3e7bfcc0-067d-11d6-a3c7-0050bae0a776");
+    int categoryIndex = -1;
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    for (int i = 0; i < static_cast<int>(configuration.categories.size()); ++i) {
+        if (toQString(configuration.categories[i].guid) == categoryGuid) {
+            categoryIndex = i;
+            break;
+        }
+    }
+    if (categoryIndex < 0) {
+        return false;
+    }
+    FilterCriterionDialog dialog(sessionCatalogNames(configuration), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::FilterCriterionDraft draft;
+    draft.name = dialog.name().toStdU16String();
+    draft.synonym = dialog.synonym().toStdU16String();
+    draft.comment = dialog.comment().toStdU16String();
+    draft.types.push_back(dialog.type().toStdU16String());
+    for (const QString& path : dialog.content()) {
+        draft.content.push_back(path.toStdU16String());
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Критерий отбора"), toQString(failure));
+        return false;
+    }
+    v8::metadata::FilterCriterionResult result;
+    if (!v8::metadata::addFilterCriterion(*editor, draft, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Критерий отбора"), toQString(failure));
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Критерий отбора «%1» создан").arg(toQString(result.name)));
+    appendConfigurationBootstrapOutput(result.configurationCreated, result.cachesReset);
+    return true;
+}
+
+bool MainWindow::editFilterCriterion(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Критерий отбора") {
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    v8::metadata::FilterCriterionInfo info;
+    std::u16string failure;
+    if (!v8::metadata::readFilterCriterion(database, object.name, &info, &failure)) {
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Критерий отбора"), toQString(failure));
+        }
+        return false;
+    }
+    QStringList types;
+    for (const std::u16string& type : info.types) {
+        types << toQString(type);
+    }
+    QStringList content;
+    for (const std::u16string& path : info.content) {
+        content << toQString(path);
+    }
+    FilterCriterionDialog dialog(sessionCatalogNames(configuration), this);
+    dialog.setValues(toQString(info.name), toQString(info.synonym), toQString(info.comment),
+                     types.value(0), content);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::FilterCriterionUpdate update;
+    update.name = info.name;
+    update.newName = dialog.name().toStdU16String();
+    update.synonym = dialog.synonym().toStdU16String();
+    update.comment = dialog.comment().toStdU16String();
+    update.types.push_back(dialog.type().toStdU16String());
+    for (const QString& path : dialog.content()) {
+        update.content.push_back(path.toStdU16String());
+    }
+    update.updateTypes = true;
+    update.updateContent = true;
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Критерий отбора"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::FilterCriterionResult result;
+    if (!v8::metadata::updateFilterCriterion(*editor, update, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Критерий отбора"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Критерий отбора «%1» сохранён").arg(toQString(result.name)));
+    return true;
+}
+
+bool MainWindow::removeFilterCriterion(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Критерий отбора") {
+        return false;
+    }
+    const QString name = toQString(object.name);
+    const std::u16string objectName = object.name;
+    if (interactive &&
+        QMessageBox::question(this, QStringLiteral("Удалить критерий отбора"),
+                              QStringLiteral("Удалить критерий «%1»?").arg(name)) !=
+            QMessageBox::Yes) {
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        return false;
+    }
+    if (!v8::metadata::removeFilterCriterion(*editor, objectName, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Критерий отбора"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Критерий отбора «%1» удалён").arg(name));
     return true;
 }
 

@@ -824,6 +824,65 @@ bool removeExchangePlanCommand(v8::storage::DatabaseEditor& editor, std::u16stri
 bool removeExchangePlanCommand(v8::storage::DatabaseEditor& editor, std::u16string_view plan,
                                std::u16string_view name, std::u16string* error);
 
+/// Критерий отбора: объект `3e7bfcc0-…` с типом-ссылкой и составом полей.
+struct FilterCriterionInfo {
+    std::u16string uuid;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    /// Цели типа в виде `Catalog.<Имя>`; у неизвестного типа — `#<uuid>`.
+    std::vector<std::u16string> types;
+    /// Поля состава в виде `Catalog.<Имя>.Attribute.<Реквизит>`; для
+    /// нераспознанного элемента — `#<uuid>`.
+    std::vector<std::u16string> content;
+};
+
+struct FilterCriterionDraft {
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    std::vector<std::u16string> types;
+    std::vector<std::u16string> content;
+};
+
+struct FilterCriterionUpdate {
+    std::u16string name;
+    std::u16string newName;
+    std::u16string synonym;
+    std::u16string comment;
+    std::vector<std::u16string> types;
+    std::vector<std::u16string> content;
+    bool updateSynonym = true;
+    bool updateComment = true;
+    /// Меняются только при явно переданных значениях: иначе правка имени
+    /// не должна стирать тип и состав.
+    bool updateTypes = false;
+    bool updateContent = false;
+};
+
+struct FilterCriterionResult {
+    std::u16string uuid;
+    std::u16string name;
+    bool configurationCreated = false;
+    std::size_t cachesReset = 0;
+};
+
+/// Создаёт критерий отбора в применённой конфигурации (ADR-0100).
+bool addFilterCriterion(v8::storage::DatabaseEditor& editor,
+                        const FilterCriterionDraft& draft, FilterCriterionResult* result,
+                        std::u16string* error);
+bool readFilterCriterion(const std::filesystem::path& databasePath, std::u16string_view name,
+                         FilterCriterionInfo* info, std::u16string* error);
+bool listFilterCriteria(const std::filesystem::path& databasePath,
+                         std::vector<FilterCriterionInfo>* criteria, std::u16string* error);
+bool updateFilterCriterion(v8::storage::DatabaseEditor& editor,
+                           const FilterCriterionUpdate& update, FilterCriterionResult* result,
+                           std::u16string* error);
+bool removeFilterCriterion(v8::storage::DatabaseEditor& editor, std::u16string_view name,
+                           std::u16string* error);
+bool removeExchangePlanCommand(v8::storage::DatabaseEditor& editor, std::u16string_view plan,
+                               std::u16string_view name, std::u16string* error);
+
 /// Текст модуля команды плана (`<uuid команды>.2`).  `present == false` —
 /// элемента в `CONFIG` нет; 1С показывает такой модуль пустым.
 bool readExchangePlanCommandModule(const std::filesystem::path& databasePath,

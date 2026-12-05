@@ -122,6 +122,9 @@ public:
     bool addCommonAttributeFromTree();
     bool editCommonAttribute(int categoryIndex, int objectIndex, bool interactive);
     bool removeCommonAttribute(int categoryIndex, int objectIndex, bool interactive);
+    bool addFilterCriterionFromTree();
+    bool editFilterCriterion(int categoryIndex, int objectIndex, bool interactive);
+    bool removeFilterCriterion(int categoryIndex, int objectIndex, bool interactive);
     bool addExchangePlanFromTree();
     bool editExchangePlan(int categoryIndex, int objectIndex, bool interactive);
     bool removeExchangePlan(int categoryIndex, int objectIndex, bool interactive);

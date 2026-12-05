@@ -34,6 +34,8 @@ qt_add_executable(v8designer
     src/session_parameter_dialog.cpp
     src/common_attribute_dialog.cpp
     src/exchange_plan_dialog.cpp
+    src/filter_criterion_dialog.cpp
+    src/filter_criterion_dialog.h
     src/catalog_edit.cpp
     src/catalog_edit.h
     src/catalog_edit_dialog.cpp

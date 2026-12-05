@@ -1232,6 +1232,117 @@ bool readConfigText(const std::filesystem::path& path, std::u16string_view name,
     return false;
 }
 
+
+/// Критерий отбора: тип-справочник и состав из ссылочного реквизита.  Объект
+/// не меняет таблицы, поэтому пишется прямо в CONFIG и сразу читается.
+V8_TEST(metadata_filter_criteria_round_trip) {
+    TempFile file("filter-criteria");
+    std::u16string error;
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        v8::metadata::CatalogWriteResult created;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, &created, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CatalogAttributeDraft attribute;
+        attribute.catalog = u"Справочник1";
+        attribute.name = u"СсылкаНаСебя";
+        attribute.kind = v8::metadata::AttributeKind::Reference;
+        attribute.referenceName = u"Справочник1";
+        v8::metadata::AttributeResult added;
+        CHECK(v8::metadata::addCatalogAttribute(*editor, attribute, &added, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ApplyResult applied;
+        CHECK(v8::metadata::applyStagedConfiguration(*editor, &applied, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::FilterCriterionDraft draft;
+        draft.name = u"Критерий1";
+        draft.synonym = u"Критерий один";
+        draft.comment = u"Для проверки";
+        draft.types.push_back(u"Catalog.Справочник1");
+        draft.content.push_back(u"Catalog.Справочник1.Attribute.СсылкаНаСебя");
+        v8::metadata::FilterCriterionResult created;
+        CHECK(v8::metadata::addFilterCriterion(*editor, draft, &created, &error));
+        CHECK(!created.uuid.empty());
+        CHECK(editor->save(&error));
+    }
+
+    std::vector<v8::metadata::FilterCriterionInfo> criteria;
+    CHECK(v8::metadata::listFilterCriteria(file.path(), &criteria, &error));
+    CHECK_EQ(criteria.size(), 1u);
+    if (!criteria.empty()) {
+        CHECK_EQ(criteria.front().name, u"Критерий1");
+        CHECK_EQ(criteria.front().synonym, u"Критерий один");
+        CHECK_EQ(criteria.front().comment, u"Для проверки");
+        CHECK_EQ(criteria.front().types.size(), 1u);
+        CHECK_EQ(criteria.front().content.size(), 1u);
+        if (!criteria.front().types.empty()) {
+            CHECK_EQ(criteria.front().types.front(), u"Catalog.Справочник1");
+        }
+        if (!criteria.front().content.empty()) {
+            CHECK_EQ(criteria.front().content.front(),
+                     u"Catalog.Справочник1.Attribute.СсылкаНаСебя");
+        }
+    }
+    {
+        v8::metadata::FilterCriterionInfo info;
+        CHECK(v8::metadata::readFilterCriterion(file.path(), u"Критерий1", &info, &error));
+        CHECK_EQ(info.name, u"Критерий1");
+        CHECK_EQ(info.content.size(), 1u);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::FilterCriterionUpdate update;
+        update.name = u"Критерий1";
+        update.newName = u"Критерий2";
+        update.synonym = u"Критерий два";
+        update.comment = u"После правки";
+        update.types.push_back(u"Catalog.Справочник1");
+        update.content.push_back(u"Catalog.Справочник1.Attribute.СсылкаНаСебя");
+        update.updateTypes = true;
+        update.updateContent = true;
+        v8::metadata::FilterCriterionResult saved;
+        CHECK(v8::metadata::updateFilterCriterion(*editor, update, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        v8::metadata::FilterCriterionInfo readInfo;
+        CHECK(v8::metadata::readFilterCriterion(file.path(), u"Критерий2", &readInfo, &error));
+        CHECK_EQ(readInfo.synonym, u"Критерий два");
+        CHECK_EQ(readInfo.comment, u"После правки");
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeFilterCriterion(*editor, u"Критерий2", &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listFilterCriteria(file.path(), &criteria, &error));
+    CHECK(criteria.empty());
+}
+
 } // namespace
 
 V8_TEST(metadata_update_catalog_renames_and_edits_text) {
