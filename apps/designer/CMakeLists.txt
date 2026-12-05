@@ -38,6 +38,8 @@ qt_add_executable(v8designer
     src/filter_criterion_dialog.h
     src/event_subscription_dialog.cpp
     src/event_subscription_dialog.h
+    src/scheduled_job_dialog.cpp
+    src/scheduled_job_dialog.h
     src/catalog_edit.cpp
     src/catalog_edit.h
     src/catalog_edit_dialog.cpp

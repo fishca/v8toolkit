@@ -113,8 +113,8 @@ QStringList EventSubscriptionDialog::sources() const {
 }
 
 QString EventSubscriptionDialog::event() const {
-    const QString data = event_->currentData().toString();
-    return data.isEmpty() ? event_->currentText().trimmed() : data;
+    const QString value = event_->currentData().toString();
+    return value.isEmpty() ? event_->currentText().trimmed() : value;
 }
 
 QString EventSubscriptionDialog::handler() const {

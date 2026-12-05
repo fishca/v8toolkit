@@ -821,8 +821,6 @@ bool updateExchangePlanCommand(v8::storage::DatabaseEditor& editor,
                                const ExchangePlanCommandUpdate& update, std::u16string* error);
 bool removeExchangePlanCommand(v8::storage::DatabaseEditor& editor, std::u16string_view plan,
                                std::u16string_view name, std::u16string* error);
-bool removeExchangePlanCommand(v8::storage::DatabaseEditor& editor, std::u16string_view plan,
-                               std::u16string_view name, std::u16string* error);
 
 /// Критерий отбора: объект `3e7bfcc0-…` с типом-ссылкой и составом полей.
 struct FilterCriterionInfo {
@@ -939,8 +937,108 @@ bool updateEventSubscription(v8::storage::DatabaseEditor& editor,
                              EventSubscriptionResult* result, std::u16string* error);
 bool removeEventSubscription(v8::storage::DatabaseEditor& editor, std::u16string_view name,
                              std::u16string* error);
-bool removeExchangePlanCommand(v8::storage::DatabaseEditor& editor, std::u16string_view plan,
-                               std::u16string_view name, std::u16string* error);
+
+/// Расписание регламентного задания (ADR-0102).  Пустые дата и время означают
+/// значения платформы по умолчанию: `0001-01-01` и `00:00:00`.  Поля повторяют
+/// свойства расписания 1С: окно дня, повтор внутри дня, дни недели, число и
+/// неделя месяца, месяцы и период в неделях/днях.
+struct ScheduledJobSchedule {
+    std::u16string beginDate;
+    std::u16string endDate;
+    std::u16string beginTime;
+    std::u16string endTime;
+    std::u16string completionTime;
+    int completionInterval = 0;
+    int repeatPeriodInDay = 0;
+    int repeatPause = 0;
+    std::vector<int> weekDays;
+    int weekDayInMonth = 0;
+    int dayInMonth = 0;
+    int weeksPeriod = 1;
+    int daysRepeatPeriod = 0;
+    std::vector<int> months;
+};
+
+/// Расписание, которое платформа ставит новому заданию: каждый день, повтор
+/// каждые 1800 секунд, все дни недели и все месяцы.
+ScheduledJobSchedule defaultScheduledJobSchedule();
+
+/// Регламентное задание: объект `11bdaf85-…` с методом общего модуля, флагами
+/// использования и предопределённости, счётчиками повторов и расписанием.
+struct ScheduledJobInfo {
+    std::u16string uuid;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    std::u16string key;
+    std::u16string description;
+    /// `CommonModule.<Модуль>.<Метод>`; у неизвестного модуля — `#<uuid>.<метод>`.
+    std::u16string method;
+    bool use = true;
+    bool predefined = false;
+    int restartCountOnFailure = 0;
+    int restartIntervalOnFailure = 0;
+    ScheduledJobSchedule schedule;
+};
+
+struct ScheduledJobDraft {
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    std::u16string key;
+    std::u16string description;
+    std::u16string method;
+    bool use = true;
+    bool predefined = false;
+    int restartCountOnFailure = 0;
+    int restartIntervalOnFailure = 0;
+    ScheduledJobSchedule schedule = defaultScheduledJobSchedule();
+};
+
+struct ScheduledJobUpdate {
+    std::u16string name;
+    std::u16string newName;
+    std::u16string synonym;
+    std::u16string comment;
+    std::u16string key;
+    std::u16string description;
+    std::u16string method;
+    bool use = true;
+    bool predefined = false;
+    int restartCountOnFailure = 0;
+    int restartIntervalOnFailure = 0;
+    ScheduledJobSchedule schedule;
+    bool updateSynonym = false;
+    bool updateComment = false;
+    bool updateKey = false;
+    bool updateDescription = false;
+    bool updateMethod = false;
+    bool updateUse = false;
+    bool updatePredefined = false;
+    bool updateRestart = false;
+    bool updateSchedule = false;
+};
+
+struct ScheduledJobResult {
+    std::u16string uuid;
+    std::u16string name;
+    bool configurationCreated = false;
+    std::size_t cachesReset = 0;
+};
+
+bool addScheduledJob(v8::storage::DatabaseEditor& editor, const ScheduledJobDraft& draft,
+                     ScheduledJobResult* result, std::u16string* error);
+bool readScheduledJob(const std::filesystem::path& databasePath, std::u16string_view name,
+                      ScheduledJobInfo* info, std::u16string* error);
+bool listScheduledJobs(const std::filesystem::path& databasePath,
+                       std::vector<ScheduledJobInfo>* jobs, std::u16string* error);
+bool updateScheduledJob(v8::storage::DatabaseEditor& editor, const ScheduledJobUpdate& update,
+                        ScheduledJobResult* result, std::u16string* error);
+bool removeScheduledJob(v8::storage::DatabaseEditor& editor, std::u16string_view name,
+                        std::u16string* error);
+
+/// Человекочитаемая сводка расписания для списков CLI и подсказок UI.
+std::u16string scheduledJobScheduleText(const ScheduledJobSchedule& schedule);
 
 /// Текст модуля команды плана (`<uuid команды>.2`).  `present == false` —
 /// элемента в `CONFIG` нет; 1С показывает такой модуль пустым.

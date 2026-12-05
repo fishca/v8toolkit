@@ -248,6 +248,12 @@
   на события» и CLI `eventsubscriptions`/`addeventsubscription`/
   `seteventsubscription`/`removeeventsubscription`: источники-объекты и
   наборы типов, событие и обработчик существующего общего модуля (ADR-0101).
+  Регламентные задания создаются и правятся из ветки «Регламентные задания»
+  и CLI `scheduledjobs`/`addscheduledjob`/`setscheduledjob`/
+  `removescheduledjob`: метод общего модуля, ключ и описание, флаги
+  использования и предопределённости, счётчики повторов и расписание
+  (повтор каждые N секунд, ежедневно, по дням недели, ежемесячно; сложное
+  расписание сохраняется без изменений) — ADR-0102.
   В меню «Сервис» открытую
   файловую базу можно запустить штатной платформой: Конфигуратором, тонким
   (`1cv8c.exe`) или толстым клиентом (`1cv8.exe ENTERPRISE`) — ADR-0090. В подменю «Версия 1С» можно
@@ -424,9 +430,10 @@
   `plancommandmodule`, `setplancommandmodule`, `planforms`, `addplanform`,
   `setplanform`, `removeplanform`, `filtercriteria`, `addfiltercriterion`,
   `setfiltercriterion`, `removefiltercriterion`, `eventsubscriptions`,
-  `addeventsubscription`, `seteventsubscription`, `removeeventsubscription`;
-  полный список — `v8tool help`.
-- **Тесты:** 235 unit-тестов (GUID, Decimal, UTF-16/UTF-8, лексер, парсер,
+  `addeventsubscription`, `seteventsubscription`, `removeeventsubscription`,
+  `scheduledjobs`, `addscheduledjob`, `setscheduledjob`,
+  `removescheduledjob`; полный список — `v8tool help`.
+- **Тесты:** 236 unit-тестов (GUID, Decimal, UTF-16/UTF-8, лексер, парсер,
   интерпретатор, метаданные, текст 1С и категории `.cf`, DEFLATE, страницы,
   синтетические базы 1CD двух раскладок и конфигурация в таблице `CONFIG`,
   контейнеры 1.5/1.6, вложенность и цепочки блоков, управляемые формы, MXL,
@@ -436,11 +443,12 @@
   первая конфигурация на синтетических базах, создание пустой базы и проверка
   её структуры, lossless XML: round-trip
   реального `Configuration.mdo`, правка атрибута, ошибки с позициями, чтение
-  проекта EDT, сохранение свойств элемента формы в XML); ещё 16 тестов
+  проекта EDT, сохранение свойств элемента формы в XML, регламентные задания:
+  описатель, расписание и `versions`); ещё 17 тестов
   конфигуратора —
   JSON-формат `.v8form`, создание справочника на синтетической базе,
-  создание базы со справочником в ней, разбор блоков BSL и скрытие
-  свёрнутых строк в редакторе.
+  создание базы со справочником в ней, разбор блоков BSL, скрытие
+  свёрнутых строк в редакторе и поля диалога регламентного задания.
 
 Демо-модуль из `examples/demo-module.bsl` выглядит так:
 

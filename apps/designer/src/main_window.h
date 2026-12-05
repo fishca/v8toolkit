@@ -128,6 +128,9 @@ public:
     bool addEventSubscriptionFromTree();
     bool editEventSubscription(int categoryIndex, int objectIndex, bool interactive);
     bool removeEventSubscription(int categoryIndex, int objectIndex, bool interactive);
+    bool addScheduledJobFromTree();
+    bool editScheduledJob(int categoryIndex, int objectIndex, bool interactive);
+    bool removeScheduledJob(int categoryIndex, int objectIndex, bool interactive);
     bool addExchangePlanFromTree();
     bool editExchangePlan(int categoryIndex, int objectIndex, bool interactive);
     bool removeExchangePlan(int categoryIndex, int objectIndex, bool interactive);

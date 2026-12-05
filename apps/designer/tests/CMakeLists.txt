@@ -10,7 +10,10 @@ add_executable(v8_designer_tests
     ../src/bsl_highlighter.cpp
     ../src/formui/form_theme.cpp
     ../src/catalog_create.cpp
-    ../src/formdesign/form_document_json.cpp)
+    ../src/scheduled_job_dialog.cpp
+    ../src/scheduled_job_dialog.h
+    ../src/formdesign/form_document_json.cpp
+    test_scheduled_job_dialog.cpp)
 
 target_include_directories(v8_designer_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/tests

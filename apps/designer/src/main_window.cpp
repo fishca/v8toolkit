@@ -63,6 +63,7 @@
 #include "exchange_plan_dialog.h"
 #include "filter_criterion_dialog.h"
 #include "event_subscription_dialog.h"
+#include "scheduled_job_dialog.h"
 #include "session_parameter_dialog.h"
 #include "catalog_edit.h"
 #include "catalog_attribute_dialog.h"
@@ -282,6 +283,121 @@ QString ensureFormSuffix(QString path) {
         path += QStringLiteral(".v8form");
     }
     return path;
+}
+
+bool scheduleHasAllWeekDays(const std::vector<int>& days) {
+    if (days.size() != 7) {
+        return false;
+    }
+    for (std::size_t i = 0; i < days.size(); ++i) {
+        if (days[i] != static_cast<int>(i) + 1) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool scheduleHasAllMonths(const std::vector<int>& months) {
+    if (months.size() != 12) {
+        return false;
+    }
+    for (std::size_t i = 0; i < months.size(); ++i) {
+        if (months[i] != static_cast<int>(i) + 1) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Сводит расписание к режиму диалога: 0 — каждые N секунд, 1 — ежедневно,
+/// 2 — по дням недели, 3 — ежемесячно, 4 — сложное (диалог его не трогает).
+int scheduleModeOf(const v8::metadata::ScheduledJobSchedule& schedule) {
+    if (schedule.weekDayInMonth != 0 || schedule.weeksPeriod > 1 ||
+        schedule.daysRepeatPeriod > 1 || schedule.repeatPause != 0 ||
+        schedule.completionInterval != 0 || !schedule.completionTime.empty() ||
+        !schedule.beginDate.empty() || !schedule.endDate.empty()) {
+        return 4;
+    }
+    if (!scheduleHasAllMonths(schedule.months)) {
+        return 4;
+    }
+    if (!schedule.beginTime.empty() && schedule.beginTime != schedule.endTime) {
+        return 4;
+    }
+    if (schedule.dayInMonth > 0) {
+        return scheduleHasAllWeekDays(schedule.weekDays) ? 3 : 4;
+    }
+    if (!scheduleHasAllWeekDays(schedule.weekDays)) {
+        return 2;
+    }
+    if (schedule.repeatPeriodInDay > 0) {
+        return schedule.beginTime.empty() ? 0 : 4;
+    }
+    return 1;
+}
+
+v8::metadata::ScheduledJobSchedule scheduleFromForm(const ScheduledJobForm& form) {
+    v8::metadata::ScheduledJobSchedule schedule = v8::metadata::defaultScheduledJobSchedule();
+    if (form.scheduleMode == 4) {
+        return schedule;
+    }
+    schedule.repeatPeriodInDay = 0;
+    const std::u16string time = form.time.toStdU16String();
+    if (form.scheduleMode == 0) {
+        schedule.repeatPeriodInDay = form.repeatSeconds;
+    } else if (form.scheduleMode == 1) {
+        schedule.beginTime = time;
+        schedule.endTime = time;
+    } else if (form.scheduleMode == 2) {
+        schedule.weekDays.clear();
+        for (const QString& day : form.weekDays) {
+            bool ok = false;
+            const int number = day.toInt(&ok);
+            if (ok && number >= 1 && number <= 7) {
+                schedule.weekDays.push_back(number);
+            }
+        }
+        if (schedule.weekDays.empty()) {
+            schedule.weekDays = {1, 2, 3, 4, 5, 6, 7};
+        }
+        schedule.beginTime = time;
+        schedule.endTime = time;
+    } else if (form.scheduleMode == 3) {
+        schedule.dayInMonth = form.dayOfMonth;
+        schedule.beginTime = time;
+        schedule.endTime = time;
+    }
+    return schedule;
+}
+
+ScheduledJobForm scheduledJobFormOf(const v8::metadata::ScheduledJobInfo& info) {
+    ScheduledJobForm form;
+    form.name = toQString(info.name);
+    form.synonym = toQString(info.synonym);
+    form.comment = toQString(info.comment);
+    form.key = toQString(info.key);
+    form.description = toQString(info.description);
+    form.method = toQString(info.method);
+    form.use = info.use;
+    form.predefined = info.predefined;
+    form.restartCount = info.restartCountOnFailure;
+    form.restartInterval = info.restartIntervalOnFailure;
+    form.scheduleMode = scheduleModeOf(info.schedule);
+    form.repeatSeconds =
+        info.schedule.repeatPeriodInDay > 0 ? info.schedule.repeatPeriodInDay : 1800;
+    form.time = info.schedule.beginTime.empty() ? QStringLiteral("00:00:00")
+                                                : toQString(info.schedule.beginTime);
+    form.weekDays.clear();
+    for (const int day : info.schedule.weekDays) {
+        form.weekDays << QString::number(day);
+    }
+    if (form.weekDays.isEmpty()) {
+        form.weekDays << QStringLiteral("1") << QStringLiteral("2") << QStringLiteral("3")
+                      << QStringLiteral("4") << QStringLiteral("5") << QStringLiteral("6")
+                      << QStringLiteral("7");
+    }
+    form.dayOfMonth = info.schedule.dayInMonth > 0 ? info.schedule.dayInMonth : 1;
+    return form;
 }
 
 } // namespace
@@ -2311,6 +2427,16 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
 
     if (kind == static_cast<int>(TreeNodeKind::Category) &&
         item->data(0, ItemGuidRole).toString() ==
+            QStringLiteral("11bdaf85-d5ad-4d91-bb24-aa0eee139052")) {
+        QMenu menu(this);
+        QAction* action = menu.addAction(QStringLiteral("Добавить регламентное задание…"));
+        connect(action, &QAction::triggered, this, [this] { addScheduledJobFromTree(); });
+        menu.exec(tree_->viewport()->mapToGlobal(anchor));
+        return;
+    }
+
+    if (kind == static_cast<int>(TreeNodeKind::Category) &&
+        item->data(0, ItemGuidRole).toString() ==
             QStringLiteral("24c43748-c938-45d0-8d14-01424a72b11e")) {
         QMenu menu(this);
         QAction* action = menu.addAction(QStringLiteral("Добавить параметр сеанса…"));
@@ -2705,7 +2831,6 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                         sectionIndex < static_cast<int>(object.sections.size()) &&
                         object.sections[sectionIndex].kind ==
                             v8::metadata::cf::SectionKind::TabularSections) {
-                        const QVariant childData = item->data(0, ChildEntryIndexRole);
                         QMenu tabularMenu(this);
                         if (childData.isValid()) {
                             QAction* properties = tabularMenu.addAction(
@@ -2779,8 +2904,10 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
     const bool isExchangePlan = object.typeTitle == u"План обмена";
     const bool isFilterCriterion = object.typeTitle == u"Критерий отбора";
     const bool isEventSubscription = object.typeTitle == u"Подписка на событие";
+    const bool isScheduledJob = object.typeTitle == u"Регламентное задание";
     if (modules.empty() && !opensBody && !isCatalog && !isSessionParameter &&
-        !isCommonAttribute && !isExchangePlan && !isFilterCriterion && !isEventSubscription) {
+        !isCommonAttribute && !isExchangePlan && !isFilterCriterion && !isEventSubscription &&
+        !isScheduledJob) {
         return;
     }
 
@@ -2878,6 +3005,21 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
             menu.addAction(QStringLiteral("Удалить подписку на событие…"));
         connect(remove, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             removeEventSubscription(categoryIndex, objectIndex, true);
+        });
+        if (!modules.empty()) {
+            menu.addSeparator();
+        }
+    }
+    if (isScheduledJob) {
+        QAction* properties =
+            menu.addAction(QStringLiteral("Свойства регламентного задания…"));
+        connect(properties, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            editScheduledJob(categoryIndex, objectIndex, true);
+        });
+        QAction* remove =
+            menu.addAction(QStringLiteral("Удалить регламентное задание…"));
+        connect(remove, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            removeScheduledJob(categoryIndex, objectIndex, true);
         });
         if (!modules.empty()) {
             menu.addSeparator();
@@ -3512,6 +3654,202 @@ bool MainWindow::removeEventSubscription(int categoryIndex, int objectIndex, boo
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Подписка на событие «%1» удалена").arg(name));
+    return true;
+}
+
+bool MainWindow::addScheduledJobFromTree() {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    ScheduledJobDialog dialog(this);
+    dialog.setValues(ScheduledJobForm{}, false, false);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    const ScheduledJobForm form = dialog.form();
+    v8::metadata::ScheduledJobDraft draft;
+    draft.name = form.name.toStdU16String();
+    draft.synonym = form.synonym.toStdU16String();
+    draft.comment = form.comment.toStdU16String();
+    draft.key = form.key.toStdU16String();
+    draft.description = form.description.toStdU16String();
+    draft.method = form.method.toStdU16String();
+    draft.use = form.use;
+    draft.predefined = form.predefined;
+    draft.restartCountOnFailure = form.restartCount;
+    draft.restartIntervalOnFailure = form.restartInterval;
+    draft.schedule = scheduleFromForm(form);
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Регламентное задание"), toQString(failure));
+        return false;
+    }
+    v8::metadata::ScheduledJobResult result;
+    if (!v8::metadata::addScheduledJob(*editor, draft, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Регламентное задание"), toQString(failure));
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Регламентное задание «%1» создано").arg(toQString(result.name)));
+    appendConfigurationBootstrapOutput(result.configurationCreated, result.cachesReset);
+    return true;
+}
+
+bool MainWindow::editScheduledJob(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Регламентное задание") {
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    v8::metadata::ScheduledJobInfo info;
+    std::u16string failure;
+    if (!v8::metadata::readScheduledJob(database, object.name, &info, &failure)) {
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Регламентное задание"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    ScheduledJobForm form = scheduledJobFormOf(info);
+    ScheduledJobDialog dialog(this);
+    dialog.setValues(form, true, form.scheduleMode == 4);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    form = dialog.form();
+    v8::metadata::ScheduledJobUpdate update;
+    update.name = info.name;
+    update.newName = form.name.toStdU16String();
+    update.updateSynonym = true;
+    update.synonym = form.synonym.toStdU16String();
+    update.updateComment = true;
+    update.comment = form.comment.toStdU16String();
+    update.updateKey = true;
+    update.key = form.key.toStdU16String();
+    update.updateDescription = true;
+    update.description = form.description.toStdU16String();
+    update.updateMethod = true;
+    update.method = form.method.toStdU16String();
+    update.updateUse = true;
+    update.use = form.use;
+    update.updatePredefined = true;
+    update.predefined = form.predefined;
+    update.updateRestart = true;
+    update.restartCountOnFailure = form.restartCount;
+    update.restartIntervalOnFailure = form.restartInterval;
+    if (form.scheduleMode != 4) {
+        update.updateSchedule = true;
+        update.schedule = scheduleFromForm(form);
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Регламентное задание"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::ScheduledJobResult result;
+    if (!v8::metadata::updateScheduledJob(*editor, update, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Регламентное задание"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Регламентное задание «%1» сохранено").arg(toQString(result.name)));
+    return true;
+}
+
+bool MainWindow::removeScheduledJob(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Регламентное задание") {
+        return false;
+    }
+    const QString name = toQString(object.name);
+    const std::u16string objectName = object.name;
+    if (interactive &&
+        QMessageBox::question(
+            this, QStringLiteral("Удалить регламентное задание"),
+            QStringLiteral("Удалить регламентное задание «%1»?").arg(name)) != QMessageBox::Yes) {
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        return false;
+    }
+    if (!v8::metadata::removeScheduledJob(*editor, objectName, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Регламентное задание"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Регламентное задание «%1» удалено").arg(name));
     return true;
 }
 

@@ -1343,6 +1343,144 @@ V8_TEST(metadata_filter_criteria_round_trip) {
     CHECK(criteria.empty());
 }
 
+/// Регламентное задание: метод общего модуля, флаги, счётчики повторов и
+/// расписание в отдельном файле `<uuid>.0`.
+V8_TEST(metadata_scheduled_job_round_trip) {
+    TempFile file("scheduled-job");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CommonModuleDraft module;
+        module.name = u"ОбщийМодуль1";
+        v8::metadata::CommonModuleResult moduleResult;
+        CHECK(v8::metadata::addCommonModule(*editor, module, &moduleResult, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string uuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ScheduledJobDraft draft;
+        draft.name = u"Задание1";
+        draft.synonym = u"Задание один";
+        draft.comment = u"Для проверки";
+        draft.key = u"Ключ";
+        draft.description = u"Описание";
+        draft.method = u"CommonModule.ОбщийМодуль1.Выполнить";
+        draft.use = false;
+        draft.predefined = true;
+        draft.restartCountOnFailure = 3;
+        draft.restartIntervalOnFailure = 60;
+        draft.schedule.beginDate = u"2026-01-01";
+        draft.schedule.endDate = u"2027-12-31";
+        draft.schedule.beginTime = u"09:00";
+        draft.schedule.endTime = u"10:00";
+        draft.schedule.repeatPeriodInDay = 0;
+        draft.schedule.weekDays = {1, 3, 5};
+        draft.schedule.months = {1, 6, 12};
+        v8::metadata::ScheduledJobResult created;
+        CHECK(v8::metadata::addScheduledJob(*editor, draft, &created, &error));
+        CHECK(!created.uuid.empty());
+        uuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    {
+        std::u16string descriptor;
+        CHECK(readConfigText(file.path(), uuid, &descriptor, &error));
+        CHECK(descriptor.find(u"\"Ключ\",\"Описание\"") != std::u16string::npos);
+        CHECK(descriptor.find(u"CommonModule.ОбщийМодуль1.Выполнить") == std::u16string::npos);
+        CHECK(descriptor.find(u"\"Выполнить\"") != std::u16string::npos);
+    }
+    std::vector<v8::metadata::ScheduledJobInfo> jobs;
+    CHECK(v8::metadata::listScheduledJobs(file.path(), &jobs, &error));
+    CHECK_EQ(jobs.size(), 1u);
+    if (!jobs.empty()) {
+        CHECK_EQ(jobs.front().name, u"Задание1");
+        CHECK(!jobs.front().use);
+        CHECK(jobs.front().predefined);
+        CHECK_EQ(jobs.front().restartCountOnFailure, 3);
+        CHECK_EQ(jobs.front().schedule.beginDate, u"2026-01-01");
+        CHECK_EQ(jobs.front().schedule.beginTime, u"09:00:00");
+        CHECK_EQ(jobs.front().schedule.weekDays.size(), 3u);
+        CHECK_EQ(jobs.front().schedule.months.size(), 3u);
+    }
+    {
+        v8::metadata::ScheduledJobInfo info;
+        CHECK(v8::metadata::readScheduledJob(file.path(), u"Задание1", &info, &error));
+        CHECK_EQ(info.synonym, u"Задание один");
+        CHECK_EQ(info.comment, u"Для проверки");
+        CHECK_EQ(info.key, u"Ключ");
+        CHECK_EQ(info.description, u"Описание");
+        CHECK_EQ(info.method, u"CommonModule.ОбщийМодуль1.Выполнить");
+        CHECK_EQ(info.schedule.endDate, u"2027-12-31");
+        if (info.schedule.weekDays.size() == 3) {
+            CHECK_EQ(info.schedule.weekDays[1], 3);
+        }
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ScheduledJobUpdate update;
+        update.name = u"Задание1";
+        update.newName = u"Задание2";
+        update.updateSynonym = true;
+        update.synonym = u"Задание два";
+        update.updateComment = true;
+        update.comment = u"После правки";
+        update.updateMethod = true;
+        update.method = u"CommonModule.ОбщийМодуль1.Метод2";
+        update.updateUse = true;
+        update.use = true;
+        update.updatePredefined = true;
+        update.predefined = false;
+        update.updateRestart = true;
+        update.restartCountOnFailure = 4;
+        update.restartIntervalOnFailure = 90;
+        update.updateSchedule = true;
+        update.schedule = v8::metadata::defaultScheduledJobSchedule();
+        update.schedule.beginTime = u"12:30";
+        update.schedule.endTime = u"12:30";
+        update.schedule.repeatPeriodInDay = 0;
+        v8::metadata::ScheduledJobResult saved;
+        CHECK(v8::metadata::updateScheduledJob(*editor, update, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        v8::metadata::ScheduledJobInfo info;
+        CHECK(v8::metadata::readScheduledJob(file.path(), u"Задание2", &info, &error));
+        CHECK_EQ(info.synonym, u"Задание два");
+        CHECK_EQ(info.comment, u"После правки");
+        CHECK_EQ(info.method, u"CommonModule.ОбщийМодуль1.Метод2");
+        CHECK(info.use);
+        CHECK(!info.predefined);
+        CHECK_EQ(info.restartCountOnFailure, 4);
+        CHECK_EQ(info.restartIntervalOnFailure, 90);
+        CHECK_EQ(info.schedule.beginTime, u"12:30:00");
+        CHECK_EQ(info.schedule.weekDays.size(), 7u);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeScheduledJob(*editor, u"Задание2", &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listScheduledJobs(file.path(), &jobs, &error));
+    CHECK(jobs.empty());
+}
+
 /// Подписка на событие: источник-объект, набор типов, событие и обработчик.
 V8_TEST(metadata_event_subscription_round_trip) {
     TempFile file("event-subscription");

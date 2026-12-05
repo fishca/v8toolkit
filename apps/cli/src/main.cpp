@@ -209,6 +209,10 @@ void printUsage() {
     printLine(u"  v8tool 1cd addeventsubscription <файл.1CD> <имя> --source Catalog.<имя> --event BeforeWrite --handler CommonModule.<модуль>.<метод> [--source ...] [--synonym <текст>] [--comment <текст>]");
     printLine(u"  v8tool 1cd seteventsubscription <файл.1CD> <имя> [--new-name <имя>] [--source ...] [--event <событие>] [--handler <модуль>.<метод>] [--synonym <текст>] [--comment <текст>]");
     printLine(u"  v8tool 1cd removeeventsubscription <файл.1CD> <имя>");
+    printLine(u"  v8tool 1cd scheduledjobs <файл.1CD>  регламентные задания");
+    printLine(u"  v8tool 1cd addscheduledjob <файл.1CD> <имя> --method CommonModule.<модуль>.<метод> [--synonym <текст>] [--comment <текст>] [--no-use] [--predefined] [--restart-count N] [--restart-interval N] [--schedule <every:сек|daily[:ЧЧ:ММ]|weekly:дни|monthly:день>]");
+    printLine(u"  v8tool 1cd setscheduledjob <файл.1CD> <имя> [--new-name <имя>] [--method <модуль>.<метод>] [--use|--no-use] [--predefined|--no-predefined] [--restart-count N] [--restart-interval N] [--schedule ...] [--begin-time ЧЧ:ММ] [--weekdays 1,3,5]");
+    printLine(u"  v8tool 1cd removescheduledjob <файл.1CD> <имя>");
     printLine(u"  v8tool 1cd addplantabular <файл.1CD> <план> <имя> [--synonym]");
     printLine(u"  v8tool 1cd removeplantabular <файл.1CD> <план> <имя>");
     printLine(u"  v8tool 1cd addplantabattr <файл.1CD> <план> <ТЧ> <имя> [--type …]");
@@ -3527,6 +3531,191 @@ int runOneCdAddCatalog(const std::filesystem::path& path, const std::string& nam
     return finishEditorWrite(*editor, options, u"Записано в " + path.u16string());
 }
 
+namespace {
+
+bool parseScheduleInt(std::string_view text, int* value) {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) {
+        text.remove_prefix(1);
+    }
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) {
+        text.remove_suffix(1);
+    }
+    if (text.empty() || text.size() > 9) {
+        return false;
+    }
+    int result = 0;
+    for (const char ch : text) {
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+        result = result * 10 + (ch - '0');
+    }
+    *value = result;
+    return true;
+}
+
+bool parseScheduleIntList(std::string_view text, std::vector<int>* values) {
+    values->clear();
+    std::size_t start = 0;
+    while (start <= text.size()) {
+        const std::size_t comma = text.find(',', start);
+        const std::string_view part =
+            text.substr(start, comma == std::string_view::npos ? std::string_view::npos
+                                                               : comma - start);
+        int value = 0;
+        if (!parseScheduleInt(part, &value)) {
+            return false;
+        }
+        values->push_back(value);
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    return !values->empty();
+}
+
+/// Разбирает `--schedule <спецификация>` и короткие режимы `--daily`,
+/// `--every`, `--weekly`, `--monthly`.  Спецификация: `every:<сек>`,
+/// `daily[:ЧЧ:ММ]`, `weekly:<дни>[@ЧЧ:ММ]`, `monthly:<день>[@ЧЧ:ММ]`.
+bool applyScheduledJobScheduleMode(std::string_view key, std::string_view value,
+                                   v8::metadata::ScheduledJobSchedule* schedule,
+                                   std::u16string* error) {
+    std::string spec(value);
+    if (key == "--daily") {
+        spec = "daily:" + spec;
+    } else if (key == "--every") {
+        spec = "every:" + spec;
+    } else if (key == "--weekly") {
+        spec = "weekly:" + spec;
+    } else if (key == "--monthly") {
+        spec = "monthly:" + spec;
+    }
+    const auto fail = [&](const char* message) {
+        *error = v8::base::fromUtf8(message);
+        return false;
+    };
+    *schedule = v8::metadata::defaultScheduledJobSchedule();
+    if (spec.rfind("every:", 0) == 0) {
+        int seconds = 0;
+        if (!parseScheduleInt(std::string_view(spec).substr(6), &seconds)) {
+            return fail("После --every ожидается число секунд");
+        }
+        schedule->repeatPeriodInDay = seconds;
+        return true;
+    }
+    if (spec == "daily" || spec.rfind("daily:", 0) == 0) {
+        schedule->repeatPeriodInDay = 0;
+        if (spec.size() > 6) {
+            const std::u16string time = v8::base::fromUtf8(spec.substr(6));
+            schedule->beginTime = time;
+            schedule->endTime = time;
+        }
+        return true;
+    }
+    const auto splitAt = [](const std::string& text, char separator) {
+        const std::size_t pos = text.find(separator);
+        if (pos == std::string::npos) {
+            return std::pair<std::string, std::string>{text, {}};
+        }
+        return std::pair<std::string, std::string>{text.substr(0, pos),
+                                                   text.substr(pos + 1)};
+    };
+    if (spec.rfind("weekly:", 0) == 0) {
+        const auto [days, time] = splitAt(spec.substr(7), '@');
+        if (!parseScheduleIntList(days, &schedule->weekDays)) {
+            return fail("После --weekly ожидается список дней недели через запятую");
+        }
+        schedule->repeatPeriodInDay = 0;
+        if (!time.empty()) {
+            schedule->beginTime = v8::base::fromUtf8(time);
+            schedule->endTime = schedule->beginTime;
+        }
+        return true;
+    }
+    if (spec.rfind("monthly:", 0) == 0) {
+        const auto [day, time] = splitAt(spec.substr(8), '@');
+        int number = 0;
+        if (!parseScheduleInt(day, &number) || number < 1 || number > 31) {
+            return fail("После --monthly ожидается число месяца от 1 до 31");
+        }
+        schedule->dayInMonth = number;
+        schedule->repeatPeriodInDay = 0;
+        if (!time.empty()) {
+            schedule->beginTime = v8::base::fromUtf8(time);
+            schedule->endTime = schedule->beginTime;
+        }
+        return true;
+    }
+    return fail("Расписание: ожидается every:<сек>, daily[:ЧЧ:ММ], "
+                "weekly:<дни>[@ЧЧ:ММ] или monthly:<день>[@ЧЧ:ММ]");
+}
+
+/// Разбирает отдельное поле расписания.  Возвращает false, если ключ не про
+/// расписание (ошибка при этом пустая), и выставляет error на плохом значении.
+bool applyScheduledJobScheduleField(const std::string& key, const std::string& raw,
+                                    v8::metadata::ScheduledJobSchedule* schedule,
+                                    std::u16string* error, bool* badValue) {
+    *badValue = false;
+    const std::u16string value = v8::base::fromUtf8(raw);
+    if (key == "--begin-date") {
+        schedule->beginDate = value;
+    } else if (key == "--end-date") {
+        schedule->endDate = value;
+    } else if (key == "--begin-time") {
+        schedule->beginTime = value;
+    } else if (key == "--end-time") {
+        schedule->endTime = value;
+    } else if (key == "--completion-time") {
+        schedule->completionTime = value;
+    } else if (key == "--weekdays") {
+        if (!parseScheduleIntList(raw, &schedule->weekDays)) {
+            *error = u"Список дней недели должен состоять из чисел 1..7 через запятую";
+            *badValue = true;
+        }
+    } else if (key == "--months") {
+        if (!parseScheduleIntList(raw, &schedule->months)) {
+            *error = u"Список месяцев должен состоять из чисел 1..12 через запятую";
+            *badValue = true;
+        }
+    } else {
+        int* target = nullptr;
+        if (key == "--completion-interval") {
+            target = &schedule->completionInterval;
+        } else if (key == "--repeat") {
+            target = &schedule->repeatPeriodInDay;
+        } else if (key == "--repeat-pause") {
+            target = &schedule->repeatPause;
+        } else if (key == "--day-in-month") {
+            target = &schedule->dayInMonth;
+        } else if (key == "--weekday-in-month") {
+            target = &schedule->weekDayInMonth;
+        } else if (key == "--weeks-period") {
+            target = &schedule->weeksPeriod;
+        } else if (key == "--days-repeat-period") {
+            target = &schedule->daysRepeatPeriod;
+        }
+        if (target == nullptr) {
+            return false;
+        }
+        int number = 0;
+        if (!parseScheduleInt(raw, &number)) {
+            *error = u"Для «" + v8::base::fromUtf8(key) + u"» ожидается целое число";
+            *badValue = true;
+            return true;
+        }
+        *target = number;
+    }
+    return true;
+}
+
+bool isScheduledJobScheduleMode(const std::string& key) {
+    return key == "--schedule" || key == "--daily" || key == "--every" ||
+           key == "--weekly" || key == "--monthly";
+}
+
+} // namespace
+
 int runOneCd(const std::vector<std::string>& args,
              const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 3) {
@@ -5943,6 +6132,253 @@ int runOneCd(const std::vector<std::string>& args,
             return 1;
         }
         printLine(u"Подписка на событие «" + v8::base::fromUtf8(args[4]) + u"» удалена");
+        return 0;
+    }
+
+    if (subcommand == "scheduledjobs") {
+        if (args.size() < 4) {
+            printError(u"Использование: v8tool 1cd scheduledjobs <база>");
+            return 2;
+        }
+        std::vector<v8::metadata::ScheduledJobInfo> jobs;
+        std::u16string error;
+        if (!v8::metadata::listScheduledJobs(paths[3], &jobs, &error)) {
+            printError(error);
+            return 1;
+        }
+        for (const auto& job : jobs) {
+            std::u16string line = job.uuid + u"\t" + job.name + u"\t" + job.synonym + u"\t" +
+                                  job.method + u"\t" +
+                                  (job.use ? u"используется" : u"выключено") + u"\t" +
+                                  (job.predefined ? u"предопределённое" : u"обычное") +
+                                  u"\tповторы " +
+                                  v8::base::fromUtf8(std::to_string(job.restartCountOnFailure)) +
+                                  u"/" +
+                                  v8::base::fromUtf8(std::to_string(job.restartIntervalOnFailure)) +
+                                  u"\t" + v8::metadata::scheduledJobScheduleText(job.schedule);
+            printLine(line);
+        }
+        return 0;
+    }
+
+    if (subcommand == "addscheduledjob") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd addscheduledjob <база> <имя> "
+                       u"--method CommonModule.<модуль>.<метод> [--synonym <текст>] "
+                       u"[--comment <текст>] [--key <текст>] [--description <текст>] "
+                       u"[--no-use] [--predefined] [--restart-count N] "
+                       u"[--restart-interval N] [--schedule <расписание>]");
+            return 2;
+        }
+        v8::metadata::ScheduledJobDraft draft;
+        draft.name = v8::base::fromUtf8(args[4]);
+        std::u16string error;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const std::string& key = args[i];
+            if (key == "--use") {
+                draft.use = true;
+                continue;
+            }
+            if (key == "--no-use") {
+                draft.use = false;
+                continue;
+            }
+            if (key == "--predefined") {
+                draft.predefined = true;
+                continue;
+            }
+            if (key == "--no-predefined") {
+                draft.predefined = false;
+                continue;
+            }
+            if (i + 1 >= args.size()) {
+                printError(u"У параметра «" + v8::base::fromUtf8(key) + u"» нет значения");
+                return 2;
+            }
+            const std::string value = args[++i];
+            if (key == "--method") {
+                draft.method = v8::base::fromUtf8(value);
+            } else if (key == "--synonym") {
+                draft.synonym = v8::base::fromUtf8(value);
+            } else if (key == "--comment") {
+                draft.comment = v8::base::fromUtf8(value);
+            } else if (key == "--key") {
+                draft.key = v8::base::fromUtf8(value);
+            } else if (key == "--description") {
+                draft.description = v8::base::fromUtf8(value);
+            } else if (key == "--restart-count" || key == "--restart-interval") {
+                int number = 0;
+                if (!parseScheduleInt(value, &number)) {
+                    printError(u"Для «" + v8::base::fromUtf8(key) + u"» ожидается целое число");
+                    return 2;
+                }
+                if (key == "--restart-count") {
+                    draft.restartCountOnFailure = number;
+                } else {
+                    draft.restartIntervalOnFailure = number;
+                }
+            } else if (isScheduledJobScheduleMode(key)) {
+                if (!applyScheduledJobScheduleMode(key, value, &draft.schedule, &error)) {
+                    printError(error);
+                    return 2;
+                }
+            } else {
+                bool badValue = false;
+                if (!applyScheduledJobScheduleField(key, value, &draft.schedule, &error,
+                                                    &badValue)) {
+                    printError(u"Неизвестный параметр «" + v8::base::fromUtf8(key) + u"»");
+                    return 2;
+                }
+                if (badValue) {
+                    printError(error);
+                    return 2;
+                }
+            }
+        }
+        if (draft.method.empty()) {
+            printError(u"Не указан метод: --method CommonModule.<модуль>.<метод>");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::ScheduledJobResult result;
+        if (!v8::metadata::addScheduledJob(*editor, draft, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Регламентное задание «" + draft.name + u"» создано: " + result.uuid);
+        return 0;
+    }
+
+    if (subcommand == "setscheduledjob") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd setscheduledjob <база> <имя> "
+                       u"[--new-name <имя>] [--method <модуль>.<метод>] [--use|--no-use] "
+                       u"[--predefined|--no-predefined] [--restart-count N] "
+                       u"[--restart-interval N] [--schedule ...] [--begin-time ЧЧ:ММ] "
+                       u"[--weekdays 1,3,5] [--months 1,6] [--repeat N] "
+                       u"[--synonym <текст>] [--comment <текст>] [--key <текст>] "
+                       u"[--description <текст>]");
+            return 2;
+        }
+        std::u16string error;
+        v8::metadata::ScheduledJobInfo current;
+        if (!v8::metadata::readScheduledJob(paths[3], v8::base::fromUtf8(args[4]), &current,
+                                            &error)) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::ScheduledJobUpdate update;
+        update.name = current.name;
+        update.schedule = current.schedule;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            const std::string& key = args[i];
+            if (key == "--use" || key == "--no-use") {
+                update.updateUse = true;
+                update.use = key == "--use";
+                continue;
+            }
+            if (key == "--predefined" || key == "--no-predefined") {
+                update.updatePredefined = true;
+                update.predefined = key == "--predefined";
+                continue;
+            }
+            if (i + 1 >= args.size()) {
+                printError(u"У параметра «" + v8::base::fromUtf8(key) + u"» нет значения");
+                return 2;
+            }
+            const std::string value = args[++i];
+            if (key == "--new-name") {
+                update.newName = v8::base::fromUtf8(value);
+            } else if (key == "--method") {
+                update.updateMethod = true;
+                update.method = v8::base::fromUtf8(value);
+            } else if (key == "--synonym") {
+                update.updateSynonym = true;
+                update.synonym = v8::base::fromUtf8(value);
+            } else if (key == "--comment") {
+                update.updateComment = true;
+                update.comment = v8::base::fromUtf8(value);
+            } else if (key == "--key") {
+                update.updateKey = true;
+                update.key = v8::base::fromUtf8(value);
+            } else if (key == "--description") {
+                update.updateDescription = true;
+                update.description = v8::base::fromUtf8(value);
+            } else if (key == "--restart-count" || key == "--restart-interval") {
+                int number = 0;
+                if (!parseScheduleInt(value, &number)) {
+                    printError(u"Для «" + v8::base::fromUtf8(key) + u"» ожидается целое число");
+                    return 2;
+                }
+                if (key == "--restart-count") {
+                    update.restartCountOnFailure = number;
+                } else {
+                    update.restartIntervalOnFailure = number;
+                }
+                update.updateRestart = true;
+            } else if (isScheduledJobScheduleMode(key)) {
+                if (!applyScheduledJobScheduleMode(key, value, &update.schedule, &error)) {
+                    printError(error);
+                    return 2;
+                }
+                update.updateSchedule = true;
+            } else {
+                bool badValue = false;
+                if (!applyScheduledJobScheduleField(key, value, &update.schedule, &error,
+                                                    &badValue)) {
+                    printError(u"Неизвестный параметр «" + v8::base::fromUtf8(key) + u"»");
+                    return 2;
+                }
+                if (badValue) {
+                    printError(error);
+                    return 2;
+                }
+                update.updateSchedule = true;
+            }
+        }
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::ScheduledJobResult result;
+        if (!v8::metadata::updateScheduledJob(*editor, update, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Регламентное задание «" + result.name + u"» сохранено");
+        return 0;
+    }
+
+    if (subcommand == "removescheduledjob") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd removescheduledjob <база> <имя>");
+            return 2;
+        }
+        std::u16string error;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (!v8::metadata::removeScheduledJob(*editor, v8::base::fromUtf8(args[4]), &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Регламентное задание «" + v8::base::fromUtf8(args[4]) + u"» удалено");
         return 0;
     }
 
