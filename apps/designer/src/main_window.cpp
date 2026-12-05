@@ -3149,18 +3149,10 @@ bool MainWindow::addFilterCriterionFromTree() {
     if (cfReader_ == nullptr) {
         return false;
     }
-    const QString categoryGuid = QStringLiteral("3e7bfcc0-067d-11d6-a3c7-0050bae0a776");
-    int categoryIndex = -1;
+    // Пустая коллекция не попадает в `configuration.categories`: её просто
+    // нет в разобранной конфигурации.  Не требуем наличия категории, иначе
+    // первый критерий в новой базе нельзя создать из дерева.
     v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
-    for (int i = 0; i < static_cast<int>(configuration.categories.size()); ++i) {
-        if (toQString(configuration.categories[i].guid) == categoryGuid) {
-            categoryIndex = i;
-            break;
-        }
-    }
-    if (categoryIndex < 0) {
-        return false;
-    }
     FilterCriterionDialog dialog(sessionCatalogNames(configuration), this);
     if (dialog.exec() != QDialog::Accepted) {
         return false;
@@ -3341,18 +3333,9 @@ bool MainWindow::addEventSubscriptionFromTree() {
     if (cfReader_ == nullptr) {
         return false;
     }
-    const QString categoryGuid = QStringLiteral("4e828da6-0f44-4b5b-b1c0-a2b3cfe7bdcc");
-    int categoryIndex = -1;
-    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
-    for (int i = 0; i < static_cast<int>(configuration.categories.size()); ++i) {
-        if (toQString(configuration.categories[i].guid) == categoryGuid) {
-            categoryIndex = i;
-            break;
-        }
-    }
-    if (categoryIndex < 0) {
-        return false;
-    }
+    // См. комментарий в addFilterCriterionFromTree: пустая коллекция
+    // отсутствует в списке категорий, но первый объект всё равно должен
+    // создаваться из дерева.
     EventSubscriptionDialog dialog(this);
     if (dialog.exec() != QDialog::Accepted) {
         return false;
