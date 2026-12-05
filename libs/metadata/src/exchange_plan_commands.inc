@@ -296,3 +296,183 @@ bool removeExchangePlanCommand(DatabaseEditor& editor, std::u16string_view plan,
         eraseCollectionItem(planText, *found, countSpan, count, list.end);
     return commitExchangePlanText(editor, rows, *planRow, updated, error);
 }
+
+namespace {
+
+std::optional<std::u16string> commandUuidByName(std::u16string_view planText,
+                                                std::u16string_view name) {
+    std::vector<ValueSpan> items;
+    if (!collectPlanCommandItems(planText, &items)) {
+        return std::nullopt;
+    }
+    for (const ValueSpan& item : items) {
+        ExchangePlanCommandInfo info;
+        if (previewPlanCommand(planText.substr(item.start, item.end - item.start), &info) &&
+            v8::base::equalsIgnoreCase(info.name, name)) {
+            return info.uuid;
+        }
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+bool readExchangePlanCommandModule(const std::filesystem::path& databasePath,
+                                  std::u16string_view plan, std::u16string_view command,
+                                  std::u16string* text, bool* present,
+                                  std::u16string* error) {
+    if (text != nullptr) {
+        text->clear();
+    }
+    if (present != nullptr) {
+        *present = false;
+    }
+    const std::unique_ptr<Database> database = Database::open(databasePath, error);
+    if (database == nullptr) {
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (currentFileTable(*database, &rows, error) == nullptr) {
+        return false;
+    }
+    const FileRow* planRow = nullptr;
+    std::u16string planText;
+    DescriptorSpans spans;
+    if (!findExchangePlanFile(rows, plan, &planRow, &planText, &spans, error)) {
+        return false;
+    }
+    const std::optional<std::u16string> uuid = commandUuidByName(planText, command);
+    if (!uuid.has_value()) {
+        setError(error, u"Команда плана «" + std::u16string(command) + u"» не найдена");
+        return false;
+    }
+    const std::u16string elementName = *uuid + u".2";
+    const FileRow* moduleRow = findFile(rows, elementName);
+    if (moduleRow == nullptr) {
+        return true;
+    }
+    if (present != nullptr) {
+        *present = true;
+    }
+    const std::optional<std::vector<std::uint8_t>> payload =
+        v8::storage::inflateRaw(moduleRow->stored, v8::storage::kDefaultInflateLimit, error);
+    if (!payload.has_value()) {
+        return false;
+    }
+    const std::optional<std::u16string> moduleText = decodeModulePayload(*payload);
+    if (!moduleText.has_value()) {
+        setError(error, u"Не удалось прочитать текст элемента " + elementName);
+        return false;
+    }
+    if (text != nullptr) {
+        *text = *moduleText;
+    }
+    return true;
+}
+
+bool updateExchangePlanCommandModule(DatabaseEditor& editor, std::u16string_view plan,
+                                    std::u16string_view command, std::u16string_view text,
+                                    ModuleUpdateResult* result, std::u16string* error) {
+    if (!applyPendingConfigurationIfAny(editor, error)) {
+        return false;
+    }
+    const Table* table = editor.findTable(kConfigTable);
+    if (table == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (!readFileRows(*table, rows, error)) {
+        return false;
+    }
+    const FileRow* planRow = nullptr;
+    std::u16string planText;
+    DescriptorSpans spans;
+    if (!findExchangePlanFile(rows, plan, &planRow, &planText, &spans, error)) {
+        return false;
+    }
+    const std::optional<std::u16string> uuid = commandUuidByName(planText, command);
+    if (!uuid.has_value()) {
+        setError(error, u"Команда плана «" + std::u16string(command) + u"» не найдена");
+        return false;
+    }
+    const std::u16string elementName = *uuid + u".2";
+    const FileRow* moduleRow = findFile(rows, elementName);
+    if (moduleRow == nullptr) {
+        const auto sameName = std::count_if(rows.begin(), rows.end(), [&](const FileRow& row) {
+            return row.name == elementName;
+        });
+        if (sameName != 0) {
+            setError(error, u"Файл " + elementName + u" встречается в CONFIG несколько раз");
+            return false;
+        }
+    }
+
+    std::vector<std::uint8_t> info = textWithBom(kModuleInfoDefault);
+    if (moduleRow != nullptr) {
+        const std::optional<std::vector<std::uint8_t>> payload =
+            v8::storage::inflateRaw(moduleRow->stored, v8::storage::kDefaultInflateLimit, error);
+        if (!payload.has_value()) {
+            return false;
+        }
+        info = moduleInfoBytes(*payload);
+    }
+
+    std::vector<v8::storage::ContainerWriteElement> elements;
+    elements.push_back(v8::storage::ContainerWriteElement{
+        std::u16string(kModuleInfoElement), std::move(info), false});
+    elements.push_back(v8::storage::ContainerWriteElement{
+        std::u16string(kModuleTextElement), textWithBom(text), false});
+    std::u16string containerError;
+    const std::vector<std::uint8_t> container =
+        v8::storage::buildContainer(v8::storage::ContainerFormat::Format15, elements, &containerError);
+    if (container.empty()) {
+        setError(error, u"Не удалось собрать контейнер модуля: " + containerError);
+        return false;
+    }
+
+    const FileRow* versionsRow = findFile(rows, kVersionsFile);
+    if (versionsRow == nullptr) {
+        setError(error, u"В конфигурации нет файла versions");
+        return false;
+    }
+    const std::optional<std::u16string> versionsText = decodePayload(versionsRow->stored, error);
+    if (!versionsText.has_value()) {
+        return false;
+    }
+    VersionsFile versions;
+    const bool haveVersion =
+        readVersions(*versionsText, versions, nullptr) &&
+        std::any_of(versions.files.begin(), versions.files.end(),
+                    [&](const auto& entry) { return entry.first == elementName; });
+    const std::optional<std::u16string> updatedVersions =
+        haveVersion ? bumpVersionEntry(*versionsText, elementName, error)
+                    : addVersionEntry(*versionsText, elementName, v8::base::Guid::generate().toString(),
+                                      error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+
+    const std::vector<std::uint8_t> stored = v8::storage::deflateStored(container);
+    const bool created = moduleRow == nullptr;
+    if (created) {
+        if (!appendFileRow(editor, kConfigTable, elementName, u"0", numberText(container.size()),
+                           u"0", stored, error)) {
+            return false;
+        }
+    } else if (!replaceFileRow(editor, kConfigTable, *moduleRow, stored, container.size(), error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    if (!replaceFileRow(editor, kConfigTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(), error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->elementName = elementName;
+        result->text = std::u16string(text);
+        result->created = created;
+        result->cachesReset = 0;
+    }
+    return true;
+}

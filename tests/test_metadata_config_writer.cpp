@@ -3516,7 +3516,21 @@ V8_TEST(metadata_exchange_plan_commands_round_trip) {
         std::u16string uuid;
         CHECK(v8::metadata::addExchangePlanCommand(*editor, command, &uuid, &error));
         CHECK(!uuid.empty());
+        v8::metadata::ModuleUpdateResult moduleResult;
+        CHECK(v8::metadata::updateExchangePlanCommandModule(
+            *editor, u"ПланОбмена1", u"Команда1", u"Процедура Выполнить() Экспорт\r\nКонецПроцедуры\r\n",
+            &moduleResult, &error));
+        CHECK(moduleResult.created);
+        CHECK_EQ(moduleResult.elementName, uuid + u".2");
         CHECK(editor->save(&error));
+    }
+    {
+        std::u16string moduleText;
+        bool modulePresent = false;
+        CHECK(v8::metadata::readExchangePlanCommandModule(
+            file.path(), u"ПланОбмена1", u"Команда1", &moduleText, &modulePresent, &error));
+        CHECK(modulePresent);
+        CHECK(moduleText.find(u"Процедура Выполнить()") != std::u16string::npos);
     }
     std::vector<v8::metadata::ExchangePlanCommandInfo> commands;
     CHECK(v8::metadata::listExchangePlanCommands(file.path(), u"ПланОбмена1", &commands, &error));

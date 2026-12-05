@@ -361,6 +361,7 @@ private:
     /// Opens one module of a metadata object («Модуль объекта», …) in its own
     /// read-only tab.
     void openObjectModule(int categoryIndex, int objectIndex, int moduleIndex);
+    void openExchangePlanCommandModule(int categoryIndex, int objectIndex, int entryIndex);
     /// Модуль справочника, привязанный к вкладке: правки пишутся в базу
     /// (ADR-0040).  Вкладки остальных объектов остаются «только чтение».
     struct CatalogModuleBinding {
@@ -371,6 +372,10 @@ private:
         bool commonModule = false;
         /// Корневой модуль конфигурации: пишется updateRootModule.
         bool rootModule = false;
+        /// Модуль команды плана обмена: пишется updateExchangePlanCommandModule.
+        bool commandModule = false;
+        std::u16string planName;
+        std::u16string commandName;
         v8::metadata::cf::RootModuleKind rootKind =
             v8::metadata::cf::RootModuleKind::ManagedApplication;
     };

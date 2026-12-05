@@ -2439,6 +2439,12 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                         const QString name = toQString(
                             object.sections[sectionIndex].entries[commandIndex].name);
                         QMenu menu(this);
+                        QAction* module = menu.addAction(QStringLiteral("Модуль команды…"));
+                        connect(module, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex, commandIndex] {
+                                    openExchangePlanCommandModule(categoryIndex, objectIndex,
+                                                                  commandIndex);
+                                });
                         QAction* edit = menu.addAction(QStringLiteral("Свойства команды…"));
                         connect(edit, &QAction::triggered, this,
                                 [this, categoryIndex, objectIndex, commandIndex] {
@@ -6822,6 +6828,50 @@ void MainWindow::openTemplateTab(const QString& title, const QString& elementNam
     addContentTab(elementName, title, page);
 }
 
+void MainWindow::openExchangePlanCommandModule(int categoryIndex, int objectIndex,
+                                               int entryIndex) {
+    if (cfReader_ == nullptr) {
+        return;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    const v8::metadata::cf::Section* commands =
+        object.section(v8::metadata::cf::SectionKind::Commands);
+    if (commands == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(commands->entries.size())) {
+        return;
+    }
+    const v8::metadata::cf::Entry& entry = commands->entries[entryIndex];
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return;
+    }
+    const std::u16string elementName = entry.guid + u".2";
+    std::u16string text;
+    bool present = false;
+    std::u16string error;
+    if (!v8::metadata::readExchangePlanCommandModule(database, object.name, entry.name, &text,
+                                                    &present, &error)) {
+        appendOutput(toQString(error));
+        return;
+    }
+    CatalogModuleBinding binding;
+    binding.commandModule = true;
+    binding.planName = object.name;
+    binding.commandName = entry.name;
+    const QString title = toQString(object.displayName()) + QStringLiteral(": команда «") +
+                          toQString(entry.name) + QStringLiteral("» — модуль команды");
+    openModuleTab(title, toQString(elementName), toQString(text), present, &binding);
+}
+
 void MainWindow::openObjectModule(int categoryIndex, int objectIndex, int moduleIndex) {
     if (cfReader_ == nullptr) {
         return;
@@ -7040,6 +7090,10 @@ bool MainWindow::writeCatalogModule(const CatalogModuleBinding& binding, const Q
             result.text = rootResult.text;
             result.created = rootResult.created;
         }
+    } else if (binding.commandModule) {
+        written = v8::metadata::updateExchangePlanCommandModule(
+            *database, binding.planName, binding.commandName, text.toStdU16String(), &result,
+            &failure);
     } else if (binding.commonModule) {
         written = v8::metadata::updateCommonModule(*database, binding.objectName,
                                                    text.toStdU16String(), &result, &failure);

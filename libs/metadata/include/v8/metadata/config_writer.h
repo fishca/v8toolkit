@@ -821,6 +821,19 @@ bool updateExchangePlanCommand(v8::storage::DatabaseEditor& editor,
                                const ExchangePlanCommandUpdate& update, std::u16string* error);
 bool removeExchangePlanCommand(v8::storage::DatabaseEditor& editor, std::u16string_view plan,
                                std::u16string_view name, std::u16string* error);
+bool removeExchangePlanCommand(v8::storage::DatabaseEditor& editor, std::u16string_view plan,
+                               std::u16string_view name, std::u16string* error);
+
+/// Текст модуля команды плана (`<uuid команды>.2`).  `present == false` —
+/// элемента в `CONFIG` нет; 1С показывает такой модуль пустым.
+bool readExchangePlanCommandModule(const std::filesystem::path& databasePath,
+                                   std::u16string_view plan, std::u16string_view command,
+                                   std::u16string* text, bool* present, std::u16string* error);
+
+/// Записывает модуль команды плана напрямую в применённую конфигурацию.
+bool updateExchangePlanCommandModule(v8::storage::DatabaseEditor& editor, std::u16string_view plan,
+                                     std::u16string_view command, std::u16string_view text,
+                                     ModuleUpdateResult* result, std::u16string* error);
 
 /// Читает свойства общего модуля (имя, синоним, комментарий, флаги).
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,

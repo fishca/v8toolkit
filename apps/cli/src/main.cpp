@@ -188,6 +188,9 @@ void printUsage() {
     printLine(u"  v8tool 1cd addplancommand <файл.1CD> <план> <имя> [--synonym] [--comment]");
     printLine(u"  v8tool 1cd setplancommand <файл.1CD> <план> <имя> [--new-name|--synonym|--comment]");
     printLine(u"  v8tool 1cd removeplancommand <файл.1CD> <план> <имя>");
+    printLine(u"  v8tool 1cd removeplancommand <файл.1CD> <план> <имя>");
+    printLine(u"  v8tool 1cd plancommandmodule <файл.1CD> <план> <команда> [--out <файл>]");
+    printLine(u"  v8tool 1cd setplancommandmodule <файл.1CD> <план> <команда> --file <модуль.bsl>");
     printLine(u"  v8tool 1cd addplantabular <файл.1CD> <план> <имя> [--synonym]");
     printLine(u"  v8tool 1cd removeplantabular <файл.1CD> <план> <имя>");
     printLine(u"  v8tool 1cd addplantabattr <файл.1CD> <план> <ТЧ> <имя> [--type …]");
@@ -5490,6 +5493,77 @@ int runOneCd(const std::vector<std::string>& args,
             return 1;
         }
         printLine(u"Параметр сеанса «" + result.name + u"» сохранён");
+        return 0;
+    }
+
+    if (subcommand == "plancommandmodule") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd plancommandmodule <база> <план> <команда> "
+                       u"[--out <файл>]");
+            return 2;
+        }
+        std::u16string text;
+        bool present = false;
+        std::u16string error;
+        if (!v8::metadata::readExchangePlanCommandModule(
+                paths[3], v8::base::fromUtf8(args[4]), v8::base::fromUtf8(args[5]), &text,
+                &present, &error)) {
+            printError(error);
+            return 1;
+        }
+        if (args.size() >= 8 && args[6] == "--out") {
+            std::ofstream stream(std::filesystem::path(args[7]), std::ios::binary | std::ios::trunc);
+            if (!stream) {
+                printError(u"Не удалось открыть файл для записи: " + v8::base::fromUtf8(args[7]));
+                return 1;
+            }
+            const std::string bytes = v8::base::toUtf8(text);
+            stream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+            if (!stream) {
+                printError(u"Не удалось записать файл: " + v8::base::fromUtf8(args[7]));
+                return 1;
+            }
+            printLine(u"Модуль команды выгружен в " + v8::base::fromUtf8(args[7]));
+            return 0;
+        }
+        if (!present) {
+            printLine(u"(модуль команды отсутствует)");
+        } else {
+            printLine(text);
+        }
+        return 0;
+    }
+
+    if (subcommand == "setplancommandmodule") {
+        if (args.size() < 8 || args[6] != "--file") {
+            printError(u"Использование: v8tool 1cd setplancommandmodule <база> <план> "
+                       u"<команда> --file <модуль.bsl>");
+            return 2;
+        }
+        std::u16string readError;
+        const std::u16string text = readSource(v8::base::fromUtf8(args[7]), &readError);
+        if (!readError.empty()) {
+            printError(readError);
+            return 1;
+        }
+        std::u16string error;
+        v8::storage::WriteOptions options;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::ModuleUpdateResult result;
+        if (!v8::metadata::updateExchangePlanCommandModule(
+                *editor, v8::base::fromUtf8(args[4]), v8::base::fromUtf8(args[5]), text,
+                &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(result.created ? u"Модуль команды создан: " + result.elementName
+                                 : u"Модуль команды сохранён: " + result.elementName);
         return 0;
     }
 

@@ -96,6 +96,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0095](0095-exchange-plans-without-platform.md) | Планы обмена без платформы 1С: нативное применение | implemented |
 | [0096](0096-exchange-plan-tabular-sections.md) | Табличные части планов обмена: создание и реквизиты | implemented |
 | [0097](0097-exchange-plan-commands.md) | Команды планов обмена: создание, правка и удаление | implemented |
+| [0098](0098-exchange-plan-command-module.md) | Модуль команды плана обмена | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

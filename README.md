@@ -229,13 +229,14 @@
   ADR-0093). Табличные части: `plantabulars`/`addplantabular`/
   `removeplantabular`, реквизиты ТЧ — `addplantabattr`/`removeplantabattr`;
   команды — `plancommands`/`addplancommand`/`setplancommand`/
-  `removeplancommand`. Пустые формы плана создаются командами `planforms`/
+  `removeplancommand`, модуль команды — `plancommandmodule`/
+  `setplancommandmodule`. Пустые формы плана создаются командами `planforms`/
   `addplanform`/`setplanform`/`removeplanform` и пунктом «Создать форму
   в базе…» у плана; формы переименовываются и удаляются из меню формы,
   поля формы плана пока не редактируются (ADR-0094, ADR-0096). Реквизиты,
   табличные части, команды и формы плана применяются нативно (`_NodeNN`,
   `_NodeNN_VTMM`, `DBSCHEMA`, `DBNames`) — платформа для работы с планом
-  не нужна (ADR-0095, ADR-0097). В меню «Сервис» открытую
+  не нужна (ADR-0095, ADR-0097, ADR-0098). В меню «Сервис» открытую
   файловую базу можно запустить штатной платформой: Конфигуратором, тонким
   (`1cv8c.exe`) или толстым клиентом (`1cv8.exe ENTERPRISE`) — ADR-0090. В подменю «Версия 1С» можно
   выбрать автоматический выбор последней установленной версии или конкретную
