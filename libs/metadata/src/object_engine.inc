@@ -2173,6 +2173,20 @@ bool readObject(const std::filesystem::path& databasePath, std::u16string_view k
     return true;
 }
 
+/// Creates the physical table of a kind that needs one (ADR-0113).  Today only
+/// the document table is created here; other `createsTables` kinds are not
+/// written by the engine yet.
+bool createObjectTable(DatabaseEditor& editor, const detail::ObjectKindEntry& entry,
+                       const std::u16string& uuid, std::uint32_t* tableNumber,
+                       std::u16string* error) {
+    if (std::u16string_view(entry.id) == u"Document") {
+        return createDocumentTable(editor, uuid, tableNumber, error);
+    }
+    setError(error, u"Вид «" + std::u16string(entry.title) +
+                        u"» создаёт таблицы, но движок пока не умеет их создавать");
+    return false;
+}
+
 bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* result,
                std::u16string* error) {
     const detail::ObjectKindEntry* entry = findObjectKindEntry(draft.kind);
@@ -2265,6 +2279,14 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
             return false;
         }
         payloadWrites.push_back(std::move(write));
+    }
+    // Таблица вида создаётся до записи описателя: описатель в применённой
+    // конфигурации без таблицы не дал бы платформе открыть базу, а лишняя
+    // таблица без описателя — тот же безвредный «хвост», что оставляет
+    // платформа при удалении объекта (ADR-0044, ADR-0113).
+    std::uint32_t tableNumber = 0;
+    if (entry->createsTables && !createObjectTable(editor, *entry, uuid, &tableNumber, error)) {
+        return false;
     }
     // Первым пишется описатель: если позже что-то сорвётся, в конфигурации
     // останется невидимый файл, а не элемент списка без файла.

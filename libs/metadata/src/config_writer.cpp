@@ -1240,9 +1240,129 @@ std::u16string buildSchemaEntry(std::uint32_t number) {
     return text;
 }
 
+/// Length of the standard `Номер` of a document the engine creates: the
+/// platform default of a document with `NumberType=String` (ADR-0113).
+constexpr std::uint32_t kDocumentNumberLength = 9;
+
+/// Physical table of the document, e.g. `_Document72`.
+std::u16string documentTableName(std::uint32_t number) {
+    return u"_Document" + numberText(number);
+}
+
+/// Name the platform uses for the same table inside `DBSCHEMA`: without the
+/// leading underscore, the table kind is `Document`.
+std::u16string documentSchemaTableName(std::uint32_t number) {
+    return u"Document" + numberText(number);
+}
+
+/// Descriptor of a document table with the standard fields of a document and
+/// its two indexes, as the platform writes it (`{"Files",0,0,0}` is patched
+/// later).  Field types are the platform spellings: `DT` for `Дата`,
+/// `NVC` for the variable-length `Номер`, `RV` for the version.
+std::u16string buildDocumentTableDescriptor(std::uint32_t number) {
+    const std::u16string table = documentTableName(number);
+    const std::u16string crlf = u"\n";
+    std::u16string indexTable = table;
+    for (char16_t& ch : indexTable) {
+        if (ch >= u'a' && ch <= u'z') {
+            ch = static_cast<char16_t>(ch - u'a' + u'A');
+        }
+    }
+    std::u16string text;
+    text += u"{\"" + table + u"\",0," + crlf;
+    text += u"{\"Fields\"," + crlf;
+    text += u"{\"_IDRREF\",\"B\",0,16,0,\"CS\"}," + crlf;
+    text += u"{\"_VERSION\",\"RV\",0,0,0,\"CS\"}," + crlf;
+    text += u"{\"_MARKED\",\"L\",0,0,0,\"CS\"}," + crlf;
+    text += u"{\"_DATE_TIME\",\"DT\",0,0,0,\"CS\"}," + crlf;
+    text += u"{\"_NUMBER\",\"NVC\",0," + numberText(kDocumentNumberLength) + u",0,\"CI\"}," + crlf;
+    text += u"{\"_POSTED\",\"L\",0,0,0,\"CS\"}" + crlf;
+    text += u"}," + crlf;
+    text += u"{\"Indexes\"," + crlf;
+    text += u"{\"_IDRREFIDX\",1," + crlf;
+    text += u"{\"_IDRREF\",16}" + crlf;
+    text += u"}," + crlf;
+    text += u"{\"" + indexTable + u"_BYDOCNUM_SR\",0," + crlf;
+    text += u"{\"_NUMBER\"," + numberText(kDocumentNumberLength) + u"}," + crlf;
+    text += u"{\"_IDRREF\",16}" + crlf;
+    text += u"}," + crlf;
+    text += u"{\"" + indexTable + u"_BYDOCDATE_TRL\",0," + crlf;
+    text += u"{\"_DATE_TIME\",0}," + crlf;
+    text += u"{\"_IDRREF\",16}," + crlf;
+    text += u"{\"_MARKED\",0}" + crlf;
+    text += u"}" + crlf;
+    text += u"}," + crlf;
+    text += u"{\"Recordlock\",\"0\"}," + crlf;
+    text += u"{\"Files\",0,0,0}" + crlf;
+    text += u"}";
+    return text;
+}
+
+/// Key layout of the three indexes of a document table: the reference, the
+/// number with the reference (`ByDocNum`) and the date, marked flag and
+/// reference (`ByDocDate`).
+std::vector<v8::storage::NewTableIndex> documentIndexes() {
+    return {
+        {16, true},
+        {stringKeyWidth(kDocumentNumberLength) + 16, false},
+        // Дата занимает 7 байт ключа, признак пометки удаления — 1.
+        {7 + 16 + 1, false},
+    };
+}
+
+/// One `DBSCHEMA` item for a document table: the platform calls the table kind
+/// `Document` and numbers the indexes `ByDocNum`/`ByDocDate` (ADR-0113).
+std::u16string buildDocumentSchemaEntry(std::uint32_t number) {
+    const std::u16string table = documentSchemaTableName(number);
+    const std::u16string crlf = u"\r\n";
+    std::u16string text;
+    text += u"{\"" + table + u"\",\"N\"," + numberText(number) + u",\"\"," + crlf;
+    text += u"{6," + crlf;
+    text += u"{\"ID\",0," + crlf;
+    text += u"{1," + crlf;
+    text += u"{\"R\",0,0,\"" + table + u"\",2}" + crlf;
+    text += u"},\"\",0}," + crlf;
+    text += u"{\"Version\",0," + crlf;
+    text += u"{1," + crlf;
+    text += u"{\"V\",0,0,\"\",0}" + crlf;
+    text += u"},\"\",0}," + crlf;
+    text += u"{\"Marked\",0," + crlf;
+    text += u"{1," + crlf;
+    text += u"{\"L\",0,0,\"\",0}" + crlf;
+    text += u"},\"\",0}," + crlf;
+    text += u"{\"Date_Time\",0," + crlf;
+    text += u"{1," + crlf;
+    text += u"{\"T\",0,0,\"\",0}" + crlf;
+    text += u"},\"\",0}," + crlf;
+    text += u"{\"Number\",0," + crlf;
+    text += u"{1," + crlf;
+    // "S" with the high bit set: a variable-length string, 9 characters.
+    text += u"{\"S\"," + numberText(0x80000000ull + kDocumentNumberLength) + u",0,\"\",0}" + crlf;
+    text += u"},\"\",0}," + crlf;
+    text += u"{\"Posted\",0," + crlf;
+    text += u"{1," + crlf;
+    text += u"{\"L\",0,0,\"\",0}" + crlf;
+    text += u"},\"\",0}" + crlf;
+    text += u"}," + crlf;
+    text += u"{0}," + crlf;
+    text += u"{2," + crlf;
+    text += u"{\"ByDocNum\",1," + crlf;
+    text += u"{2,\"Number\",\"ID\"},0,0,0," + crlf;
+    text += u"{0},0,0}," + crlf;
+    text += u"{\"ByDocDate\",1," + crlf;
+    text += u"{3,\"Date_Time\",\"ID\",\"Marked\"},0,0,0," + crlf;
+    text += u"{0},0,0}" + crlf;
+    text += u"},1,\"R\"," + crlf;
+    text += u"{0}," + crlf;
+    text += u"{0},\"\",0,0}";
+    return text;
+}
+
 /// One `DBNames` item: the metadata object, its table kind and table number.
-std::u16string buildDbNamesEntry(const std::u16string& objectUuid, std::uint32_t number) {
-    return u"{" + objectUuid + u",\"Reference\"," + numberText(number) + u"}";
+std::u16string buildDbNamesEntry(const std::u16string& objectUuid, std::u16string_view tableKind,
+                                 std::uint32_t number) {
+    return u"{" + objectUuid + u",\"" + std::u16string(tableKind) + u"\"," +
+           numberText(number) + u"}";
 }
 
 /// Добавляет произвольную запись в конец `DBNames`, не трогая счётчики.
@@ -1426,18 +1546,63 @@ bool addTableToSchema(DatabaseEditor& editor, std::uint32_t number, std::u16stri
 /// 8.3.27) and the new table takes the next free number.
 bool addTableToDbNames(DatabaseEditor& editor, const std::u16string& dbNamesText,
                        std::uint32_t dbNamesRecord, const std::u16string& objectUuid,
-                       std::uint32_t number, std::u16string* error) {
+                       std::u16string_view tableKind, std::uint32_t number,
+                       std::uint64_t outerStep, std::u16string* error) {
     ListBounds bounds;
     if (!findTwoLevelList(dbNamesText, bounds, error)) {
         return false;
     }
     const std::uint64_t inner = counterAt(dbNamesText, bounds.innerStart);
     const std::uint64_t outer = counterAt(dbNamesText, bounds.outerStart);
-    const std::u16string updated = appendListItem(dbNamesText, bounds, outer + 2, inner + 1,
-                                                  buildDbNamesEntry(objectUuid, number));
+    const std::u16string updated = appendListItem(dbNamesText, bounds, outer + outerStep,
+                                                  inner + 1,
+                                                  buildDbNamesEntry(objectUuid, tableKind, number));
     const std::vector<std::uint8_t> bytes = encodePayload(updated);
     const std::vector<std::uint8_t> stored = v8::storage::deflateStored(bytes);
     return editor.setBlob(kParamsTable, dbNamesRecord, u"BINARYDATA", stored, error);
+}
+
+/// Создаёт физическую таблицу документа вместе с записями `DBSCHEMA` и
+/// `DBNames` (ADR-0113).  Номер таблицы — следующий после счётчика `DBNames`;
+/// счётчик растёт на единицу: замер 8.3.27 показал, что платформа при
+/// добавлении документа в применённую конфигурацию занимает ровно один номер,
+/// в отличие от справочника, который резервирует ещё один.
+bool createDocumentTable(DatabaseEditor& editor, const std::u16string& objectUuid,
+                         std::uint32_t* tableNumber, std::u16string* error) {
+    std::u16string dbNamesText;
+    std::uint32_t dbNamesRecord = 0;
+    if (!readDbNames(editor, dbNamesText, dbNamesRecord, error)) {
+        return false;
+    }
+    ListBounds bounds;
+    if (!findTwoLevelList(dbNamesText, bounds, error)) {
+        return false;
+    }
+    const std::uint64_t number = counterAt(dbNamesText, bounds.outerStart) + 1;
+    const auto table = static_cast<std::uint32_t>(number);
+    const std::u16string tableName = documentTableName(table);
+    if (editor.findTable(tableName) != nullptr) {
+        setError(error, u"Таблица " + tableName + u" уже есть в базе");
+        return false;
+    }
+    v8::storage::NewTableSpec spec;
+    spec.descriptor = buildDocumentTableDescriptor(table);
+    spec.indexes = documentIndexes();
+    v8::storage::TableLocations locations;
+    if (!editor.createTable(spec, &locations, error)) {
+        return false;
+    }
+    if (!addSchemaEntryText(editor, buildDocumentSchemaEntry(table), error)) {
+        return false;
+    }
+    if (!addTableToDbNames(editor, dbNamesText, dbNamesRecord, objectUuid, u"Document", table, 1,
+                           error)) {
+        return false;
+    }
+    if (tableNumber != nullptr) {
+        *tableNumber = table;
+    }
+    return true;
 }
 
 /// Derived metadata caches of `PARAMS`.  The platform rebuilds them from the
@@ -5448,8 +5613,8 @@ bool applyEmptyCatalog(DatabaseEditor& editor, const CatalogDraft& draft,
     if (!addTableToSchema(editor, static_cast<std::uint32_t>(tableNumber), error)) {
         return false;
     }
-    if (!addTableToDbNames(editor, dbNamesText, dbNamesRecord, prepared.uuid,
-                           static_cast<std::uint32_t>(tableNumber), error)) {
+    if (!addTableToDbNames(editor, dbNamesText, dbNamesRecord, prepared.uuid, u"Reference",
+                           static_cast<std::uint32_t>(tableNumber), 2, error)) {
         return false;
     }
     std::size_t removedCaches = bootstrappedCaches;
@@ -7439,8 +7604,8 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
                 dbNamesText = *namesWithField;
                 names = parseDbNameEntries(dbNamesText);
             }
-            if (!addTableToDbNames(editor, dbNamesText, dbNamesRecord, staged.name,
-                                   newTableNumber, error)) {
+            if (!addTableToDbNames(editor, dbNamesText, dbNamesRecord, staged.name, u"Reference",
+                           newTableNumber, 2, error)) {
                 return false;
             }
             names = parseDbNameEntries(dbNamesText);

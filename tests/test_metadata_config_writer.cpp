@@ -6873,3 +6873,318 @@ V8_TEST(metadata_enum_round_trip) {
     std::u16string ignored;
     CHECK(!readConfigText(file.path(), uuid, &ignored, &error));
 }
+
+/// Документ: первый вид, который занимает физическую таблицу.  Создание пишет
+/// описатель в применённую конфигурацию и тем же применением заводит
+/// `_Document<номер>`, запись `DBSCHEMA` и запись `DBNames` (ADR-0113).
+V8_TEST(metadata_document_round_trip) {
+    TempFile file("document");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::findObjectKind(u"Документы") != nullptr);
+    CHECK(v8::metadata::findObjectKindByCollection(u"061d872a-5787-460e-95ac-ed74ea3a3e84") !=
+          nullptr);
+    CHECK(v8::metadata::objectKindProperties(u"Document").empty());
+    CHECK(v8::metadata::objectKindPayloads(u"Document").empty());
+    CHECK(!v8::metadata::objectKindHasValues(u"Document"));
+
+    const auto readSchema = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* schema = database->findTable(u"DBSCHEMA");
+        if (schema == nullptr) {
+            return false;
+        }
+        std::vector<std::uint8_t> payload;
+        if (!readBlobPayload(*schema, 0, u"SERIALIZEDDATA", payload, &error)) {
+            return false;
+        }
+        *out = textOfPayload(payload);
+        return true;
+    };
+    const auto readDbNames = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* params = database->findTable(u"PARAMS");
+        if (params == nullptr) {
+            return false;
+        }
+        std::vector<FileRecord> rows;
+        if (!readFiles(*params, rows, &error)) {
+            return false;
+        }
+        for (const FileRecord& row : rows) {
+            if (row.name == u"DBNames") {
+                *out = v8::base::fromUtf8(textOf(row));
+                return true;
+            }
+        }
+        return false;
+    };
+    // Два счётчика заголовка DBNames: внешний — номер последней таблицы,
+    // внутренний — число записей.
+    const auto counters = [](std::u16string_view text, std::uint64_t* outer,
+                             std::uint64_t* inner) {
+        *outer = 0;
+        *inner = 0;
+        const std::size_t first = text.find(u'{');
+        if (first == std::u16string_view::npos) {
+            return;
+        }
+        std::size_t pos = first + 1;
+        while (pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9') {
+            *outer = *outer * 10 + static_cast<std::uint64_t>(text[pos] - u'0');
+            ++pos;
+        }
+        const std::size_t second = text.find(u'{', pos);
+        if (second == std::u16string_view::npos) {
+            return;
+        }
+        pos = second + 1;
+        while (pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9') {
+            *inner = *inner * 10 + static_cast<std::uint64_t>(text[pos] - u'0');
+            ++pos;
+        }
+    };
+    const auto numberAfter = [](std::u16string_view text, std::u16string_view marker) {
+        std::u16string number;
+        const std::size_t at = text.find(marker);
+        if (at == std::u16string_view::npos) {
+            return number;
+        }
+        std::size_t pos = at + marker.size();
+        while (pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9') {
+            number.push_back(text[pos]);
+            ++pos;
+        }
+        return number;
+    };
+
+    std::u16string schemaBefore;
+    std::u16string dbNamesBefore;
+    CHECK(readSchema(&schemaBefore));
+    CHECK(readDbNames(&dbNamesBefore));
+    std::uint64_t outerBefore = 0;
+    std::uint64_t innerBefore = 0;
+    counters(dbNamesBefore, &outerBefore, &innerBefore);
+
+    std::u16string uuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"Document";
+        draft.name = u"Заказ";
+        draft.synonym = u"Заказ покупателя";
+        draft.comment = u"комментарий";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        uuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    std::u16string descriptor;
+    CHECK(readConfigText(file.path(), uuid, &descriptor, &error));
+    CHECK(descriptor.find(u"{1,\n{40,") != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,0," + uuid + u"},\"Заказ\"") != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,\"ru\",\"Заказ покупателя\"}") != std::u16string::npos);
+    CHECK(descriptor.find(u"\"комментарий\"") != std::u16string::npos);
+    CHECK(descriptor.find(u'@') == std::u16string::npos);
+    {
+        // Десять порождаемых UUID — пять пар TypeId/ValueId (объект, ссылка,
+        // выборка, список, менеджер).  Нулевой UUID, UUID самого объекта и
+        // UUID коллекций шаблона в счёт не идут.
+        std::vector<std::u16string> ids;
+        for (const std::u16string& guid : guidsInText(descriptor, uuid)) {
+            if (guid == u"00000000-0000-0000-0000-000000000000" ||
+                guid == u"21c53e09-8950-4b5e-a6a0-1054f1bbc274" ||
+                guid == u"3daea016-69b7-4ed4-9453-127911372fe6" ||
+                guid == u"45e46cbc-3e24-4165-8b7b-cc98a6f80211" ||
+                guid == u"b544fc6a-2ba3-4885-8fb2-cb289fb6d65e" ||
+                guid == u"fb880e93-47d7-4127-9357-a20e69c17545" ||
+                guid == u"60ea359f-3a6e-48bb-8e71-d2a457572918") {
+                continue;
+            }
+            ids.push_back(guid);
+        }
+        CHECK_EQ(ids.size(), 10u);
+        for (const std::u16string& guid : ids) {
+            CHECK(v8::base::Guid::parse(guid).has_value());
+        }
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            for (std::size_t j = i + 1; j < ids.size(); ++j) {
+                CHECK(ids[i] != ids[j]);
+            }
+        }
+    }
+    std::u16string schemaAfter;
+    std::u16string dbNamesAfter;
+    CHECK(readSchema(&schemaAfter));
+    CHECK(readDbNames(&dbNamesAfter));
+    std::uint64_t outerAfter = 0;
+    std::uint64_t innerAfter = 0;
+    counters(dbNamesAfter, &outerAfter, &innerAfter);
+    // Платформа занимает при добавлении документа ровно один номер и одну
+    // запись DBNames (замер 8.3.27, ADR-0113), в отличие от справочника.
+    CHECK_EQ(outerAfter, outerBefore + 1);
+    CHECK_EQ(innerAfter, innerBefore + 1);
+    const std::u16string tableNumber = numberAfter(dbNamesAfter, u"{" + uuid + u",\"Document\",");
+    CHECK(!tableNumber.empty());
+    CHECK(dbNamesAfter.find(u"{" + uuid + u",\"Document\"," + tableNumber + u"}") !=
+          std::u16string::npos);
+    CHECK(schemaAfter.find(u"{\"Document" + tableNumber + u"\",\"N\"," + tableNumber +
+                           u",\"\",\r\n{6,") != std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* table = database->findTable(u"_Document" + tableNumber);
+            CHECK(table != nullptr);
+            if (table != nullptr) {
+                CHECK_EQ(table->recordCount(), 0u);
+                CHECK_EQ(table->indexes().size(), 3u);
+                std::vector<std::u16string> fields;
+                for (const v8::storage::Field& field : table->fields()) {
+                    fields.push_back(field.name);
+                }
+                CHECK_EQ(fields.size(), 6u);
+                const auto hasField = [&](std::u16string_view name) {
+                    return std::find(fields.begin(), fields.end(), name) != fields.end();
+                };
+                CHECK(hasField(u"_IDRREF"));
+                CHECK(hasField(u"_VERSION"));
+                CHECK(hasField(u"_MARKED"));
+                CHECK(hasField(u"_DATE_TIME"));
+                CHECK(hasField(u"_NUMBER"));
+                CHECK(hasField(u"_POSTED"));
+                const v8::storage::Field* number = table->findField(u"_NUMBER");
+                CHECK(number != nullptr);
+                if (number != nullptr) {
+                    CHECK_EQ(number->length, 9u);
+                }
+            }
+        }
+    }
+    {
+        // Переименование не трогает ни схему, ни карту таблиц: таблица уже есть.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"Document";
+        update.name = u"Заказ";
+        update.newName = u"ЗаказПокупателя";
+        update.synonym = u"Заказ";
+        v8::metadata::ObjectResult result;
+        CHECK(v8::metadata::updateObject(*editor, update, &result, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        std::u16string renamed;
+        CHECK(readConfigText(file.path(), uuid, &renamed, &error));
+        CHECK(renamed.find(u"},\"ЗаказПокупателя\"") != std::u16string::npos);
+        CHECK(renamed.find(u"},\"Заказ\"") == std::u16string::npos);
+        CHECK(renamed.find(u"{1,\"ru\",\"Заказ\"}") != std::u16string::npos);
+        std::u16string schemaAfterRename;
+        std::u16string dbNamesAfterRename;
+        CHECK(readSchema(&schemaAfterRename));
+        CHECK(readDbNames(&dbNamesAfterRename));
+        CHECK(schemaAfterRename == schemaAfter);
+        CHECK(dbNamesAfterRename == dbNamesAfter);
+    }
+    std::vector<v8::metadata::ObjectInfo> objects;
+    CHECK(v8::metadata::listObjects(file.path(), u"Document", &objects, &error));
+    CHECK_EQ(objects.size(), 1u);
+    if (objects.size() == 1u) {
+        CHECK_EQ(objects[0].name, u"ЗаказПокупателя");
+        CHECK_EQ(objects[0].synonym, u"Заказ");
+        CHECK_EQ(objects[0].comment, u"комментарий");
+    }
+    {
+        // Проверка структуры базы: новая таблица с индексами читается.
+        std::vector<std::u16string> problems;
+        CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+        CHECK(problems.empty());
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"Document", u"ЗаказПокупателя", &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listObjects(file.path(), u"Document", &objects, &error));
+    CHECK(objects.empty());
+    {
+        // Таблица остаётся в базе, как и у платформы (ADR-0044).
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            CHECK(database->findTable(u"_Document" + tableNumber) != nullptr);
+        }
+    }
+    std::u16string uuidSecond;
+    {
+        // Имя свободно, а номер таблицы — следующий: удалённый не переиспользуется.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"Document";
+        draft.name = u"Заказ";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        uuidSecond = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    CHECK(uuidSecond != uuid);
+    std::u16string dbNamesSecond;
+    CHECK(readDbNames(&dbNamesSecond));
+    // Запись удалённого документа остаётся в `DBNames` — платформа её тоже не
+    // убирает (замер 8.3.27), поэтому номер нового документа берём по его UUID.
+    const std::u16string secondNumber =
+        numberAfter(dbNamesSecond, u"{" + uuidSecond + u",\"Document\",");
+    CHECK(!secondNumber.empty());
+    CHECK(secondNumber != tableNumber);
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            CHECK(database->findTable(u"_Document" + secondNumber) != nullptr);
+        }
+    }
+    {
+        // Повторное имя и недопустимое имя отклоняются до записи.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft duplicate;
+        duplicate.kind = u"Document";
+        duplicate.name = u"Заказ";
+        v8::metadata::ObjectResult result;
+        CHECK(!v8::metadata::addObject(*editor, duplicate, &result, &error));
+        CHECK(error.find(u"уже есть") != std::u16string::npos);
+        v8::metadata::ObjectDraft invalid;
+        invalid.kind = u"Document";
+        invalid.name = u"1Нет";
+        CHECK(!v8::metadata::addObject(*editor, invalid, &result, &error));
+        CHECK(!error.empty());
+        editor->discard();
+    }
+}

@@ -3,6 +3,7 @@
 
 #include "object_dialog.h"
 #include "test_framework.h"
+#include "v8/metadata/object_kinds.h"
 
 /// Диалог объекта общего движка: поля строятся по реестру вида, значения
 /// свойств переживают заполнение и чтение, число платформы выбирает то же
@@ -419,4 +420,33 @@ V8_TEST(object_dialog_enum_values) {
     // У вида без коллекции значений таблицы нет.
     ObjectDialog plain(QStringLiteral("CommandGroup"));
     CHECK(plain.findChild<QTableWidget*>(QStringLiteral("valuesTable")) == nullptr);
+}
+
+/// Документ — первый вид с физической таблицей: в диалоге нет ни настраиваемых
+/// свойств, ни таблицы значений, только общие поля (ADR-0113).
+V8_TEST(object_dialog_document) {
+    ObjectDialog dialog(QStringLiteral("Document"));
+    CHECK_EQ(dialog.windowTitle().toStdString(), "Документ");
+    CHECK(dialog.form().properties.isEmpty());
+    CHECK(dialog.form().values.isEmpty());
+    CHECK(dialog.findChild<QTableWidget*>(QStringLiteral("valuesTable")) == nullptr);
+
+    ObjectForm form;
+    form.name = QStringLiteral("Заказ");
+    form.synonym = QStringLiteral("Заказ покупателя");
+    form.comment = QStringLiteral("комментарий");
+    dialog.setValues(form);
+    const ObjectForm result = dialog.form();
+    CHECK_EQ(result.name.toStdString(), "Заказ");
+    CHECK_EQ(result.synonym.toStdString(), "Заказ покупателя");
+    CHECK_EQ(result.comment.toStdString(), "комментарий");
+    CHECK(result.properties.isEmpty());
+
+    // Реестр знает вид по русскому названию ветки дерева.
+    const v8::metadata::ObjectKindInfo* kind = v8::metadata::findObjectKind(u"Документы");
+    CHECK(kind != nullptr);
+    if (kind != nullptr) {
+        CHECK_EQ(kind->id, u"Document");
+        CHECK(kind->createsTables);
+    }
 }

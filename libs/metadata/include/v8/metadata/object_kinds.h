@@ -80,8 +80,8 @@ struct ObjectKindInfo {
     /// an enumeration (ADR-0112); empty when the kind keeps no such list.
     std::u16string valuesCollectionUuid;
     ObjectKindStorage storage = ObjectKindStorage::Applied;
-    /// True when applying the configuration creates tables for the kind; such
-    /// kinds are written to the staged configuration first.
+    /// True when the kind occupies a physical table, which the engine creates
+    /// together with the descriptor (ADR-0113).
     bool createsTables = false;
     /// Payload files the kind keeps next to the descriptor; empty when the
     /// object is a descriptor only.
