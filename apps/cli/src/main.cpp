@@ -28,6 +28,7 @@
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/edt_project.h"
 #include "v8/metadata/config_writer.h"
+#include "v8/metadata/object_kinds.h"
 #include "v8/metadata/platform_cache.h"
 #include "v8/metadata/db_schema.h"
 #include "v8/mxl/mxl_reader.h"
@@ -213,6 +214,14 @@ void printUsage() {
     printLine(u"  v8tool 1cd addscheduledjob <файл.1CD> <имя> --method CommonModule.<модуль>.<метод> [--synonym <текст>] [--comment <текст>] [--no-use] [--predefined] [--restart-count N] [--restart-interval N] [--schedule <every:сек|daily[:ЧЧ:ММ]|weekly:дни|monthly:день>]");
     printLine(u"  v8tool 1cd setscheduledjob <файл.1CD> <имя> [--new-name <имя>] [--method <модуль>.<метод>] [--use|--no-use] [--predefined|--no-predefined] [--restart-count N] [--restart-interval N] [--schedule ...] [--begin-time ЧЧ:ММ] [--weekdays 1,3,5]");
     printLine(u"  v8tool 1cd removescheduledjob <файл.1CD> <имя>");
+    printLine(u"  v8tool 1cd objects <файл.1CD> [вид]  объекты вида (--kind <вид>)");
+    printLine(u"  v8tool 1cd object <файл.1CD> <вид> <имя>  свойства объекта вида");
+    printLine(u"  v8tool 1cd addobject <файл.1CD> <вид> <имя> [--synonym <текст>] [--comment <текст>]");
+    printLine(u"                                                 [--uuid <uuid>] [--property ключ=значение]");
+    printLine(u"  v8tool 1cd setobject <файл.1CD> <вид> <имя> [--new-name <имя>] [--synonym <текст>] [--comment <текст>]");
+    printLine(u"  v8tool 1cd removeobject <файл.1CD> <вид> <имя>");
+    printLine(u"                                                 вид — CommandGroup или «Группы команд»");
+    printLine(u"                                                 (--dry-run, --no-backup)");
     printLine(u"  v8tool 1cd addplantabular <файл.1CD> <план> <имя> [--synonym]");
     printLine(u"  v8tool 1cd removeplantabular <файл.1CD> <план> <имя>");
     printLine(u"  v8tool 1cd addplantabattr <файл.1CD> <план> <ТЧ> <имя> [--type …]");
@@ -3716,6 +3725,195 @@ bool isScheduledJobScheduleMode(const std::string& key) {
 
 } // namespace
 
+/// Общие команды видов объектов: список, карточка, создание, правка и удаление
+/// через движок видов (ADR-0103).  Вид задаётся EDT-именем (`CommandGroup`) или
+/// русским заголовком («Группы команд»).
+int runObjectKindCommand(const std::string& subcommand,
+                         const std::vector<std::string>& args,
+                         const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 4) {
+        printError(u"Не указан файл базы.");
+        return 2;
+    }
+    const std::filesystem::path& basePath = paths[3];
+    std::u16string error;
+    if (subcommand == "objects") {
+        std::u16string kind;
+        for (std::size_t i = 4; i < args.size(); ++i) {
+            if (args[i] == "--kind" && i + 1 < args.size()) {
+                kind = v8::base::fromUtf8(args[++i]);
+            } else if (args[i].rfind("--kind=", 0) == 0) {
+                kind = v8::base::fromUtf8(args[i].substr(7));
+            } else if (args[i].rfind("--", 0) != 0 && kind.empty()) {
+                kind = v8::base::fromUtf8(args[i]);
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        std::vector<v8::metadata::ObjectInfo> objects;
+        if (kind.empty()) {
+            for (const v8::metadata::ObjectKindInfo& info : v8::metadata::objectKinds()) {
+                std::vector<v8::metadata::ObjectInfo> list;
+                if (!v8::metadata::listObjects(basePath, info.id, &list, &error)) {
+                    printError(error);
+                    return 1;
+                }
+                objects.insert(objects.end(), std::make_move_iterator(list.begin()),
+                               std::make_move_iterator(list.end()));
+            }
+        } else if (!v8::metadata::listObjects(basePath, kind, &objects, &error)) {
+            printError(error);
+            return 1;
+        }
+        if (objects.empty()) {
+            printLine(u"Объектов нет");
+            return 0;
+        }
+        printLine(padRight(u"Вид", 22) + padRight(u"Имя", 32) + padRight(u"Синоним", 28) +
+                  u"UUID");
+        for (const v8::metadata::ObjectInfo& object : objects) {
+            printLine(padRight(object.kind, 22) + padRight(object.name, 32) +
+                      padRight(object.synonym, 28) + object.uuid);
+        }
+        return 0;
+    }
+    if (args.size() < 6) {
+        printError(u"Использование: v8tool 1cd " + v8::base::fromUtf8(subcommand) +
+                   u" <база> <вид> <имя>");
+        return 2;
+    }
+    const std::u16string kind = v8::base::fromUtf8(args[4]);
+    const std::u16string name = v8::base::fromUtf8(args[5]);
+    if (subcommand == "object") {
+        v8::metadata::ObjectInfo info;
+        std::u16string rawText;
+        if (!v8::metadata::readObject(basePath, kind, name, &info, &error, &rawText)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Вид:        " + info.kind);
+        printLine(u"Имя:        " + info.name);
+        printLine(u"Синоним:    " + info.synonym);
+        printLine(u"Комментарий:" + std::u16string(info.comment.empty() ? u"" : u" ") +
+                  info.comment);
+        printLine(u"UUID:       " + info.uuid);
+        printLine(u"Описатель:  " + rawText);
+        return 0;
+    }
+
+    v8::storage::WriteOptions options;
+    v8::metadata::ObjectDraft draft;
+    v8::metadata::ObjectUpdate update;
+    if (subcommand == "addobject" || subcommand == "setobject") {
+        draft.kind = kind;
+        draft.name = name;
+        update.kind = kind;
+        update.name = name;
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            const bool takesValue = arg == "--synonym" || arg == "--comment" ||
+                                    arg == "--new-name" || arg == "--uuid" ||
+                                    arg == "--property";
+            if (takesValue) {
+                if (i + 1 >= args.size()) {
+                    printError(u"Не указано значение параметра " + v8::base::fromUtf8(arg));
+                    return 2;
+                }
+                const std::u16string value = v8::base::fromUtf8(args[++i]);
+                if (arg == "--synonym") {
+                    if (subcommand == "addobject") {
+                        draft.synonym = value;
+                    } else {
+                        update.synonym = value;
+                    }
+                } else if (arg == "--comment") {
+                    if (subcommand == "addobject") {
+                        draft.comment = value;
+                    } else {
+                        update.comment = value;
+                    }
+                } else if (arg == "--new-name") {
+                    update.newName = value;
+                } else if (arg == "--uuid") {
+                    draft.uuid = value;
+                } else {
+                    const std::size_t equal = value.find(u'=');
+                    if (equal == std::u16string::npos || equal == 0) {
+                        printError(u"Свойство задаётся как ключ=значение, например "
+                                   u"category=8");
+                        return 2;
+                    }
+                    draft.properties.emplace_back(value.substr(0, equal),
+                                                  value.substr(equal + 1));
+                }
+                continue;
+            }
+            if (arg == "--dry-run") {
+                options.dryRun = true;
+                continue;
+            }
+            if (arg == "--no-backup") {
+                options.backup = false;
+                continue;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+            return 2;
+        }
+        if (subcommand == "setobject" && !update.newName.has_value() &&
+            !update.synonym.has_value() && !update.comment.has_value()) {
+            printError(u"Не указано, что менять: --new-name, --synonym или --comment");
+            return 2;
+        }
+    }
+
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(basePath, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    if (subcommand == "addobject") {
+        v8::metadata::ObjectResult result;
+        if (!v8::metadata::addObject(*editor, draft, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        if (options.dryRun) {
+            printLine(u"Проверка пройдена, файл не изменён: «" + result.name + u"»");
+        } else {
+            printLine(u"«" + result.name + u"» создан: " + result.uuid);
+        }
+        return 0;
+    }
+    if (subcommand == "setobject") {
+        v8::metadata::ObjectResult result;
+        if (!v8::metadata::updateObject(*editor, update, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        if (options.dryRun) {
+            printLine(u"Проверка пройдена, файл не изменён: «" + result.name + u"»");
+        } else {
+            printLine(u"«" + result.name + u"» сохранён");
+        }
+        return 0;
+    }
+    if (!v8::metadata::removeObject(*editor, kind, name, &error) ||
+        !editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    if (options.dryRun) {
+        printLine(u"Проверка пройдена, файл не изменён: «" + name + u"»");
+    } else {
+        printLine(u"«" + name + u"» удалён");
+    }
+    return 0;
+}
+
 int runOneCd(const std::vector<std::string>& args,
              const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 3) {
@@ -3725,6 +3923,10 @@ int runOneCd(const std::vector<std::string>& args,
         return 2;
     }
     const std::string& subcommand = args[2];
+    if (subcommand == "objects" || subcommand == "object" || subcommand == "addobject" ||
+        subcommand == "setobject" || subcommand == "removeobject") {
+        return runObjectKindCommand(subcommand, args, paths);
+    }
     if (subcommand == "info") {
         if (args.size() < 4) {
             printError(u"Не указан файл базы.");

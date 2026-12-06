@@ -10,6 +10,7 @@
 #include "v8/base/string_utils.h"
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/config_writer.h"
+#include "v8/metadata/object_kinds.h"
 #include "v8/metadata/db_schema.h"
 #include "v8/storage/database.h"
 #include "v8/storage/container.h"
@@ -4114,4 +4115,148 @@ V8_TEST(metadata_session_parameters_round_trip) {
     CHECK(renamed->kind == v8::metadata::AttributeKind::Date);
     CHECK(renamed->synonym == u"Новый синоним");
     CHECK(renamed->comment == u"Правка");
+}
+
+/// Общий движок видов объектов: группа команд создаётся, читается,
+/// переименовывается и удаляется без платформы; занятые и недопустимые имена
+/// отклоняются (ADR-0103).
+V8_TEST(metadata_command_group_round_trip) {
+    TempFile file("command-group");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::findObjectKind(u"CommandGroup") != nullptr);
+    CHECK(v8::metadata::findObjectKind(u"группы команд") != nullptr);
+    CHECK(v8::metadata::findObjectKind(u"НетТакогоВида") == nullptr);
+    std::u16string uuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"CommandGroup";
+        draft.name = u"Группа1";
+        draft.synonym = u"Первая группа";
+        draft.comment = u"Для проверки";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(!created.uuid.empty());
+        uuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::ObjectInfo> groups;
+    CHECK(v8::metadata::listObjects(file.path(), u"CommandGroup", &groups, &error));
+    CHECK_EQ(groups.size(), 1u);
+    if (!groups.empty()) {
+        CHECK_EQ(groups.front().name, u"Группа1");
+        CHECK_EQ(groups.front().synonym, u"Первая группа");
+        CHECK_EQ(groups.front().comment, u"Для проверки");
+        CHECK_EQ(groups.front().kind, u"CommandGroup");
+        CHECK_EQ(groups.front().uuid, uuid);
+    }
+    std::u16string descriptor;
+    CHECK(readConfigText(file.path(), uuid, &descriptor, &error));
+    CHECK(descriptor.find(u"{0,0," + uuid + u"}") != std::u16string::npos);
+    CHECK(descriptor.find(u"\"Группа1\"") != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,\"ru\",\"Первая группа\"}") != std::u16string::npos);
+    {
+        v8::metadata::ObjectInfo info;
+        std::u16string raw;
+        CHECK(v8::metadata::readObject(file.path(), u"Группа команд", u"Группа1", &info, &error,
+                                       &raw));
+        CHECK_EQ(info.uuid, uuid);
+        CHECK(raw == descriptor);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft duplicate;
+        duplicate.kind = u"CommandGroup";
+        duplicate.name = u"группа1";
+        v8::metadata::ObjectResult ignored;
+        CHECK(!v8::metadata::addObject(*editor, duplicate, &ignored, &error));
+        CHECK(error.find(u"уже есть") != std::u16string::npos);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft bad;
+        bad.kind = u"CommandGroup";
+        bad.name = u"1Группа";
+        v8::metadata::ObjectResult ignored;
+        CHECK(!v8::metadata::addObject(*editor, bad, &ignored, &error));
+        CHECK(!error.empty());
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"CommandGroup";
+        update.name = u"Группа1";
+        update.newName = u"Группа2";
+        update.synonym = u"Вторая группа";
+        update.comment = u"";
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    groups.clear();
+    CHECK(v8::metadata::listObjects(file.path(), u"CommandGroup", &groups, &error));
+    CHECK_EQ(groups.size(), 1u);
+    if (!groups.empty()) {
+        CHECK_EQ(groups.front().name, u"Группа2");
+        CHECK_EQ(groups.front().synonym, u"Вторая группа");
+        CHECK(groups.front().comment.empty());
+        CHECK_EQ(groups.front().uuid, uuid);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"CommandGroup", u"Группа2", &error));
+        CHECK(editor->save(&error));
+    }
+    groups.clear();
+    CHECK(v8::metadata::listObjects(file.path(), u"CommandGroup", &groups, &error));
+    CHECK(groups.empty());
+    CHECK(!readConfigText(file.path(), uuid, &descriptor, &error));
+    std::u16string versionsText;
+    CHECK(readConfigText(file.path(), u"versions", &versionsText, &error));
+    CHECK(versionsText.find(uuid) == std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"CommandGroup";
+        draft.name = u"КомандыФормы";
+        draft.properties.emplace_back(u"category", u"FormCommandBar");
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(editor->save(&error));
+        std::u16string named;
+        CHECK(readConfigText(file.path(), created.uuid, &named, &error));
+        CHECK(named.find(u"},8,3,") != std::u16string::npos);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"CommandGroup";
+        draft.name = u"ПлохаяКатегория";
+        draft.properties.emplace_back(u"category", u"НетТакой");
+        v8::metadata::ObjectResult ignored;
+        CHECK(!v8::metadata::addObject(*editor, draft, &ignored, &error));
+        CHECK(error.find(u"Недопустимое значение") != std::u16string::npos);
+    }
 }

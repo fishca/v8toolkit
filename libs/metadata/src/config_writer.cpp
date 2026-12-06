@@ -1,5 +1,7 @@
 #include "v8/metadata/config_writer.h"
 
+#include "v8/metadata/object_kinds.h"
+
 #include "v8/metadata/db_schema.h"
 
 #include <algorithm>
@@ -12444,6 +12446,9 @@ bool removeExchangePlan(DatabaseEditor& editor, std::u16string_view uuid,
 #include "filter_criteria.inc"
 #include "event_subscriptions.inc"
 #include "scheduled_jobs.inc"
+
+#include "object_kinds.inc"
+#include "object_engine.inc"
 
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,
                                 std::u16string_view name, CommonModuleDraft* properties,

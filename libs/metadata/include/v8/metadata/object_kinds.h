@@ -1,0 +1,129 @@
+#pragma once
+
+#include <cstddef>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace v8::storage {
+class DatabaseEditor;
+} // namespace v8::storage
+
+namespace v8::metadata {
+
+/// Where a new object of the kind is written (ADR-0103).
+///
+/// `Applied` — the applied configuration (`CONFIG`): the object has no
+/// physical tables and becomes visible at once.  `Staged` — the staged
+/// configuration (`CONFIGSAVE`): the object changes table structure, and the
+/// change is applied either by our own apply or by the platform.
+enum class ObjectKindStorage {
+    Applied,
+    Staged,
+};
+
+/// One metadata object kind known to the generic writer: the collection GUID
+/// from the configuration root, the captions the tree and the menus show, and
+/// where the objects are written.
+struct ObjectKindInfo {
+    /// Stable identifier, EDT spelling (`CommandGroup`); matched
+    /// case-insensitively.
+    std::u16string id;
+    /// «Группа команд».
+    std::u16string title;
+    /// «Группы команд».
+    std::u16string pluralTitle;
+    /// Context menu caption of the collection branch:
+    /// «Добавить группу команд…».
+    std::u16string addActionTitle;
+    /// GUID of the class list in the configuration text.
+    std::u16string collectionUuid;
+    ObjectKindStorage storage = ObjectKindStorage::Applied;
+    /// True when applying the configuration creates tables for the kind; such
+    /// kinds are written to the staged configuration first.
+    bool createsTables = false;
+};
+
+/// Every kind the generic writer can create, read, update and delete.
+/// The order is the order of the configuration root collections.
+const std::vector<ObjectKindInfo>& objectKinds();
+
+/// Finds a kind by identifier or by any of its Russian captions; nullptr when
+/// the kind is unknown.
+const ObjectKindInfo* findObjectKind(std::u16string_view idOrTitle);
+
+/// An object of a generic kind as the reader sees it.
+struct ObjectInfo {
+    std::u16string uuid;
+    std::u16string kind;  ///< `ObjectKindInfo::id`
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+};
+
+/// Draft of a new object: name is validated and must be free; an empty uuid
+/// means "generate one".  `properties` overrides the kind defaults of the
+/// descriptor template, e.g. `{"category", "8"}` for command groups.
+struct ObjectDraft {
+    std::u16string kind;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    std::u16string uuid;
+    std::vector<std::pair<std::u16string, std::u16string>> properties;
+};
+
+/// Changes of an existing object; empty optionals mean "leave as is".
+struct ObjectUpdate {
+    std::u16string kind;
+    std::u16string name;
+    std::optional<std::u16string> newName;
+    std::optional<std::u16string> synonym;
+    std::optional<std::u16string> comment;
+};
+
+struct ObjectResult {
+    std::u16string uuid;
+    std::u16string name;
+    /// The infobase had no configuration, and this very write created it
+    /// (ADR-0033).
+    bool configurationCreated = false;
+    /// Rows of derived caches (`PARAMS`) dropped by the write.
+    std::size_t cachesReset = 0;
+};
+
+/// Objects of `kind` from the current configuration (staged when it exists).
+/// Sorted by name.  Objects whose descriptor cannot be parsed are skipped, as
+/// the configurator shows them without properties rather than hiding them.
+bool listObjects(const std::filesystem::path& databasePath, std::u16string_view kind,
+                 std::vector<ObjectInfo>* objects, std::u16string* error);
+
+/// One object by name (or by UUID).  `rawText`, when given, receives the
+/// descriptor text as stored in the configuration.
+bool readObject(const std::filesystem::path& databasePath, std::u16string_view kind,
+                std::u16string_view name, ObjectInfo* info, std::u16string* error,
+                std::u16string* rawText = nullptr);
+
+/// Creates the object in the applied configuration (ADR-0103): a descriptor
+/// file `<uuid>`, the UUID in the class list of the configuration root and an
+/// entry in `versions`; derived caches are reset.  An empty infobase gets its
+/// first configuration here, as with the other kinds (ADR-0033).
+bool addObject(v8::storage::DatabaseEditor& editor, const ObjectDraft& draft,
+               ObjectResult* result, std::u16string* error);
+
+/// Renames the object and changes its synonym and comment.  Only the three
+/// fields of the descriptor change; the rest of the text stays byte for byte.
+bool updateObject(v8::storage::DatabaseEditor& editor, const ObjectUpdate& update,
+                  ObjectResult* result, std::u16string* error);
+
+/// Deletes the object: the UUID leaves the class list, the descriptor file
+/// `<uuid>` and its payloads `<uuid>.<n>` are deleted, their `versions`
+/// entries are dropped and derived caches are reset.  Physical tables are not
+/// dropped, as the platform keeps them too (ADR-0044).
+bool removeObject(v8::storage::DatabaseEditor& editor, std::u16string_view kind,
+                  std::u16string_view name, std::u16string* error);
+
+} // namespace v8::metadata
