@@ -36,6 +36,13 @@ struct ObjectKindPayloadEntry {
     ObjectPayloadKind kind;
     const std::uint8_t* defaultBytes;
     std::size_t defaultSize;
+    /// Свойство описателя, которое выбирает раскладку payload (ADR-0109): при
+    /// значении `base64Value` тело хранится в base64-обёртке `kind`, при любом
+    /// другом — сырыми байтами.  Пусто — раскладка одна для всего вида.  Так у
+    /// общего макета тип `BinaryData` (число `1`) оборачивается в base64, а
+    /// табличный документ, текстовый документ и схема компоновки лежат байтами.
+    const char16_t* switchProperty;
+    const char16_t* base64Value;
 };
 
 /// Внутренняя запись реестра видов: публичные поля плюс шаблон описателя и
@@ -154,6 +161,8 @@ constexpr ReferenceTypeIdPositionEntry kReferenceTypeIdPositions[] = {
 
 #include "kinds/common_command.inc"
 #include "kinds/common_form.inc"
+#include "kinds/common_picture.inc"
+#include "kinds/common_template.inc"
 #include "kinds/command_group.inc"
 #include "kinds/settings_storage.inc"
 #include "kinds/functional_option_parameter.inc"
@@ -164,6 +173,8 @@ constexpr ReferenceTypeIdPositionEntry kReferenceTypeIdPositions[] = {
 /// корне конфигурации.
 constexpr const detail::ObjectKindEntry* kObjectKindEntries[] = {
     &kCommonFormKind,
+    &kCommonTemplateKind,
+    &kCommonPictureKind,
     &kCommonCommandKind,
     &kCommandGroupKind,
     &kSettingsStorageKind,

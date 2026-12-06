@@ -5495,3 +5495,308 @@ V8_TEST(metadata_common_command_module_payload) {
     CHECK(readConfigText(file.path(), u"versions", &finalVersions, &error));
     CHECK(finalVersions.find(uuid) == std::u16string::npos);
 }
+/// Тело payload текстом: UTF-8 с BOM, как его пишет платформа.
+std::vector<std::uint8_t> payloadBytes(std::string_view ascii) {
+    std::vector<std::uint8_t> bytes{0xEF, 0xBB, 0xBF};
+    bytes.insert(bytes.end(), ascii.begin(), ascii.end());
+    return bytes;
+}
+
+/// Общая картинка: описатель с флагами доступности и тело `<uuid>.0` в
+/// base64-обёртке платформы; замена файла сохраняет прозрачность прежнего
+/// payload (ADR-0109).
+V8_TEST(metadata_common_picture_round_trip) {
+    TempFile file("common-picture");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::findObjectKind(u"Общие картинки") != nullptr);
+    CHECK(v8::metadata::findObjectKindByCollection(u"7dcd43d9-aca5-4926-b549-1842e6a4e8cf") !=
+          nullptr);
+    const std::vector<v8::metadata::ObjectPayloadInfo> payloads =
+        v8::metadata::objectKindPayloads(u"CommonPicture");
+    CHECK_EQ(payloads.size(), 1u);
+    if (payloads.size() == 1u) {
+        CHECK_EQ(payloads.front().suffix, u"0");
+        CHECK_EQ(payloads.front().title, u"Картинка");
+        CHECK(payloads.front().kind == v8::metadata::ObjectPayloadKind::Picture);
+    }
+    std::u16string uuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"CommonPicture";
+        draft.name = u"Картинка1";
+        draft.synonym = u"Картинка синоним";
+        draft.comment = u"Для проверки";
+        draft.properties.emplace_back(u"CHOICE", u"true");
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        uuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    std::u16string descriptor;
+    CHECK(readConfigText(file.path(), uuid, &descriptor, &error));
+    CHECK(descriptor.find(u"{1,0," + uuid + u"},\"Картинка1\"") != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,\"ru\",\"Картинка синоним\"}") != std::u16string::npos);
+    CHECK(descriptor.find(u"\"Для проверки\"") != std::u16string::npos);
+    CHECK(descriptor.find(u"},1,0},0}") != std::u16string::npos);
+    CHECK(descriptor.find(u'@') == std::u16string::npos);
+    // До записи файла картинка пуста; текстовое чтение отклоняется с подсказкой.
+    {
+        std::vector<std::uint8_t> bytes;
+        CHECK(v8::metadata::readObjectPayloadBytes(file.path(), u"CommonPicture", u"Картинка1",
+                                                   u"0", &bytes, &error));
+        CHECK(bytes.empty());
+        std::u16string text;
+        CHECK(!v8::metadata::readObjectPayload(file.path(), u"CommonPicture", u"Картинка1", u"0",
+                                               &text, &error));
+        CHECK(error.find(u"байтами") != std::u16string::npos);
+    }
+    std::vector<std::uint8_t> image;
+    for (int index = 0; index < 300; ++index) {
+        image.push_back(static_cast<std::uint8_t>((index * 37 + 11) & 0xFF));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::writeObjectPayloadBytes(*editor, u"CommonPicture", u"Картинка1", u"0",
+                                                    image, &saved, &error));
+        CHECK_EQ(saved.uuid, uuid);
+        CHECK(editor->save(&error));
+    }
+    {
+        std::vector<std::uint8_t> bytes;
+        CHECK(v8::metadata::readObjectPayloadBytes(file.path(), u"CommonPicture", u"Картинка1",
+                                                   u"0", &bytes, &error));
+        CHECK(bytes == image);
+    }
+    // Тело — base64-обёртка платформы: заголовок без прозрачности и строки base64
+    // по 64 символа через `\r\r\n` (замер ADR-0109).
+    std::u16string payloadText;
+    CHECK(readConfigText(file.path(), uuid + u".0", &payloadText, &error));
+    CHECK(payloadText.rfind(u"{1,\r\n{0,0,-1,-1},\r\n{\r\n{#base64:", 0) == 0);
+    {
+        const std::size_t bodyStart = payloadText.find(u"{#base64:");
+        CHECK(bodyStart != std::u16string::npos);
+        const std::size_t chunkEnd = payloadText.find(u"\r\r\n", bodyStart);
+        CHECK(chunkEnd != std::u16string::npos);
+        CHECK_EQ(chunkEnd - (bodyStart + 9), 64u);
+        CHECK(payloadText.size() >= 7u);
+        CHECK(payloadText.compare(payloadText.size() - 7u, 7u, u"}\r\n}\r\n}") == 0);
+    }
+    // Строка payload-файла появилась в versions.
+    std::u16string versionsText;
+    CHECK(readConfigText(file.path(), u"versions", &versionsText, &error));
+    CHECK(versionsText.find(uuid + u".0") != std::u16string::npos);
+    // Прозрачность — свойство картинки: платформенный payload с флагом 1 при
+    // замене файла её сохраняет, а не сбрасывает.
+    CHECK(setConfigPayload(file.path(), uuid + u".0",
+                           payloadBytes("{1,\r\n{1,0,16,8},\r\n{\r\n{#base64:AQID}\r\n}\r\n}"),
+                           &error));
+    std::vector<std::uint8_t> replaced = image;
+    replaced.push_back(0x7F);
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::writeObjectPayloadBytes(*editor, u"CommonPicture", u"Картинка1", u"0",
+                                                    replaced, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(readConfigText(file.path(), uuid + u".0", &payloadText, &error));
+    CHECK(payloadText.rfind(u"{1,\r\n{1,0,-1,-1},", 0) == 0);
+    {
+        std::vector<std::uint8_t> bytes;
+        CHECK(v8::metadata::readObjectPayloadBytes(file.path(), u"CommonPicture", u"Картинка1",
+                                                   u"0", &bytes, &error));
+        CHECK(bytes == replaced);
+    }
+    // Переименование и удаление убирают описатель, тело и строки versions.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"CommonPicture";
+        update.name = u"Картинка1";
+        update.newName = u"Картинка2";
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        std::vector<std::uint8_t> bytes;
+        CHECK(v8::metadata::readObjectPayloadBytes(file.path(), u"CommonPicture", u"Картинка2",
+                                                   u"0", &bytes, &error));
+        CHECK(bytes == replaced);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"CommonPicture", u"Картинка2", &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string ignored;
+    CHECK(!readConfigText(file.path(), uuid, &descriptor, &error));
+    CHECK(!readConfigText(file.path(), uuid + u".0", &payloadText, &error));
+    std::u16string finalVersions;
+    CHECK(readConfigText(file.path(), u"versions", &finalVersions, &error));
+    CHECK(finalVersions.find(uuid) == std::u16string::npos);
+}
+
+/// Общий макет: тип макета в описателе выбирает раскладку тела — двоичные
+/// данные лежат в base64-обёртке, остальные типы байтами (ADR-0109).
+V8_TEST(metadata_common_template_round_trip) {
+    TempFile file("common-template");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::findObjectKind(u"Общие макеты") != nullptr);
+    CHECK(v8::metadata::findObjectKindByCollection(u"0c89c792-16c3-11d5-b96b-0050bae0a95d") !=
+          nullptr);
+    const std::vector<v8::metadata::ObjectPayloadInfo> payloads =
+        v8::metadata::objectKindPayloads(u"CommonTemplate");
+    CHECK_EQ(payloads.size(), 1u);
+    if (payloads.size() == 1u) {
+        CHECK_EQ(payloads.front().suffix, u"0");
+        CHECK_EQ(payloads.front().title, u"Макет");
+        CHECK(payloads.front().kind == v8::metadata::ObjectPayloadKind::Binary);
+    }
+    std::u16string uuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"CommonTemplate";
+        draft.name = u"Макет1";
+        draft.synonym = u"Макет синоним";
+        draft.comment = u"Для проверки";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        uuid = created.uuid;
+        // По умолчанию — табличный документ: число платформы 0.
+        v8::metadata::ObjectUpdate rename;
+        rename.kind = u"CommonTemplate";
+        rename.name = u"Макет1";
+        rename.newName = u"Макет2";
+        CHECK(v8::metadata::updateObject(*editor, rename, &created, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string descriptor;
+    CHECK(readConfigText(file.path(), uuid, &descriptor, &error));
+    CHECK(descriptor.find(u"{1,0," + uuid + u"},\"Макет2\"") != std::u16string::npos);
+    CHECK(descriptor.find(u"},0},0}") != std::u16string::npos);
+    // Текстовое чтение байтов макета отклоняется с подсказкой.
+    {
+        std::u16string text;
+        CHECK(!v8::metadata::readObjectPayload(file.path(), u"CommonTemplate", u"Макет2", u"0",
+                                               &text, &error));
+        CHECK(error.find(u"байтами") != std::u16string::npos);
+    }
+    // Текстовый документ: тело — байты файла как есть.
+    const std::vector<std::uint8_t> textBytes = {'T', 'e', 'x', 't', ' ', 'f', 'i', 'l', 'e'};
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"CommonTemplate";
+        update.name = u"Макет2";
+        update.properties.emplace_back(u"TYPE", u"TextDocument");
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(v8::metadata::writeObjectPayloadBytes(*editor, u"CommonTemplate", u"Макет2", u"0",
+                                                    textBytes, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        std::vector<std::uint8_t> bytes;
+        CHECK(v8::metadata::readObjectPayloadBytes(file.path(), u"CommonTemplate", u"Макет2",
+                                                   u"0", &bytes, &error));
+        CHECK(bytes == textBytes);
+    }
+    std::u16string payloadText;
+    CHECK(readConfigText(file.path(), uuid + u".0", &payloadText, &error));
+    CHECK(payloadText.rfind(u"{1,", 0) != 0);  // сырые байты, не base64-обёртка
+    // Двоичные данные: та же запись байтов, но payload в base64-обёртке.
+    const std::vector<std::uint8_t> binaryBytes = {0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0xFF};
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"CommonTemplate";
+        update.name = u"Макет2";
+        update.properties.emplace_back(u"TYPE", u"BinaryData");
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(v8::metadata::writeObjectPayloadBytes(*editor, u"CommonTemplate", u"Макет2", u"0",
+                                                    binaryBytes, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        std::vector<std::uint8_t> bytes;
+        CHECK(v8::metadata::readObjectPayloadBytes(file.path(), u"CommonTemplate", u"Макет2",
+                                                   u"0", &bytes, &error));
+        CHECK(bytes == binaryBytes);
+    }
+    CHECK(readConfigText(file.path(), uuid + u".0", &payloadText, &error));
+    CHECK(payloadText.rfind(u"{1,\r\n{#base64:", 0) == 0);
+    // Табличный документ: MXL лежит байтами и читается обратно без потерь.
+    const std::vector<std::uint8_t> mxlBytes = {'M', 'O', 'X', 'C', 'E', 'L', 0x00, 0x08};
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"CommonTemplate";
+        update.name = u"Макет2";
+        update.properties.emplace_back(u"TYPE", u"SpreadsheetDocument");
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(v8::metadata::writeObjectPayloadBytes(*editor, u"CommonTemplate", u"Макет2", u"0",
+                                                    mxlBytes, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        std::vector<std::uint8_t> bytes;
+        CHECK(v8::metadata::readObjectPayloadBytes(file.path(), u"CommonTemplate", u"Макет2",
+                                                   u"0", &bytes, &error));
+        CHECK(bytes == mxlBytes);
+    }
+    std::u16string versionsText;
+    CHECK(readConfigText(file.path(), u"versions", &versionsText, &error));
+    CHECK(versionsText.find(uuid + u".0") != std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"CommonTemplate", u"Макет2", &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(!readConfigText(file.path(), uuid, &descriptor, &error));
+    CHECK(!readConfigText(file.path(), uuid + u".0", &payloadText, &error));
+    std::u16string finalVersions;
+    CHECK(readConfigText(file.path(), u"versions", &finalVersions, &error));
+    CHECK(finalVersions.find(uuid) == std::u16string::npos);
+}

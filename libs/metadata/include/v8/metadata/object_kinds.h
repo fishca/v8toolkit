@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -26,7 +27,7 @@ enum class ObjectKindStorage {
 };
 
 /// What the platform keeps next to the descriptor as a separate payload file
-/// `<uuid>.<suffix>` (ADR-0108).
+/// `<uuid>.<suffix>` (ADR-0108, ADR-0109).
 enum class ObjectPayloadKind {
     /// The body of a managed form: the internal form text the configurator
     /// edits and the tree opens.
@@ -34,9 +35,21 @@ enum class ObjectPayloadKind {
     /// The BSL source of a module: a 1.5 container with `info` flags and
     /// `text` in UTF-8 with BOM.
     Module,
+    /// The bytes of a binary template inside the platform's text wrapper
+    /// `{1,{#base64:…}}` (ADR-0109).
+    Binary,
+    /// The bytes of a common picture inside the platform's wrapper
+    /// `{1,{<transparent>,0,-1,-1},{{#base64:…}}}`: the first number is the
+    /// `LoadTransparent` flag of the picture, `-1,-1` means the size of the
+    /// file itself (ADR-0109).
+    Picture,
+    /// The payload bytes the platform keeps as is: a spreadsheet document
+    /// (MXL), a text document or a data composition schema (ADR-0109).
+    Raw,
 };
 
-/// A payload file of the kind's object: suffix, caption and what the text is.
+/// A payload file of the kind's object: suffix, caption and what the payload
+/// holds.
 struct ObjectPayloadInfo {
     std::u16string suffix; ///< `0`, `2`
     std::u16string title;  ///< «Форма», «Модуль команды»
@@ -229,8 +242,9 @@ bool removeObject(v8::storage::DatabaseEditor& editor, std::u16string_view kind,
                   std::u16string_view name, std::u16string* error);
 
 /// Reads the payload `<uuid>.<suffix>` of the object as text: the form body of
-/// a managed form or the BSL source of a module (ADR-0108).  A missing payload
-/// is read as an empty text.
+/// a managed form or the BSL source of a module (ADR-0108).  A payload the
+/// platform keeps as bytes is rejected with a hint to
+/// `readObjectPayloadBytes`.  A missing payload is read as an empty text.
 bool readObjectPayload(const std::filesystem::path& databasePath,
                        std::u16string_view kind, std::u16string_view name,
                        std::u16string_view suffix, std::u16string* text,
@@ -244,5 +258,26 @@ bool writeObjectPayload(v8::storage::DatabaseEditor& editor, std::u16string_view
                         std::u16string_view name, std::u16string_view suffix,
                         std::u16string_view text, ObjectResult* result,
                         std::u16string* error);
+
+/// Reads the payload `<uuid>.<suffix>` as bytes (ADR-0109): the image of a
+/// common picture and the body of a binary template lose the platform's
+/// base64 wrapper, a spreadsheet document, a text document and a data
+/// composition schema are returned as stored, a form body and a module as
+/// their payload bytes.  A missing payload is read as empty bytes.
+bool readObjectPayloadBytes(const std::filesystem::path& databasePath,
+                            std::u16string_view kind, std::u16string_view name,
+                            std::u16string_view suffix, std::vector<std::uint8_t>* bytes,
+                            std::u16string* error);
+
+/// Writes the payload `<uuid>.<suffix>` from bytes (ADR-0109): an image and a
+/// binary template are wrapped the way the platform stores them, the other
+/// payloads are written as is.  The template payload codec follows the
+/// template type of the descriptor: `BinaryData` is the base64 wrapper, the
+/// other types are raw bytes.  A replaced image keeps the `LoadTransparent`
+/// flag of its existing payload.  The caller saves the editor.
+bool writeObjectPayloadBytes(v8::storage::DatabaseEditor& editor, std::u16string_view kind,
+                             std::u16string_view name, std::u16string_view suffix,
+                             const std::vector<std::uint8_t>& bytes, ObjectResult* result,
+                             std::u16string* error);
 
 } // namespace v8::metadata

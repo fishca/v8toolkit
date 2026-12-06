@@ -30,7 +30,7 @@ constexpr char16_t kCommonFormTemplate[] = uR"V8({1,
 /// принимает — проверено загрузкой XML и последующим применением.
 constexpr detail::ObjectKindPayloadEntry kCommonFormPayloads[] = {
     {u"0", u"Форма", ObjectPayloadKind::Form, detail::kEmptyCommonFormPayload,
-     sizeof(detail::kEmptyCommonFormPayload)},
+     sizeof(detail::kEmptyCommonFormPayload), nullptr, nullptr},
 };
 
 constexpr detail::ObjectKindEntry kCommonFormKind = {

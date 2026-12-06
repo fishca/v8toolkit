@@ -195,3 +195,39 @@ V8_TEST(object_dialog_common_form) {
     CHECK_EQ(result.comment.toStdString(), "Комментарий");
     CHECK(result.properties.isEmpty());
 }
+/// Общая картинка и общий макет: диалог строится по реестру — два флага
+/// доступности картинки и тип макета, числа платформы выбирают те же значения,
+/// что и имена (ADR-0109).
+V8_TEST(object_dialog_common_picture_and_template) {
+    ObjectDialog picture(QStringLiteral("CommonPicture"));
+    CHECK_EQ(picture.windowTitle().toStdString(), "Общая картинка");
+    const ObjectForm pictureDefaults = picture.form();
+    CHECK_EQ(pictureDefaults.properties.size(), 2);
+    if (pictureDefaults.properties.size() == 2) {
+        CHECK_EQ(pictureDefaults.properties.at(0).first.toStdString(), "CHOICE");
+        CHECK_EQ(pictureDefaults.properties.at(0).second.toStdString(), "false");
+        CHECK_EQ(pictureDefaults.properties.at(1).first.toStdString(), "APPEARANCE");
+        CHECK_EQ(pictureDefaults.properties.at(1).second.toStdString(), "false");
+    }
+    ObjectForm pictureForm;
+    pictureForm.properties.append({QStringLiteral("CHOICE"), QStringLiteral("true")});
+    pictureForm.properties.append({QStringLiteral("APPEARANCE"), QStringLiteral("0")});
+    picture.setValues(pictureForm);
+    const ObjectForm pictureResult = picture.form();
+    CHECK_EQ(pictureResult.properties.at(0).second.toStdString(), "true");
+    CHECK_EQ(pictureResult.properties.at(1).second.toStdString(), "false");
+
+    ObjectDialog templ(QStringLiteral("CommonTemplate"));
+    CHECK_EQ(templ.windowTitle().toStdString(), "Общий макет");
+    const ObjectForm templateDefaults = templ.form();
+    CHECK_EQ(templateDefaults.properties.size(), 1);
+    if (templateDefaults.properties.size() == 1) {
+        CHECK_EQ(templateDefaults.properties.at(0).first.toStdString(), "TYPE");
+        CHECK_EQ(templateDefaults.properties.at(0).second.toStdString(), "SpreadsheetDocument");
+    }
+    // Число платформы выбирает то же значение, что и имя: 4 — текстовый документ.
+    ObjectForm numeric;
+    numeric.properties.append({QStringLiteral("TYPE"), QStringLiteral("4")});
+    templ.setValues(numeric);
+    CHECK_EQ(templ.form().properties.at(0).second.toStdString(), "TextDocument");
+}

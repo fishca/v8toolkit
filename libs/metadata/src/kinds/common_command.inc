@@ -83,7 +83,7 @@ constexpr detail::ObjectKindPropertyEntry kCommonCommandProperties[] = {
 /// контейнер 1.5 с `info` и текстом BSL (ADR-0107, ADR-0108).  При создании
 /// команды модуль не пишется: его создаёт `setpayload`.
 constexpr detail::ObjectKindPayloadEntry kCommonCommandPayloads[] = {
-    {u"2", u"Модуль команды", ObjectPayloadKind::Module, nullptr, 0},
+    {u"2", u"Модуль команды", ObjectPayloadKind::Module, nullptr, 0, nullptr, nullptr},
 };
 
 constexpr detail::ObjectKindEntry kCommonCommandKind = {

@@ -1430,6 +1430,305 @@ bool readVersionsRow(const std::vector<FileRow>& rows, const FileRow** row,
     return true;
 }
 
+/// Алфавит base64 платформы — обычный RFC 4648 (ADR-0109).
+constexpr char16_t kBase64Alphabet[] =
+    u"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// Base64 без переносов: тело картинки и двоичного макета лежит так.
+std::u16string encodeBase64(std::span<const std::uint8_t> bytes) {
+    std::u16string result;
+    result.reserve((bytes.size() + 2) / 3 * 4);
+    std::size_t index = 0;
+    while (index + 3 <= bytes.size()) {
+        const std::uint32_t block = (static_cast<std::uint32_t>(bytes[index]) << 16) |
+                                    (static_cast<std::uint32_t>(bytes[index + 1]) << 8) |
+                                    static_cast<std::uint32_t>(bytes[index + 2]);
+        result += kBase64Alphabet[(block >> 18) & 0x3Fu];
+        result += kBase64Alphabet[(block >> 12) & 0x3Fu];
+        result += kBase64Alphabet[(block >> 6) & 0x3Fu];
+        result += kBase64Alphabet[block & 0x3Fu];
+        index += 3;
+    }
+    const std::size_t rest = bytes.size() - index;
+    if (rest == 1) {
+        const std::uint32_t block = static_cast<std::uint32_t>(bytes[index]) << 16;
+        result += kBase64Alphabet[(block >> 18) & 0x3Fu];
+        result += kBase64Alphabet[(block >> 12) & 0x3Fu];
+        result += u"==";
+    } else if (rest == 2) {
+        const std::uint32_t block = (static_cast<std::uint32_t>(bytes[index]) << 16) |
+                                    (static_cast<std::uint32_t>(bytes[index + 1]) << 8);
+        result += kBase64Alphabet[(block >> 18) & 0x3Fu];
+        result += kBase64Alphabet[(block >> 12) & 0x3Fu];
+        result += kBase64Alphabet[(block >> 6) & 0x3Fu];
+        result += u'=';
+    }
+    return result;
+}
+
+/// Тело base64 в раскладке платформы: строки по 64 символа, разделитель
+/// `\r\r\n`.  Платформа пишет переводы строк payload как `\r\n` поверх тела,
+/// которое уже хранит `\r\n` на каждой строке, поэтому в замеренном payload
+/// (ADR-0109) видно удвоенный `\r`; при чтении любые пробельные символы
+/// пропускаются.
+std::u16string platformBase64Body(std::span<const std::uint8_t> bytes) {
+    const std::u16string plain = encodeBase64(bytes);
+    std::u16string body;
+    body.reserve(plain.size() + plain.size() / 64 * 2);
+    for (std::size_t index = 0; index < plain.size(); index += 64) {
+        if (index != 0) {
+            body += u"\r\r\n";
+        }
+        body.append(plain, index, std::min<std::size_t>(64, plain.size() - index));
+    }
+    return body;
+}
+
+int base64Value16(char16_t ch) {
+    if (ch >= u'A' && ch <= u'Z') {
+        return static_cast<int>(ch - u'A');
+    }
+    if (ch >= u'a' && ch <= u'z') {
+        return static_cast<int>(ch - u'a') + 26;
+    }
+    if (ch >= u'0' && ch <= u'9') {
+        return static_cast<int>(ch - u'0') + 52;
+    }
+    if (ch == u'+') {
+        return 62;
+    }
+    if (ch == u'/') {
+        return 63;
+    }
+    return -1;
+}
+
+/// Декодирует тело base64: `=` завершает данные, переводы строк и пробелы
+/// пропускаются, посторонний символ — ошибка (payload платформы, а не файл
+/// пользователя, поэтому мусор лучше заметить).
+bool decodePlatformBase64(std::u16string_view body, std::vector<std::uint8_t>* bytes,
+                          std::u16string* error) {
+    std::vector<std::uint8_t> result;
+    result.reserve(body.size() * 3 / 4 + 1);
+    std::uint32_t buffer = 0;
+    int bits = 0;
+    for (const char16_t ch : body) {
+        if (ch == u'=') {
+            break;
+        }
+        const int value = base64Value16(ch);
+        if (value < 0) {
+            if (ch == u' ' || ch == u'\t' || ch == u'\r' || ch == u'\n') {
+                continue;
+            }
+            setError(error, u"В base64-теле payload недопустимый символ");
+            return false;
+        }
+        buffer = (buffer << 6) | static_cast<std::uint32_t>(value);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            result.push_back(static_cast<std::uint8_t>((buffer >> bits) & 0xFFu));
+        }
+    }
+    *bytes = std::move(result);
+    return true;
+}
+
+/// Тело base64 из payload: границы данных внутри `{#base64:…}`; пусто —
+/// обёртки нет.
+std::optional<std::u16string_view> base64BodyOf(std::u16string_view text) {
+    const std::size_t open = text.find(u"{#base64:");
+    if (open == std::u16string_view::npos) {
+        return std::nullopt;
+    }
+    const std::size_t start = open + std::size_t{9};
+    const std::size_t close = text.find(u'}', start);
+    if (close == std::u16string_view::npos) {
+        return std::nullopt;
+    }
+    return text.substr(start, close - start);
+}
+
+/// Флаг `LoadTransparent` из заголовка payload картинки
+/// `{1,{<флаг>,0,-1,-1},…}`; если заголовка нет — прозрачности нет.
+void pictureTransparency(std::u16string_view text, bool* transparent) {
+    *transparent = false;
+    std::size_t pos = 0;
+    const auto skipSpace = [&text, &pos] {
+        while (pos < text.size() && (text[pos] == u' ' || text[pos] == u'\t' ||
+                                     text[pos] == u'\r' || text[pos] == u'\n')) {
+            ++pos;
+        }
+    };
+    // `{1,` — версия обёртки, затем `{<флаг>,…}` — заголовок картинки.
+    skipSpace();
+    if (pos >= text.size() || text[pos] != u'{') {
+        return;
+    }
+    ++pos;
+    skipSpace();
+    while (pos < text.size() && isDigit16(text[pos])) {
+        ++pos;
+    }
+    skipSpace();
+    if (pos >= text.size() || text[pos] != u',') {
+        return;
+    }
+    ++pos;
+    skipSpace();
+    if (pos >= text.size() || text[pos] != u'{') {
+        return;
+    }
+    ++pos;
+    skipSpace();
+    *transparent = pos < text.size() && text[pos] == u'1';
+}
+
+/// Текст payload картинки: `{1,{<прозрачность>,0,-1,-1},{{#base64:…}}}`.
+std::u16string renderPicturePayload(std::span<const std::uint8_t> bytes, bool transparent) {
+    std::u16string text = u"{1,\r\n{";
+    text += transparent ? u'1' : u'0';
+    text += u",0,-1,-1},\r\n{\r\n{#base64:";
+    text += platformBase64Body(bytes);
+    text += u"}\r\n}\r\n}";
+    return text;
+}
+
+/// Текст payload двоичного макета: `{1,{#base64:…}}`.
+std::u16string renderBinaryPayload(std::span<const std::uint8_t> bytes) {
+    std::u16string text = u"{1,\r\n{#base64:";
+    text += platformBase64Body(bytes);
+    text += u"}\r\n}";
+    return text;
+}
+
+/// Читает payload картинки: прозрачность из заголовка и байты файла.
+bool parsePicturePayload(std::u16string_view text, bool* transparent,
+                         std::vector<std::uint8_t>* bytes, std::u16string* error) {
+    const std::optional<std::u16string_view> body = base64BodyOf(text);
+    if (!body.has_value()) {
+        setError(error, u"Payload картинки без base64-обёртки");
+        return false;
+    }
+    pictureTransparency(text, transparent);
+    return decodePlatformBase64(*body, bytes, error);
+}
+
+/// Читает payload двоичного макета: байты из base64-обёртки.
+bool parseBinaryPayload(std::u16string_view text, std::vector<std::uint8_t>* bytes,
+                        std::u16string* error) {
+    const std::optional<std::u16string_view> body = base64BodyOf(text);
+    if (!body.has_value()) {
+        setError(error, u"Payload двоичного макета без base64-обёртки");
+        return false;
+    }
+    return decodePlatformBase64(*body, bytes, error);
+}
+
+/// Раскладка payload объекта: у макета её выбирает свойство `TYPE` (base64
+/// только у двоичных данных), у остальных видов она одна (ADR-0109).
+bool payloadBase64Layout(const detail::ObjectKindEntry& entry,
+                         const detail::ObjectKindPayloadEntry& payload,
+                         std::u16string_view descriptorText, bool* base64,
+                         std::u16string* error) {
+    *base64 = true;
+    if (payload.switchProperty == nullptr || payload.switchProperty[0] == u'\0') {
+        return true;
+    }
+    std::vector<CapturedObjectProperty> captured;
+    std::u16string captureError;
+    if (!captureObjectProperties(descriptorText, entry.templateText, &captured, &captureError)) {
+        setError(error, u"Не удалось прочитать свойство «" +
+                            std::u16string(payload.switchProperty) + u"» описателя: " +
+                            captureError);
+        return false;
+    }
+    for (const CapturedObjectProperty& item : captured) {
+        if (v8::base::equalsIgnoreCase(item.key, payload.switchProperty)) {
+            *base64 = v8::base::trim(item.value) == payload.base64Value;
+            return true;
+        }
+    }
+    setError(error, u"В описателе объекта нет свойства «" +
+                        std::u16string(payload.switchProperty) +
+                        u"», от которого зависит раскладка payload");
+    return false;
+}
+
+/// Находит объект и его payload-файл для чтения: вид и суффикс проверяются по
+/// реестру, описатель читается целиком — он нужен раскладке макета.  Отсутствие
+/// файла — не ошибка: `*present` остаётся `false`.
+bool findObjectPayloadFile(const std::filesystem::path& databasePath,
+                           std::u16string_view kind, std::u16string_view name,
+                           std::u16string_view suffix,
+                           const detail::ObjectKindEntry** entryOut,
+                           const detail::ObjectKindPayloadEntry** payloadOut,
+                           std::u16string* descriptorText, bool* present,
+                           std::vector<std::uint8_t>* stored, std::u16string* error) {
+    *entryOut = nullptr;
+    *payloadOut = nullptr;
+    *present = false;
+    const detail::ObjectKindEntry* entry = findObjectKindEntry(kind);
+    if (entry == nullptr) {
+        setError(error, unknownObjectKindMessage(kind));
+        return false;
+    }
+    const detail::ObjectKindPayloadEntry* payload = findKindPayload(*entry, suffix);
+    if (payload == nullptr) {
+        setError(error, unknownPayloadMessage(*entry, suffix));
+        return false;
+    }
+    const std::unique_ptr<Database> database = Database::open(databasePath, error);
+    if (database == nullptr) {
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (currentFileTable(*database, &rows, error) == nullptr) {
+        return false;
+    }
+    std::u16string configText;
+    if (!loadConfigRowText(rows, &configText, nullptr, error)) {
+        return false;
+    }
+    std::u16string uuid;
+    ObjectHeader header;
+    if (!findObjectByName(rows, configText, *entry, name, &uuid, &header, nullptr, error)) {
+        return false;
+    }
+    const FileRow* descriptorRow = findFile(rows, uuid);
+    if (descriptorRow == nullptr) {
+        setError(error, u"В конфигурации нет описателя объекта «" + v8::base::trim(name) + u"»");
+        return false;
+    }
+    const std::optional<std::u16string> descriptor = decodePayload(descriptorRow->stored, error);
+    if (!descriptor.has_value()) {
+        return false;
+    }
+    *descriptorText = *descriptor;
+    *entryOut = entry;
+    *payloadOut = payload;
+    const FileRow* row = findFile(rows, uuid + u"." + payload->suffix);
+    if (row == nullptr) {
+        return true;
+    }
+    const std::optional<std::vector<std::uint8_t>> inflated =
+        v8::storage::inflateRaw(row->stored, v8::storage::kDefaultInflateLimit, error);
+    if (!inflated.has_value()) {
+        return false;
+    }
+    *stored = std::move(*inflated);
+    *present = true;
+    return true;
+}
+
+/// True, когда payload вида хранится байтами, а не текстом (ADR-0109).
+bool payloadIsBinary(const detail::ObjectKindPayloadEntry& payload) {
+    return payload.kind == ObjectPayloadKind::Binary ||
+           payload.kind == ObjectPayloadKind::Picture ||
+           payload.kind == ObjectPayloadKind::Raw;
+}
+
 } // namespace
 
 const std::vector<ObjectKindInfo>& objectKinds() {
@@ -2003,44 +2302,26 @@ bool readObjectPayload(const std::filesystem::path& databasePath, std::u16string
         return false;
     }
     text->clear();
-    const detail::ObjectKindEntry* entry = findObjectKindEntry(kind);
-    if (entry == nullptr) {
-        setError(error, unknownObjectKindMessage(kind));
+    const detail::ObjectKindEntry* entry = nullptr;
+    const detail::ObjectKindPayloadEntry* payload = nullptr;
+    std::u16string descriptorText;
+    std::vector<std::uint8_t> stored;
+    bool present = false;
+    if (!findObjectPayloadFile(databasePath, kind, name, suffix, &entry, &payload, &descriptorText,
+                               &present, &stored, error)) {
         return false;
     }
-    const detail::ObjectKindPayloadEntry* payload = findKindPayload(*entry, suffix);
-    if (payload == nullptr) {
-        setError(error, unknownPayloadMessage(*entry, suffix));
+    if (payloadIsBinary(*payload)) {
+        setError(error, u"Payload «" + std::u16string(payload->suffix) + u"» вида «" +
+                            std::u16string(entry->title) + u"» хранится байтами — используйте "
+                            u"readObjectPayloadBytes");
         return false;
     }
-    const std::unique_ptr<Database> database = Database::open(databasePath, error);
-    if (database == nullptr) {
-        return false;
-    }
-    std::vector<FileRow> rows;
-    if (currentFileTable(*database, &rows, error) == nullptr) {
-        return false;
-    }
-    std::u16string configText;
-    if (!loadConfigRowText(rows, &configText, nullptr, error)) {
-        return false;
-    }
-    std::u16string uuid;
-    ObjectHeader header;
-    if (!findObjectByName(rows, configText, *entry, name, &uuid, &header, nullptr, error)) {
-        return false;
-    }
-    const FileRow* row = findFile(rows, uuid + u"." + payload->suffix);
-    if (row == nullptr) {
+    if (!present) {
         return true;
     }
-    const std::optional<std::vector<std::uint8_t>> inflated =
-        v8::storage::inflateRaw(row->stored, v8::storage::kDefaultInflateLimit, error);
-    if (!inflated.has_value()) {
-        return false;
-    }
     if (payload->kind == ObjectPayloadKind::Module) {
-        const std::optional<std::u16string> moduleText = decodeModulePayload(*inflated);
+        const std::optional<std::u16string> moduleText = decodeModulePayload(stored);
         if (!moduleText.has_value()) {
             setError(error, u"Не удалось прочитать текст модуля из payload «" +
                                 v8::base::trim(name) + u"»");
@@ -2049,13 +2330,62 @@ bool readObjectPayload(const std::filesystem::path& databasePath, std::u16string
         *text = *moduleText;
         return true;
     }
-    const std::optional<std::u16string> formText = cf::decodeText(*inflated);
+    const std::optional<std::u16string> formText = cf::decodeText(stored);
     if (!formText.has_value()) {
         setError(error, u"Не удалось прочитать текст формы из payload «" +
                             v8::base::trim(name) + u"»");
         return false;
     }
     *text = *formText;
+    return true;
+}
+
+bool readObjectPayloadBytes(const std::filesystem::path& databasePath,
+                            std::u16string_view kind, std::u16string_view name,
+                            std::u16string_view suffix, std::vector<std::uint8_t>* bytes,
+                            std::u16string* error) {
+    if (bytes == nullptr) {
+        setError(error, u"Не передан приёмник байтов payload");
+        return false;
+    }
+    bytes->clear();
+    const detail::ObjectKindEntry* entry = nullptr;
+    const detail::ObjectKindPayloadEntry* payload = nullptr;
+    std::u16string descriptorText;
+    std::vector<std::uint8_t> stored;
+    bool present = false;
+    if (!findObjectPayloadFile(databasePath, kind, name, suffix, &entry, &payload, &descriptorText,
+                               &present, &stored, error)) {
+        return false;
+    }
+    if (!present) {
+        return true;
+    }
+    bool base64 = true;
+    if (!payloadBase64Layout(*entry, *payload, descriptorText, &base64, error)) {
+        return false;
+    }
+    if (payload->kind == ObjectPayloadKind::Picture) {
+        const std::optional<std::u16string> text = cf::decodeText(stored);
+        if (!text.has_value()) {
+            setError(error, u"Не удалось прочитать текст payload картинки «" +
+                                v8::base::trim(name) + u"»");
+            return false;
+        }
+        bool transparent = false;
+        return parsePicturePayload(*text, &transparent, bytes, error);
+    }
+    if (payload->kind == ObjectPayloadKind::Binary && base64) {
+        const std::optional<std::u16string> text = cf::decodeText(stored);
+        if (!text.has_value()) {
+            setError(error, u"Не удалось прочитать текст payload макета «" +
+                                v8::base::trim(name) + u"»");
+            return false;
+        }
+        return parseBinaryPayload(*text, bytes, error);
+    }
+    // Тело формы, модуль, макет с сырым телом: байты payload как они лежат.
+    *bytes = std::move(stored);
     return true;
 }
 
@@ -2077,6 +2407,12 @@ bool writeObjectPayload(DatabaseEditor& editor, std::u16string_view kind,
     const detail::ObjectKindPayloadEntry* payload = findKindPayload(*entry, suffix);
     if (payload == nullptr) {
         setError(error, unknownPayloadMessage(*entry, suffix));
+        return false;
+    }
+    if (payloadIsBinary(*payload)) {
+        setError(error, u"Payload «" + std::u16string(payload->suffix) + u"» вида «" +
+                            std::u16string(entry->title) + u"» хранится байтами — используйте "
+                            u"writeObjectPayloadBytes");
         return false;
     }
     std::vector<FileRow> rows;
@@ -2134,6 +2470,115 @@ bool writeObjectPayload(DatabaseEditor& editor, std::u16string_view kind,
             return false;
         }
     } else if (!replaceFileRow(editor, kConfigTable, *payloadRow, stored, bytes.size(), error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    if (!replaceFileRow(editor, kConfigTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(),
+                        error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = uuid;
+        result->name = v8::base::trim(name);
+        result->configurationCreated = configurationCreated;
+        result->cachesReset = cachesReset;
+    }
+    return true;
+}
+
+bool writeObjectPayloadBytes(DatabaseEditor& editor, std::u16string_view kind,
+                             std::u16string_view name, std::u16string_view suffix,
+                             const std::vector<std::uint8_t>& bytes, ObjectResult* result,
+                             std::u16string* error) {
+    const detail::ObjectKindEntry* entry = findObjectKindEntry(kind);
+    if (entry == nullptr) {
+        setError(error, unknownObjectKindMessage(kind));
+        return false;
+    }
+    if (entry->storage == ObjectKindStorage::Staged) {
+        setError(error, u"Вид «" + std::u16string(entry->title) +
+                            u"» пишется в неприменённую конфигурацию — эта ветка движка ещё "
+                            u"не реализована");
+        return false;
+    }
+    const detail::ObjectKindPayloadEntry* payload = findKindPayload(*entry, suffix);
+    if (payload == nullptr) {
+        setError(error, unknownPayloadMessage(*entry, suffix));
+        return false;
+    }
+    std::vector<FileRow> rows;
+    std::u16string configText;
+    bool configurationCreated = false;
+    std::size_t cachesReset = 0;
+    if (!loadWorkingConfiguration(editor, &rows, &configText, nullptr, &configurationCreated,
+                                  &cachesReset, error)) {
+        return false;
+    }
+    std::u16string uuid;
+    ObjectHeader header;
+    if (!findObjectByName(rows, configText, *entry, name, &uuid, &header, nullptr, error)) {
+        return false;
+    }
+    const FileRow* descriptorRow = findFile(rows, uuid);
+    if (descriptorRow == nullptr) {
+        setError(error, u"В конфигурации нет описателя объекта «" + v8::base::trim(name) + u"»");
+        return false;
+    }
+    const std::optional<std::u16string> descriptor = decodePayload(descriptorRow->stored, error);
+    if (!descriptor.has_value()) {
+        return false;
+    }
+    bool base64 = true;
+    if (!payloadBase64Layout(*entry, *payload, *descriptor, &base64, error)) {
+        return false;
+    }
+    const std::u16string fileName = uuid + u"." + payload->suffix;
+    const FileRow* payloadRow = findFile(rows, fileName);
+    std::vector<std::uint8_t> payloadBytes;
+    if (payload->kind == ObjectPayloadKind::Picture) {
+        // Прозрачность — свойство картинки, а не файла: при замене изображения
+        // она остаётся прежней, размер файла платформа берёт из самого файла.
+        bool transparent = false;
+        if (payloadRow != nullptr) {
+            const std::optional<std::vector<std::uint8_t>> existing =
+                v8::storage::inflateRaw(payloadRow->stored, v8::storage::kDefaultInflateLimit,
+                                        error);
+            if (!existing.has_value()) {
+                return false;
+            }
+            const std::optional<std::u16string> text = cf::decodeText(*existing);
+            if (!text.has_value()) {
+                setError(error, u"Не удалось прочитать текст payload картинки «" +
+                                    v8::base::trim(name) + u"»");
+                return false;
+            }
+            pictureTransparency(*text, &transparent);
+        }
+        payloadBytes = encodePayload(renderPicturePayload(bytes, transparent));
+    } else if (payload->kind == ObjectPayloadKind::Binary && base64) {
+        payloadBytes = encodePayload(renderBinaryPayload(bytes));
+    } else {
+        payloadBytes = bytes;
+    }
+    const FileRow* versionsRow = nullptr;
+    std::u16string versionsText;
+    if (!readVersionsRow(rows, &versionsRow, &versionsText, error)) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedVersions =
+        upsertVersion(versionsText, fileName, error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> stored = v8::storage::deflateStored(payloadBytes);
+    if (payloadRow == nullptr) {
+        if (!appendFileRow(editor, kConfigTable, fileName, u"0", numberText(payloadBytes.size()),
+                           u"0", stored, error)) {
+            return false;
+        }
+    } else if (!replaceFileRow(editor, kConfigTable, *payloadRow, stored, payloadBytes.size(),
+                               error)) {
         return false;
     }
     const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);

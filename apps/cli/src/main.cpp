@@ -99,6 +99,19 @@ std::u16string readSource(const std::filesystem::path& path, std::u16string* err
     return v8::base::fromUtf8(bytes);
 }
 
+/// Файл payload байтами: картинка и макет пишутся как есть, без разбора
+/// кодировки.
+bool readBytesFile(const std::filesystem::path& path, std::vector<std::uint8_t>* bytes,
+                   std::u16string* error) {
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        *error = u"Не удалось открыть файл: " + path.u16string();
+        return false;
+    }
+    bytes->assign(std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>());
+    return true;
+}
+
 void printDiagnostics(const v8::base::DiagnosticSink& diagnostics) {
     for (const v8::base::Diagnostic& diagnostic : diagnostics.diagnostics()) {
         printError(v8::base::formatDiagnostic(diagnostic));
@@ -222,8 +235,10 @@ void printUsage() {
     printLine(u"                                                 [--property ключ=значение]");
     printLine(u"  v8tool 1cd removeobject <файл.1CD> <вид> <имя>");
     printLine(u"                                                 вид — CommonForm («Общие формы»), "
-              u"CommonCommand («Общие "
-              u"команды»), CommandGroup («Группы команд»), "
+              u"CommonTemplate («Общие макеты»),");
+    printLine(u"                                                 CommonPicture («Общие картинки»), "
+              u"CommonCommand («Общие команды»),");
+    printLine(u"                                                 CommandGroup («Группы команд»), "
               u"SettingsStorage («Хранилища настроек»),");
     printLine(u"                                                 FunctionalOption («Функциональные "
               u"опции»), FunctionalOptionsParameter («Параметры");
@@ -238,10 +253,16 @@ void printUsage() {
               u"(группа общей команды обязательна),");
     printLine(u"                                                 --property type=Catalog.Товары "
               u"(набор типов определяемого типа — через «;»)");
+    printLine(u"                                                 --property type=TextDocument "
+              u"(тип общего макета),");
+    printLine(u"                                                 --property choice=true "
+              u"(доступность картинки для выбора)");
     printLine(u"                                                 (--dry-run, --no-backup)");
     printLine(u"  v8tool 1cd payload <файл.1CD> <вид> <имя> <суффикс> [--out <файл>]");
     printLine(u"                                                 текст payload: у формы — тело "
-              u"формы, у модуля — BSL");
+              u"формы, у модуля — BSL;");
+    printLine(u"                                                 у картинки и макета — байты, "
+              u"выгружаются в файл --out");
     printLine(u"  v8tool 1cd setpayload <файл.1CD> <вид> <имя> <суффикс>");
     printLine(u"                                                 (--text <текст>|--file <файл>) "
               u"(--dry-run, --no-backup)");
@@ -3849,12 +3870,24 @@ int runObjectKindCommand(const std::string& subcommand,
         if (!payloads.empty()) {
             printLine(u"Payload:");
             for (const v8::metadata::ObjectPayloadInfo& payload : payloads) {
-                std::u16string text;
                 std::u16string payloadError;
                 std::u16string status = u"нет";
-                if (v8::metadata::readObjectPayload(basePath, info.kind, info.name,
-                                                    payload.suffix, &text, &payloadError)) {
-                    if (!text.empty()) {
+                const bool binary = payload.kind == v8::metadata::ObjectPayloadKind::Binary ||
+                                    payload.kind == v8::metadata::ObjectPayloadKind::Picture ||
+                                    payload.kind == v8::metadata::ObjectPayloadKind::Raw;
+                if (binary) {
+                    std::vector<std::uint8_t> bytes;
+                    if (v8::metadata::readObjectPayloadBytes(basePath, info.kind, info.name,
+                                                             payload.suffix, &bytes, &payloadError) &&
+                        !bytes.empty()) {
+                        status = u"есть, " +
+                                 u16Number(static_cast<std::uint64_t>(bytes.size())) + u" байт";
+                    }
+                } else {
+                    std::u16string text;
+                    if (v8::metadata::readObjectPayload(basePath, info.kind, info.name,
+                                                        payload.suffix, &text, &payloadError) &&
+                        !text.empty()) {
                         status = u"есть";
                     }
                 }
@@ -3997,7 +4030,50 @@ int runObjectPayloadCommand(const std::string& subcommand,
     const std::u16string name = v8::base::fromUtf8(args[5]);
     const std::u16string suffix = v8::base::fromUtf8(args[6]);
     std::u16string error;
+    // Раскладку payload выбирает вид: у картинки и макета тело лежит байтами
+    // (ADR-0109), у формы и модуля — текстом.
+    bool binary = false;
+    {
+        std::u16string target = v8::base::trim(suffix);
+        if (!target.empty() && target.front() == u'.') {
+            target.erase(target.begin());
+        }
+        for (const v8::metadata::ObjectPayloadInfo& payload :
+             v8::metadata::objectKindPayloads(kind)) {
+            if (payload.suffix == target) {
+                binary = payload.kind == v8::metadata::ObjectPayloadKind::Binary ||
+                         payload.kind == v8::metadata::ObjectPayloadKind::Picture ||
+                         payload.kind == v8::metadata::ObjectPayloadKind::Raw;
+                break;
+            }
+        }
+    }
     if (subcommand == "payload") {
+        if (binary) {
+            std::vector<std::uint8_t> bytes;
+            if (!v8::metadata::readObjectPayloadBytes(basePath, kind, name, suffix, &bytes,
+                                                      &error)) {
+                printError(error);
+                return 1;
+            }
+            if (args.size() >= 9 && args[7] == "--out") {
+                if (!writeBytes(std::filesystem::path(args[8]), bytes, &error)) {
+                    printError(error);
+                    return 1;
+                }
+                printLine(u"Payload «" + suffix + u"» выгружен в " + v8::base::fromUtf8(args[8]) +
+                          u" (" + u16Number(static_cast<std::uint64_t>(bytes.size())) + u" Б)");
+                return 0;
+            }
+            if (bytes.empty()) {
+                printLine(u"(payload отсутствует или пуст)");
+            } else {
+                printLine(u"Payload «" + suffix + u"»: " +
+                          u16Number(static_cast<std::uint64_t>(bytes.size())) +
+                          u" байт — выгрузите файл параметром --out");
+            }
+            return 0;
+        }
         std::u16string text;
         if (!v8::metadata::readObjectPayload(basePath, kind, name, suffix, &text, &error)) {
             printError(error);
@@ -4029,19 +4105,33 @@ int runObjectPayloadCommand(const std::string& subcommand,
 
     v8::storage::WriteOptions options;
     std::u16string text;
+    std::vector<std::uint8_t> bytes;
     bool haveText = false;
+    bool haveBytes = false;
     for (std::size_t i = 7; i < args.size(); ++i) {
         if (args[i] == "--text" && i + 1 < args.size()) {
+            if (binary) {
+                printError(u"Payload «" + suffix + u"» хранится байтами — используйте --file");
+                return 2;
+            }
             text = v8::base::fromUtf8(args[++i]);
             haveText = true;
         } else if (args[i] == "--file" && i + 1 < args.size()) {
             std::u16string readError;
-            text = readSource(std::filesystem::path(args[++i]), &readError);
-            if (!readError.empty()) {
-                printError(readError);
-                return 1;
+            if (binary) {
+                if (!readBytesFile(std::filesystem::path(args[++i]), &bytes, &readError)) {
+                    printError(readError);
+                    return 1;
+                }
+                haveBytes = true;
+            } else {
+                text = readSource(std::filesystem::path(args[++i]), &readError);
+                if (!readError.empty()) {
+                    printError(readError);
+                    return 1;
+                }
+                haveText = true;
             }
-            haveText = true;
         } else if (args[i] == "--dry-run") {
             options.dryRun = true;
         } else if (args[i] == "--no-backup") {
@@ -4051,7 +4141,7 @@ int runObjectPayloadCommand(const std::string& subcommand,
             return 2;
         }
     }
-    if (!haveText) {
+    if (!haveText && !haveBytes) {
         printError(u"Не указано содержимое: --text <текст> или --file <файл>");
         return 2;
     }
@@ -4062,8 +4152,12 @@ int runObjectPayloadCommand(const std::string& subcommand,
         return 1;
     }
     v8::metadata::ObjectResult result;
-    if (!v8::metadata::writeObjectPayload(*editor, kind, name, suffix, text, &result, &error) ||
-        !editor->save(&error)) {
+    const bool written =
+        haveBytes ? v8::metadata::writeObjectPayloadBytes(*editor, kind, name, suffix, bytes,
+                                                          &result, &error)
+                  : v8::metadata::writeObjectPayload(*editor, kind, name, suffix, text, &result,
+                                                     &error);
+    if (!written || !editor->save(&error)) {
         printError(error);
         return 1;
     }
