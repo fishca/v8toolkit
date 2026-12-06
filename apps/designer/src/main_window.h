@@ -12,6 +12,7 @@
 #include "catalog_edit.h"
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/config_writer.h"
+#include "v8/metadata/object_kinds.h"
 
 class QAction;
 class QCloseEvent;
@@ -131,6 +132,16 @@ public:
     bool addScheduledJobFromTree();
     bool editScheduledJob(int categoryIndex, int objectIndex, bool interactive);
     bool removeScheduledJob(int categoryIndex, int objectIndex, bool interactive);
+    /// Общий движок видов (ADR-0103): создание из меню ветки, правка свойств и
+    /// удаление объекта любого вида, описанного в `objectKinds()`.
+    bool addObjectKindFromTree(const std::u16string& kindId);
+    bool editGenericObject(int categoryIndex, int objectIndex, bool interactive);
+    bool removeGenericObject(int categoryIndex, int objectIndex, bool interactive);
+    /// Пишет новый объект общего вида без диалога: общий путь для меню и
+    /// smoke-флага `--add-object-kind`.
+    bool createObjectKind(const v8::metadata::ObjectDraft& draft);
+    /// Smoke-путь: добавить объект общего вида по имени вида.
+    bool addObjectKindByName(const QString& kind, const QString& name);
     bool addExchangePlanFromTree();
     bool editExchangePlan(int categoryIndex, int objectIndex, bool interactive);
     bool removeExchangePlan(int categoryIndex, int objectIndex, bool interactive);

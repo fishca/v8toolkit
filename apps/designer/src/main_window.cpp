@@ -64,6 +64,7 @@
 #include "filter_criterion_dialog.h"
 #include "event_subscription_dialog.h"
 #include "scheduled_job_dialog.h"
+#include "object_dialog.h"
 #include "session_parameter_dialog.h"
 #include "catalog_edit.h"
 #include "catalog_attribute_dialog.h"
@@ -2435,6 +2436,23 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         return;
     }
 
+    // Ветка вида, описанного общим движком: подпись и вид берутся из реестра,
+    // отдельного кода для нового вида не нужно (ADR-0103).
+    if (kind == static_cast<int>(TreeNodeKind::Category)) {
+        const v8::metadata::ObjectKindInfo* genericKind =
+            v8::metadata::findObjectKindByCollection(
+                item->data(0, ItemGuidRole).toString().toStdU16String());
+        if (genericKind != nullptr) {
+            QMenu menu(this);
+            QAction* action = menu.addAction(toQString(genericKind->addActionTitle));
+            const std::u16string kindId = genericKind->id;
+            connect(action, &QAction::triggered, this,
+                    [this, kindId] { addObjectKindFromTree(kindId); });
+            menu.exec(tree_->viewport()->mapToGlobal(anchor));
+            return;
+        }
+    }
+
     if (kind == static_cast<int>(TreeNodeKind::Category) &&
         item->data(0, ItemGuidRole).toString() ==
             QStringLiteral("24c43748-c938-45d0-8d14-01424a72b11e")) {
@@ -2905,9 +2923,11 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
     const bool isFilterCriterion = object.typeTitle == u"Критерий отбора";
     const bool isEventSubscription = object.typeTitle == u"Подписка на событие";
     const bool isScheduledJob = object.typeTitle == u"Регламентное задание";
+    const v8::metadata::ObjectKindInfo* genericKind =
+        v8::metadata::findObjectKind(object.typeTitle);
     if (modules.empty() && !opensBody && !isCatalog && !isSessionParameter &&
         !isCommonAttribute && !isExchangePlan && !isFilterCriterion && !isEventSubscription &&
-        !isScheduledJob) {
+        !isScheduledJob && genericKind == nullptr) {
         return;
     }
 
@@ -3020,6 +3040,20 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
             menu.addAction(QStringLiteral("Удалить регламентное задание…"));
         connect(remove, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             removeScheduledJob(categoryIndex, objectIndex, true);
+        });
+        if (!modules.empty()) {
+            menu.addSeparator();
+        }
+    }
+    // Объект вида из общего движка: подписи пунктов тоже из реестра (ADR-0103).
+    if (genericKind != nullptr) {
+        QAction* properties = menu.addAction(toQString(genericKind->editActionTitle));
+        connect(properties, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            editGenericObject(categoryIndex, objectIndex, true);
+        });
+        QAction* remove = menu.addAction(toQString(genericKind->removeActionTitle));
+        connect(remove, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            removeGenericObject(categoryIndex, objectIndex, true);
         });
         if (!modules.empty()) {
             menu.addSeparator();
@@ -3850,6 +3884,222 @@ bool MainWindow::removeScheduledJob(int categoryIndex, int objectIndex, bool int
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Регламентное задание «%1» удалено").arg(name));
+    return true;
+}
+
+bool MainWindow::addObjectKindFromTree(const std::u16string& kindId) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    const v8::metadata::ObjectKindInfo* kind = v8::metadata::findObjectKind(kindId);
+    if (kind == nullptr) {
+        return false;
+    }
+    ObjectDialog dialog(toQString(kind->id), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    const ObjectForm form = dialog.form();
+    v8::metadata::ObjectDraft draft;
+    draft.kind = kind->id;
+    draft.name = form.name.toStdU16String();
+    draft.synonym = form.synonym.toStdU16String();
+    draft.comment = form.comment.toStdU16String();
+    for (const QPair<QString, QString>& property : form.properties) {
+        draft.properties.emplace_back(property.first.toStdU16String(),
+                                      property.second.toStdU16String());
+    }
+    return createObjectKind(draft);
+}
+
+bool MainWindow::createObjectKind(const v8::metadata::ObjectDraft& draft) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    const v8::metadata::ObjectKindInfo* kind = v8::metadata::findObjectKind(draft.kind);
+    if (kind == nullptr) {
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    const QString title = toQString(kind->title);
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, title, toQString(failure));
+        return false;
+    }
+    v8::metadata::ObjectResult result;
+    if (!v8::metadata::addObject(*editor, draft, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, title, toQString(failure));
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Создан объект: %1 «%2»").arg(title, toQString(result.name)));
+    appendConfigurationBootstrapOutput(result.configurationCreated, result.cachesReset);
+    return true;
+}
+
+bool MainWindow::addObjectKindByName(const QString& kind, const QString& name) {
+    const v8::metadata::ObjectKindInfo* info =
+        v8::metadata::findObjectKind(kind.toStdU16String());
+    if (info == nullptr) {
+        return false;
+    }
+    v8::metadata::ObjectDraft draft;
+    draft.kind = info->id;
+    draft.name = name.toStdU16String();
+    return createObjectKind(draft);
+}
+
+bool MainWindow::editGenericObject(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    const v8::metadata::ObjectKindInfo* kind = v8::metadata::findObjectKind(object.typeTitle);
+    if (kind == nullptr) {
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    const QString title = toQString(kind->title);
+    std::u16string failure;
+    v8::metadata::ObjectInfo info;
+    if (!v8::metadata::readObject(database, kind->id, object.name, &info, &failure)) {
+        if (interactive) {
+            QMessageBox::warning(this, title, toQString(failure));
+        }
+        return false;
+    }
+    ObjectForm form;
+    form.name = toQString(info.name);
+    form.synonym = toQString(info.synonym);
+    form.comment = toQString(info.comment);
+    for (const auto& [key, value] : info.properties) {
+        form.properties.append({toQString(key), toQString(value)});
+    }
+    ObjectDialog dialog(toQString(kind->id), this);
+    dialog.setValues(form);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    form = dialog.form();
+    v8::metadata::ObjectUpdate update;
+    update.kind = kind->id;
+    update.name = info.name;
+    update.newName = form.name.toStdU16String();
+    update.synonym = form.synonym.toStdU16String();
+    update.comment = form.comment.toStdU16String();
+    for (const QPair<QString, QString>& property : form.properties) {
+        update.properties.emplace_back(property.first.toStdU16String(),
+                                       property.second.toStdU16String());
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, title, toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::ObjectResult result;
+    if (!v8::metadata::updateObject(*editor, update, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, title, toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Сохранён объект: %1 «%2»").arg(title, toQString(result.name)));
+    return true;
+}
+
+bool MainWindow::removeGenericObject(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    const v8::metadata::ObjectKindInfo* kind = v8::metadata::findObjectKind(object.typeTitle);
+    if (kind == nullptr) {
+        return false;
+    }
+    const QString title = toQString(kind->title);
+    const QString name = toQString(object.name);
+    const std::u16string objectName = object.name;
+    QString removeAction = toQString(kind->removeActionTitle);
+    if (removeAction.endsWith(QStringLiteral("…"))) {
+        removeAction.chop(1);
+    }
+    if (interactive &&
+        QMessageBox::question(this, removeAction,
+                              QStringLiteral("%1 «%2»?").arg(removeAction, name)) !=
+            QMessageBox::Yes) {
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        return false;
+    }
+    if (!v8::metadata::removeObject(*editor, kind->id, objectName, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, title, toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Удалён объект: %1 «%2»").arg(title, name));
     return true;
 }
 

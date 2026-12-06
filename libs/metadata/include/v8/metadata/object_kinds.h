@@ -39,12 +39,34 @@ struct ObjectKindInfo {
     /// Context menu caption of the collection branch:
     /// «Добавить группу команд…».
     std::u16string addActionTitle;
+    /// Context menu caption of an object: «Свойства группы команд…».
+    std::u16string editActionTitle;
+    /// Context menu caption of an object: «Удалить группу команд…».
+    std::u16string removeActionTitle;
     /// GUID of the class list in the configuration text.
     std::u16string collectionUuid;
     ObjectKindStorage storage = ObjectKindStorage::Applied;
     /// True when applying the configuration creates tables for the kind; such
     /// kinds are written to the staged configuration first.
     bool createsTables = false;
+};
+
+/// A named value of an object property: the number the platform writes into
+/// the descriptor and the caption the dialog shows (ADR-0103).
+struct ObjectPropertyValue {
+    std::u16string name;   ///< `ActionsPanel`
+    std::u16string number; ///< `4`
+    std::u16string title;  ///< «Панель действий»
+};
+
+/// A property of the descriptor template the generic writer can set.  The
+/// template starts with `defaultValue`; `values` lists the accepted named
+/// values, numbers are accepted too.  Empty `values` means a free-form value.
+struct ObjectPropertyInfo {
+    std::u16string key;          ///< `CATEGORY`
+    std::u16string title;        ///< «Категория»
+    std::u16string defaultValue; ///< `4`
+    std::vector<ObjectPropertyValue> values;
 };
 
 /// Every kind the generic writer can create, read, update and delete.
@@ -55,6 +77,13 @@ const std::vector<ObjectKindInfo>& objectKinds();
 /// the kind is unknown.
 const ObjectKindInfo* findObjectKind(std::u16string_view idOrTitle);
 
+/// Finds a kind by the GUID of its collection in the configuration root;
+/// nullptr when no generic kind writes that collection.
+const ObjectKindInfo* findObjectKindByCollection(std::u16string_view collectionUuid);
+
+/// Properties of the kind's descriptor template; empty for an unknown kind.
+std::vector<ObjectPropertyInfo> objectKindProperties(std::u16string_view idOrTitle);
+
 /// An object of a generic kind as the reader sees it.
 struct ObjectInfo {
     std::u16string uuid;
@@ -62,6 +91,10 @@ struct ObjectInfo {
     std::u16string name;
     std::u16string synonym;
     std::u16string comment;
+    /// Values of the template properties as the descriptor stores them, in the
+    /// order of `objectKindProperties`.  Empty when the descriptor text does
+    /// not match the kind template.
+    std::vector<std::pair<std::u16string, std::u16string>> properties;
 };
 
 /// Draft of a new object: name is validated and must be free; an empty uuid
@@ -83,6 +116,9 @@ struct ObjectUpdate {
     std::optional<std::u16string> newName;
     std::optional<std::u16string> synonym;
     std::optional<std::u16string> comment;
+    /// Property values to rewrite; keys must belong to the kind, values are
+    /// names or platform numbers.  Empty — every property stays as is.
+    std::vector<std::pair<std::u16string, std::u16string>> properties;
 };
 
 struct ObjectResult {

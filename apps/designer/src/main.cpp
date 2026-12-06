@@ -165,6 +165,10 @@ int main(int argc, char** argv) {
             i += 2;
             continue;
         }
+        if (argument == QStringLiteral("--add-object-kind")) {
+            i += 2;
+            continue;
+        }
         if (argument == QStringLiteral("--open-form-xml")) {
             ++i;
             continue;
@@ -225,6 +229,16 @@ int main(int argc, char** argv) {
     if (addSessionParamIndex >= 0 && addSessionParamIndex + 2 < arguments.size()) {
         if (!window.addSessionParameterByName(arguments.at(addSessionParamIndex + 1),
                                               arguments.at(addSessionParamIndex + 2))) {
+            catalogFailed = true;
+        }
+    }
+
+    // `--add-object-kind <вид> <имя>` пишет объект тем же путём, что и пункт
+    // меню ветки, и проверяет обновление дерева (ADR-0103).
+    const int addObjectKindIndex = arguments.indexOf(QStringLiteral("--add-object-kind"));
+    if (addObjectKindIndex >= 0 && addObjectKindIndex + 2 < arguments.size()) {
+        if (!window.addObjectKindByName(arguments.at(addObjectKindIndex + 1),
+                                        arguments.at(addObjectKindIndex + 2))) {
             catalogFailed = true;
         }
     }

@@ -1,24 +1,43 @@
 namespace detail {
 
+/// Значение свойства вида: имя платформы, число в описателе и подпись диалога.
+struct ObjectKindPropertyValueEntry {
+    const char16_t* name;
+    const char16_t* number;
+    const char16_t* title;
+};
+
+/// Свойство описателя, которое умеет править движок.  `defaultValue` — значение,
+/// с которым вид создаётся; пустой список `values` — свободное значение (не у
+/// группы команд: у неё все свойства именованные).
+struct ObjectKindPropertyEntry {
+    const char16_t* key;
+    const char16_t* title;
+    const char16_t* defaultValue;
+    std::span<const ObjectKindPropertyValueEntry> values;
+};
+
 /// Внутренняя запись реестра видов: публичные поля плюс шаблон описателя и
 /// значения заполнителей по умолчанию.  Шаблон снят с платформы 8.3.27
 /// (ADR-0104): UUID объекта, имя, синоним и комментарий подставляются при
-/// создании, остальное — идентификаторы и значения свойств по умолчанию.
+/// создании, свойства — из `properties`.
 struct ObjectKindEntry {
     const char16_t* id;
     const char16_t* title;
     const char16_t* pluralTitle;
     const char16_t* addActionTitle;
+    const char16_t* editActionTitle;
+    const char16_t* removeActionTitle;
     const char16_t* collectionUuid;
     ObjectKindStorage storage;
     bool createsTables;
     const char16_t* templateText;
-    /// `KEY=VALUE;KEY=VALUE` — значения заполнителей, которые не зависят от
-    /// объекта (например, вид группы команд).
+    /// `KEY=VALUE;KEY=VALUE` — значения заполнителей, которые не являются
+    /// настраиваемыми свойствами (например, служебные поля описателя).
     const char16_t* defaults;
-    /// Допустимые именованные значения свойств:
-    /// `KEY=1:Имя,2:Имя;KEY2=…`; при записи имя заменяется числом платформы.
-    const char16_t* valueMappings;
+    /// Заполнители шаблона, которые показываются в диалоге и правятся
+    /// именованными значениями.
+    std::span<const ObjectKindPropertyEntry> properties;
 };
 
 } // namespace detail

@@ -154,6 +154,108 @@ bool applyObjectPlaceholders(
     return true;
 }
 
+/// Часть шаблона описателя: литеральный текст или заполнитель `@KEY@`.
+struct ObjectTemplatePart {
+    bool placeholder = false;
+    std::u16string text;
+};
+
+/// Шаблон режется на литералы и заполнители: по литералам значение свойства
+/// находится в тексте описателя, прочитанного из конфигурации.
+bool splitObjectTemplate(std::u16string_view text, std::vector<ObjectTemplatePart>* parts,
+                         std::u16string* error) {
+    parts->clear();
+    std::size_t i = 0;
+    std::size_t literalStart = 0;
+    while (i < text.size()) {
+        if (text[i] != u'@') {
+            ++i;
+            continue;
+        }
+        const std::size_t close = text.find(u'@', i + 1);
+        if (close == std::u16string_view::npos) {
+            setError(error, u"Незакрытый заполнитель в шаблоне вида объекта");
+            return false;
+        }
+        if (literalStart < i) {
+            parts->push_back({false, std::u16string(text.substr(literalStart, i - literalStart))});
+        }
+        const std::u16string key(text.substr(i + 1, close - i - 1));
+        if (key.empty()) {
+            setError(error, u"Пустой заполнитель в шаблоне вида объекта");
+            return false;
+        }
+        parts->push_back({true, key});
+        i = close + 1;
+        literalStart = i;
+    }
+    if (literalStart < text.size()) {
+        parts->push_back({false, std::u16string(text.substr(literalStart))});
+    }
+    return true;
+}
+
+/// Свойство, найденное в тексте описателя: границы значения в тексте и само
+/// значение в том виде, как его хранит конфигурация (обычно число платформы).
+struct CapturedObjectProperty {
+    std::u16string key;
+    std::size_t start = 0;
+    std::size_t end = 0;
+    std::u16string value;
+};
+
+/// Находит значения свойств в тексте описателя по литералам шаблона: литералы
+/// идут в том же порядке, что и в описателе, поэтому значение свойства — текст
+/// между концом предыдущего литерала и началом следующего.  Текст, не совпавший
+/// с шаблоном, — ошибка: правка по неверным границам испортила бы описатель.
+bool captureObjectProperties(std::u16string_view text, std::u16string_view templateText,
+                             std::vector<CapturedObjectProperty>* properties,
+                             std::u16string* error) {
+    properties->clear();
+    std::vector<ObjectTemplatePart> parts;
+    if (!splitObjectTemplate(templateText, &parts, error)) {
+        return false;
+    }
+    std::size_t pos = 0;
+    std::u16string pendingKey;
+    std::size_t pendingStart = 0;
+    for (const ObjectTemplatePart& part : parts) {
+        if (part.placeholder) {
+            if (!pendingKey.empty()) {
+                setError(error, u"Два заполнителя подряд в шаблоне вида объекта");
+                return false;
+            }
+            pendingKey = part.text;
+            pendingStart = pos;
+            continue;
+        }
+        const std::size_t found = text.find(part.text, pos);
+        if (found == std::u16string_view::npos) {
+            setError(error, u"Текст описателя не совпадает с шаблоном вида объекта");
+            return false;
+        }
+        if (!pendingKey.empty()) {
+            CapturedObjectProperty captured;
+            captured.key = pendingKey;
+            captured.start = pos;
+            captured.end = found;
+            captured.value = v8::base::trim(std::u16string(text.substr(pos, found - pos)));
+            properties->push_back(std::move(captured));
+            pendingKey.clear();
+        }
+        pos = found + part.text.size();
+    }
+    if (!pendingKey.empty()) {
+        CapturedObjectProperty captured;
+        captured.key = pendingKey;
+        captured.start = pos;
+        captured.end = text.size();
+        captured.value = v8::base::trim(std::u16string(text.substr(pos)));
+        properties->push_back(std::move(captured));
+    }
+    return true;
+}
+
 void appendDefaultPlaceholders(
     std::u16string_view defaults,
     std::vector<std::pair<std::u16string, std::u16string>>* values) {
@@ -177,69 +279,75 @@ void appendDefaultPlaceholders(
     }
 }
 
-/// Значение свойства объекта: именованное (`category=ActionsPanel`) заменяется
-/// числом платформы из `valueMappings`; число принимается как есть.  Незнакомое
-/// имя — ошибка, иначе в описатель попала бы строка, которую платформа не
-/// поймёт.
-bool resolveObjectPropertyValue(const detail::ObjectKindEntry& entry,
-                                std::u16string_view key, const std::u16string& rawValue,
-                                std::u16string* value, std::u16string* error) {
-    const std::u16string trimmed = v8::base::trim(rawValue);
-    bool hasMapping = false;
-    if (entry.valueMappings != nullptr) {
-        const std::u16string_view mappings(entry.valueMappings);
-        std::size_t start = 0;
-        while (start <= mappings.size()) {
-            const std::size_t semi = mappings.find(u';', start);
-            const std::u16string_view section =
-                mappings.substr(start, semi == std::u16string_view::npos
-                                           ? std::u16string_view::npos
-                                           : semi - start);
-            if (!section.empty()) {
-                const std::size_t equal = section.find(u'=');
-                if (equal != std::u16string_view::npos &&
-                    v8::base::equalsIgnoreCase(section.substr(0, equal), key)) {
-                    hasMapping = true;
-                    std::size_t itemStart = equal + 1;
-                    while (itemStart <= section.size()) {
-                        const std::size_t comma = section.find(u',', itemStart);
-                        const std::u16string_view item =
-                            section.substr(itemStart, comma == std::u16string_view::npos
-                                                         ? std::u16string_view::npos
-                                                         : comma - itemStart);
-                        const std::size_t colon = item.find(u':');
-                        if (colon != std::u16string_view::npos &&
-                            v8::base::equalsIgnoreCase(
-                                v8::base::trim(item.substr(colon + 1)), trimmed)) {
-                            *value = v8::base::trim(item.substr(0, colon));
-                            return true;
-                        }
-                        if (comma == std::u16string_view::npos) {
-                            break;
-                        }
-                        itemStart = comma + 1;
-                    }
-                    break;
-                }
-            }
-            if (semi == std::u16string_view::npos) {
-                break;
-            }
-            start = semi + 1;
+/// Свойство вида по ключу заполнителя (`CATEGORY`, `category`); nullptr —
+/// такого свойства у вида нет.
+const detail::ObjectKindPropertyEntry* findKindProperty(const detail::ObjectKindEntry& entry,
+                                                        std::u16string_view key) {
+    const std::u16string target = v8::base::trim(key);
+    for (const detail::ObjectKindPropertyEntry& property : entry.properties) {
+        if (v8::base::equalsIgnoreCase(property.key, target)) {
+            return &property;
         }
     }
+    return nullptr;
+}
+
+/// Значения настраиваемых свойств из текста описателя; служебные заполнители
+/// шаблона (UUID, имя, синоним, комментарий) в результат не попадают.
+void fillObjectProperties(const detail::ObjectKindEntry& entry, std::u16string_view text,
+                          std::vector<std::pair<std::u16string, std::u16string>>* properties) {
+    std::vector<CapturedObjectProperty> captured;
+    if (!captureObjectProperties(text, entry.templateText, &captured, nullptr)) {
+        return;
+    }
+    for (CapturedObjectProperty& item : captured) {
+        if (findKindProperty(entry, item.key) == nullptr) {
+            continue;
+        }
+        properties->emplace_back(std::move(item.key), std::move(item.value));
+    }
+}
+
+/// Значение свойства: имя (`category=ActionsPanel`) заменяется числом платформы,
+/// число принимается как есть.  Незнакомое имя — ошибка, иначе в описатель
+/// попала бы строка, которую платформа не поймёт.
+bool resolveObjectPropertyValue(const detail::ObjectKindPropertyEntry& property,
+                                const std::u16string& rawValue, std::u16string* value,
+                                std::u16string* error) {
+    const std::u16string trimmed = v8::base::trim(rawValue);
     if (trimmed.empty()) {
-        setError(error, u"Пустое значение свойства «" + std::u16string(key) + u"»");
+        setError(error, u"Пустое значение свойства «" + std::u16string(property.title) + u"»");
         return false;
     }
-    if (hasMapping) {
-        for (const char16_t ch : trimmed) {
-            if (!isDigit16(ch)) {
-                setError(error, u"Недопустимое значение свойства «" + std::u16string(key) +
-                                    u"»: «" + trimmed + u"»");
-                return false;
-            }
+    for (const detail::ObjectKindPropertyValueEntry& candidate : property.values) {
+        if (v8::base::equalsIgnoreCase(candidate.name, trimmed)) {
+            *value = candidate.number;
+            return true;
         }
+    }
+    bool allDigits = true;
+    for (const char16_t ch : trimmed) {
+        if (!isDigit16(ch)) {
+            allDigits = false;
+            break;
+        }
+    }
+    if (allDigits) {
+        *value = trimmed;
+        return true;
+    }
+    if (!property.values.empty()) {
+        std::u16string names;
+        for (const detail::ObjectKindPropertyValueEntry& candidate : property.values) {
+            if (!names.empty()) {
+                names += u", ";
+            }
+            names += candidate.name;
+        }
+        setError(error, u"Недопустимое значение свойства «" + std::u16string(property.title) +
+                            u"»: «" + trimmed + u"». Допустимые значения: " + names +
+                            u" (или число платформы)");
+        return false;
     }
     *value = trimmed;
     return true;
@@ -258,23 +366,27 @@ std::optional<std::u16string> renderObjectText(
     values.emplace_back(u"NAME", quoteString(name));
     values.emplace_back(u"SYNONYM", localizedList(synonym));
     values.emplace_back(u"COMMENT", quoteString(comment));
+    for (const detail::ObjectKindPropertyEntry& property : entry.properties) {
+        values.emplace_back(property.key, property.defaultValue);
+    }
     appendDefaultPlaceholders(entry.defaults, &values);
     for (const auto& [rawKey, rawValue] : properties) {
-        std::u16string key = v8::base::trim(rawKey);
-        for (char16_t& ch : key) {
-            if (ch >= u'a' && ch <= u'z') {
-                ch = static_cast<char16_t>(ch - u'a' + u'A');
-            }
-        }
-        auto found = std::find_if(values.begin(), values.end(),
-                                  [&key](const auto& pair) { return pair.first == key; });
-        if (found == values.end()) {
+        const detail::ObjectKindPropertyEntry* property = findKindProperty(entry, rawKey);
+        if (property == nullptr) {
             setError(error, u"У вида «" + std::u16string(entry.title) + u"» нет свойства «" +
-                                rawKey + u"»");
+                                v8::base::trim(rawKey) + u"»");
             return std::nullopt;
         }
         std::u16string value;
-        if (!resolveObjectPropertyValue(entry, key, rawValue, &value, error)) {
+        if (!resolveObjectPropertyValue(*property, rawValue, &value, error)) {
+            return std::nullopt;
+        }
+        auto found = std::find_if(values.begin(), values.end(), [&](const auto& pair) {
+            return v8::base::equalsIgnoreCase(pair.first, property->key);
+        });
+        if (found == values.end()) {
+            setError(error, u"Шаблон вида «" + std::u16string(entry.title) +
+                                u"» не содержит свойства «" + std::u16string(property->key) + u"»");
             return std::nullopt;
         }
         found->second = value;
@@ -451,6 +563,8 @@ const std::vector<ObjectKindInfo>& objectKinds() {
             info.title = entry->title;
             info.pluralTitle = entry->pluralTitle;
             info.addActionTitle = entry->addActionTitle;
+            info.editActionTitle = entry->editActionTitle;
+            info.removeActionTitle = entry->removeActionTitle;
             info.collectionUuid = entry->collectionUuid;
             info.storage = entry->storage;
             info.createsTables = entry->createsTables;
@@ -471,6 +585,39 @@ const ObjectKindInfo* findObjectKind(std::u16string_view idOrTitle) {
         }
     }
     return nullptr;
+}
+
+const ObjectKindInfo* findObjectKindByCollection(std::u16string_view collectionUuid) {
+    const std::u16string target = v8::base::trim(collectionUuid);
+    for (const ObjectKindInfo& info : objectKinds()) {
+        if (v8::base::equalsIgnoreCase(info.collectionUuid, target)) {
+            return &info;
+        }
+    }
+    return nullptr;
+}
+
+std::vector<ObjectPropertyInfo> objectKindProperties(std::u16string_view idOrTitle) {
+    std::vector<ObjectPropertyInfo> result;
+    const detail::ObjectKindEntry* entry = findObjectKindEntry(idOrTitle);
+    if (entry == nullptr) {
+        return result;
+    }
+    for (const detail::ObjectKindPropertyEntry& property : entry->properties) {
+        ObjectPropertyInfo info;
+        info.key = property.key;
+        info.title = property.title;
+        info.defaultValue = property.defaultValue;
+        for (const detail::ObjectKindPropertyValueEntry& value : property.values) {
+            ObjectPropertyValue item;
+            item.name = value.name;
+            item.number = value.number;
+            item.title = value.title;
+            info.values.push_back(std::move(item));
+        }
+        result.push_back(std::move(info));
+    }
+    return result;
 }
 
 bool listObjects(const std::filesystem::path& databasePath, std::u16string_view kind,
@@ -523,6 +670,7 @@ bool listObjects(const std::filesystem::path& databasePath, std::u16string_view 
         info.name = std::move(header.name);
         info.synonym = std::move(header.synonym);
         info.comment = std::move(header.comment);
+        fillObjectProperties(*entry, *decoded, &info.properties);
         objects->push_back(std::move(info));
     }
     std::sort(objects->begin(), objects->end(),
@@ -565,6 +713,7 @@ bool readObject(const std::filesystem::path& databasePath, std::u16string_view k
     info->name = std::move(header.name);
     info->synonym = std::move(header.synonym);
     info->comment = std::move(header.comment);
+    fillObjectProperties(*entry, text, &info->properties);
     if (rawText != nullptr) {
         *rawText = std::move(text);
     }
@@ -709,7 +858,53 @@ bool updateObject(DatabaseEditor& editor, const ObjectUpdate& update, ObjectResu
                             u"» уже есть в конфигурации");
         return false;
     }
-    if (!renamed && newSynonym == header.synonym && newComment == header.comment) {
+    struct TextReplacement {
+        std::size_t start = 0;
+        std::size_t end = 0;
+        std::u16string text;
+    };
+    std::vector<TextReplacement> replacements;
+    std::vector<CapturedObjectProperty> captured;
+    if (!update.properties.empty()) {
+        if (!captureObjectProperties(objectText, entry->templateText, &captured, error)) {
+            return false;
+        }
+    }
+    for (const auto& [rawKey, rawValue] : update.properties) {
+        const detail::ObjectKindPropertyEntry* property = findKindProperty(*entry, rawKey);
+        if (property == nullptr) {
+            setError(error, u"У вида «" + std::u16string(entry->title) + u"» нет свойства «" +
+                                v8::base::trim(rawKey) + u"»");
+            return false;
+        }
+        std::u16string value;
+        if (!resolveObjectPropertyValue(*property, rawValue, &value, error)) {
+            return false;
+        }
+        const auto found = std::find_if(captured.begin(), captured.end(), [&](const auto& item) {
+            return v8::base::equalsIgnoreCase(item.key, property->key);
+        });
+        if (found == captured.end()) {
+            setError(error, u"В описателе объекта нет свойства «" +
+                                std::u16string(property->key) + u"»");
+            return false;
+        }
+        if (v8::base::trim(found->value) == value) {
+            continue;
+        }
+        replacements.push_back({found->start, found->end, std::move(value)});
+    }
+    if (renamed) {
+        replacements.push_back({header.nameStart, header.nameEnd, quoteString(newName)});
+    }
+    if (newSynonym != header.synonym) {
+        replacements.push_back(
+            {header.synonymStart, header.synonymEnd, localizedList(newSynonym)});
+    }
+    if (newComment != header.comment) {
+        replacements.push_back({header.commentStart, header.commentEnd, quoteString(newComment)});
+    }
+    if (replacements.empty()) {
         if (result != nullptr) {
             result->uuid = uuid;
             result->name = newName;
@@ -719,12 +914,14 @@ bool updateObject(DatabaseEditor& editor, const ObjectUpdate& update, ObjectResu
         return true;
     }
     // Замены идут от конца текста к началу, поэтому позиции ещё не сдвинуты.
-    objectText.replace(header.commentStart, header.commentEnd - header.commentStart,
-                       quoteString(newComment));
-    objectText.replace(header.synonymStart, header.synonymEnd - header.synonymStart,
-                       localizedList(newSynonym));
-    objectText.replace(header.nameStart, header.nameEnd - header.nameStart,
-                       quoteString(newName));
+    std::sort(replacements.begin(), replacements.end(),
+              [](const TextReplacement& lhs, const TextReplacement& rhs) {
+                  return lhs.start > rhs.start;
+              });
+    for (const TextReplacement& replacement : replacements) {
+        objectText.replace(replacement.start, replacement.end - replacement.start,
+                           replacement.text);
+    }
     const FileRow* versionsRow = nullptr;
     std::u16string versionsText;
     if (!readVersionsRow(rows, &versionsRow, &versionsText, error)) {

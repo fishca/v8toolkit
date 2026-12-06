@@ -4259,4 +4259,83 @@ V8_TEST(metadata_command_group_round_trip) {
         CHECK(!v8::metadata::addObject(*editor, draft, &ignored, &error));
         CHECK(error.find(u"Недопустимое значение") != std::u16string::npos);
     }
+    // Свойства вида доступны диалогу конфигуратора: ключ, подпись, умолчание и
+    // именованные значения с числами платформы (ADR-0103).
+    const std::vector<v8::metadata::ObjectPropertyInfo> properties =
+        v8::metadata::objectKindProperties(u"CommandGroup");
+    CHECK_EQ(properties.size(), 2u);
+    if (properties.size() == 2u) {
+        CHECK_EQ(properties.front().key, u"CATEGORY");
+        CHECK_EQ(properties.front().title, u"Категория");
+        CHECK_EQ(properties.front().defaultValue, u"4");
+        CHECK_EQ(properties.front().values.size(), 4u);
+        if (!properties.front().values.empty()) {
+            CHECK_EQ(properties.front().values.front().name, u"NavigationPanel");
+            CHECK_EQ(properties.front().values.front().number, u"1");
+        }
+        CHECK_EQ(properties.back().key, u"REPRESENTATION");
+        CHECK_EQ(properties.back().defaultValue, u"3");
+    }
+    CHECK(v8::metadata::objectKindProperties(u"НетТакогоВида").empty());
+    {
+        v8::metadata::ObjectInfo info;
+        CHECK(v8::metadata::readObject(file.path(), u"CommandGroup", u"КомандыФормы", &info,
+                                       &error));
+        CHECK_EQ(info.properties.size(), 2u);
+        if (info.properties.size() == 2u) {
+            CHECK_EQ(info.properties.front().first, u"CATEGORY");
+            CHECK_EQ(info.properties.front().second, u"8");
+            CHECK_EQ(info.properties.back().first, u"REPRESENTATION");
+            CHECK_EQ(info.properties.back().second, u"3");
+        }
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"CommandGroup";
+        update.name = u"КомандыФормы";
+        update.properties.emplace_back(u"CATEGORY", u"NavigationPanel");
+        update.properties.emplace_back(u"REPRESENTATION", u"Text");
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        v8::metadata::ObjectInfo info;
+        std::u16string raw;
+        CHECK(v8::metadata::readObject(file.path(), u"CommandGroup", u"КомандыФормы", &info,
+                                       &error, &raw));
+        CHECK(raw.find(u"},1,0,") != std::u16string::npos);
+        CHECK_EQ(info.properties.size(), 2u);
+        if (info.properties.size() == 2u) {
+            CHECK_EQ(info.properties.front().second, u"1");
+            CHECK_EQ(info.properties.back().second, u"0");
+        }
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"CommandGroup";
+        update.name = u"КомандыФормы";
+        update.properties.emplace_back(u"CATEGORY", u"НетТакой");
+        v8::metadata::ObjectResult ignored;
+        CHECK(!v8::metadata::updateObject(*editor, update, &ignored, &error));
+        CHECK(error.find(u"Недопустимое значение") != std::u16string::npos);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"CommandGroup";
+        update.name = u"КомандыФормы";
+        update.properties.emplace_back(u"НЕТ_ТАКОГО", u"1");
+        v8::metadata::ObjectResult ignored;
+        CHECK(!v8::metadata::updateObject(*editor, update, &ignored, &error));
+        CHECK(error.find(u"нет свойства") != std::u16string::npos);
+    }
 }

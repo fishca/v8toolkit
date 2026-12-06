@@ -219,6 +219,7 @@ void printUsage() {
     printLine(u"  v8tool 1cd addobject <файл.1CD> <вид> <имя> [--synonym <текст>] [--comment <текст>]");
     printLine(u"                                                 [--uuid <uuid>] [--property ключ=значение]");
     printLine(u"  v8tool 1cd setobject <файл.1CD> <вид> <имя> [--new-name <имя>] [--synonym <текст>] [--comment <текст>]");
+    printLine(u"                                                 [--property ключ=значение]");
     printLine(u"  v8tool 1cd removeobject <файл.1CD> <вид> <имя>");
     printLine(u"                                                 вид — CommandGroup или «Группы команд»");
     printLine(u"                                                 (--dry-run, --no-backup)");
@@ -3798,6 +3799,29 @@ int runObjectKindCommand(const std::string& subcommand,
         printLine(u"Комментарий:" + std::u16string(info.comment.empty() ? u"" : u" ") +
                   info.comment);
         printLine(u"UUID:       " + info.uuid);
+        if (!info.properties.empty()) {
+            const std::vector<v8::metadata::ObjectPropertyInfo> properties =
+                v8::metadata::objectKindProperties(info.kind);
+            printLine(u"Свойства:");
+            for (const auto& [key, value] : info.properties) {
+                std::u16string caption = key;
+                std::u16string shown = value;
+                for (const v8::metadata::ObjectPropertyInfo& property : properties) {
+                    if (!v8::base::equalsIgnoreCase(property.key, key)) {
+                        continue;
+                    }
+                    caption = property.title;
+                    for (const v8::metadata::ObjectPropertyValue& candidate : property.values) {
+                        if (candidate.number == value) {
+                            shown = candidate.name + u" (" + value + u")";
+                            break;
+                        }
+                    }
+                    break;
+                }
+                printLine(u"  " + caption + u": " + shown);
+            }
+        }
         printLine(u"Описатель:  " + rawText);
         return 0;
     }
@@ -3844,8 +3868,13 @@ int runObjectKindCommand(const std::string& subcommand,
                                    u"category=8");
                         return 2;
                     }
-                    draft.properties.emplace_back(value.substr(0, equal),
-                                                  value.substr(equal + 1));
+                    if (subcommand == "addobject") {
+                        draft.properties.emplace_back(value.substr(0, equal),
+                                                      value.substr(equal + 1));
+                    } else {
+                        update.properties.emplace_back(value.substr(0, equal),
+                                                       value.substr(equal + 1));
+                    }
                 }
                 continue;
             }
@@ -3861,8 +3890,10 @@ int runObjectKindCommand(const std::string& subcommand,
             return 2;
         }
         if (subcommand == "setobject" && !update.newName.has_value() &&
-            !update.synonym.has_value() && !update.comment.has_value()) {
-            printError(u"Не указано, что менять: --new-name, --synonym или --comment");
+            !update.synonym.has_value() && !update.comment.has_value() &&
+            update.properties.empty()) {
+            printError(u"Не указано, что менять: --new-name, --synonym, --comment "
+                       u"или --property");
             return 2;
         }
     }
