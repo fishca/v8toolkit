@@ -63,3 +63,42 @@ V8_TEST(object_dialog_kind_without_properties) {
     ObjectDialog unknown(QStringLiteral("НетТакогоВида"));
     CHECK_EQ(unknown.windowTitle().toStdString(), "Объект метаданных");
 }
+
+/// Свойства-ссылки: в диалоге это путь объекта метаданных, а не UUID, а пустая
+/// ссылка и пустой список показываются пустым полем — служебный текст пустого
+/// списка из шаблона в форму не попадает (ADR-0105).
+V8_TEST(object_dialog_reference_properties) {
+    ObjectDialog parameter(QStringLiteral("FunctionalOptionsParameter"));
+    CHECK_EQ(parameter.windowTitle().toStdString(), "Параметр функциональной опции");
+    const ObjectForm empty = parameter.form();
+    CHECK_EQ(empty.properties.size(), 1);
+    if (empty.properties.size() == 1) {
+        CHECK_EQ(empty.properties.at(0).first.toStdString(), "USE");
+        CHECK(empty.properties.at(0).second.isEmpty());
+    }
+
+    ObjectForm form;
+    form.properties.append({QStringLiteral("USE"),
+                            QStringLiteral("Catalog.Организации; Document.Заказ")});
+    parameter.setValues(form);
+    CHECK_EQ(parameter.form().properties.at(0).second.toStdString(),
+             "Catalog.Организации; Document.Заказ");
+
+    // Опция: хранение обязательно и пусто, состав пуст, режим — по умолчанию.
+    ObjectDialog option(QStringLiteral("FunctionalOption"));
+    CHECK_EQ(option.windowTitle().toStdString(), "Функциональная опция");
+    const ObjectForm defaults = option.form();
+    CHECK_EQ(defaults.properties.size(), 3);
+    if (defaults.properties.size() == 3) {
+        CHECK(defaults.properties.at(0).second.isEmpty());
+        CHECK(defaults.properties.at(1).second.isEmpty());
+        CHECK_EQ(defaults.properties.at(2).second.toStdString(), "false");
+    }
+    ObjectForm filled;
+    filled.properties.append({QStringLiteral("LOCATION"), QStringLiteral("Constant.УчетПоСкладам")});
+    filled.properties.append({QStringLiteral("CONTENT"), QStringLiteral("Catalog.Валюты")});
+    option.setValues(filled);
+    const ObjectForm result = option.form();
+    CHECK_EQ(result.properties.at(0).second.toStdString(), "Constant.УчетПоСкладам");
+    CHECK_EQ(result.properties.at(1).second.toStdString(), "Catalog.Валюты");
+}

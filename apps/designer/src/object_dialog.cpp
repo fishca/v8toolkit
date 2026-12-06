@@ -4,6 +4,7 @@
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QLineEdit>
+#include <QStringList>
 #include <QVBoxLayout>
 
 #include "v8/metadata/object_kinds.h"
@@ -12,6 +13,31 @@ namespace {
 
 QString toQString(const std::u16string& text) {
     return QString::fromUtf16(text.data(), static_cast<qsizetype>(text.size()));
+}
+
+/// Подсказка поля ссылки: путь объекта метаданных пишется как в выгрузке XML,
+/// допустимые виды берутся из реестра (ADR-0105).
+QString referenceHint(const v8::metadata::ObjectPropertyInfo& property) {
+    QStringList examples;
+    for (const std::u16string& id : property.referenceKinds) {
+        examples.append(toQString(id) + QStringLiteral(".Имя"));
+    }
+    if (examples.isEmpty()) {
+        examples.append(QStringLiteral("Catalog.Имя"));
+        if (property.kind == v8::metadata::ObjectPropertyKind::ReferenceList) {
+            examples.append(QStringLiteral("Document.Имя"));
+        }
+    }
+    return examples.join(QStringLiteral("; "));
+}
+
+/// Подпись поля свойства: обязательные свойства помечены звёздочкой.
+QString propertyLabel(const v8::metadata::ObjectPropertyInfo& property) {
+    QString label = toQString(property.title);
+    if (property.required) {
+        label += QStringLiteral(" *");
+    }
+    return label + QStringLiteral(":");
 }
 
 } // namespace
@@ -34,10 +60,20 @@ ObjectDialog::ObjectDialog(const QString& kindId, QWidget* parent) : QDialog(par
          v8::metadata::objectKindProperties(kindId.toStdU16String())) {
         PropertyField field;
         field.key = toQString(property.key);
+        const bool reference = property.kind == v8::metadata::ObjectPropertyKind::Reference ||
+                               property.kind == v8::metadata::ObjectPropertyKind::ReferenceList;
         if (property.values.empty()) {
             field.edit = new QLineEdit(this);
-            field.edit->setText(toQString(property.defaultValue));
-            fields_->addRow(toQString(property.title) + QStringLiteral(":"), field.edit);
+            if (reference) {
+                // В описателе ссылка лежит UUID, в диалоге — путь объекта; пустой
+                // список и незаполненная ссылка показываются пустым полем.
+                const QString hint = referenceHint(property);
+                field.edit->setPlaceholderText(hint);
+                field.edit->setToolTip(hint);
+            } else {
+                field.edit->setText(toQString(property.defaultValue));
+            }
+            fields_->addRow(propertyLabel(property), field.edit);
         } else {
             field.combo = new QComboBox(this);
             const QString defaultNumber = toQString(property.defaultValue);
@@ -50,7 +86,7 @@ ObjectDialog::ObjectDialog(const QString& kindId, QWidget* parent) : QDialog(par
                 }
             }
             field.combo->setCurrentIndex(defaultIndex < 0 ? 0 : defaultIndex);
-            fields_->addRow(toQString(property.title) + QStringLiteral(":"), field.combo);
+            fields_->addRow(propertyLabel(property), field.combo);
         }
         properties_.push_back(std::move(field));
     }

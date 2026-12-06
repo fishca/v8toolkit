@@ -4522,3 +4522,291 @@ V8_TEST(metadata_settings_storage_round_trip) {
     CHECK(readConfigText(file.path(), u"versions", &versionsText, &error));
     CHECK(versionsText.find(secondUuid) == std::u16string::npos);
 }
+
+/// Параметр функциональной опции: единственное свойство — обязательный список
+/// использования, записанный ссылками на объекты метаданных (ADR-0105).
+/// Платформа не грузит параметр без состава, поэтому движок отказывает, а путь
+/// ссылки превращается в UUID объекта и при чтении возвращается путём.
+V8_TEST(metadata_functional_options_parameter_references) {
+    TempFile file("functional-options-parameter");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::findObjectKind(u"Параметры функциональных опций") != nullptr);
+    CHECK(v8::metadata::findObjectKindByCollection(u"30d554db-541e-4f62-8970-a1c6dcfeb2bc") !=
+          nullptr);
+    const std::vector<v8::metadata::ObjectPropertyInfo> properties =
+        v8::metadata::objectKindProperties(u"FunctionalOptionsParameter");
+    CHECK_EQ(properties.size(), 1u);
+    if (properties.size() == 1u) {
+        CHECK_EQ(properties.front().key, u"USE");
+        CHECK_EQ(properties.front().title, u"Использование");
+        CHECK(properties.front().kind == v8::metadata::ObjectPropertyKind::ReferenceList);
+        CHECK(properties.front().required);
+        CHECK(properties.front().referenceKinds.empty());
+        CHECK(properties.front().values.empty());
+    }
+    // Две группы команд: на них ссылается параметр.
+    std::u16string firstGroupUuid;
+    std::u16string secondGroupUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"CommandGroup";
+        draft.name = u"ГруппаКоманд";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        firstGroupUuid = created.uuid;
+        draft.name = u"ГруппаДругая";
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        secondGroupUuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    // Без состава параметр не пишется: платформа такой объект не примет.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"FunctionalOptionsParameter";
+        draft.name = u"ПустойСостав";
+        v8::metadata::ObjectResult created;
+        CHECK(!v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(error.find(u"не заполнено") != std::u16string::npos);
+        CHECK(error.find(u"Использование") != std::u16string::npos);
+    }
+    // Ошибки в пути ссылки: неизвестный вид, ненайденный объект, вложенный путь.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult created;
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"FunctionalOptionsParameter";
+        draft.name = u"НеизвестныйВид";
+        draft.properties.emplace_back(u"USE", u"Нетакой.ГруппаКоманд");
+        CHECK(!v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(error.find(u"Неизвестный вид") != std::u16string::npos);
+        draft.name = u"Ненайденный";
+        draft.properties.clear();
+        draft.properties.emplace_back(u"USE", u"CommandGroup.НетТакой");
+        CHECK(!v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(error.find(u"не найден") != std::u16string::npos);
+        draft.name = u"Вложенный";
+        draft.properties.clear();
+        draft.properties.emplace_back(u"USE", u"Catalog.Организации.Attribute.ВалютныйУчет");
+        CHECK(!v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(error.find(u"вложенные объекты") != std::u16string::npos);
+    }
+    std::u16string parameterUuid;
+    std::u16string raw;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"FunctionalOptionsParameter";
+        draft.name = u"ОрганизацияПараметр";
+        draft.synonym = u"Организация параметра";
+        draft.properties.emplace_back(u"use", u"CommandGroup.ГруппаКоманд");
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(editor->save(&error));
+        parameterUuid = created.uuid;
+    }
+    CHECK(readConfigText(file.path(), parameterUuid, &raw, &error));
+    // Вид списка и его элемент — та же раскладка, что у платформы (замер).
+    CHECK(raw.find(u"{1,\n{0,\n{3,\n{1,0," + parameterUuid + u"},\"ОрганизацияПараметр\"") == 0u);
+    CHECK(raw.find(u"{\"#\",157fa490-4ce9-11d4-9415-008048da11f9,\n{1," + firstGroupUuid + u"}") !=
+          std::u16string::npos);
+    CHECK(raw.find(u"{0,1,") != std::u16string::npos);
+    CHECK(raw.find(u'@') == std::u16string::npos);
+    // Чтение возвращает путь объекта, а не UUID.
+    {
+        v8::metadata::ObjectInfo info;
+        CHECK(v8::metadata::readObject(file.path(), u"FunctionalOptionsParameter",
+                                       u"ОрганизацияПараметр", &info, &error));
+        CHECK_EQ(info.properties.size(), 1u);
+        if (info.properties.size() == 1u) {
+            CHECK_EQ(info.properties.front().first, u"USE");
+            CHECK_EQ(info.properties.front().second, u"CommandGroup.ГруппаКоманд");
+        }
+    }
+    // Состав расширяется до двух ссылок и читается в том же порядке.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"FunctionalOptionsParameter";
+        update.name = u"ОрганизацияПараметр";
+        update.properties.emplace_back(u"USE", u"CommandGroup.ГруппаДругая; CommandGroup.ГруппаКоманд");
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(readConfigText(file.path(), parameterUuid, &raw, &error));
+    CHECK(raw.find(u"{0,2,") != std::u16string::npos);
+    CHECK(raw.find(u"{1," + firstGroupUuid + u"}") != std::u16string::npos);
+    CHECK(raw.find(u"{1," + secondGroupUuid + u"}") != std::u16string::npos);
+    {
+        v8::metadata::ObjectInfo info;
+        CHECK(v8::metadata::readObject(file.path(), u"FunctionalOptionsParameter",
+                                       u"ОрганизацияПараметр", &info, &error));
+        if (info.properties.size() == 1u) {
+            CHECK_EQ(info.properties.front().second,
+                     u"CommandGroup.ГруппаДругая; CommandGroup.ГруппаКоманд");
+        }
+    }
+    // Обязательное свойство нельзя очистить и правкой.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"FunctionalOptionsParameter";
+        update.name = u"ОрганизацияПараметр";
+        update.properties.emplace_back(u"USE", u"");
+        v8::metadata::ObjectResult saved;
+        CHECK(!v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(error.find(u"обязательно") != std::u16string::npos);
+    }
+    std::vector<v8::metadata::ObjectInfo> parameters;
+    CHECK(v8::metadata::listObjects(file.path(), u"FunctionalOptionsParameter", &parameters,
+                                    &error));
+    CHECK_EQ(parameters.size(), 1u);
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"FunctionalOptionsParameter",
+                                         u"ОрганизацияПараметр", &error));
+        CHECK(editor->save(&error));
+    }
+    parameters.clear();
+    CHECK(v8::metadata::listObjects(file.path(), u"FunctionalOptionsParameter", &parameters,
+                                    &error));
+    CHECK(parameters.empty());
+    std::u16string versionsText;
+    CHECK(readConfigText(file.path(), u"versions", &versionsText, &error));
+    CHECK(versionsText.find(parameterUuid) == std::u16string::npos);
+}
+
+/// Функциональная опция: хранение — обязательная ссылка на константу, состав —
+/// необязательный список ссылок, привилегированный режим — именованное значение
+/// (ADR-0105).  Создать опцию можно только там, где уже есть константа: в пустой
+/// конфигурации движок отказывает, пока константы нет.
+V8_TEST(metadata_functional_option_reference_properties) {
+    TempFile file("functional-option-properties");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    const std::vector<v8::metadata::ObjectPropertyInfo> properties =
+        v8::metadata::objectKindProperties(u"FunctionalOption");
+    CHECK_EQ(properties.size(), 3u);
+    if (properties.size() == 3u) {
+        CHECK_EQ(properties[0].key, u"LOCATION");
+        CHECK_EQ(properties[0].title, u"Хранение");
+        CHECK(properties[0].kind == v8::metadata::ObjectPropertyKind::Reference);
+        CHECK(properties[0].required);
+        CHECK_EQ(properties[0].referenceKinds.size(), 1u);
+        if (properties[0].referenceKinds.size() == 1u) {
+            CHECK_EQ(properties[0].referenceKinds.front(), u"Constant");
+        }
+        CHECK_EQ(properties[1].key, u"CONTENT");
+        CHECK(properties[1].kind == v8::metadata::ObjectPropertyKind::ReferenceList);
+        CHECK(!properties[1].required);
+        CHECK_EQ(properties[2].key, u"PRIVILEGED");
+        CHECK(properties[2].kind == v8::metadata::ObjectPropertyKind::Named);
+        CHECK_EQ(properties[2].values.size(), 2u);
+        if (properties[2].values.size() == 2u) {
+            CHECK_EQ(properties[2].values[0].number, u"0");
+            CHECK_EQ(properties[2].values[1].number, u"1");
+        }
+    }
+    // Хранение обязательно: без него платформа опцию не грузит.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"FunctionalOption";
+        draft.name = u"БезХранения";
+        v8::metadata::ObjectResult created;
+        CHECK(!v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(error.find(u"не заполнено") != std::u16string::npos);
+        CHECK(error.find(u"Хранение") != std::u16string::npos);
+    }
+    // В пустой конфигурации констант нет: движок говорит об этом честно.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"FunctionalOption";
+        draft.name = u"ОпцияБезКонстанты";
+        draft.properties.emplace_back(u"LOCATION", u"Constant.УчетПоСкладам");
+        v8::metadata::ObjectResult created;
+        CHECK(!v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(error.find(u"не найден") != std::u16string::npos);
+    }
+    // Хранением может быть только константа: справочник платформа не примет.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft group;
+        group.kind = u"CommandGroup";
+        group.name = u"ГруппаОпций";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, group, &created, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"FunctionalOption";
+        draft.name = u"ОпцияСоСправочником";
+        draft.properties.emplace_back(u"LOCATION", u"CommandGroup.ГруппаОпций");
+        v8::metadata::ObjectResult created;
+        CHECK(!v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(error.find(u"принимает только виды") != std::u16string::npos);
+        CHECK(error.find(u"Constant") != std::u16string::npos);
+    }
+}
+
+V8_TEST(metadata_reference_kind_vocabulary) {
+    const std::vector<v8::metadata::ObjectReferenceKindInfo> kinds =
+        v8::metadata::objectReferenceKinds();
+    CHECK(!kinds.empty());
+    CHECK_EQ(v8::metadata::objectReferenceKindTitle(u"Catalog"), u"Справочник");
+    CHECK_EQ(v8::metadata::objectReferenceKindTitle(u"Справочник"), u"Справочник");
+    CHECK_EQ(v8::metadata::objectReferenceKindTitle(u"РегистрСведений"), u"Регистр сведений");
+    CHECK_EQ(v8::metadata::objectReferenceKindTitle(u"Constant"), u"Константа");
+    CHECK_EQ(v8::metadata::objectReferenceKindTitle(u"Нетакой"), std::u16string());
+    bool hasCatalog = false;
+    for (const v8::metadata::ObjectReferenceKindInfo& kind : kinds) {
+        if (kind.id == u"Catalog") {
+            hasCatalog = true;
+            CHECK_EQ(kind.collectionUuid, u"cf4abea6-37b2-11d4-940f-008048da11f9");
+            CHECK_EQ(kind.title, u"Справочник");
+        }
+    }
+    CHECK(hasCatalog);
+}

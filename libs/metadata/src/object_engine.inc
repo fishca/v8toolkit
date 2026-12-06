@@ -204,10 +204,77 @@ struct CapturedObjectProperty {
     std::u16string value;
 };
 
+/// Конец значения, которое само является списком `{…}`: скобки считаются с
+/// учётом строк (в 1C строка — `"…"`, удвоенная кавычка внутри строки — это
+/// кавычка).  Такой границей читается значение-список ссылок, в котором есть
+/// запятые, неотличимые от литерала шаблона.
+std::size_t balancedValueEnd(std::u16string_view text, std::size_t start, bool* ok) {
+    int depth = 0;
+    bool quoted = false;
+    for (std::size_t i = start; i < text.size(); ++i) {
+        const char16_t ch = text[i];
+        if (quoted) {
+            if (ch == u'"') {
+                if (i + 1 < text.size() && text[i + 1] == u'"') {
+                    ++i;
+                    continue;
+                }
+                quoted = false;
+            }
+            continue;
+        }
+        if (ch == u'"') {
+            quoted = true;
+        } else if (ch == u'{') {
+            ++depth;
+        } else if (ch == u'}') {
+            --depth;
+            if (depth == 0) {
+                *ok = true;
+                return i + 1;
+            }
+        }
+    }
+    *ok = false;
+    return text.size();
+}
+
+/// Ищет литерал шаблона в тексте описателя, не различая переводы строк: 1C
+/// пишет описатели с `\r\n`, а шаблоны вида — с `\n`, и на смысл описателя это
+/// не влияет.  Возвращает границы литерала в тексте: начало и позицию сразу
+/// после него.
+std::optional<std::pair<std::size_t, std::size_t>> findTemplateLiteral(
+    std::u16string_view text, std::u16string_view literal, std::size_t from) {
+    for (std::size_t start = from; start < text.size(); ++start) {
+        std::size_t ti = start;
+        std::size_t li = 0;
+        while (li < literal.size()) {
+            while (ti < text.size() && text[ti] == u'\r') {
+                ++ti;
+            }
+            if (ti >= text.size() || text[ti] != literal[li]) {
+                break;
+            }
+            ++ti;
+            ++li;
+        }
+        if (li == literal.size()) {
+            while (ti < text.size() && text[ti] == u'\r') {
+                ++ti;
+            }
+            return std::make_pair(start, ti);
+        }
+    }
+    return std::nullopt;
+}
+
 /// Находит значения свойств в тексте описателя по литералам шаблона: литералы
 /// идут в том же порядке, что и в описателе, поэтому значение свойства — текст
-/// между концом предыдущего литерала и началом следующего.  Текст, не совпавший
-/// с шаблоном, — ошибка: правка по неверным границам испортила бы описатель.
+/// между концом предыдущего литерала и началом следующего.  Значение, которое
+/// начинается с `{`, читается по сбалансированным скобкам: списки ссылок и
+/// локализованные строки содержат запятые, совпадающие с литералом-разделителем.
+/// Текст, не совпавший с шаблоном, — ошибка: правка по неверным границам
+/// испортила бы описатель.
 bool captureObjectProperties(std::u16string_view text, std::u16string_view templateText,
                              std::vector<CapturedObjectProperty>* properties,
                              std::u16string* error) {
@@ -229,26 +296,54 @@ bool captureObjectProperties(std::u16string_view text, std::u16string_view templ
             pendingStart = pos;
             continue;
         }
-        const std::size_t found = text.find(part.text, pos);
-        if (found == std::u16string_view::npos) {
+        if (!pendingKey.empty()) {
+            std::size_t valueEnd = std::u16string_view::npos;
+            std::size_t probe = pos;
+            while (probe < text.size() && (text[probe] == u' ' || text[probe] == u'\t' ||
+                                           text[probe] == u'\r' || text[probe] == u'\n')) {
+                ++probe;
+            }
+            if (probe < text.size() && text[probe] == u'{') {
+                bool balanced = false;
+                const std::size_t end = balancedValueEnd(text, probe, &balanced);
+                if (balanced) {
+                    valueEnd = end;
+                }
+            }
+            if (valueEnd != std::u16string_view::npos) {
+                CapturedObjectProperty captured;
+                captured.key = pendingKey;
+                captured.start = pos;
+                captured.end = valueEnd;
+                captured.value =
+                    v8::base::trim(std::u16string(text.substr(pos, valueEnd - pos)));
+                properties->push_back(std::move(captured));
+                pendingKey.clear();
+                pos = valueEnd;
+            }
+        }
+        const std::optional<std::pair<std::size_t, std::size_t>> literal =
+            findTemplateLiteral(text, part.text, pos);
+        if (!literal.has_value()) {
             setError(error, u"Текст описателя не совпадает с шаблоном вида объекта");
             return false;
         }
         if (!pendingKey.empty()) {
             CapturedObjectProperty captured;
             captured.key = pendingKey;
-            captured.start = pos;
-            captured.end = found;
-            captured.value = v8::base::trim(std::u16string(text.substr(pos, found - pos)));
+            captured.start = pendingStart;
+            captured.end = literal->first;
+            captured.value =
+                v8::base::trim(std::u16string(text.substr(pos, literal->first - pos)));
             properties->push_back(std::move(captured));
             pendingKey.clear();
         }
-        pos = found + part.text.size();
+        pos = literal->second;
     }
     if (!pendingKey.empty()) {
         CapturedObjectProperty captured;
         captured.key = pendingKey;
-        captured.start = pos;
+        captured.start = pendingStart;
         captured.end = text.size();
         captured.value = v8::base::trim(std::u16string(text.substr(pos)));
         properties->push_back(std::move(captured));
@@ -314,28 +409,430 @@ const detail::ObjectKindPropertyEntry* findKindProperty(const detail::ObjectKind
     return nullptr;
 }
 
+/// Состояние конфигурации, по которому разрешается путь ссылки: файлы `CONFIG`
+/// (описатели объектов) и текст корня (списки классов коллекций, ADR-0105).
+struct ObjectReferenceScope {
+    const std::vector<FileRow>* rows = nullptr;
+    const std::u16string* configText = nullptr;
+};
+
+const ReferenceKindEntry* findReferenceKindById(std::u16string_view id) {
+    for (const ReferenceKindEntry& entry : kReferenceKindEntries) {
+        if (v8::base::equalsIgnoreCase(entry.id, id)) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+/// Текст без пробелов: русские названия видов в пути пишут и с пробелом
+/// (`Регистр сведений`), и слитно (`РегистрСведений`, ADR-0097).
+std::u16string withoutSpaces(std::u16string_view text) {
+    std::u16string result;
+    result.reserve(text.size());
+    for (const char16_t ch : text) {
+        if (ch != u' ' && ch != u'\t' && ch != u'\r' && ch != u'\n') {
+            result.push_back(ch);
+        }
+    }
+    return result;
+}
+
+/// Вид по префиксу пути ссылки: английское имя (`Catalog`), русское название
+/// (`Справочник`) или слитная форма (`РегистрСведений`); nullptr — вид не
+/// участвует в путях ссылок.
+const ReferenceKindEntry* findReferenceKindByPrefix(std::u16string_view prefix) {
+    if (const ReferenceKindEntry* entry = findReferenceKindById(prefix); entry != nullptr) {
+        return entry;
+    }
+    const std::u16string compact = withoutSpaces(prefix);
+    if (compact.empty()) {
+        return nullptr;
+    }
+    for (const ReferenceKindEntry& entry : kReferenceKindEntries) {
+        const cf::CategoryInfo* info = cf::category(entry.collectionUuid);
+        if (info == nullptr) {
+            continue;
+        }
+        if (v8::base::equalsIgnoreCase(compact, withoutSpaces(info->typeTitle)) ||
+            v8::base::equalsIgnoreCase(compact, withoutSpaces(info->title))) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+/// Список английских имён видов через `;`, как их называет путь ссылки.
+std::vector<std::u16string> referenceKindIds(std::u16string_view list) {
+    std::vector<std::u16string> ids;
+    std::size_t start = 0;
+    while (start <= list.size()) {
+        const std::size_t semi = list.find(u';', start);
+        const std::u16string item = v8::base::trim(
+            std::u16string(list.substr(start, semi == std::u16string_view::npos
+                                                  ? std::u16string_view::npos
+                                                  : semi - start)));
+        if (!item.empty()) {
+            ids.push_back(item);
+        }
+        if (semi == std::u16string_view::npos) {
+            break;
+        }
+        start = semi + 1;
+    }
+    return ids;
+}
+
+/// Имя объекта по его UUID из описателя `uuid`; пусто, если описатель не
+/// читается или заголовок не опознан.
+std::optional<std::u16string> objectNameByUuid(const ObjectReferenceScope& scope,
+                                               std::u16string_view uuid) {
+    if (scope.rows == nullptr) {
+        return std::nullopt;
+    }
+    const FileRow* row = findFile(*scope.rows, uuid);
+    if (row == nullptr) {
+        return std::nullopt;
+    }
+    const std::optional<std::u16string> text = decodePayload(row->stored, nullptr);
+    if (!text.has_value()) {
+        return std::nullopt;
+    }
+    ObjectHeader header;
+    if (!locateObjectHeader(*text, uuid, &header, nullptr)) {
+        return std::nullopt;
+    }
+    return header.name;
+}
+
+/// UUID объекта внутри списка класса коллекции вида.
+std::optional<std::u16string> objectUuidByName(const ObjectReferenceScope& scope,
+                                               const ReferenceKindEntry& kind,
+                                               std::u16string_view name) {
+    if (scope.configText == nullptr) {
+        return std::nullopt;
+    }
+    std::u16string listError;
+    const std::vector<std::u16string> uuids =
+        classListUuids(*scope.configText, kind.collectionUuid, &listError);
+    if (!listError.empty()) {
+        return std::nullopt;
+    }
+    for (const std::u16string& candidate : uuids) {
+        const std::optional<std::u16string> found = objectNameByUuid(scope, candidate);
+        if (found.has_value() && v8::base::equalsIgnoreCase(*found, name)) {
+            return candidate;
+        }
+    }
+    return std::nullopt;
+}
+
+/// Путь объекта по UUID (`Catalog.Организации`); пусто, если UUID не найден ни
+/// в одной коллекции вида.
+std::optional<std::u16string> objectPathByUuid(const ObjectReferenceScope& scope,
+                                               std::u16string_view uuid) {
+    if (scope.configText == nullptr) {
+        return std::nullopt;
+    }
+    for (const ReferenceKindEntry& entry : kReferenceKindEntries) {
+        std::u16string listError;
+        const std::vector<std::u16string> uuids =
+            classListUuids(*scope.configText, entry.collectionUuid, &listError);
+        if (!listError.empty()) {
+            continue;
+        }
+        const bool listed =
+            std::any_of(uuids.begin(), uuids.end(), [&](const std::u16string& candidate) {
+                return v8::base::equalsIgnoreCase(candidate, uuid);
+            });
+        if (!listed) {
+            continue;
+        }
+        const std::optional<std::u16string> name = objectNameByUuid(scope, uuid);
+        if (!name.has_value()) {
+            return std::nullopt;
+        }
+        return std::u16string(entry.id) + u"." + *name;
+    }
+    return std::nullopt;
+}
+
+/// Проверяет, вправе ли свойство ссылаться на вид: `referenceKinds` — список
+/// английских имён, пусто — любой вид.
+bool referenceKindAllowed(const detail::ObjectKindPropertyEntry& property,
+                          const ReferenceKindEntry& kind) {
+    const std::vector<std::u16string> allowed = referenceKindIds(property.referenceKinds);
+    if (allowed.empty()) {
+        return true;
+    }
+    for (const std::u16string& id : allowed) {
+        if (v8::base::equalsIgnoreCase(id, kind.id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// UUID объекта, на который указывает путь ссылки.  Вложенные объекты
+/// (`Catalog.Организации.Attribute.ВалютныйУчет`) движок пока не разбирает:
+/// реквизит живёт в таблице состава описателя, и угадывать его по имени
+/// опасно, поэтому такой путь отклоняется, а не разрешается наугад (ADR-0105).
+bool resolveReferencePath(const detail::ObjectKindPropertyEntry& property,
+                         const ObjectReferenceScope& scope, std::u16string_view rawPath,
+                         std::u16string* uuid, std::u16string* error) {
+    const std::u16string path = v8::base::trim(rawPath);
+    if (path.empty()) {
+        setError(error, u"Пустая ссылка в свойстве «" + std::u16string(property.title) + u"»");
+        return false;
+    }
+    const std::size_t dot = path.find(u'.');
+    if (dot == std::u16string::npos) {
+        setError(error, u"Ссылка «" + path +
+                            u"» задана без вида объекта: нужен путь вида Catalog.Организации");
+        return false;
+    }
+    const std::u16string prefix = v8::base::trim(path.substr(0, dot));
+    const std::u16string name = v8::base::trim(path.substr(dot + 1));
+    if (name.find(u'.') != std::u16string::npos) {
+        setError(error, u"Ссылка «" + path +
+                            u"»: вложенные объекты (реквизиты и измерения) пока не "
+                            u"поддерживаются — укажите объект метаданных");
+        return false;
+    }
+    const ReferenceKindEntry* kind = findReferenceKindByPrefix(prefix);
+    if (kind == nullptr) {
+        setError(error, u"Неизвестный вид «" + prefix + u"» в ссылке «" + path +
+                            u"». Вид пишется как в пути XML: Catalog, Document, "
+                            u"Constant, InformationRegister, FunctionalOption");
+        return false;
+    }
+    if (!referenceKindAllowed(property, *kind)) {
+        std::u16string allowed;
+        for (const std::u16string& id : referenceKindIds(property.referenceKinds)) {
+            if (!allowed.empty()) {
+                allowed += u", ";
+            }
+            allowed += id;
+        }
+        setError(error, u"Ссылка «" + path + u"»: свойство «" + std::u16string(property.title) +
+                            u"» принимает только виды " + allowed);
+        return false;
+    }
+    const std::optional<std::u16string> found = objectUuidByName(scope, *kind, name);
+    if (!found.has_value()) {
+        setError(error, u"Объект «" + path + u"» не найден в конфигурации");
+        return false;
+    }
+    *uuid = *found;
+    return true;
+}
+
+/// Текст одного элемента списка ссылок: шаблон элемента с UUID вместо `@REF@`.
+bool appendReferenceItem(std::u16string_view itemTemplate, std::u16string_view uuid,
+                         std::u16string* out, std::u16string* error) {
+    const std::size_t ref = itemTemplate.find(u"@REF@");
+    if (ref == std::u16string_view::npos) {
+        setError(error, u"Шаблон элемента списка ссылок не содержит @REF@");
+        return false;
+    }
+    out->append(itemTemplate.substr(0, ref));
+    out->append(uuid);
+    out->append(itemTemplate.substr(ref + 5));
+    return true;
+}
+
+/// Текст значения-списка ссылок: `{0,0}` у пустого списка и
+/// `{0,N,<элемент>,…}` у непустого — ровно так платформа пишет использование
+/// параметра и состав функциональной опции (замер ADR-0104).
+bool renderReferenceList(const std::vector<std::u16string>& uuids,
+                         std::u16string_view itemTemplate, std::u16string* value,
+                         std::u16string* error) {
+    value->assign(u"{0,");
+    value->append(numberText(uuids.size()));
+    if (uuids.empty()) {
+        value->push_back(u'}');
+        return true;
+    }
+    value->append(u",\n");
+    for (std::size_t i = 0; i < uuids.size(); ++i) {
+        if (i > 0) {
+            value->append(u",\n");
+        }
+        if (!appendReferenceItem(itemTemplate, uuids[i], value, error)) {
+            return false;
+        }
+    }
+    value->append(u"\n}");
+    return true;
+}
+
+/// Текст без `\r`: описатели платформа пишет с CRLF, а сравниваются они с
+/// шаблонами, записанными с LF.
+std::u16string withoutCarriageReturns(std::u16string_view text) {
+    std::u16string result;
+    result.reserve(text.size());
+    for (const char16_t ch : text) {
+        if (ch != u'\r') {
+            result.push_back(ch);
+        }
+    }
+    return result;
+}
+
+/// Тот же текст с CRLF: правка описателя, записанного платформой, не должна
+/// делать файл разнородным.
+std::u16string withCarriageReturns(std::u16string_view text) {
+    std::u16string result;
+    result.reserve(text.size() + text.size() / 16);
+    for (const char16_t ch : text) {
+        if (ch == u'\n') {
+            result.push_back(u'\r');
+        }
+        result.push_back(ch);
+    }
+    return result;
+}
+
+/// UUID из текста значения-списка по литералам шаблона элемента: значение
+/// читается теми же границами, которыми писалось.
+void captureReferenceList(std::u16string_view value, std::u16string_view itemTemplate,
+                          std::vector<std::u16string>* uuids) {
+    uuids->clear();
+    const std::size_t ref = itemTemplate.find(u"@REF@");
+    if (ref == std::u16string_view::npos) {
+        return;
+    }
+    const std::u16string flat = withoutCarriageReturns(value);
+    const std::u16string_view text = flat;
+    const std::u16string_view prefix = itemTemplate.substr(0, ref);
+    const std::u16string_view suffix = itemTemplate.substr(ref + 5);
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        const std::size_t start = text.find(prefix, pos);
+        if (start == std::u16string_view::npos) {
+            return;
+        }
+        const std::size_t textStart = start + prefix.size();
+        std::size_t textEnd = text.find(suffix, textStart);
+        if (textEnd == std::u16string_view::npos) {
+            return;
+        }
+        if (textEnd < textStart) {
+            textEnd = textStart;
+        }
+        const std::u16string candidate =
+            v8::base::trim(std::u16string(text.substr(textStart, textEnd - textStart)));
+        if (v8::base::Guid::parse(candidate).has_value()) {
+            uuids->push_back(candidate);
+        }
+        pos = textEnd + suffix.size();
+    }
+}
+
+/// Значение свойства так, как его видит диалог и CLI: ссылка — путь объекта,
+/// список — пути через `; `.  Неразрешённый UUID показывается как есть, чтобы
+/// не терять данные ссылки, которую движок не знает.
+std::u16string referenceDisplayValue(const detail::ObjectKindPropertyEntry& property,
+                                     const ObjectReferenceScope& scope,
+                                     const std::u16string& stored) {
+    if (property.kind == ObjectPropertyKind::Reference) {
+        const std::u16string trimmed = v8::base::trim(stored);
+        const std::optional<std::u16string> path = objectPathByUuid(scope, trimmed);
+        return path.value_or(trimmed);
+    }
+    if (property.kind == ObjectPropertyKind::ReferenceList) {
+        std::vector<std::u16string> uuids;
+        captureReferenceList(stored, property.itemTemplate, &uuids);
+        std::u16string result;
+        for (const std::u16string& uuid : uuids) {
+            if (!result.empty()) {
+                result += u"; ";
+            }
+            result += objectPathByUuid(scope, uuid).value_or(uuid);
+        }
+        return result;
+    }
+    return stored;
+}
+
+/// Пустое ли значение свойства — для проверки обязательных свойств: у ссылки
+/// пустой UUID, у списка — ни одного элемента.
+bool objectPropertyValueMissing(const detail::ObjectKindPropertyEntry& property,
+                                std::u16string_view value) {
+    if (property.kind == ObjectPropertyKind::ReferenceList) {
+        std::vector<std::u16string> uuids;
+        captureReferenceList(value, property.itemTemplate, &uuids);
+        return uuids.empty();
+    }
+    return v8::base::trim(std::u16string(value)).empty();
+}
+
+/// Пути в значении-списке: элементы разделяются `;` или `,`; пустое значение —
+/// пустой список, так очищается необязательный состав.
+std::vector<std::u16string> splitReferenceList(std::u16string_view value) {
+    std::vector<std::u16string> items;
+    std::u16string current;
+    for (const char16_t ch : value) {
+        if (ch == u';' || ch == u',') {
+            const std::u16string item = v8::base::trim(current);
+            if (!item.empty()) {
+                items.push_back(item);
+            }
+            current.clear();
+            continue;
+        }
+        current.push_back(ch);
+    }
+    const std::u16string item = v8::base::trim(current);
+    if (!item.empty()) {
+        items.push_back(item);
+    }
+    return items;
+}
+
+
 /// Значения настраиваемых свойств из текста описателя; служебные заполнители
-/// шаблона (UUID, имя, синоним, комментарий) в результат не попадают.
+/// шаблона (UUID, имя, синоним, комментарий) в результат не попадают.  Ссылки
+/// показываются путями объектов, а не UUID (ADR-0105).
 void fillObjectProperties(const detail::ObjectKindEntry& entry, std::u16string_view text,
+                          const ObjectReferenceScope& scope,
                           std::vector<std::pair<std::u16string, std::u16string>>* properties) {
     std::vector<CapturedObjectProperty> captured;
     if (!captureObjectProperties(text, entry.templateText, &captured, nullptr)) {
         return;
     }
     for (CapturedObjectProperty& item : captured) {
-        if (findKindProperty(entry, item.key) == nullptr) {
+        const detail::ObjectKindPropertyEntry* property = findKindProperty(entry, item.key);
+        if (property == nullptr) {
             continue;
         }
-        properties->emplace_back(std::move(item.key), std::move(item.value));
+        properties->emplace_back(std::move(item.key),
+                                 referenceDisplayValue(*property, scope, item.value));
     }
 }
 
 /// Значение свойства: имя (`category=ActionsPanel`) заменяется числом платформы,
-/// число принимается как есть.  Незнакомое имя — ошибка, иначе в описатель
+/// число принимается как есть, путь ссылки — UUID объекта, список путей — текст
+/// списка в формате платформы.  Незнакомое имя — ошибка, иначе в описатель
 /// попала бы строка, которую платформа не поймёт.
 bool resolveObjectPropertyValue(const detail::ObjectKindPropertyEntry& property,
+                                const ObjectReferenceScope& scope,
                                 const std::u16string& rawValue, std::u16string* value,
                                 std::u16string* error) {
+    if (property.kind == ObjectPropertyKind::Reference) {
+        return resolveReferencePath(property, scope, rawValue, value, error);
+    }
+    if (property.kind == ObjectPropertyKind::ReferenceList) {
+        std::vector<std::u16string> uuids;
+        for (const std::u16string& item : splitReferenceList(rawValue)) {
+            std::u16string uuid;
+            if (!resolveReferencePath(property, scope, item, &uuid, error)) {
+                return false;
+            }
+            uuids.push_back(std::move(uuid));
+        }
+        return renderReferenceList(uuids, property.itemTemplate, value, error);
+    }
     const std::u16string trimmed = v8::base::trim(rawValue);
     if (trimmed.empty()) {
         setError(error, u"Пустое значение свойства «" + std::u16string(property.title) + u"»");
@@ -377,9 +874,11 @@ bool resolveObjectPropertyValue(const detail::ObjectKindPropertyEntry& property,
 
 /// Текст нового описателя: шаблон вида с UUID, именем, синонимом, комментарием
 /// и значениями по умолчанию; переданные свойства перекрывают умолчания.
+/// Обязательные свойства проверяются здесь: платформа не грузит объект без них
+/// (ADR-0105), поэтому незаполненный описатель не пишется.
 std::optional<std::u16string> renderObjectText(
-    const detail::ObjectKindEntry& entry, const std::u16string& uuid,
-    const std::u16string& name, const std::u16string& synonym,
+    const detail::ObjectKindEntry& entry, const ObjectReferenceScope& scope,
+    const std::u16string& uuid, const std::u16string& name, const std::u16string& synonym,
     const std::u16string& comment,
     const std::vector<std::pair<std::u16string, std::u16string>>& properties,
     std::u16string* error) {
@@ -401,7 +900,7 @@ std::optional<std::u16string> renderObjectText(
             return std::nullopt;
         }
         std::u16string value;
-        if (!resolveObjectPropertyValue(*property, rawValue, &value, error)) {
+        if (!resolveObjectPropertyValue(*property, scope, rawValue, &value, error)) {
             return std::nullopt;
         }
         auto found = std::find_if(values.begin(), values.end(), [&](const auto& pair) {
@@ -413,6 +912,41 @@ std::optional<std::u16string> renderObjectText(
             return std::nullopt;
         }
         found->second = value;
+    }
+    for (const detail::ObjectKindPropertyEntry& property : entry.properties) {
+        if (!property.required) {
+            continue;
+        }
+        const auto found = std::find_if(values.begin(), values.end(), [&](const auto& pair) {
+            return v8::base::equalsIgnoreCase(pair.first, property.key);
+        });
+        if (found == values.end() || !objectPropertyValueMissing(property, found->second)) {
+            continue;
+        }
+        if (property.kind == ObjectPropertyKind::ReferenceList) {
+            setError(error, u"У вида «" + std::u16string(entry.title) +
+                                u"» не заполнено свойство «" + std::u16string(property.title) +
+                                u"»: укажите хотя бы один путь объекта, "
+                                u"например Catalog.Организации");
+        } else {
+            const std::vector<std::u16string> allowed = referenceKindIds(property.referenceKinds);
+            std::u16string hint = u"укажите путь объекта — вид и имя через точку";
+            if (allowed.empty()) {
+                hint += u" (например, Catalog.Организации)";
+            } else {
+                hint += u"; допустимые виды: ";
+                for (std::size_t i = 0; i < allowed.size(); ++i) {
+                    if (i > 0) {
+                        hint += u", ";
+                    }
+                    hint += allowed[i];
+                }
+            }
+            setError(error, u"У вида «" + std::u16string(entry.title) +
+                                u"» не заполнено свойство «" + std::u16string(property.title) +
+                                u"»: " + hint);
+        }
+        return std::nullopt;
     }
     std::u16string text;
     if (!applyObjectPlaceholders(entry.templateText, values, &text, error)) {
@@ -631,6 +1165,9 @@ std::vector<ObjectPropertyInfo> objectKindProperties(std::u16string_view idOrTit
         info.key = property.key;
         info.title = property.title;
         info.defaultValue = property.defaultValue;
+        info.kind = property.kind;
+        info.required = property.required;
+        info.referenceKinds = referenceKindIds(property.referenceKinds);
         for (const detail::ObjectKindPropertyValueEntry& value : property.values) {
             ObjectPropertyValue item;
             item.name = value.name;
@@ -641,6 +1178,31 @@ std::vector<ObjectPropertyInfo> objectKindProperties(std::u16string_view idOrTit
         result.push_back(std::move(info));
     }
     return result;
+}
+
+const std::vector<ObjectReferenceKindInfo>& objectReferenceKinds() {
+    static const std::vector<ObjectReferenceKindInfo> kinds = [] {
+        std::vector<ObjectReferenceKindInfo> result;
+        for (const ReferenceKindEntry& entry : kReferenceKindEntries) {
+            const cf::CategoryInfo* info = cf::category(entry.collectionUuid);
+            ObjectReferenceKindInfo kind;
+            kind.id = entry.id;
+            kind.title = info != nullptr ? info->typeTitle : std::u16string();
+            kind.collectionUuid = entry.collectionUuid;
+            result.push_back(std::move(kind));
+        }
+        return result;
+    }();
+    return kinds;
+}
+
+std::u16string objectReferenceKindTitle(std::u16string_view idOrTitle) {
+    const ReferenceKindEntry* entry = findReferenceKindByPrefix(idOrTitle);
+    if (entry == nullptr) {
+        return {};
+    }
+    const cf::CategoryInfo* info = cf::category(entry->collectionUuid);
+    return info != nullptr ? info->typeTitle : std::u16string();
 }
 
 bool listObjects(const std::filesystem::path& databasePath, std::u16string_view kind,
@@ -674,6 +1236,7 @@ bool listObjects(const std::filesystem::path& databasePath, std::u16string_view 
         setError(error, listError);
         return false;
     }
+    const ObjectReferenceScope scope{&rows, &configText};
     for (const std::u16string& candidate : uuids) {
         const FileRow* row = findFile(rows, candidate);
         if (row == nullptr) {
@@ -693,7 +1256,7 @@ bool listObjects(const std::filesystem::path& databasePath, std::u16string_view 
         info.name = std::move(header.name);
         info.synonym = std::move(header.synonym);
         info.comment = std::move(header.comment);
-        fillObjectProperties(*entry, *decoded, &info.properties);
+        fillObjectProperties(*entry, *decoded, scope, &info.properties);
         objects->push_back(std::move(info));
     }
     std::sort(objects->begin(), objects->end(),
@@ -736,7 +1299,8 @@ bool readObject(const std::filesystem::path& databasePath, std::u16string_view k
     info->name = std::move(header.name);
     info->synonym = std::move(header.synonym);
     info->comment = std::move(header.comment);
-    fillObjectProperties(*entry, text, &info->properties);
+    const ObjectReferenceScope scope{&rows, &configText};
+    fillObjectProperties(*entry, text, scope, &info->properties);
     if (rawText != nullptr) {
         *rawText = std::move(text);
     }
@@ -782,9 +1346,9 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
         setError(error, u"Некорректный UUID объекта: «" + uuid + u"»");
         return false;
     }
-    const std::optional<std::u16string> descriptor =
-        renderObjectText(*entry, uuid, name, draft.synonym, draft.comment, draft.properties,
-                         error);
+    const std::optional<std::u16string> descriptor = renderObjectText(
+        *entry, ObjectReferenceScope{&rows, &configText}, uuid, name, draft.synonym,
+        draft.comment, draft.properties, error);
     if (!descriptor.has_value()) {
         return false;
     }
@@ -888,6 +1452,7 @@ bool updateObject(DatabaseEditor& editor, const ObjectUpdate& update, ObjectResu
     };
     std::vector<TextReplacement> replacements;
     std::vector<CapturedObjectProperty> captured;
+    const ObjectReferenceScope scope{&rows, &configText};
     if (!update.properties.empty()) {
         if (!captureObjectProperties(objectText, entry->templateText, &captured, error)) {
             return false;
@@ -901,7 +1466,13 @@ bool updateObject(DatabaseEditor& editor, const ObjectUpdate& update, ObjectResu
             return false;
         }
         std::u16string value;
-        if (!resolveObjectPropertyValue(*property, rawValue, &value, error)) {
+        if (!resolveObjectPropertyValue(*property, scope, rawValue, &value, error)) {
+            return false;
+        }
+        if (property->required && objectPropertyValueMissing(*property, value)) {
+            setError(error, u"Свойство «" + std::u16string(property->title) + u"» вида «" +
+                                std::u16string(entry->title) + u"» обязательно: пустым его "
+                                u"оставить нельзя");
             return false;
         }
         const auto found = std::find_if(captured.begin(), captured.end(), [&](const auto& item) {
@@ -937,6 +1508,13 @@ bool updateObject(DatabaseEditor& editor, const ObjectUpdate& update, ObjectResu
         return true;
     }
     // Замены идут от конца текста к началу, поэтому позиции ещё не сдвинуты.
+    // Описатель, записанный платформой, использует CRLF — новые значения
+    // пишутся той же раскладкой, чтобы файл остался однородным.
+    if (objectText.find(u"\r\n") != std::u16string::npos) {
+        for (TextReplacement& replacement : replacements) {
+            replacement.text = withCarriageReturns(replacement.text);
+        }
+    }
     std::sort(replacements.begin(), replacements.end(),
               [](const TextReplacement& lhs, const TextReplacement& rhs) {
                   return lhs.start > rhs.start;

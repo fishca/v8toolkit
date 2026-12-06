@@ -33,8 +33,10 @@ constexpr detail::ObjectKindPropertyValueEntry kCommandGroupRepresentationValues
 };
 
 constexpr detail::ObjectKindPropertyEntry kCommandGroupProperties[] = {
-    {u"CATEGORY", u"Категория", u"4", kCommandGroupCategoryValues},
-    {u"REPRESENTATION", u"Представление", u"3", kCommandGroupRepresentationValues},
+    {u"CATEGORY", u"Категория", u"4", kCommandGroupCategoryValues, ObjectPropertyKind::Named,
+     false, u"", u""},
+    {u"REPRESENTATION", u"Представление", u"3", kCommandGroupRepresentationValues,
+     ObjectPropertyKind::Named, false, u"", u""},
 };
 
 constexpr detail::ObjectKindEntry kCommandGroupKind = {

@@ -21,6 +21,7 @@
 #include "form_empty_template.h"
 #include "v8/base/guid.h"
 #include "v8/base/string_utils.h"
+#include "v8/metadata/cf_catalog.h"
 #include "v8/metadata/cf_text.h"
 #include "v8/storage/container.h"
 #include "v8/storage/container_writer.h"

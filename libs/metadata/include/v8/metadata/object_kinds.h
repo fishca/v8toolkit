@@ -59,6 +59,18 @@ struct ObjectPropertyValue {
     std::u16string title;  ///< «Панель действий»
 };
 
+/// What a property value is (ADR-0105).  A named value is one of the platform
+/// numbers with a caption, free text is written as is, and a reference is not
+/// stored as the text at all: the descriptor keeps the UUID of the object the
+/// path names, so the writer resolves the path and the reader renders the UUID
+/// back into a path.
+enum class ObjectPropertyKind {
+    Named,         ///< `CATEGORY=ActionsPanel`
+    Text,          ///< free-form platform value, e.g. a number
+    Reference,     ///< a path to a metadata object: `Catalog.Организации`
+    ReferenceList, ///< paths separated by `;`
+};
+
 /// A property of the descriptor template the generic writer can set.  The
 /// template starts with `defaultValue`; `values` lists the accepted named
 /// values, numbers are accepted too.  Empty `values` means a free-form value.
@@ -66,7 +78,23 @@ struct ObjectPropertyInfo {
     std::u16string key;          ///< `CATEGORY`
     std::u16string title;        ///< «Категория»
     std::u16string defaultValue; ///< `4`
+    ObjectPropertyKind kind = ObjectPropertyKind::Named;
+    /// The platform refuses the object without this property; the writer
+    /// reports the missing value instead of writing a descriptor 1C rejects.
+    bool required = false;
+    /// English ids of the kinds a reference may name; empty — any kind the
+    /// writer knows (`Catalog`, `Constant`, …).
+    std::vector<std::u16string> referenceKinds;
     std::vector<ObjectPropertyValue> values;
+};
+
+/// One kind a reference path may name: the English id the path is written with
+/// (`Catalog`), the GUID of its collection in the configuration root and the
+/// Russian caption (`Справочник`), which is accepted in a path too (ADR-0105).
+struct ObjectReferenceKindInfo {
+    std::u16string id;
+    std::u16string title;
+    std::u16string collectionUuid;
 };
 
 /// Every kind the generic writer can create, read, update and delete.
@@ -83,6 +111,15 @@ const ObjectKindInfo* findObjectKindByCollection(std::u16string_view collectionU
 
 /// Properties of the kind's descriptor template; empty for an unknown kind.
 std::vector<ObjectPropertyInfo> objectKindProperties(std::u16string_view idOrTitle);
+
+/// Every kind a reference path may name, in the order of the collections in the
+/// configuration root.
+const std::vector<ObjectReferenceKindInfo>& objectReferenceKinds();
+
+/// Russian caption of a reference kind by its English id (`Catalog` →
+/// «Справочник»); accepts the Russian caption and the compact spelling
+/// (`Справочник`, `РегистрСведений`) too.  Empty for an unknown kind.
+std::u16string objectReferenceKindTitle(std::u16string_view idOrTitle);
 
 /// An object of a generic kind as the reader sees it.
 struct ObjectInfo {
