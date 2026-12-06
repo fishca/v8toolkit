@@ -35,6 +35,10 @@ struct ObjectKindEntry {
     /// `KEY=VALUE;KEY=VALUE` — значения заполнителей, которые не являются
     /// настраиваемыми свойствами (например, служебные поля описателя).
     const char16_t* defaults;
+    /// `KEY;KEY` — заполнители, значение которых платформа генерирует при
+    /// создании объекта: внутренние идентификаторы вида (TypeId/ValueId
+    /// порождённых типов).  При каждом создании подставляется новый UUID.
+    const char16_t* generated;
     /// Заполнители шаблона, которые показываются в диалоге и правятся
     /// именованными значениями.
     std::span<const ObjectKindPropertyEntry> properties;
@@ -43,9 +47,11 @@ struct ObjectKindEntry {
 } // namespace detail
 
 #include "kinds/command_group.inc"
+#include "kinds/settings_storage.inc"
 
 /// Виды, которые умеет писать общий движок.  Порядок — порядок коллекций в
 /// корне конфигурации.
 constexpr const detail::ObjectKindEntry* kObjectKindEntries[] = {
     &kCommandGroupKind,
+    &kSettingsStorageKind,
 };

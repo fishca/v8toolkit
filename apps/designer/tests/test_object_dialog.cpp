@@ -40,3 +40,26 @@ V8_TEST(object_dialog_reads_kind_properties) {
     ObjectDialog unknown(QStringLiteral("НетТакогоВида"));
     CHECK(unknown.form().properties.isEmpty());
 }
+
+/// Вид без настраиваемых свойств: заголовок диалога берётся из реестра, полей
+/// свойств нет, а общие поля заполняются и читаются как обычно (ADR-0103).
+V8_TEST(object_dialog_kind_without_properties) {
+    ObjectDialog dialog(QStringLiteral("SettingsStorage"));
+    CHECK_EQ(dialog.windowTitle().toStdString(), "Хранилище настроек");
+
+    ObjectForm form;
+    form.name = QStringLiteral("Хранилище1");
+    form.synonym = QStringLiteral("Основное");
+    form.comment = QStringLiteral("Комментарий");
+    dialog.setValues(form);
+
+    const ObjectForm result = dialog.form();
+    CHECK_EQ(result.name.toStdString(), "Хранилище1");
+    CHECK_EQ(result.synonym.toStdString(), "Основное");
+    CHECK_EQ(result.comment.toStdString(), "Комментарий");
+    CHECK(result.properties.isEmpty());
+
+    // Неизвестный вид остаётся с нейтральным заголовком, но с теми же полями.
+    ObjectDialog unknown(QStringLiteral("НетТакогоВида"));
+    CHECK_EQ(unknown.windowTitle().toStdString(), "Объект метаданных");
+}

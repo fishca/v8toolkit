@@ -49,5 +49,6 @@ constexpr detail::ObjectKindEntry kCommandGroupKind = {
     false,
     kCommandGroupTemplate,
     u"",
+    u"",
     kCommandGroupProperties,
 };

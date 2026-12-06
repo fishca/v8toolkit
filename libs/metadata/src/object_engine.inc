@@ -279,6 +279,28 @@ void appendDefaultPlaceholders(
     }
 }
 
+/// Заполнители, которые платформа заполняет сгенерированными идентификаторами
+/// (TypeId/ValueId порождённого типа): значение — новый UUID при каждом
+/// создании, ключи перечислены через `;`.
+void appendGeneratedPlaceholders(
+    std::u16string_view keys,
+    std::vector<std::pair<std::u16string, std::u16string>>* values) {
+    std::size_t start = 0;
+    while (start <= keys.size()) {
+        const std::size_t semi = keys.find(u';', start);
+        const std::u16string_view item =
+            keys.substr(start, semi == std::u16string_view::npos ? std::u16string_view::npos
+                                                                 : semi - start);
+        if (!item.empty()) {
+            values->emplace_back(std::u16string(item), v8::base::Guid::generate().toString());
+        }
+        if (semi == std::u16string_view::npos) {
+            break;
+        }
+        start = semi + 1;
+    }
+}
+
 /// Свойство вида по ключу заполнителя (`CATEGORY`, `category`); nullptr —
 /// такого свойства у вида нет.
 const detail::ObjectKindPropertyEntry* findKindProperty(const detail::ObjectKindEntry& entry,
@@ -370,6 +392,7 @@ std::optional<std::u16string> renderObjectText(
         values.emplace_back(property.key, property.defaultValue);
     }
     appendDefaultPlaceholders(entry.defaults, &values);
+    appendGeneratedPlaceholders(entry.generated, &values);
     for (const auto& [rawKey, rawValue] : properties) {
         const detail::ObjectKindPropertyEntry* property = findKindProperty(entry, rawKey);
         if (property == nullptr) {

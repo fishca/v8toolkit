@@ -1,12 +1,15 @@
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "1cd_fixture.h"
 #include "test_framework.h"
+#include "v8/base/guid.h"
 #include "v8/base/string_utils.h"
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/config_writer.h"
@@ -4338,4 +4341,184 @@ V8_TEST(metadata_command_group_round_trip) {
         CHECK(!v8::metadata::updateObject(*editor, update, &ignored, &error));
         CHECK(error.find(u"нет свойства") != std::u16string::npos);
     }
+}
+
+namespace {
+
+/// UUID, которые встречаются в тексте описателя (без UUID объекта), в порядке
+/// появления и без повторов.
+std::vector<std::u16string> guidsInText(std::u16string_view text, std::u16string_view skip) {
+    std::vector<std::u16string> found;
+    for (std::size_t i = 0; i + 36 <= text.size();) {
+        const std::optional<v8::base::Guid> parsed =
+            v8::base::Guid::parse(text.substr(i, 36));
+        if (!parsed.has_value()) {
+            ++i;
+            continue;
+        }
+        const std::u16string guid = parsed->toString();
+        if (!v8::base::equalsIgnoreCase(guid, skip) &&
+            std::find(found.begin(), found.end(), guid) == found.end()) {
+            found.push_back(guid);
+        }
+        i += 36;
+    }
+    return found;
+}
+
+/// Идентификаторы, которые движок генерирует при создании хранилища настроек:
+/// TypeId и ValueId.  UUID объекта, нулевые заполнители и GUID коллекций
+/// шаблона из результата исключаются.
+std::vector<std::u16string> settingsStorageGeneratedIds(std::u16string_view text,
+                                                        std::u16string_view uuid) {
+    std::vector<std::u16string> ids;
+    for (const std::u16string& guid : guidsInText(text, uuid)) {
+        if (guid == u"00000000-0000-0000-0000-000000000000" ||
+            guid == u"3daea016-69b7-4ed4-9453-127911372fe6" ||
+            guid == u"b8533c0c-2342-4db3-91a2-c2b08cbf6b23") {
+            continue;
+        }
+        ids.push_back(guid);
+    }
+    return ids;
+}
+
+} // namespace
+
+/// Хранилище настроек: вид без настраиваемых свойств, но с внутренними
+/// идентификаторами порождённого типа (TypeId/ValueId), которые движок
+/// генерирует сам (ADR-0104, второй раунд замера).
+V8_TEST(metadata_settings_storage_round_trip) {
+    TempFile file("settings-storage");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    const v8::metadata::ObjectKindInfo* kind = v8::metadata::findObjectKind(u"SettingsStorage");
+    CHECK(kind != nullptr);
+    CHECK(v8::metadata::findObjectKind(u"хранилища настроек") != nullptr);
+    CHECK(v8::metadata::findObjectKindByCollection(u"46b4cd97-fd13-4eaa-aba2-3bddd7699218") !=
+          nullptr);
+    if (kind != nullptr) {
+        CHECK_EQ(kind->collectionUuid, u"46b4cd97-fd13-4eaa-aba2-3bddd7699218");
+        CHECK(kind->storage == v8::metadata::ObjectKindStorage::Applied);
+        CHECK(!kind->createsTables);
+    }
+    // У вида нет настраиваемых свойств: диалог показывает только общие поля.
+    CHECK(v8::metadata::objectKindProperties(u"SettingsStorage").empty());
+    std::u16string firstUuid;
+    std::u16string secondUuid;
+    std::u16string firstText;
+    std::u16string secondText;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"SettingsStorage";
+        draft.name = u"Хранилище1";
+        draft.synonym = u"Первое хранилище";
+        draft.comment = u"Для проверки";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(!created.uuid.empty());
+        firstUuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    CHECK(readConfigText(file.path(), firstUuid, &firstText, &error));
+    // Заполнители подставлены: в описателе не осталось ни одного `@…@`.
+    CHECK(firstText.find(u'@') == std::u16string::npos);
+    CHECK(firstText.find(u"{1,0," + firstUuid + u"},\"Хранилище1\"") != std::u16string::npos);
+    CHECK(firstText.find(u"{b8533c0c-2342-4db3-91a2-c2b08cbf6b23,0}") != std::u16string::npos);
+    // Два внутренних идентификатора сгенерированы; UUID объекта среди них нет.
+    const std::vector<std::u16string> firstGuids =
+        settingsStorageGeneratedIds(firstText, firstUuid);
+    CHECK_EQ(firstGuids.size(), 2u);
+    for (const std::u16string& guid : firstGuids) {
+        CHECK(v8::base::Guid::parse(guid).has_value());
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"Хранилища настроек";
+        draft.name = u"Хранилище2";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        secondUuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    CHECK(readConfigText(file.path(), secondUuid, &secondText, &error));
+    // Идентификаторы порождённого типа у каждого объекта свои.
+    const std::vector<std::u16string> secondGuids =
+        settingsStorageGeneratedIds(secondText, secondUuid);
+    CHECK_EQ(secondGuids.size(), 2u);
+    for (const std::u16string& guid : secondGuids) {
+        CHECK(std::find(firstGuids.begin(), firstGuids.end(), guid) == firstGuids.end());
+    }
+    std::vector<v8::metadata::ObjectInfo> storages;
+    CHECK(v8::metadata::listObjects(file.path(), u"SettingsStorage", &storages, &error));
+    CHECK_EQ(storages.size(), 2u);
+    if (storages.size() == 2u) {
+        CHECK_EQ(storages.front().name, u"Хранилище1");
+        CHECK_EQ(storages.front().synonym, u"Первое хранилище");
+        CHECK_EQ(storages.front().comment, u"Для проверки");
+        CHECK_EQ(storages.front().uuid, firstUuid);
+        CHECK(storages.front().properties.empty());
+        CHECK_EQ(storages.back().name, u"Хранилище2");
+    }
+    {
+        v8::metadata::ObjectInfo info;
+        std::u16string raw;
+        CHECK(v8::metadata::readObject(file.path(), u"Хранилище настроек", u"Хранилище2", &info,
+                                       &error, &raw));
+        CHECK_EQ(info.uuid, secondUuid);
+        CHECK(raw == secondText);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"SettingsStorage";
+        update.name = u"Хранилище2";
+        update.newName = u"ХранилищеОтчетов";
+        update.synonym = u"Новое имя";
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        v8::metadata::ObjectInfo info;
+        std::u16string raw;
+        CHECK(v8::metadata::readObject(file.path(), u"SettingsStorage", u"ХранилищеОтчетов", &info,
+                                       &error, &raw));
+        CHECK_EQ(info.synonym, u"Новое имя");
+        // Внутренние идентификаторы при переименовании не меняются.
+        const std::vector<std::u16string> added = settingsStorageGeneratedIds(raw, secondUuid);
+        CHECK_EQ(added.size(), 2u);
+        if (added.size() == 2u) {
+            CHECK_EQ(added.front(), secondGuids.front());
+            CHECK_EQ(added.back(), secondGuids.back());
+        }
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"SettingsStorage", u"ХранилищеОтчетов", &error));
+        CHECK(editor->save(&error));
+    }
+    storages.clear();
+    CHECK(v8::metadata::listObjects(file.path(), u"SettingsStorage", &storages, &error));
+    CHECK_EQ(storages.size(), 1u);
+    std::u16string versionsText;
+    CHECK(readConfigText(file.path(), u"versions", &versionsText, &error));
+    CHECK(versionsText.find(secondUuid) == std::u16string::npos);
 }

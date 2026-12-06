@@ -221,7 +221,8 @@ void printUsage() {
     printLine(u"  v8tool 1cd setobject <файл.1CD> <вид> <имя> [--new-name <имя>] [--synonym <текст>] [--comment <текст>]");
     printLine(u"                                                 [--property ключ=значение]");
     printLine(u"  v8tool 1cd removeobject <файл.1CD> <вид> <имя>");
-    printLine(u"                                                 вид — CommandGroup или «Группы команд»");
+    printLine(u"                                                 вид — CommandGroup («Группы команд»)");
+    printLine(u"                                                 или SettingsStorage («Хранилища настроек»)");
     printLine(u"                                                 (--dry-run, --no-backup)");
     printLine(u"  v8tool 1cd addplantabular <файл.1CD> <план> <имя> [--synonym]");
     printLine(u"  v8tool 1cd removeplantabular <файл.1CD> <план> <имя>");
