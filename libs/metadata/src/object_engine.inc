@@ -1774,6 +1774,176 @@ bool payloadIsBinary(const detail::ObjectKindPayloadEntry& payload) {
            payload.kind == ObjectPayloadKind::Raw;
 }
 
+/// Коллекция значений вида в описателе (`{bee0a08c-…,N,…}`): её границы, число
+/// элементов и границы счётчика (ADR-0112).  Раскладка та же, что у коллекции
+/// реквизитов справочника, поэтому поиск общий.
+bool findObjectValuesCollection(std::u16string_view text, std::u16string_view collectionUuid,
+                                ValueSpan* list, std::uint32_t* count, ValueSpan* countSpan) {
+    return findAttributeCollectionWith(text, collectionUuid, list, count, countSpan);
+}
+
+/// Одно значение по элементу `{{0,<общие поля значения>},0}`: UUID, имя, синоним
+/// и комментарий стоят в том же порядке, что у описателя объекта
+/// (`{1,0,<uuid>},"<имя>",<синоним>,"<комментарий>"`), поэтому поля читает
+/// общий разбор заголовка (замер ADR-0112).
+bool readObjectValue(std::u16string_view item, ObjectValueInfo* value, std::u16string* error) {
+    constexpr std::size_t kUuidLength = 36;
+    const std::size_t id = item.find(u"{1,0,");
+    if (id == std::u16string_view::npos || id + 5 + kUuidLength + 1 > item.size()) {
+        setError(error, u"В описателе нет полей значения перечисления");
+        return false;
+    }
+    const std::u16string uuid(item.substr(id + 5, kUuidLength));
+    if (!isBareGuidName(uuid) || item[id + 5 + kUuidLength] != u'}') {
+        setError(error, u"В описателе значения перечисления нет UUID");
+        return false;
+    }
+    ObjectHeader header;
+    if (!locateObjectHeader(item, uuid, &header, error)) {
+        return false;
+    }
+    value->uuid = uuid;
+    value->name = std::move(header.name);
+    value->synonym = std::move(header.synonym);
+    value->comment = std::move(header.comment);
+    return true;
+}
+
+/// Все значения коллекции в порядке описателя.
+bool readObjectValues(std::u16string_view text, std::u16string_view collectionUuid,
+                      std::vector<ObjectValueInfo>* values, std::u16string* error) {
+    values->clear();
+    ValueSpan list;
+    std::uint32_t count = 0;
+    ValueSpan countSpan;
+    if (!findObjectValuesCollection(text, collectionUuid, &list, &count, &countSpan)) {
+        setError(error, u"В описателе вида нет коллекции значений");
+        return false;
+    }
+    std::size_t i = countSpan.end;
+    for (std::uint32_t k = 0; k < count; ++k) {
+        if (!skipComma(text, i)) {
+            setError(error, u"Не удалось прочитать список значений перечисления");
+            return false;
+        }
+        const std::optional<ValueSpan> item = nextValueSpan(text, i);
+        if (!item.has_value()) {
+            setError(error, u"Не удалось прочитать значение перечисления");
+            return false;
+        }
+        ObjectValueInfo value;
+        if (!readObjectValue(text.substr(item->start, item->end - item->start), &value, error)) {
+            return false;
+        }
+        values->push_back(std::move(value));
+    }
+    return true;
+}
+
+/// Текст одного значения: ровно та раскладка, которую пишет платформа 8.3.27
+/// (замер ADR-0112); меняются только UUID, имя, синоним и комментарий.
+std::u16string buildObjectValueItem(const ObjectValueInfo& value) {
+    std::u16string item = u"{\n{0,\n{3,\n{1,0,";
+    item += value.uuid;
+    item += u"},";
+    item += quoteString(value.name);
+    item += u",\n";
+    item += localizedList(value.synonym);
+    item += u",";
+    item += quoteString(value.comment);
+    item += u",0,0,00000000-0000-0000-0000-000000000000,0}\n},0}";
+    return item;
+}
+
+/// Коллекция значений целиком: пустая — `{<коллекция>,0}`, непустая — по
+/// элементу на значение (замер ADR-0112).
+std::u16string renderObjectValues(std::u16string_view collectionUuid,
+                                  const std::vector<ObjectValueInfo>& values) {
+    std::u16string text =
+        u"{" + std::u16string(collectionUuid) + u"," + numberText(values.size());
+    if (values.empty()) {
+        text += u'}';
+        return text;
+    }
+    text += u",\n";
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        if (i > 0) {
+            text += u",\n";
+        }
+        text += buildObjectValueItem(values[i]);
+    }
+    text += u"\n}";
+    return text;
+}
+
+/// Проверяет значения и заполняет пустые UUID: имена непустые, допустимые и
+/// уникальные без учёта регистра, UUID — корректные и тоже уникальные.
+bool prepareObjectValues(const std::vector<ObjectValueInfo>& values,
+                         std::vector<ObjectValueInfo>* prepared, std::u16string* error) {
+    prepared->clear();
+    prepared->reserve(values.size());
+    for (const ObjectValueInfo& raw : values) {
+        ObjectValueInfo value;
+        value.uuid = v8::base::trim(raw.uuid);
+        value.name = v8::base::trim(raw.name);
+        value.synonym = v8::base::trim(raw.synonym);
+        value.comment = v8::base::trim(raw.comment);
+        if (value.name.empty()) {
+            setError(error, u"Не заполнено имя значения перечисления");
+            return false;
+        }
+        if (!isValidObjectName(value.name)) {
+            setError(error, u"Недопустимое имя значения перечисления: «" + value.name +
+                                u"» (разрешены буквы, цифры и _, первым символом не цифра)");
+            return false;
+        }
+        if (value.uuid.empty()) {
+            value.uuid = v8::base::Guid::generate().toString();
+        } else if (!isBareGuidName(value.uuid)) {
+            setError(error, u"Некорректный UUID значения перечисления «" + value.name + u"»: «" +
+                                value.uuid + u"»");
+            return false;
+        }
+        for (const ObjectValueInfo& known : *prepared) {
+            if (v8::base::equalsIgnoreCase(known.name, value.name)) {
+                setError(error, u"Значение перечисления «" + value.name + u"» встречается дважды");
+                return false;
+            }
+            if (v8::base::equalsIgnoreCase(known.uuid, value.uuid)) {
+                setError(error, u"UUID значения перечисления «" + value.name +
+                                    u"» совпадает с UUID значения «" + known.name + u"»");
+                return false;
+            }
+        }
+        prepared->push_back(std::move(value));
+    }
+    return true;
+}
+
+/// Заменяет коллекцию значений в описателе целиком; переводы строк — как в
+/// описателе, чтобы запись платформы и наша не смешивали CRLF и LF.
+bool replaceObjectValuesInText(std::u16string* text, std::u16string_view collectionUuid,
+                               const std::vector<ObjectValueInfo>& values,
+                               std::u16string* error) {
+    std::vector<ObjectValueInfo> prepared;
+    if (!prepareObjectValues(values, &prepared, error)) {
+        return false;
+    }
+    ValueSpan list;
+    std::uint32_t count = 0;
+    ValueSpan countSpan;
+    if (!findObjectValuesCollection(*text, collectionUuid, &list, &count, &countSpan)) {
+        setError(error, u"В описателе вида нет коллекции значений");
+        return false;
+    }
+    std::u16string rendered = renderObjectValues(collectionUuid, prepared);
+    if (text->find(u"\r\n") != std::u16string::npos) {
+        rendered = withCarriageReturns(rendered);
+    }
+    text->replace(list.start, list.end - list.start, rendered);
+    return true;
+}
+
 } // namespace
 
 const std::vector<ObjectKindInfo>& objectKinds() {
@@ -1788,6 +1958,9 @@ const std::vector<ObjectKindInfo>& objectKinds() {
             info.editActionTitle = entry->editActionTitle;
             info.removeActionTitle = entry->removeActionTitle;
             info.collectionUuid = entry->collectionUuid;
+            if (entry->valuesCollectionUuid != nullptr) {
+                info.valuesCollectionUuid = entry->valuesCollectionUuid;
+            }
             info.storage = entry->storage;
             info.createsTables = entry->createsTables;
             for (const detail::ObjectKindPayloadEntry& payload : entry->payloads) {
@@ -1866,6 +2039,11 @@ std::vector<ObjectPayloadInfo> objectKindPayloads(std::u16string_view idOrTitle)
         result.push_back(std::move(info));
     }
     return result;
+}
+
+bool objectKindHasValues(std::u16string_view idOrTitle) {
+    const detail::ObjectKindEntry* entry = findObjectKindEntry(idOrTitle);
+    return entry != nullptr && entry->valuesCollectionUuid != nullptr;
 }
 
 const std::vector<ObjectReferenceKindInfo>& objectReferenceKinds() {
@@ -2040,6 +2218,19 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
     if (!descriptor.has_value()) {
         return false;
     }
+    std::u16string descriptorText = *descriptor;
+    if (!draft.values.empty()) {
+        if (entry->valuesCollectionUuid == nullptr) {
+            setError(error, u"У вида «" + std::u16string(entry->title) +
+                                u"» нет значений: значения задаются только у вида, в описателе "
+                                u"которого есть их коллекция (перечисление)");
+            return false;
+        }
+        if (!replaceObjectValuesInText(&descriptorText, entry->valuesCollectionUuid,
+                                       draft.values, error)) {
+            return false;
+        }
+    }
     const std::optional<std::u16string> updatedConfig =
         addToClassList(configText, entry->collectionUuid, uuid, error);
     if (!updatedConfig.has_value()) {
@@ -2077,7 +2268,7 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
     }
     // Первым пишется описатель: если позже что-то сорвётся, в конфигурации
     // останется невидимый файл, а не элемент списка без файла.
-    const std::vector<std::uint8_t> descriptorPayload = encodePayload(*descriptor);
+    const std::vector<std::uint8_t> descriptorPayload = encodePayload(descriptorText);
     if (!appendFileRow(editor, kConfigTable, uuid, u"0", numberText(descriptorPayload.size()),
                        u"0", v8::storage::deflateStored(descriptorPayload), error)) {
         return false;
@@ -2349,6 +2540,118 @@ bool removeObject(DatabaseEditor& editor, std::u16string_view kind, std::u16stri
     std::size_t removedCaches = cachesReset;
     if (!resetStructuralCaches(editor, &removedCaches, error)) {
         return false;
+    }
+    return true;
+}
+
+bool listObjectValues(const std::filesystem::path& databasePath, std::u16string_view kind,
+                      std::u16string_view name, std::vector<ObjectValueInfo>* values,
+                      std::u16string* error) {
+    if (values == nullptr) {
+        setError(error, u"Не передан приёмник значений");
+        return false;
+    }
+    values->clear();
+    const detail::ObjectKindEntry* entry = findObjectKindEntry(kind);
+    if (entry == nullptr) {
+        setError(error, unknownObjectKindMessage(kind));
+        return false;
+    }
+    // Вид без коллекции значений — пустой список, а не ошибка: так вызывающий
+    // код одинаково обходит все виды (ADR-0112).
+    if (entry->valuesCollectionUuid == nullptr) {
+        return true;
+    }
+    const std::unique_ptr<Database> database = Database::open(databasePath, error);
+    if (database == nullptr) {
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (currentFileTable(*database, &rows, error) == nullptr) {
+        return false;
+    }
+    std::u16string configText;
+    if (!loadConfigRowText(rows, &configText, nullptr, error)) {
+        return false;
+    }
+    std::u16string uuid;
+    ObjectHeader header;
+    std::u16string text;
+    if (!findObjectByName(rows, configText, *entry, name, &uuid, &header, &text, error)) {
+        return false;
+    }
+    return readObjectValues(text, entry->valuesCollectionUuid, values, error);
+}
+
+bool writeObjectValues(DatabaseEditor& editor, std::u16string_view kind, std::u16string_view name,
+                       const std::vector<ObjectValueInfo>& values, ObjectResult* result,
+                       std::u16string* error) {
+    const detail::ObjectKindEntry* entry = findObjectKindEntry(kind);
+    if (entry == nullptr) {
+        setError(error, unknownObjectKindMessage(kind));
+        return false;
+    }
+    if (entry->storage == ObjectKindStorage::Staged) {
+        setError(error, u"Вид «" + std::u16string(entry->title) +
+                            u"» пишется в неприменённую конфигурацию — эта ветка движка ещё "
+                            u"не реализована");
+        return false;
+    }
+    if (entry->valuesCollectionUuid == nullptr) {
+        setError(error, u"У вида «" + std::u16string(entry->title) + u"» нет значений");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    std::u16string configText;
+    bool configurationCreated = false;
+    std::size_t cachesReset = 0;
+    if (!loadWorkingConfiguration(editor, &rows, &configText, nullptr, &configurationCreated,
+                                  &cachesReset, error)) {
+        return false;
+    }
+    std::u16string uuid;
+    ObjectHeader header;
+    std::u16string objectText;
+    if (!findObjectByName(rows, configText, *entry, name, &uuid, &header, &objectText, error)) {
+        return false;
+    }
+    const FileRow* objectRow = findFile(rows, uuid);
+    if (objectRow == nullptr) {
+        setError(error, u"В конфигурации нет файла объекта " + uuid);
+        return false;
+    }
+    if (!replaceObjectValuesInText(&objectText, entry->valuesCollectionUuid, values, error)) {
+        return false;
+    }
+    const FileRow* versionsRow = nullptr;
+    std::u16string versionsText;
+    if (!readVersionsRow(rows, &versionsRow, &versionsText, error)) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedVersions = upsertVersion(versionsText, uuid, error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> payload = encodePayload(objectText);
+    if (!replaceFileRow(editor, kConfigTable, *objectRow, v8::storage::deflateStored(payload),
+                        payload.size(), error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    if (!replaceFileRow(editor, kConfigTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(),
+                        error)) {
+        return false;
+    }
+    std::size_t removedCaches = cachesReset;
+    if (!resetStructuralCaches(editor, &removedCaches, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = uuid;
+        result->name = header.name;
+        result->configurationCreated = configurationCreated;
+        result->cachesReset = removedCaches;
     }
     return true;
 }

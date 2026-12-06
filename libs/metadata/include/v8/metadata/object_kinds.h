@@ -76,6 +76,9 @@ struct ObjectKindInfo {
     std::u16string removeActionTitle;
     /// GUID of the class list in the configuration text.
     std::u16string collectionUuid;
+    /// Collection of named child values inside the descriptor — the values of
+    /// an enumeration (ADR-0112); empty when the kind keeps no such list.
+    std::u16string valuesCollectionUuid;
     ObjectKindStorage storage = ObjectKindStorage::Applied;
     /// True when applying the configuration creates tables for the kind; such
     /// kinds are written to the staged configuration first.
@@ -154,6 +157,10 @@ std::vector<ObjectPropertyInfo> objectKindProperties(std::u16string_view idOrTit
 /// only the descriptor.  Unknown kind — empty.
 std::vector<ObjectPayloadInfo> objectKindPayloads(std::u16string_view idOrTitle);
 
+/// True when the kind keeps named child values inside the descriptor — the
+/// values of an enumeration (ADR-0112).  False for an unknown kind.
+bool objectKindHasValues(std::u16string_view idOrTitle);
+
 /// Every kind a reference path may name, in the order of the collections in the
 /// configuration root.
 const std::vector<ObjectReferenceKindInfo>& objectReferenceKinds();
@@ -162,6 +169,17 @@ const std::vector<ObjectReferenceKindInfo>& objectReferenceKinds();
 /// «Справочник»); accepts the Russian caption and the compact spelling
 /// (`Справочник`, `РегистрСведений`) too.  Empty for an unknown kind.
 std::u16string objectReferenceKindTitle(std::u16string_view idOrTitle);
+
+/// A named child value of a kind whose descriptor holds a list of values: an
+/// enumeration value (ADR-0112).  The list order is the descriptor order, and
+/// the UUID is the identity the configuration keeps references by, so editing
+/// a value preserves it.
+struct ObjectValueInfo {
+    std::u16string uuid;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+};
 
 /// An object of a generic kind as the reader sees it.
 struct ObjectInfo {
@@ -186,6 +204,9 @@ struct ObjectDraft {
     std::u16string comment;
     std::u16string uuid;
     std::vector<std::pair<std::u16string, std::u16string>> properties;
+    /// Child values written together with the descriptor (ADR-0112): empty for
+    /// kinds without a values collection, an empty UUID is generated.
+    std::vector<ObjectValueInfo> values;
 };
 
 /// Changes of an existing object; empty optionals mean "leave as is".
@@ -240,6 +261,22 @@ bool updateObject(v8::storage::DatabaseEditor& editor, const ObjectUpdate& updat
 /// dropped, as the platform keeps them too (ADR-0044).
 bool removeObject(v8::storage::DatabaseEditor& editor, std::u16string_view kind,
                   std::u16string_view name, std::u16string* error);
+
+/// Child values of the object in descriptor order (ADR-0112).  A kind without
+/// a values collection yields an empty list; a descriptor whose list cannot be
+/// parsed is an error, not an empty list.
+bool listObjectValues(const std::filesystem::path& databasePath, std::u16string_view kind,
+                      std::u16string_view name, std::vector<ObjectValueInfo>* values,
+                      std::u16string* error);
+
+/// Rewrites the values of the object: the list is written in the given order,
+/// a value keeps its UUID, an empty UUID means "generate one", and a value that
+/// is absent from the list is removed.  Names are validated and must be unique
+/// case-insensitively; only kinds with a values collection are accepted.  The
+/// caller saves the editor.
+bool writeObjectValues(v8::storage::DatabaseEditor& editor, std::u16string_view kind,
+                       std::u16string_view name, const std::vector<ObjectValueInfo>& values,
+                       ObjectResult* result, std::u16string* error);
 
 /// Reads the payload `<uuid>.<suffix>` of the object as text: the form body of
 /// a managed form or the BSL source of a module (ADR-0108).  A payload the

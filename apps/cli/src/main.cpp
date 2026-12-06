@@ -231,6 +231,7 @@ void printUsage() {
     printLine(u"  v8tool 1cd object <файл.1CD> <вид> <имя>  свойства объекта вида");
     printLine(u"  v8tool 1cd addobject <файл.1CD> <вид> <имя> [--synonym <текст>] [--comment <текст>]");
     printLine(u"                                                 [--uuid <uuid>] [--property ключ=значение]");
+    printLine(u"                                                 [--value <значение>]… — значения перечисления");
     printLine(u"  v8tool 1cd setobject <файл.1CD> <вид> <имя> [--new-name <имя>] [--synonym <текст>] [--comment <текст>]");
     printLine(u"                                                 [--property ключ=значение]");
     printLine(u"  v8tool 1cd removeobject <файл.1CD> <вид> <имя>");
@@ -250,7 +251,8 @@ void printUsage() {
               u"WSReference («WS-ссылки»),");
     printLine(u"                                                 WebSocketClient "
               u"(«WebSocket-клиенты»), IntegrationService («Сервисы интеграции»),");
-    printLine(u"                                                 Style («Стили»);");
+    printLine(u"                                                 Style («Стили»), "
+              u"Enum («Перечисления»);");
     printLine(u"                                                 свойства-ссылки задаются путём "
               u"объекта:");
     printLine(u"                                                 --property use=Catalog.Организации "
@@ -279,6 +281,15 @@ void printUsage() {
     printLine(u"                                                 --property url=ws://…, user=…, "
               u"password=…, osauth=true (WebSocket-клиент)");
     printLine(u"                                                 (--dry-run, --no-backup)");
+    printLine(u"  v8tool 1cd values <файл.1CD> <вид> <имя>  значения перечисления");
+    printLine(u"  v8tool 1cd addvalue <файл.1CD> <вид> <имя> <значение> [--synonym <текст>] [--comment <текст>] [--uuid <uuid>]");
+    printLine(u"  v8tool 1cd setvalue <файл.1CD> <вид> <имя> <значение> [--new-name <имя>] [--synonym <текст>] [--comment <текст>]");
+    printLine(u"  v8tool 1cd removevalue <файл.1CD> <вид> <имя> <значение>");
+    printLine(u"  v8tool 1cd movevalue <файл.1CD> <вид> <имя> <значение> <позиция>");
+    printLine(u"                                                 значения пишутся в описатель вида, "
+              u"порядок — порядок списка");
+    printLine(u"                                                 (сейчас есть у Enum — "
+              u"«Перечисления»; --dry-run, --no-backup)");
     printLine(u"  v8tool 1cd payload <файл.1CD> <вид> <имя> <суффикс> [--out <файл>]");
     printLine(u"                                                 текст payload: у формы — тело "
               u"формы, у модуля — BSL;");
@@ -3886,6 +3897,29 @@ int runObjectKindCommand(const std::string& subcommand,
                 printLine(u"  " + caption + u": " + shown);
             }
         }
+        // Значения перечисления лежат в описателе, но показываются отдельным
+        // списком — по нему видно и порядок, и синонимы (ADR-0112).
+        if (v8::metadata::objectKindHasValues(info.kind)) {
+            std::vector<v8::metadata::ObjectValueInfo> values;
+            if (!v8::metadata::listObjectValues(basePath, info.kind, info.name, &values, &error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"Значения:");
+            if (values.empty()) {
+                printLine(u"  (нет)");
+            }
+            for (const v8::metadata::ObjectValueInfo& value : values) {
+                std::u16string line = u"  " + value.name;
+                if (!value.synonym.empty()) {
+                    line += u" — " + value.synonym;
+                }
+                if (!value.comment.empty()) {
+                    line += u" (" + value.comment + u")";
+                }
+                printLine(line);
+            }
+        }
         const std::vector<v8::metadata::ObjectPayloadInfo> payloads =
             v8::metadata::objectKindPayloads(info.kind);
         if (!payloads.empty()) {
@@ -3931,7 +3965,7 @@ int runObjectKindCommand(const std::string& subcommand,
             const std::string& arg = args[i];
             const bool takesValue = arg == "--synonym" || arg == "--comment" ||
                                     arg == "--new-name" || arg == "--uuid" ||
-                                    arg == "--property";
+                                    arg == "--property" || arg == "--value";
             if (takesValue) {
                 if (i + 1 >= args.size()) {
                     printError(u"Не указано значение параметра " + v8::base::fromUtf8(arg));
@@ -3954,6 +3988,16 @@ int runObjectKindCommand(const std::string& subcommand,
                     update.newName = value;
                 } else if (arg == "--uuid") {
                     draft.uuid = value;
+                } else if (arg == "--value") {
+                    // Значения перечисления пишутся вместе с описателем (ADR-0112).
+                    if (subcommand != "addobject") {
+                        printError(u"Параметр --value принимается только при создании: "
+                                   u"значение правит addvalue");
+                        return 2;
+                    }
+                    v8::metadata::ObjectValueInfo item;
+                    item.name = value;
+                    draft.values.push_back(std::move(item));
                 } else {
                     const std::size_t equal = value.find(u'=');
                     if (equal == std::u16string::npos || equal == 0) {
@@ -4036,6 +4080,230 @@ int runObjectKindCommand(const std::string& subcommand,
         printLine(u"«" + name + u"» удалён");
     }
     return 0;
+}
+
+namespace {
+
+/// Записывает значения объекта и печатает итог; `--dry-run` файл не меняет.
+int saveObjectValues(const std::filesystem::path& basePath, std::u16string_view kind,
+                     std::u16string_view object,
+                     const std::vector<v8::metadata::ObjectValueInfo>& values,
+                     const v8::storage::WriteOptions& options, std::u16string_view done) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(basePath, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::ObjectResult result;
+    if (!v8::metadata::writeObjectValues(*editor, kind, object, values, &result, &error) ||
+        !editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    if (options.dryRun) {
+        printLine(u"Проверка пройдена, файл не изменён: «" + std::u16string(object) + u"»");
+    } else {
+        printLine(u"«" + std::u16string(object) + u"»: " + std::u16string(done));
+    }
+    return 0;
+}
+
+} // namespace
+
+/// Значения вида, у которого коллекция значений лежит в описателе
+/// (перечисление, ADR-0112): список, добавление, правка, удаление и перенос.
+int runObjectValueCommand(const std::string& subcommand, const std::vector<std::string>& args,
+                          const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 4) {
+        printError(u"Не указан файл базы.");
+        return 2;
+    }
+    const std::filesystem::path& basePath = paths[3];
+    if (args.size() < 6) {
+        printError(u"Использование: v8tool 1cd " + v8::base::fromUtf8(subcommand) +
+                   u" <база> <вид> <имя> [значение]");
+        return 2;
+    }
+    const std::u16string kind = v8::base::fromUtf8(args[4]);
+    const std::u16string object = v8::base::fromUtf8(args[5]);
+    std::u16string error;
+    std::vector<v8::metadata::ObjectValueInfo> values;
+    if (!v8::metadata::listObjectValues(basePath, kind, object, &values, &error)) {
+        printError(error);
+        return 1;
+    }
+    if (subcommand != "values" && !v8::metadata::objectKindHasValues(kind)) {
+        printError(u"У вида «" + kind + u"» нет значений: значения правятся только у вида, "
+                   u"в описателе которого есть их коллекция (перечисление)");
+        return 1;
+    }
+    if (subcommand == "values") {
+        if (args.size() > 6) {
+            printError(u"Лишний параметр: " + v8::base::fromUtf8(args[6]));
+            return 2;
+        }
+        if (values.empty()) {
+            printLine(u"Значений нет");
+            return 0;
+        }
+        printLine(padRight(u"Имя", 30) + padRight(u"Синоним", 30) +
+                  padRight(u"Комментарий", 30) + u"UUID");
+        for (const v8::metadata::ObjectValueInfo& value : values) {
+            printLine(padRight(value.name, 30) + padRight(value.synonym, 30) +
+                      padRight(value.comment, 30) + value.uuid);
+        }
+        return 0;
+    }
+    if (subcommand == "addvalue") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool 1cd addvalue <база> <вид> <имя> <значение>"
+                       u" [--synonym <текст>] [--comment <текст>] [--uuid <uuid>]"
+                       u" (--dry-run, --no-backup)");
+            return 2;
+        }
+        v8::metadata::ObjectValueInfo value;
+        value.name = v8::base::fromUtf8(args[6]);
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--dry-run") {
+                options.dryRun = true;
+                continue;
+            }
+            if (arg == "--no-backup") {
+                options.backup = false;
+                continue;
+            }
+            if (arg != "--synonym" && arg != "--comment" && arg != "--uuid") {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+                return 2;
+            }
+            if (i + 1 >= args.size()) {
+                printError(u"Не указано значение параметра " + v8::base::fromUtf8(arg));
+                return 2;
+            }
+            const std::u16string text = v8::base::fromUtf8(args[++i]);
+            if (arg == "--synonym") {
+                value.synonym = text;
+            } else if (arg == "--comment") {
+                value.comment = text;
+            } else {
+                value.uuid = text;
+            }
+        }
+        values.push_back(std::move(value));
+        return saveObjectValues(basePath, kind, object, values, options, u"значение добавлено");
+    }
+    if (args.size() < 7) {
+        printError(u"Не указано значение.");
+        return 2;
+    }
+    const std::u16string wanted = v8::base::fromUtf8(args[6]);
+    v8::metadata::ObjectValueInfo* found = nullptr;
+    for (v8::metadata::ObjectValueInfo& value : values) {
+        if (v8::base::equalsIgnoreCase(value.name, wanted)) {
+            found = &value;
+            break;
+        }
+    }
+    if (found == nullptr) {
+        printError(u"Значение «" + wanted + u"» не найдено у объекта «" + object + u"»");
+        return 1;
+    }
+    if (subcommand == "removevalue") {
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        values.erase(values.begin() + std::ptrdiff_t(found - values.data()));
+        return saveObjectValues(basePath, kind, object, values, options, u"значение удалено");
+    }
+    if (subcommand == "movevalue") {
+        if (args.size() < 8) {
+            printError(u"Использование: v8tool 1cd movevalue <база> <вид> <имя> <значение> "
+                       u"<позиция>");
+            return 2;
+        }
+        std::size_t position = 0;
+        for (const char ch : args[7]) {
+            if (ch < '0' || ch > '9') {
+                position = 0;
+                break;
+            }
+            position = position * 10 + static_cast<std::size_t>(ch - '0');
+        }
+        if (position == 0 || position > values.size()) {
+            printError(u"Позиция значения — от 1 до " +
+                       u16Number(static_cast<std::uint64_t>(values.size())));
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 8; i < args.size(); ++i) {
+            if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        const auto from = std::ptrdiff_t(found - values.data());
+        const v8::metadata::ObjectValueInfo moved = *found;
+        values.erase(values.begin() + from);
+        values.insert(values.begin() + std::ptrdiff_t(position - 1), moved);
+        return saveObjectValues(basePath, kind, object, values, options, u"значение перенесено");
+    }
+    if (subcommand == "setvalue") {
+        v8::metadata::ObjectValueInfo updated = *found;
+        v8::storage::WriteOptions options;
+        bool changed = false;
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--dry-run") {
+                options.dryRun = true;
+                continue;
+            }
+            if (arg == "--no-backup") {
+                options.backup = false;
+                continue;
+            }
+            if (arg != "--new-name" && arg != "--synonym" && arg != "--comment") {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+                return 2;
+            }
+            if (i + 1 >= args.size()) {
+                printError(u"Не указано значение параметра " + v8::base::fromUtf8(arg));
+                return 2;
+            }
+            const std::u16string text = v8::base::fromUtf8(args[++i]);
+            if (arg == "--new-name") {
+                updated.name = text;
+            } else if (arg == "--synonym") {
+                updated.synonym = text;
+            } else {
+                updated.comment = text;
+            }
+            changed = true;
+        }
+        if (!changed) {
+            printError(u"Не указано, что менять: --new-name, --synonym или --comment");
+            return 2;
+        }
+        *found = std::move(updated);
+        return saveObjectValues(basePath, kind, object, values, options, u"значение сохранено");
+    }
+    printError(u"Неизвестная подкоманда значений: " + v8::base::fromUtf8(subcommand));
+    return 2;
 }
 
 int runObjectPayloadCommand(const std::string& subcommand,
@@ -4195,13 +4463,18 @@ int runOneCd(const std::vector<std::string>& args,
     if (args.size() < 3) {
         printError(u"Укажите подкоманду: info, tables, fields, index, record, dump, "
                    u"config, blobs, desc, verify, set, putblob, addrow, delrow, repack, addcatalog, "
-                   u"objects, object, payload, setpayload или initconfig");
+                   u"objects, object, addobject, setobject, removeobject, values, addvalue, "
+                   u"setvalue, removevalue, movevalue, payload, setpayload или initconfig");
         return 2;
     }
     const std::string& subcommand = args[2];
     if (subcommand == "objects" || subcommand == "object" || subcommand == "addobject" ||
         subcommand == "setobject" || subcommand == "removeobject") {
         return runObjectKindCommand(subcommand, args, paths);
+    }
+    if (subcommand == "values" || subcommand == "addvalue" || subcommand == "setvalue" ||
+        subcommand == "removevalue" || subcommand == "movevalue") {
+        return runObjectValueCommand(subcommand, args, paths);
     }
     if (subcommand == "payload" || subcommand == "setpayload") {
         return runObjectPayloadCommand(subcommand, args, paths);

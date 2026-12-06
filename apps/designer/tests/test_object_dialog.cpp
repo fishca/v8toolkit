@@ -1,3 +1,6 @@
+#include <QPushButton>
+#include <QTableWidget>
+
 #include "object_dialog.h"
 #include "test_framework.h"
 
@@ -347,4 +350,73 @@ V8_TEST(object_dialog_ws_and_style_kinds) {
     ObjectDialog style(QStringLiteral("Style"));
     CHECK_EQ(style.windowTitle().toStdString(), "Стиль");
     CHECK(style.form().properties.isEmpty());
+}
+
+
+/// Значения перечисления: таблица в диалоге, порядок строк — порядок описателя,
+/// UUID переживает заполнение и чтение, пустая заготовка в форму не попадает
+/// (ADR-0112).
+V8_TEST(object_dialog_enum_values) {
+    ObjectDialog dialog(QStringLiteral("Enum"));
+    CHECK_EQ(dialog.windowTitle().toStdString(), "Перечисление");
+    auto* table = dialog.findChild<QTableWidget*>(QStringLiteral("valuesTable"));
+    CHECK(table != nullptr);
+    if (table == nullptr) {
+        return;
+    }
+    CHECK_EQ(table->rowCount(), 0);
+
+    ObjectForm form;
+    form.name = QStringLiteral("Стадии");
+    ObjectFormValue first;
+    first.uuid = QStringLiteral("11111111-1111-4111-8111-111111111111");
+    first.name = QStringLiteral("Новая");
+    first.synonym = QStringLiteral("Новая стадия");
+    first.comment = QStringLiteral("комментарий");
+    ObjectFormValue second;
+    second.name = QStringLiteral("Закрыта");
+    form.values = {first, second};
+    dialog.setValues(form);
+    CHECK_EQ(table->rowCount(), 2);
+    const ObjectForm result = dialog.form();
+    CHECK_EQ(result.values.size(), 2);
+    if (result.values.size() == 2) {
+        CHECK_EQ(result.values.at(0).uuid.toStdString(),
+                 "11111111-1111-4111-8111-111111111111");
+        CHECK_EQ(result.values.at(0).name.toStdString(), "Новая");
+        CHECK_EQ(result.values.at(0).synonym.toStdString(), "Новая стадия");
+        CHECK_EQ(result.values.at(0).comment.toStdString(), "комментарий");
+        CHECK_EQ(result.values.at(1).name.toStdString(), "Закрыта");
+        CHECK(result.values.at(1).uuid.isEmpty());
+    }
+    // «Добавить» даёт пустую заготовку, которую форма отбрасывает.
+    auto* add = dialog.findChild<QPushButton*>(QStringLiteral("addValueButton"));
+    CHECK(add != nullptr);
+    if (add != nullptr) {
+        add->click();
+    }
+    CHECK_EQ(table->rowCount(), 3);
+    CHECK_EQ(dialog.form().values.size(), 2);
+    table->item(2, 0)->setText(QStringLiteral("Отменена"));
+    CHECK_EQ(dialog.form().values.size(), 3);
+    // «Вверх» и «Удалить» правят порядок и состав списка.
+    auto* up = dialog.findChild<QPushButton*>(QStringLiteral("upValueButton"));
+    CHECK(up != nullptr);
+    table->setCurrentCell(2, 0);
+    if (up != nullptr) {
+        up->click();
+    }
+    CHECK_EQ(dialog.form().values.at(1).name.toStdString(), "Отменена");
+    auto* remove = dialog.findChild<QPushButton*>(QStringLiteral("removeValueButton"));
+    CHECK(remove != nullptr);
+    table->setCurrentCell(0, 0);
+    if (remove != nullptr) {
+        remove->click();
+    }
+    CHECK_EQ(dialog.form().values.size(), 2);
+    CHECK_EQ(dialog.form().values.at(0).name.toStdString(), "Отменена");
+
+    // У вида без коллекции значений таблицы нет.
+    ObjectDialog plain(QStringLiteral("CommandGroup"));
+    CHECK(plain.findChild<QTableWidget*>(QStringLiteral("valuesTable")) == nullptr);
 }

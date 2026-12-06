@@ -6645,3 +6645,231 @@ V8_TEST(metadata_style_round_trip) {
     std::u16string ignored;
     CHECK(!readConfigText(file.path(), uuid, &ignored, &error));
 }
+
+/// Перечисление: описатель с тремя парами TypeId/ValueId и коллекцией значений.
+/// Значения пишутся тем же слоем, что читаются, сохраняют UUID при правке, а
+/// порядок списка — порядок описателя (ADR-0112).
+V8_TEST(metadata_enum_round_trip) {
+    TempFile file("enum");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::findObjectKind(u"Перечисления") != nullptr);
+    CHECK(v8::metadata::findObjectKindByCollection(u"f6a80749-5ad7-400b-8519-39dc5dff2542") !=
+          nullptr);
+    CHECK(v8::metadata::objectKindProperties(u"Enum").empty());
+    CHECK(v8::metadata::objectKindPayloads(u"Enum").empty());
+    CHECK(v8::metadata::objectKindHasValues(u"Enum"));
+    CHECK(!v8::metadata::objectKindHasValues(u"Style"));
+
+    std::u16string uuid;
+    const std::u16string valuesCollection = u"bee0a08c-07eb-40c0-8544-5c364c171465";
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"Enum";
+        draft.name = u"Стадии";
+        draft.synonym = u"Стадии заказа";
+        v8::metadata::ObjectValueInfo first;
+        first.name = u"Новая";
+        first.synonym = u"Новая стадия";
+        first.comment = u"комментарий";
+        v8::metadata::ObjectValueInfo second;
+        second.name = u"Закрыта";
+        draft.values = {first, second};
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        uuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    std::u16string descriptor;
+    CHECK(readConfigText(file.path(), uuid, &descriptor, &error));
+    CHECK(descriptor.find(u"{1,\n{20,") != std::u16string::npos);
+    CHECK(descriptor.find(u"{" + valuesCollection + u",2,\n{\n{0,\n{3,\n{1,0,") !=
+          std::u16string::npos);
+    CHECK(descriptor.find(u"\"Новая\"") != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,\"ru\",\"Новая стадия\"}") != std::u16string::npos);
+    CHECK(descriptor.find(u"\"комментарий\"") != std::u16string::npos);
+    CHECK(descriptor.find(u'@') == std::u16string::npos);
+    {
+        // Шесть порождаемых TypeId/ValueId и два значения; нулевые UUID и
+        // коллекции шаблона в счёт не идут.
+        std::vector<std::u16string> ids;
+        for (const std::u16string& guid : guidsInText(descriptor, uuid)) {
+            if (guid == u"00000000-0000-0000-0000-000000000000" ||
+                guid == u"33f2e54b-37ce-4a7a-a569-b648d7aa4634" ||
+                guid == u"3daea016-69b7-4ed4-9453-127911372fe6" ||
+                guid == u"6d8d73a7-ba29-401d-9032-3872ec2d6433" ||
+                guid == valuesCollection) {
+                continue;
+            }
+            ids.push_back(guid);
+        }
+        CHECK_EQ(ids.size(), 8u);
+        if (ids.size() == 8u) {
+            for (const std::u16string& guid : ids) {
+                CHECK(v8::base::Guid::parse(guid).has_value());
+            }
+        }
+    }
+    std::vector<v8::metadata::ObjectValueInfo> values;
+    CHECK(v8::metadata::listObjectValues(file.path(), u"Enum", u"Стадии", &values, &error));
+    CHECK_EQ(values.size(), 2u);
+    std::u16string firstUuid;
+    std::u16string secondUuid;
+    if (values.size() == 2u) {
+        CHECK_EQ(values[0].name, u"Новая");
+        CHECK_EQ(values[0].synonym, u"Новая стадия");
+        CHECK_EQ(values[0].comment, u"комментарий");
+        CHECK_EQ(values[1].name, u"Закрыта");
+        CHECK(values[1].synonym.empty());
+        CHECK(values[1].comment.empty());
+        firstUuid = values[0].uuid;
+        secondUuid = values[1].uuid;
+        CHECK(v8::base::Guid::parse(firstUuid).has_value());
+        CHECK(v8::base::Guid::parse(secondUuid).has_value());
+    }
+    // Правка: порядок меняется, UUID сохраняются, новый элемент получает свой.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        std::vector<v8::metadata::ObjectValueInfo> updated;
+        updated.push_back(values[1]);
+        updated.push_back(values[0]);
+        updated.back().name = u"НоваяСтадия";
+        updated.back().synonym = u"";
+        v8::metadata::ObjectValueInfo third;
+        third.name = u"Отменена";
+        updated.push_back(third);
+        v8::metadata::ObjectResult result;
+        CHECK(v8::metadata::writeObjectValues(*editor, u"Enum", u"Стадии", updated, &result,
+                                               &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listObjectValues(file.path(), u"Enum", u"Стадии", &values, &error));
+    CHECK_EQ(values.size(), 3u);
+    if (values.size() == 3u) {
+        CHECK_EQ(values[0].name, u"Закрыта");
+        CHECK_EQ(values[0].uuid, secondUuid);
+        CHECK_EQ(values[1].name, u"НоваяСтадия");
+        CHECK_EQ(values[1].uuid, firstUuid);
+        CHECK(values[1].synonym.empty());
+        CHECK_EQ(values[2].name, u"Отменена");
+        CHECK(values[2].uuid != firstUuid && values[2].uuid != secondUuid);
+        CHECK(v8::base::Guid::parse(values[2].uuid).has_value());
+    }
+    // Переименование объекта значения не трогает.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"Enum";
+        update.name = u"Стадии";
+        update.newName = u"СтадииЗаказа";
+        v8::metadata::ObjectResult result;
+        CHECK(v8::metadata::updateObject(*editor, update, &result, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listObjectValues(file.path(), u"Enum", u"СтадииЗаказа", &values, &error));
+    CHECK_EQ(values.size(), 3u);
+    {
+        // Конфигуратор правит имя и значения в одной сессии: обе записи идут до
+        // save(), и вторая находит объект уже под новым именем (ADR-0112).
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"Enum";
+        update.name = u"СтадииЗаказа";
+        update.newName = u"СтадииЗаказа2";
+        v8::metadata::ObjectResult result;
+        CHECK(v8::metadata::updateObject(*editor, update, &result, &error));
+        std::vector<v8::metadata::ObjectValueInfo> combined = values;
+        combined.front().synonym = u"закрытая стадия";
+        CHECK(v8::metadata::writeObjectValues(*editor, u"Enum", result.name, combined, &result,
+                                              &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listObjectValues(file.path(), u"Enum", u"СтадииЗаказа2", &values, &error));
+    CHECK_EQ(values.size(), 3u);
+    if (values.size() == 3u) {
+        CHECK_EQ(values.front().synonym, u"закрытая стадия");
+    }
+    {
+        // Повторяющееся имя и недопустимое имя отклоняются до записи.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        std::vector<v8::metadata::ObjectValueInfo> duplicated;
+        v8::metadata::ObjectValueInfo one;
+        one.name = u"Одна";
+        v8::metadata::ObjectValueInfo two;
+        two.name = u"ОДНА";
+        duplicated = {one, two};
+        v8::metadata::ObjectResult result;
+        CHECK(!v8::metadata::writeObjectValues(*editor, u"Enum", u"СтадииЗаказа2", duplicated,
+                                                &result, &error));
+        CHECK(error.find(u"дважды") != std::u16string::npos);
+        std::vector<v8::metadata::ObjectValueInfo> invalid;
+        v8::metadata::ObjectValueInfo bad;
+        bad.name = u"1Нет";
+        invalid = {bad};
+        CHECK(!v8::metadata::writeObjectValues(*editor, u"Enum", u"СтадииЗаказа2", invalid, &result,
+                                                &error));
+        CHECK(error.find(u"Недопустимое имя значения") != std::u16string::npos);
+        editor->discard();
+    }
+    {
+        // Перечисление без значений: коллекция остаётся пустой.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"Enum";
+        draft.name = u"Пустое";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(editor->save(&error));
+        std::u16string emptyText;
+        CHECK(readConfigText(file.path(), created.uuid, &emptyText, &error));
+        CHECK(emptyText.find(u"{" + valuesCollection + u",0}\n}") != std::u16string::npos);
+    }
+    CHECK(v8::metadata::listObjectValues(file.path(), u"Enum", u"Пустое", &values, &error));
+    CHECK(values.empty());
+    {
+        // Значения есть только у вида с их коллекцией: стилю их не записать.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"Style";
+        draft.name = u"СтильСоЗначением";
+        v8::metadata::ObjectValueInfo value;
+        value.name = u"Значение";
+        draft.values = {value};
+        v8::metadata::ObjectResult result;
+        CHECK(!v8::metadata::addObject(*editor, draft, &result, &error));
+        CHECK(error.find(u"нет значений") != std::u16string::npos);
+        editor->discard();
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"Enum", u"СтадииЗаказа2", &error));
+        CHECK(v8::metadata::removeObject(*editor, u"Enum", u"Пустое", &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string ignored;
+    CHECK(!readConfigText(file.path(), uuid, &ignored, &error));
+}

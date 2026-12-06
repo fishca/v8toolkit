@@ -3909,6 +3909,15 @@ bool MainWindow::addObjectKindFromTree(const std::u16string& kindId) {
         draft.properties.emplace_back(property.first.toStdU16String(),
                                       property.second.toStdU16String());
     }
+    // Значения перечисления пишутся вместе с описателем (ADR-0112).
+    for (const ObjectFormValue& value : form.values) {
+        v8::metadata::ObjectValueInfo item;
+        item.uuid = value.uuid.toStdU16String();
+        item.name = value.name.toStdU16String();
+        item.synonym = value.synonym.toStdU16String();
+        item.comment = value.comment.toStdU16String();
+        draft.values.push_back(std::move(item));
+    }
     return createObjectKind(draft);
 }
 
@@ -4001,6 +4010,23 @@ bool MainWindow::editGenericObject(int categoryIndex, int objectIndex, bool inte
     for (const auto& [key, value] : info.properties) {
         form.properties.append({toQString(key), toQString(value)});
     }
+    if (v8::metadata::objectKindHasValues(kind->id)) {
+        std::vector<v8::metadata::ObjectValueInfo> values;
+        if (!v8::metadata::listObjectValues(database, kind->id, info.name, &values, &failure)) {
+            if (interactive) {
+                QMessageBox::warning(this, title, toQString(failure));
+            }
+            return false;
+        }
+        for (const v8::metadata::ObjectValueInfo& value : values) {
+            ObjectFormValue item;
+            item.uuid = toQString(value.uuid);
+            item.name = toQString(value.name);
+            item.synonym = toQString(value.synonym);
+            item.comment = toQString(value.comment);
+            form.values.append(item);
+        }
+    }
     ObjectDialog dialog(toQString(kind->id), this);
     dialog.setValues(form);
     if (dialog.exec() != QDialog::Accepted) {
@@ -4017,6 +4043,15 @@ bool MainWindow::editGenericObject(int categoryIndex, int objectIndex, bool inte
         update.properties.emplace_back(property.first.toStdU16String(),
                                        property.second.toStdU16String());
     }
+    std::vector<v8::metadata::ObjectValueInfo> updatedValues;
+    for (const ObjectFormValue& value : form.values) {
+        v8::metadata::ObjectValueInfo item;
+        item.uuid = value.uuid.toStdU16String();
+        item.name = value.name.toStdU16String();
+        item.synonym = value.synonym.toStdU16String();
+        item.comment = value.comment.toStdU16String();
+        updatedValues.push_back(std::move(item));
+    }
     cfReader_.reset();
     v8::storage::WriteOptions options;
     const std::unique_ptr<v8::storage::DatabaseEditor> editor =
@@ -4030,6 +4065,9 @@ bool MainWindow::editGenericObject(int categoryIndex, int objectIndex, bool inte
     }
     v8::metadata::ObjectResult result;
     if (!v8::metadata::updateObject(*editor, update, &result, &failure) ||
+        (v8::metadata::objectKindHasValues(kind->id) &&
+         !v8::metadata::writeObjectValues(*editor, kind->id, result.name, updatedValues, &result,
+                                          &failure)) ||
         !editor->save(&failure)) {
         editor->discard();
         reloadConfigurationSilently();

@@ -77,6 +77,9 @@ struct ObjectKindEntry {
     std::span<const ObjectKindPropertyEntry> properties;
     /// Файлы payload рядом с описателем; пусто — вид пишет только описатель.
     std::span<const ObjectKindPayloadEntry> payloads;
+    /// Коллекция именованных значений внутри описателя — значения перечисления
+    /// (`bee0a08c-…`, ADR-0112); пусто — такой коллекции у вида нет.
+    const char16_t* valuesCollectionUuid = nullptr;
 };
 
 } // namespace detail
@@ -181,6 +184,7 @@ constexpr ReferenceTypeIdPositionEntry kReferenceTypeIdPositions[] = {
 #include "kinds/websocket_client.inc"
 #include "kinds/integration_service.inc"
 #include "kinds/style.inc"
+#include "kinds/enum.inc"
 
 /// Виды, которые умеет писать общий движок.  Порядок — порядок коллекций в
 /// корне конфигурации.
@@ -201,4 +205,5 @@ constexpr const detail::ObjectKindEntry* kObjectKindEntries[] = {
     &kWebSocketClientKind,
     &kIntegrationServiceKind,
     &kStyleKind,
+    &kEnumKind,
 };
