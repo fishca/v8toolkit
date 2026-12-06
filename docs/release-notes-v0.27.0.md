@@ -84,7 +84,8 @@ UUID, пустой UUID означает «сгенерировать», отс�
 
 ### Установка
 
-Готовые архивы — `v8toolkit-v0.27.0-windows-x86_64.zip` и
-`v8toolkit-v0.27.0-linux-x86_64.tar.gz` в ассетах релиза; исходники —
-`v8toolkit-v0.27.0-source.zip`. Подробнее — [README](../README.md),
+Готовые архивы — `v8toolkit-v0.27.0-windows-x86_64.zip`,
+`v8toolkit-v0.27.0-linux-x86_64.tar.gz` и `v8toolkit-v0.27.0-linux-x86_64.AppImage`
+в ассетах релиза; исходники — автоматические архивы GitHub «Source code».
+Подробнее — [README](../README.md),
 [совместимость](compatibility.md) и [ADR-0112](adr/0112-enumerations.md).
