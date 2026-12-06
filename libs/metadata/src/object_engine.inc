@@ -1151,7 +1151,23 @@ bool resolveObjectPropertyValue(const detail::ObjectKindPropertyEntry& property,
     }
     const std::u16string trimmed = v8::base::trim(rawValue);
     if (trimmed.empty()) {
+        // Пустое текстовое значение допустимо: необязательное свойство можно
+        // очистить, а обязательное отсеет проверка обязательных свойств.
+        if (property.kind == ObjectPropertyKind::Text) {
+            value->clear();
+            return true;
+        }
         setError(error, u"Пустое значение свойства «" + std::u16string(property.title) + u"»");
+        return false;
+    }
+    // Текстовое свойство подставляется в описатель между кавычками шаблона:
+    // кавычка в значении сломала бы строку, а перевод строки — раскладку.
+    if (property.kind == ObjectPropertyKind::Text &&
+        (trimmed.find(u'"') != std::u16string::npos ||
+         trimmed.find(u'\n') != std::u16string::npos ||
+         trimmed.find(u'\r') != std::u16string::npos)) {
+        setError(error, u"Недопустимое значение свойства «" + std::u16string(property.title) +
+                            u"»: кавычки и переводы строк не поддерживаются");
         return false;
     }
     for (const detail::ObjectKindPropertyValueEntry& candidate : property.values) {
@@ -1201,10 +1217,26 @@ std::optional<std::u16string> renderObjectText(
     std::vector<std::pair<std::u16string, std::u16string>> values;
     values.emplace_back(u"UUID", uuid);
     values.emplace_back(u"NAME", quoteString(name));
+    // Сырое имя без кавычек: из него строятся значения по умолчанию вида
+    // (`файл публикации` web-сервиса, ADR-0110).
+    values.emplace_back(u"RAWNAME", name);
     values.emplace_back(u"SYNONYM", localizedList(synonym));
     values.emplace_back(u"COMMENT", quoteString(comment));
     for (const detail::ObjectKindPropertyEntry& property : entry.properties) {
-        values.emplace_back(property.key, property.defaultValue);
+        std::u16string defaultValue = property.defaultValue;
+        if (defaultValue.empty() && property.autoValue != nullptr) {
+            defaultValue = property.autoValue;
+        }
+        // Значение по умолчанию может ссылаться на уже вычисленные заполнители
+        // (`@RAWNAME@.1cws`); ссылки вперёд не поддерживаются.
+        if (defaultValue.find(u'@') != std::u16string::npos) {
+            std::u16string expanded;
+            if (!applyObjectPlaceholders(defaultValue, values, &expanded, error)) {
+                return std::nullopt;
+            }
+            defaultValue = std::move(expanded);
+        }
+        values.emplace_back(property.key, std::move(defaultValue));
     }
     appendDefaultPlaceholders(entry.defaults, &values);
     appendGeneratedPlaceholders(entry.generated, &values);
@@ -1218,6 +1250,15 @@ std::optional<std::u16string> renderObjectText(
         std::u16string value;
         if (!resolveObjectPropertyValue(*property, scope, rawValue, &value, error)) {
             return std::nullopt;
+        }
+        // Пустое значение свойства с автоматическим умолчанием (файл
+        // публикации web-сервиса) заполняется по имени объекта.
+        if (property->autoValue != nullptr && v8::base::trim(value).empty()) {
+            std::u16string expanded;
+            if (!applyObjectPlaceholders(property->autoValue, values, &expanded, error)) {
+                return std::nullopt;
+            }
+            value = std::move(expanded);
         }
         auto found = std::find_if(values.begin(), values.end(), [&](const auto& pair) {
             return v8::base::equalsIgnoreCase(pair.first, property->key);
@@ -1249,6 +1290,10 @@ std::optional<std::u16string> renderObjectText(
                                 u"» не заполнено свойство «" + std::u16string(property.title) +
                                 u"»: укажите хотя бы один тип объекта, "
                                 u"например Catalog.Организации");
+        } else if (property.kind == ObjectPropertyKind::Text) {
+            setError(error, u"У вида «" + std::u16string(entry.title) +
+                                u"» не заполнено свойство «" + std::u16string(property.title) +
+                                u"»: укажите значение свойства");
         } else {
             const std::vector<std::u16string> allowed = referenceKindIds(property.referenceKinds);
             std::u16string hint = u"укажите путь объекта — вид и имя через точку";
@@ -2139,6 +2184,20 @@ bool updateObject(DatabaseEditor& editor, const ObjectUpdate& update, ObjectResu
         std::u16string value;
         if (!resolveObjectPropertyValue(*property, scope, rawValue, &value, error)) {
             return false;
+        }
+        // Очищенное свойство с автоматическим умолчанием (файл публикации
+        // web-сервиса) снова заполняется по имени объекта.
+        if (property->autoValue != nullptr && v8::base::trim(value).empty()) {
+            const std::vector<std::pair<std::u16string, std::u16string>> autoValues{
+                {u"UUID", uuid},
+                {u"NAME", quoteString(newName)},
+                {u"RAWNAME", newName},
+            };
+            std::u16string expanded;
+            if (!applyObjectPlaceholders(property->autoValue, autoValues, &expanded, error)) {
+                return false;
+            }
+            value = std::move(expanded);
         }
         if (property->required && objectPropertyValueMissing(*property, value)) {
             setError(error, u"Свойство «" + std::u16string(property->title) + u"» вида «" +

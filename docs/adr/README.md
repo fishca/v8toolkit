@@ -108,6 +108,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0107](0107-common-commands.md) | Общие команды: группа команд как обязательная ссылка | implemented |
 | [0108](0108-object-payloads.md) | Payload вида: тело формы и модуль команды | implemented |
 | [0109](0109-object-binary-payloads.md) | Payload байтами: картинки и макеты | implemented |
+| [0110](0110-xdto-web-http-services.md) | XDTO-пакеты, web-сервисы и HTTP-сервисы | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

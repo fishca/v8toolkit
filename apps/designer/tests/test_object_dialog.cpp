@@ -231,3 +231,64 @@ V8_TEST(object_dialog_common_picture_and_template) {
     templ.setValues(numeric);
     CHECK_EQ(templ.form().properties.at(0).second.toStdString(), "TextDocument");
 }
+
+/// XDTO-пакет, Web-сервис и HTTP-сервис: диалог строится по реестру — текст
+/// свойств, автоматическое имя файла публикации и числа платформы (ADR-0110).
+V8_TEST(object_dialog_services) {
+    ObjectDialog xdto(QStringLiteral("XDTOPackage"));
+    CHECK_EQ(xdto.windowTitle().toStdString(), "XDTO-пакет");
+    const ObjectForm xdtoDefaults = xdto.form();
+    CHECK_EQ(xdtoDefaults.properties.size(), 1);
+    if (xdtoDefaults.properties.size() == 1) {
+        CHECK_EQ(xdtoDefaults.properties.at(0).first.toStdString(), "NAMESPACE");
+        CHECK(xdtoDefaults.properties.at(0).second.isEmpty());
+    }
+    ObjectForm xdtoForm;
+    xdtoForm.properties.append({QStringLiteral("NAMESPACE"),
+                                QStringLiteral("http://example.org/xdto")});
+    xdto.setValues(xdtoForm);
+    CHECK_EQ(xdto.form().properties.at(0).second.toStdString(), "http://example.org/xdto");
+
+    // Файл публикации в диалоге пуст: имя подставляет движок при создании.
+    ObjectDialog web(QStringLiteral("WebService"));
+    CHECK_EQ(web.windowTitle().toStdString(), "Web-сервис");
+    const ObjectForm webDefaults = web.form();
+    CHECK_EQ(webDefaults.properties.size(), 3);
+    if (webDefaults.properties.size() == 3) {
+        CHECK_EQ(webDefaults.properties.at(0).first.toStdString(), "NAMESPACE");
+        CHECK_EQ(webDefaults.properties.at(1).first.toStdString(), "FILE");
+        CHECK(webDefaults.properties.at(1).second.isEmpty());
+        CHECK_EQ(webDefaults.properties.at(2).first.toStdString(), "REUSE");
+        CHECK_EQ(webDefaults.properties.at(2).second.toStdString(), "DontUse");
+    }
+    ObjectForm webForm;
+    webForm.properties.append({QStringLiteral("NAMESPACE"),
+                               QStringLiteral("http://example.org/ws")});
+    webForm.properties.append({QStringLiteral("FILE"), QStringLiteral("svc.1cws")});
+    webForm.properties.append({QStringLiteral("REUSE"), QStringLiteral("AutoUse")});
+    web.setValues(webForm);
+    const ObjectForm webResult = web.form();
+    CHECK_EQ(webResult.properties.at(0).second.toStdString(), "http://example.org/ws");
+    CHECK_EQ(webResult.properties.at(1).second.toStdString(), "svc.1cws");
+    CHECK_EQ(webResult.properties.at(2).second.toStdString(), "AutoUse");
+    // Число платформы выбирает то же значение, что и имя: 1 — использовать.
+    ObjectForm webNumeric;
+    webNumeric.properties.append({QStringLiteral("REUSE"), QStringLiteral("1")});
+    web.setValues(webNumeric);
+    CHECK_EQ(web.form().properties.at(2).second.toStdString(), "Use");
+
+    ObjectDialog http(QStringLiteral("HTTPService"));
+    CHECK_EQ(http.windowTitle().toStdString(), "HTTP-сервис");
+    const ObjectForm httpDefaults = http.form();
+    CHECK_EQ(httpDefaults.properties.size(), 2);
+    if (httpDefaults.properties.size() == 2) {
+        CHECK_EQ(httpDefaults.properties.at(0).first.toStdString(), "ROOTURL");
+        CHECK(httpDefaults.properties.at(0).second.isEmpty());
+        CHECK_EQ(httpDefaults.properties.at(1).first.toStdString(), "REUSE");
+        CHECK_EQ(httpDefaults.properties.at(1).second.toStdString(), "DontUse");
+    }
+    ObjectForm httpForm;
+    httpForm.properties.append({QStringLiteral("ROOTURL"), QStringLiteral("api")});
+    http.setValues(httpForm);
+    CHECK_EQ(http.form().properties.at(0).second.toStdString(), "api");
+}

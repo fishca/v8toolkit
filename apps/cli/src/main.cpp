@@ -243,7 +243,10 @@ void printUsage() {
     printLine(u"                                                 FunctionalOption («Функциональные "
               u"опции»), FunctionalOptionsParameter («Параметры");
     printLine(u"                                                 функциональных опций»), "
-              u"DefinedType («Определяемые типы»);");
+              u"DefinedType («Определяемые типы»),");
+    printLine(u"                                                 XDTOPackage («XDTO-пакеты»), "
+              u"WebService («Web-сервисы»),");
+    printLine(u"                                                 HTTPService («HTTP-сервисы»);");
     printLine(u"                                                 свойства-ссылки задаются путём "
               u"объекта:");
     printLine(u"                                                 --property use=Catalog.Организации "
@@ -256,7 +259,15 @@ void printUsage() {
     printLine(u"                                                 --property type=TextDocument "
               u"(тип общего макета),");
     printLine(u"                                                 --property choice=true "
-              u"(доступность картинки для выбора)");
+              u"(доступность картинки для выбора),");
+    printLine(u"                                                 --property namespace=http://… "
+              u"(пространство имён XDTO-пакета или web-сервиса),");
+    printLine(u"                                                 --property rooturl=api "
+              u"(корневой URL HTTP-сервиса),");
+    printLine(u"                                                 --property file=svc.1cws "
+              u"(файл публикации web-сервиса; по умолчанию <имя>.1cws),");
+    printLine(u"                                                 --property reuse=AutoUse "
+              u"(использование сеансов сервиса)");
     printLine(u"                                                 (--dry-run, --no-backup)");
     printLine(u"  v8tool 1cd payload <файл.1CD> <вид> <имя> <суффикс> [--out <файл>]");
     printLine(u"                                                 текст payload: у формы — тело "

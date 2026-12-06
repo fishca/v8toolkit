@@ -25,6 +25,11 @@ struct ObjectKindPropertyEntry {
     const char16_t* referenceKinds;
     /// Для списка ссылок: текст одного элемента, `@REF@` — UUID объекта.
     const char16_t* itemTemplate;
+    /// Значение, которое движок подставляет, когда свойство не задано, а
+    /// `defaultValue` пуст: шаблон заполнителей вида (`@RAWNAME@.1cws`).
+    /// Так «файл публикации» web-сервиса получает имя объекта, хотя в диалоге
+    /// поле остаётся пустым и заполняется по желанию (ADR-0110).
+    const char16_t* autoValue;
 };
 
 /// Payload-файл вида рядом с описателем (`<uuid>.<суффикс>`, ADR-0108).
@@ -168,6 +173,9 @@ constexpr ReferenceTypeIdPositionEntry kReferenceTypeIdPositions[] = {
 #include "kinds/functional_option_parameter.inc"
 #include "kinds/functional_option.inc"
 #include "kinds/defined_type.inc"
+#include "kinds/xdto_package.inc"
+#include "kinds/web_service.inc"
+#include "kinds/http_service.inc"
 
 /// Виды, которые умеет писать общий движок.  Порядок — порядок коллекций в
 /// корне конфигурации.
@@ -181,4 +189,7 @@ constexpr const detail::ObjectKindEntry* kObjectKindEntries[] = {
     &kFunctionalOptionsParameterKind,
     &kFunctionalOptionKind,
     &kDefinedTypeKind,
+    &kXdtoPackageKind,
+    &kWebServiceKind,
+    &kHttpServiceKind,
 };
