@@ -79,6 +79,13 @@ constexpr detail::ObjectKindPropertyEntry kCommonCommandProperties[] = {
      ObjectPropertyKind::Named, false, u"", u""},
 };
 
+/// Модуль общей команды: платформа хранит его отдельной записью `<uuid>.2` —
+/// контейнер 1.5 с `info` и текстом BSL (ADR-0107, ADR-0108).  При создании
+/// команды модуль не пишется: его создаёт `setpayload`.
+constexpr detail::ObjectKindPayloadEntry kCommonCommandPayloads[] = {
+    {u"2", u"Модуль команды", ObjectPayloadKind::Module, nullptr, 0},
+};
+
 constexpr detail::ObjectKindEntry kCommonCommandKind = {
     u"CommonCommand",
     u"Общая команда",
@@ -93,4 +100,5 @@ constexpr detail::ObjectKindEntry kCommonCommandKind = {
     u"TOOLTIP={0};SHORTCUT={0,0,0};PARAMETER_TYPE={\"Pattern\"}",
     u"",
     kCommonCommandProperties,
+    kCommonCommandPayloads,
 };

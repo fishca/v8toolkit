@@ -27,6 +27,17 @@ struct ObjectKindPropertyEntry {
     const char16_t* itemTemplate;
 };
 
+/// Payload-файл вида рядом с описателем (`<uuid>.<суффикс>`, ADR-0108).
+/// `defaultBytes` — тело, которое движок пишет при создании объекта; пустой
+/// массив — payload создаётся отдельной командой (модуль команды).
+struct ObjectKindPayloadEntry {
+    const char16_t* suffix;
+    const char16_t* title;
+    ObjectPayloadKind kind;
+    const std::uint8_t* defaultBytes;
+    std::size_t defaultSize;
+};
+
 /// Внутренняя запись реестра видов: публичные поля плюс шаблон описателя и
 /// значения заполнителей по умолчанию.  Шаблон снят с платформы 8.3.27
 /// (ADR-0104): UUID объекта, имя, синоним и комментарий подставляются при
@@ -52,6 +63,8 @@ struct ObjectKindEntry {
     /// Заполнители шаблона, которые показываются в диалоге и правятся
     /// именованными значениями.
     std::span<const ObjectKindPropertyEntry> properties;
+    /// Файлы payload рядом с описателем; пусто — вид пишет только описатель.
+    std::span<const ObjectKindPayloadEntry> payloads;
 };
 
 } // namespace detail
@@ -140,6 +153,7 @@ constexpr ReferenceTypeIdPositionEntry kReferenceTypeIdPositions[] = {
 };
 
 #include "kinds/common_command.inc"
+#include "kinds/common_form.inc"
 #include "kinds/command_group.inc"
 #include "kinds/settings_storage.inc"
 #include "kinds/functional_option_parameter.inc"
@@ -149,6 +163,7 @@ constexpr ReferenceTypeIdPositionEntry kReferenceTypeIdPositions[] = {
 /// Виды, которые умеет писать общий движок.  Порядок — порядок коллекций в
 /// корне конфигурации.
 constexpr const detail::ObjectKindEntry* kObjectKindEntries[] = {
+    &kCommonFormKind,
     &kCommonCommandKind,
     &kCommandGroupKind,
     &kSettingsStorageKind,

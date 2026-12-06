@@ -57,4 +57,5 @@ constexpr detail::ObjectKindEntry kFunctionalOptionKind = {
     u"",
     u"",
     kFunctionalOptionProperties,
+    {},
 };

@@ -176,3 +176,22 @@ V8_TEST(object_dialog_common_command) {
     CHECK_EQ(dialog.form().properties.at(1).second.toStdString(), "Picture");
     CHECK_EQ(dialog.form().properties.at(2).second.toStdString(), "Multiple");
 }
+
+/// Общая форма: вид с payload-файлом тела формы, но без правимых свойств в
+/// описателе — диалог показывает только общие поля (ADR-0108).
+V8_TEST(object_dialog_common_form) {
+    ObjectDialog dialog(QStringLiteral("CommonForm"));
+    CHECK_EQ(dialog.windowTitle().toStdString(), "Общая форма");
+    CHECK(dialog.form().properties.isEmpty());
+
+    ObjectForm form;
+    form.name = QStringLiteral("Форма1");
+    form.synonym = QStringLiteral("Форма синоним");
+    form.comment = QStringLiteral("Комментарий");
+    dialog.setValues(form);
+    const ObjectForm result = dialog.form();
+    CHECK_EQ(result.name.toStdString(), "Форма1");
+    CHECK_EQ(result.synonym.toStdString(), "Форма синоним");
+    CHECK_EQ(result.comment.toStdString(), "Комментарий");
+    CHECK(result.properties.isEmpty());
+}

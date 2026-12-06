@@ -5245,3 +5245,253 @@ V8_TEST(metadata_common_command_round_trip) {
     CHECK(readConfigText(file.path(), u"versions", &versionsText, &error));
     CHECK(versionsText.find(uuid) == std::u16string::npos);
 }
+
+/// Общая форма: шестой вид пишет не только описатель, но и payload `<uuid>.0` —
+/// тело пустой управляемой формы (ADR-0108).
+V8_TEST(metadata_common_form_round_trip) {
+    TempFile file("common-form");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::findObjectKind(u"Общие формы") != nullptr);
+    CHECK(v8::metadata::findObjectKindByCollection(u"07ee8426-87f1-11d5-b99c-0050bae0a95d") !=
+          nullptr);
+    const std::vector<v8::metadata::ObjectPayloadInfo> payloads =
+        v8::metadata::objectKindPayloads(u"CommonForm");
+    CHECK_EQ(payloads.size(), 1u);
+    if (payloads.size() == 1u) {
+        CHECK_EQ(payloads.front().suffix, u"0");
+        CHECK_EQ(payloads.front().title, u"Форма");
+        CHECK(payloads.front().kind == v8::metadata::ObjectPayloadKind::Form);
+    }
+    // У вида без payload-файлов список пуст.
+    CHECK(v8::metadata::objectKindPayloads(u"CommandGroup").empty());
+    std::u16string uuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"CommonForm";
+        draft.name = u"Форма1";
+        draft.synonym = u"Форма синоним";
+        draft.comment = u"Для проверки";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(!created.uuid.empty());
+        uuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    std::u16string descriptor;
+    CHECK(readConfigText(file.path(), uuid, &descriptor, &error));
+    CHECK(descriptor.find(u"{1,0," + uuid + u"},\"Форма1\"") != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,\"ru\",\"Форма синоним\"}") != std::u16string::npos);
+    CHECK(descriptor.find(u"\"Для проверки\"") != std::u16string::npos);
+    CHECK(descriptor.find(u"1708fdaa-cbce-4289-b373-07a5a74bee91,1") != std::u16string::npos);
+    CHECK(descriptor.find(u'@') == std::u16string::npos);
+    // Тело формы создаётся вместе с описателем и читается обратно текстом.
+    std::u16string payloadText;
+    CHECK(readConfigText(file.path(), uuid + u".0", &payloadText, &error));
+    CHECK(payloadText.find(u"ФормаКоманднаяПанель") != std::u16string::npos);
+    CHECK(payloadText.find(u"{50,0,0,0,0,1,0,0,") != std::u16string::npos);
+    {
+        v8::metadata::ObjectInfo info;
+        CHECK(v8::metadata::readObject(file.path(), u"CommonForm", u"Форма1", &info, &error));
+        CHECK_EQ(info.uuid, uuid);
+        CHECK_EQ(info.kind, u"CommonForm");
+        CHECK_EQ(info.synonym, u"Форма синоним");
+        CHECK(info.properties.empty());
+    }
+    {
+        std::u16string text;
+        CHECK(v8::metadata::readObjectPayload(file.path(), u"CommonForm", u"Форма1", u"0", &text,
+                                              &error));
+        CHECK(text == payloadText);
+        // Точка в суффиксе принимается.
+        std::u16string dotted;
+        CHECK(v8::metadata::readObjectPayload(file.path(), u"CommonForm", u"Форма1", u".0", &dotted,
+                                              &error));
+        CHECK(dotted == payloadText);
+    }
+    // Payload-файл получает свою строку в versions.
+    std::u16string versionsText;
+    CHECK(readConfigText(file.path(), u"versions", &versionsText, &error));
+    CHECK(versionsText.find(uuid + u".0") != std::u16string::npos);
+    // Правка тела формы: текст заменяется целиком.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::writeObjectPayload(*editor, u"CommonForm", u"Форма1", u"0",
+                                               u"{4,{50,0,0,0,0,1,0,0," +
+                                                   std::u16string(u"00000000-0000-0000-0000-000000000000") +
+                                                   u",1}}{0}}",
+                                               &saved, &error));
+        CHECK_EQ(saved.uuid, uuid);
+        CHECK(editor->save(&error));
+    }
+    {
+        std::u16string text;
+        CHECK(v8::metadata::readObjectPayload(file.path(), u"CommonForm", u"Форма1", u"0", &text,
+                                              &error));
+        CHECK(text.find(u"{4,{50,0,0,0,0,1,0,0,") == 0u);
+        CHECK(text.find(u"ФормаКоманднаяПанель") == std::u16string::npos);
+    }
+    // Неизвестный суффикс — ошибка с подсказкой.
+    {
+        std::u16string text;
+        CHECK(!v8::metadata::readObjectPayload(file.path(), u"CommonForm", u"Форма1", u"9", &text,
+                                               &error));
+        CHECK(error.find(u"нет payload-файла") != std::u16string::npos);
+        CHECK(error.find(u"0 (Форма)") != std::u16string::npos);
+    }
+    // Переименование и удаление: уходят описатель, payload и строки versions.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"CommonForm";
+        update.name = u"Форма1";
+        update.newName = u"Форма2";
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        v8::metadata::ObjectInfo info;
+        CHECK(v8::metadata::readObject(file.path(), u"CommonForm", u"Форма2", &info, &error));
+        CHECK_EQ(info.name, u"Форма2");
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"CommonForm", u"Форма2", &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(!readConfigText(file.path(), uuid, &descriptor, &error));
+    CHECK(!readConfigText(file.path(), uuid + u".0", &payloadText, &error));
+    CHECK(readConfigText(file.path(), u"versions", &versionsText, &error));
+    CHECK(versionsText.find(uuid) == std::u16string::npos);
+}
+
+/// Модуль общей команды: payload `<uuid>.2` — контейнер 1.5 с `info` и текстом
+/// BSL; запись, чтение и сохранение флагов при повторной записи (ADR-0108).
+V8_TEST(metadata_common_command_module_payload) {
+    TempFile file("common-command-module");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    const std::vector<v8::metadata::ObjectPayloadInfo> payloads =
+        v8::metadata::objectKindPayloads(u"CommonCommand");
+    CHECK_EQ(payloads.size(), 1u);
+    if (payloads.size() == 1u) {
+        CHECK_EQ(payloads.front().suffix, u"2");
+        CHECK_EQ(payloads.front().title, u"Модуль команды");
+        CHECK(payloads.front().kind == v8::metadata::ObjectPayloadKind::Module);
+    }
+    std::u16string uuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft group;
+        group.kind = u"CommandGroup";
+        group.name = u"Группа";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, group, &created, &error));
+        group.kind = u"CommonCommand";
+        group.name = u"Команда";
+        group.properties.emplace_back(u"GROUP", u"CommandGroup.Группа");
+        CHECK(v8::metadata::addObject(*editor, group, &created, &error));
+        uuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    // До записи модуля payload читается пустым.
+    {
+        std::u16string text;
+        CHECK(v8::metadata::readObjectPayload(file.path(), u"CommonCommand", u"Команда", u"2", &text,
+                                              &error));
+        CHECK(text.empty());
+    }
+    const std::u16string source =
+        u"&НаКлиенте\nПроцедура ОбработкаКоманды(ПараметрКоманды)\n"
+        u"\tСообщить(\"Проверка \" + ПараметрКоманды);\nКонецПроцедуры";
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::writeObjectPayload(*editor, u"CommonCommand", u"Команда", u"2", source,
+                                               &saved, &error));
+        CHECK_EQ(saved.uuid, uuid);
+        CHECK(editor->save(&error));
+    }
+    {
+        std::u16string text;
+        CHECK(v8::metadata::readObjectPayload(file.path(), u"CommonCommand", u"Команда", u"2", &text,
+                                              &error));
+        CHECK_EQ(text, source);
+    }
+    // Строка payload-файла в versions появилась.
+    std::u16string versionsText;
+    CHECK(readConfigText(file.path(), u"versions", &versionsText, &error));
+    CHECK(versionsText.find(uuid + u".2") != std::u16string::npos);
+    // Повторная запись сохраняет текст и не плодит строки versions.
+    const std::u16string updated = source + u"\n\nПроцедура Вторая()\nКонецПроцедуры";
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::writeObjectPayload(*editor, u"CommonCommand", u"Команда", u"2", updated,
+                                               &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        std::u16string text;
+        CHECK(v8::metadata::readObjectPayload(file.path(), u"CommonCommand", u"Команда", u"2", &text,
+                                              &error));
+        CHECK_EQ(text, updated);
+    }
+    std::u16string versionsAfter;
+    CHECK(readConfigText(file.path(), u"versions", &versionsAfter, &error));
+    CHECK(versionsAfter.find(uuid + u".2") != std::u16string::npos);
+    // Чужой суффикс у вида без такого payload отклоняется.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult saved;
+        CHECK(!v8::metadata::writeObjectPayload(*editor, u"CommandGroup", u"Группа", u"2", u"x",
+                                                &saved, &error));
+        CHECK(error.find(u"нет payload-файла") != std::u16string::npos);
+    }
+    // Удаление команды убирает и модуль.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"CommonCommand", u"Команда", &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string ignored;
+    CHECK(!readConfigText(file.path(), uuid + u".2", &ignored, &error));
+    std::u16string finalVersions;
+    CHECK(readConfigText(file.path(), u"versions", &finalVersions, &error));
+    CHECK(finalVersions.find(uuid) == std::u16string::npos);
+}

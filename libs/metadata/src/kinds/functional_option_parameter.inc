@@ -42,4 +42,5 @@ constexpr detail::ObjectKindEntry kFunctionalOptionsParameterKind = {
     u"",
     u"",
     kFunctionalOptionsParameterProperties,
+    {},
 };

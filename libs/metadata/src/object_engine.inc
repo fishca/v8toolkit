@@ -409,6 +409,39 @@ const detail::ObjectKindPropertyEntry* findKindProperty(const detail::ObjectKind
     return nullptr;
 }
 
+/// Payload-файл вида по суффиксу (`0`, `2`); суффикс с точкой тоже принимается.
+const detail::ObjectKindPayloadEntry* findKindPayload(const detail::ObjectKindEntry& entry,
+                                                      std::u16string_view suffix) {
+    std::u16string target = v8::base::trim(suffix);
+    if (!target.empty() && target.front() == u'.') {
+        target.erase(target.begin());
+    }
+    for (const detail::ObjectKindPayloadEntry& payload : entry.payloads) {
+        if (payload.suffix == target) {
+            return &payload;
+        }
+    }
+    return nullptr;
+}
+
+/// Подсказка для неизвестного суффикса: какие payload-файлы есть у вида.
+std::u16string unknownPayloadMessage(const detail::ObjectKindEntry& entry,
+                                     std::u16string_view suffix) {
+    std::u16string message = u"У вида «" + std::u16string(entry.title) +
+                             u"» нет payload-файла «" + v8::base::trim(suffix) + u"». Доступны:";
+    for (const detail::ObjectKindPayloadEntry& payload : entry.payloads) {
+        message += u" ";
+        message += payload.suffix;
+        message += u" (";
+        message += payload.title;
+        message += u")";
+    }
+    if (entry.payloads.empty()) {
+        message += u" вид пишет только описатель";
+    }
+    return message;
+}
+
 /// Состояние конфигурации, по которому разрешается путь ссылки: файлы `CONFIG`
 /// (описатели объектов) и текст корня (списки классов коллекций, ADR-0105).
 struct ObjectReferenceScope {
@@ -1413,6 +1446,13 @@ const std::vector<ObjectKindInfo>& objectKinds() {
             info.collectionUuid = entry->collectionUuid;
             info.storage = entry->storage;
             info.createsTables = entry->createsTables;
+            for (const detail::ObjectKindPayloadEntry& payload : entry->payloads) {
+                ObjectPayloadInfo payloadInfo;
+                payloadInfo.suffix = payload.suffix;
+                payloadInfo.title = payload.title;
+                payloadInfo.kind = payload.kind;
+                info.payloads.push_back(std::move(payloadInfo));
+            }
             result.push_back(std::move(info));
         }
         return result;
@@ -1463,6 +1503,22 @@ std::vector<ObjectPropertyInfo> objectKindProperties(std::u16string_view idOrTit
             item.title = value.title;
             info.values.push_back(std::move(item));
         }
+        result.push_back(std::move(info));
+    }
+    return result;
+}
+
+std::vector<ObjectPayloadInfo> objectKindPayloads(std::u16string_view idOrTitle) {
+    std::vector<ObjectPayloadInfo> result;
+    const detail::ObjectKindEntry* entry = findObjectKindEntry(idOrTitle);
+    if (entry == nullptr) {
+        return result;
+    }
+    for (const detail::ObjectKindPayloadEntry& payload : entry->payloads) {
+        ObjectPayloadInfo info;
+        info.suffix = payload.suffix;
+        info.title = payload.title;
+        info.kind = payload.kind;
         result.push_back(std::move(info));
     }
     return result;
@@ -1650,9 +1706,30 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
     if (!readVersionsRow(rows, &versionsRow, &versionsText, error)) {
         return false;
     }
-    const std::optional<std::u16string> updatedVersions = upsertVersion(versionsText, uuid, error);
+    std::optional<std::u16string> updatedVersions = upsertVersion(versionsText, uuid, error);
     if (!updatedVersions.has_value()) {
         return false;
+    }
+    // Payload-файлы по умолчанию: общая форма создаётся пустой, поэтому её тело
+    // пишется вместе с описателем (ADR-0108); у модуля команды значения по
+    // умолчанию нет — его создаёт `setpayload`.
+    struct PayloadWrite {
+        std::u16string name;
+        std::vector<std::uint8_t> bytes;
+    };
+    std::vector<PayloadWrite> payloadWrites;
+    for (const detail::ObjectKindPayloadEntry& payload : entry->payloads) {
+        if (payload.defaultBytes == nullptr || payload.defaultSize == 0) {
+            continue;
+        }
+        PayloadWrite write;
+        write.name = uuid + u"." + payload.suffix;
+        write.bytes.assign(payload.defaultBytes, payload.defaultBytes + payload.defaultSize);
+        updatedVersions = upsertVersion(*updatedVersions, write.name, error);
+        if (!updatedVersions.has_value()) {
+            return false;
+        }
+        payloadWrites.push_back(std::move(write));
     }
     // Первым пишется описатель: если позже что-то сорвётся, в конфигурации
     // останется невидимый файл, а не элемент списка без файла.
@@ -1660,6 +1737,13 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
     if (!appendFileRow(editor, kConfigTable, uuid, u"0", numberText(descriptorPayload.size()),
                        u"0", v8::storage::deflateStored(descriptorPayload), error)) {
         return false;
+    }
+    for (const PayloadWrite& write : payloadWrites) {
+        if (!appendFileRow(editor, kConfigTable, write.name, u"0",
+                           numberText(write.bytes.size()), u"0",
+                           v8::storage::deflateStored(write.bytes), error)) {
+            return false;
+        }
     }
     const std::vector<std::uint8_t> configPayload = encodePayload(*updatedConfig);
     if (!replaceFileRow(editor, kConfigTable, *configRow,
@@ -1907,6 +1991,162 @@ bool removeObject(DatabaseEditor& editor, std::u16string_view kind, std::u16stri
     std::size_t removedCaches = cachesReset;
     if (!resetStructuralCaches(editor, &removedCaches, error)) {
         return false;
+    }
+    return true;
+}
+
+bool readObjectPayload(const std::filesystem::path& databasePath, std::u16string_view kind,
+                       std::u16string_view name, std::u16string_view suffix,
+                       std::u16string* text, std::u16string* error) {
+    if (text == nullptr) {
+        setError(error, u"Не передан приёмник текста payload");
+        return false;
+    }
+    text->clear();
+    const detail::ObjectKindEntry* entry = findObjectKindEntry(kind);
+    if (entry == nullptr) {
+        setError(error, unknownObjectKindMessage(kind));
+        return false;
+    }
+    const detail::ObjectKindPayloadEntry* payload = findKindPayload(*entry, suffix);
+    if (payload == nullptr) {
+        setError(error, unknownPayloadMessage(*entry, suffix));
+        return false;
+    }
+    const std::unique_ptr<Database> database = Database::open(databasePath, error);
+    if (database == nullptr) {
+        return false;
+    }
+    std::vector<FileRow> rows;
+    if (currentFileTable(*database, &rows, error) == nullptr) {
+        return false;
+    }
+    std::u16string configText;
+    if (!loadConfigRowText(rows, &configText, nullptr, error)) {
+        return false;
+    }
+    std::u16string uuid;
+    ObjectHeader header;
+    if (!findObjectByName(rows, configText, *entry, name, &uuid, &header, nullptr, error)) {
+        return false;
+    }
+    const FileRow* row = findFile(rows, uuid + u"." + payload->suffix);
+    if (row == nullptr) {
+        return true;
+    }
+    const std::optional<std::vector<std::uint8_t>> inflated =
+        v8::storage::inflateRaw(row->stored, v8::storage::kDefaultInflateLimit, error);
+    if (!inflated.has_value()) {
+        return false;
+    }
+    if (payload->kind == ObjectPayloadKind::Module) {
+        const std::optional<std::u16string> moduleText = decodeModulePayload(*inflated);
+        if (!moduleText.has_value()) {
+            setError(error, u"Не удалось прочитать текст модуля из payload «" +
+                                v8::base::trim(name) + u"»");
+            return false;
+        }
+        *text = *moduleText;
+        return true;
+    }
+    const std::optional<std::u16string> formText = cf::decodeText(*inflated);
+    if (!formText.has_value()) {
+        setError(error, u"Не удалось прочитать текст формы из payload «" +
+                            v8::base::trim(name) + u"»");
+        return false;
+    }
+    *text = *formText;
+    return true;
+}
+
+bool writeObjectPayload(DatabaseEditor& editor, std::u16string_view kind,
+                        std::u16string_view name, std::u16string_view suffix,
+                        std::u16string_view text, ObjectResult* result,
+                        std::u16string* error) {
+    const detail::ObjectKindEntry* entry = findObjectKindEntry(kind);
+    if (entry == nullptr) {
+        setError(error, unknownObjectKindMessage(kind));
+        return false;
+    }
+    if (entry->storage == ObjectKindStorage::Staged) {
+        setError(error, u"Вид «" + std::u16string(entry->title) +
+                            u"» пишется в неприменённую конфигурацию — эта ветка движка ещё "
+                            u"не реализована");
+        return false;
+    }
+    const detail::ObjectKindPayloadEntry* payload = findKindPayload(*entry, suffix);
+    if (payload == nullptr) {
+        setError(error, unknownPayloadMessage(*entry, suffix));
+        return false;
+    }
+    std::vector<FileRow> rows;
+    std::u16string configText;
+    bool configurationCreated = false;
+    std::size_t cachesReset = 0;
+    if (!loadWorkingConfiguration(editor, &rows, &configText, nullptr, &configurationCreated,
+                                  &cachesReset, error)) {
+        return false;
+    }
+    std::u16string uuid;
+    ObjectHeader header;
+    if (!findObjectByName(rows, configText, *entry, name, &uuid, &header, nullptr, error)) {
+        return false;
+    }
+    const std::u16string fileName = uuid + u"." + payload->suffix;
+    const FileRow* payloadRow = findFile(rows, fileName);
+    std::vector<std::uint8_t> bytes;
+    if (payload->kind == ObjectPayloadKind::Module) {
+        // Флаги `info` существующего модуля сохраняются байт в байт: в них
+        // лежит то, чего движок пока не понимает (компиляция, контекст).
+        std::vector<std::uint8_t> info = textWithBom(kModuleInfoDefault);
+        if (payloadRow != nullptr) {
+            const std::optional<std::vector<std::uint8_t>> existing =
+                v8::storage::inflateRaw(payloadRow->stored, v8::storage::kDefaultInflateLimit,
+                                        error);
+            if (!existing.has_value()) {
+                return false;
+            }
+            info = moduleInfoBytes(*existing);
+        }
+        std::u16string containerError;
+        bytes = buildModuleContainer(info, text, &containerError);
+        if (bytes.empty()) {
+            setError(error, containerError);
+            return false;
+        }
+    } else {
+        bytes = encodePayload(text);
+    }
+    const FileRow* versionsRow = nullptr;
+    std::u16string versionsText;
+    if (!readVersionsRow(rows, &versionsRow, &versionsText, error)) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedVersions =
+        upsertVersion(versionsText, fileName, error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> stored = v8::storage::deflateStored(bytes);
+    if (payloadRow == nullptr) {
+        if (!appendFileRow(editor, kConfigTable, fileName, u"0", numberText(bytes.size()), u"0",
+                           stored, error)) {
+            return false;
+        }
+    } else if (!replaceFileRow(editor, kConfigTable, *payloadRow, stored, bytes.size(), error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    if (!replaceFileRow(editor, kConfigTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(),
+                        error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = uuid;
+        result->name = v8::base::trim(name);
+        result->configurationCreated = configurationCreated;
+        result->cachesReset = cachesReset;
     }
     return true;
 }

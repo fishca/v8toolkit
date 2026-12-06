@@ -221,7 +221,8 @@ void printUsage() {
     printLine(u"  v8tool 1cd setobject <файл.1CD> <вид> <имя> [--new-name <имя>] [--synonym <текст>] [--comment <текст>]");
     printLine(u"                                                 [--property ключ=значение]");
     printLine(u"  v8tool 1cd removeobject <файл.1CD> <вид> <имя>");
-    printLine(u"                                                 вид — CommonCommand («Общие "
+    printLine(u"                                                 вид — CommonForm («Общие формы»), "
+              u"CommonCommand («Общие "
               u"команды»), CommandGroup («Группы команд»), "
               u"SettingsStorage («Хранилища настроек»),");
     printLine(u"                                                 FunctionalOption («Функциональные "
@@ -238,6 +239,12 @@ void printUsage() {
     printLine(u"                                                 --property type=Catalog.Товары "
               u"(набор типов определяемого типа — через «;»)");
     printLine(u"                                                 (--dry-run, --no-backup)");
+    printLine(u"  v8tool 1cd payload <файл.1CD> <вид> <имя> <суффикс> [--out <файл>]");
+    printLine(u"                                                 текст payload: у формы — тело "
+              u"формы, у модуля — BSL");
+    printLine(u"  v8tool 1cd setpayload <файл.1CD> <вид> <имя> <суффикс>");
+    printLine(u"                                                 (--text <текст>|--file <файл>) "
+              u"(--dry-run, --no-backup)");
     printLine(u"  v8tool 1cd addplantabular <файл.1CD> <план> <имя> [--synonym]");
     printLine(u"  v8tool 1cd removeplantabular <файл.1CD> <план> <имя>");
     printLine(u"  v8tool 1cd addplantabattr <файл.1CD> <план> <ТЧ> <имя> [--type …]");
@@ -3837,6 +3844,23 @@ int runObjectKindCommand(const std::string& subcommand,
                 printLine(u"  " + caption + u": " + shown);
             }
         }
+        const std::vector<v8::metadata::ObjectPayloadInfo> payloads =
+            v8::metadata::objectKindPayloads(info.kind);
+        if (!payloads.empty()) {
+            printLine(u"Payload:");
+            for (const v8::metadata::ObjectPayloadInfo& payload : payloads) {
+                std::u16string text;
+                std::u16string payloadError;
+                std::u16string status = u"нет";
+                if (v8::metadata::readObjectPayload(basePath, info.kind, info.name,
+                                                    payload.suffix, &text, &payloadError)) {
+                    if (!text.empty()) {
+                        status = u"есть";
+                    }
+                }
+                printLine(u"  " + payload.suffix + u" (" + payload.title + u"): " + status);
+            }
+        }
         printLine(u"Описатель:  " + rawText);
         return 0;
     }
@@ -3960,18 +3984,112 @@ int runObjectKindCommand(const std::string& subcommand,
     return 0;
 }
 
+int runObjectPayloadCommand(const std::string& subcommand,
+                            const std::vector<std::string>& args,
+                            const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 7) {
+        printError(u"Использование: v8tool 1cd " + v8::base::fromUtf8(subcommand) +
+                   u" <база> <вид> <имя> <суффикс>");
+        return 2;
+    }
+    const std::filesystem::path& basePath = paths[3];
+    const std::u16string kind = v8::base::fromUtf8(args[4]);
+    const std::u16string name = v8::base::fromUtf8(args[5]);
+    const std::u16string suffix = v8::base::fromUtf8(args[6]);
+    std::u16string error;
+    if (subcommand == "payload") {
+        std::u16string text;
+        if (!v8::metadata::readObjectPayload(basePath, kind, name, suffix, &text, &error)) {
+            printError(error);
+            return 1;
+        }
+        if (args.size() >= 9 && args[7] == "--out") {
+            std::ofstream stream(std::filesystem::path(args[8]),
+                                 std::ios::binary | std::ios::trunc);
+            if (!stream) {
+                printError(u"Не удалось открыть файл для записи: " + v8::base::fromUtf8(args[8]));
+                return 1;
+            }
+            const std::string bytes = v8::base::toUtf8(text);
+            stream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+            if (!stream) {
+                printError(u"Не удалось записать файл: " + v8::base::fromUtf8(args[8]));
+                return 1;
+            }
+            printLine(u"Payload «" + suffix + u"» выгружен в " + v8::base::fromUtf8(args[8]));
+            return 0;
+        }
+        if (text.empty()) {
+            printLine(u"(payload отсутствует или пуст)");
+        } else {
+            printLine(text);
+        }
+        return 0;
+    }
+
+    v8::storage::WriteOptions options;
+    std::u16string text;
+    bool haveText = false;
+    for (std::size_t i = 7; i < args.size(); ++i) {
+        if (args[i] == "--text" && i + 1 < args.size()) {
+            text = v8::base::fromUtf8(args[++i]);
+            haveText = true;
+        } else if (args[i] == "--file" && i + 1 < args.size()) {
+            std::u16string readError;
+            text = readSource(std::filesystem::path(args[++i]), &readError);
+            if (!readError.empty()) {
+                printError(readError);
+                return 1;
+            }
+            haveText = true;
+        } else if (args[i] == "--dry-run") {
+            options.dryRun = true;
+        } else if (args[i] == "--no-backup") {
+            options.backup = false;
+        } else {
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+    }
+    if (!haveText) {
+        printError(u"Не указано содержимое: --text <текст> или --file <файл>");
+        return 2;
+    }
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(basePath, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::ObjectResult result;
+    if (!v8::metadata::writeObjectPayload(*editor, kind, name, suffix, text, &result, &error) ||
+        !editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    if (options.dryRun) {
+        printLine(u"Проверка пройдена, файл не изменён: payload «" + suffix + u"»");
+    } else {
+        printLine(u"«" + result.name + u"»: payload «" + suffix + u"» сохранён");
+    }
+    return 0;
+}
+
 int runOneCd(const std::vector<std::string>& args,
              const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 3) {
         printError(u"Укажите подкоманду: info, tables, fields, index, record, dump, "
-                   u"config, blobs, desc, verify, set, putblob, addrow, delrow, repack, addcatalog "
-                   u"или initconfig");
+                   u"config, blobs, desc, verify, set, putblob, addrow, delrow, repack, addcatalog, "
+                   u"objects, object, payload, setpayload или initconfig");
         return 2;
     }
     const std::string& subcommand = args[2];
     if (subcommand == "objects" || subcommand == "object" || subcommand == "addobject" ||
         subcommand == "setobject" || subcommand == "removeobject") {
         return runObjectKindCommand(subcommand, args, paths);
+    }
+    if (subcommand == "payload" || subcommand == "setpayload") {
+        return runObjectPayloadCommand(subcommand, args, paths);
     }
     if (subcommand == "info") {
         if (args.size() < 4) {

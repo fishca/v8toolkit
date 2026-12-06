@@ -25,6 +25,24 @@ enum class ObjectKindStorage {
     Staged,
 };
 
+/// What the platform keeps next to the descriptor as a separate payload file
+/// `<uuid>.<suffix>` (ADR-0108).
+enum class ObjectPayloadKind {
+    /// The body of a managed form: the internal form text the configurator
+    /// edits and the tree opens.
+    Form,
+    /// The BSL source of a module: a 1.5 container with `info` flags and
+    /// `text` in UTF-8 with BOM.
+    Module,
+};
+
+/// A payload file of the kind's object: suffix, caption and what the text is.
+struct ObjectPayloadInfo {
+    std::u16string suffix; ///< `0`, `2`
+    std::u16string title;  ///< «Форма», «Модуль команды»
+    ObjectPayloadKind kind = ObjectPayloadKind::Form;
+};
+
 /// One metadata object kind known to the generic writer: the collection GUID
 /// from the configuration root, the captions the tree and the menus show, and
 /// where the objects are written.
@@ -49,6 +67,9 @@ struct ObjectKindInfo {
     /// True when applying the configuration creates tables for the kind; such
     /// kinds are written to the staged configuration first.
     bool createsTables = false;
+    /// Payload files the kind keeps next to the descriptor; empty when the
+    /// object is a descriptor only.
+    std::vector<ObjectPayloadInfo> payloads;
 };
 
 /// A named value of an object property: the number the platform writes into
@@ -115,6 +136,10 @@ const ObjectKindInfo* findObjectKindByCollection(std::u16string_view collectionU
 
 /// Properties of the kind's descriptor template; empty for an unknown kind.
 std::vector<ObjectPropertyInfo> objectKindProperties(std::u16string_view idOrTitle);
+
+/// Payload files of the kind (`<uuid>.<suffix>`); empty when the kind keeps
+/// only the descriptor.  Unknown kind — empty.
+std::vector<ObjectPayloadInfo> objectKindPayloads(std::u16string_view idOrTitle);
 
 /// Every kind a reference path may name, in the order of the collections in the
 /// configuration root.
@@ -202,5 +227,22 @@ bool updateObject(v8::storage::DatabaseEditor& editor, const ObjectUpdate& updat
 /// dropped, as the platform keeps them too (ADR-0044).
 bool removeObject(v8::storage::DatabaseEditor& editor, std::u16string_view kind,
                   std::u16string_view name, std::u16string* error);
+
+/// Reads the payload `<uuid>.<suffix>` of the object as text: the form body of
+/// a managed form or the BSL source of a module (ADR-0108).  A missing payload
+/// is read as an empty text.
+bool readObjectPayload(const std::filesystem::path& databasePath,
+                       std::u16string_view kind, std::u16string_view name,
+                       std::u16string_view suffix, std::u16string* text,
+                       std::u16string* error);
+
+/// Writes the payload `<uuid>.<suffix>`: a form body as is, a module source as
+/// the text inside a 1.5 container; the existing `info` flags of a module are
+/// preserved.  The suffix must belong to the kind.  The caller saves the
+/// editor.
+bool writeObjectPayload(v8::storage::DatabaseEditor& editor, std::u16string_view kind,
+                        std::u16string_view name, std::u16string_view suffix,
+                        std::u16string_view text, ObjectResult* result,
+                        std::u16string* error);
 
 } // namespace v8::metadata

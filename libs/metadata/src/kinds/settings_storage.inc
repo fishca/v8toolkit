@@ -34,4 +34,5 @@ constexpr detail::ObjectKindEntry kSettingsStorageKind = {
     u"",
     u"TYPE_ID;VALUE_ID",
     {},
+    {},
 };

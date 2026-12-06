@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "configuration_template.h"
+#include "form_empty_common_template.h"
 #include "form_empty_template.h"
 #include "v8/base/guid.h"
 #include "v8/base/string_utils.h"

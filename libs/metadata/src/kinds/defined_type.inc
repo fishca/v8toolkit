@@ -42,5 +42,6 @@ constexpr detail::ObjectKindEntry kDefinedTypeKind = {
     u"",
     u"TYPE_ID;VALUE_ID",
     kDefinedTypeProperties,
+    {},
 };
 
