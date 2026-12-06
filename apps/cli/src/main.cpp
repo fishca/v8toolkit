@@ -225,11 +225,15 @@ void printUsage() {
               u"SettingsStorage («Хранилища настроек»),");
     printLine(u"                                                 FunctionalOption («Функциональные "
               u"опции»), FunctionalOptionsParameter («Параметры");
-    printLine(u"                                                 функциональных опций»); "
-              u"свойства-ссылки задаются путём объекта:");
+    printLine(u"                                                 функциональных опций»), "
+              u"DefinedType («Определяемые типы»);");
+    printLine(u"                                                 свойства-ссылки задаются путём "
+              u"объекта:");
     printLine(u"                                                 --property use=Catalog.Организации "
               u"(список — через «;»),");
-    printLine(u"                                                 --property location=Constant.Имя");
+    printLine(u"                                                 --property location=Constant.Имя,");
+    printLine(u"                                                 --property type=Catalog.Товары "
+              u"(набор типов определяемого типа — через «;»)");
     printLine(u"                                                 (--dry-run, --no-backup)");
     printLine(u"  v8tool 1cd addplantabular <файл.1CD> <план> <имя> [--synonym]");
     printLine(u"  v8tool 1cd removeplantabular <файл.1CD> <план> <имя>");

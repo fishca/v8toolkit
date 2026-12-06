@@ -16,7 +16,9 @@ QString toQString(const std::u16string& text) {
 }
 
 /// Подсказка поля ссылки: путь объекта метаданных пишется как в выгрузке XML,
-/// допустимые виды берутся из реестра (ADR-0105).
+/// допустимые виды берутся из реестра (ADR-0105).  У набора типов определяемого
+/// типа допустимых видов много, поэтому подсказка показывает первые два
+/// (ADR-0106).
 QString referenceHint(const v8::metadata::ObjectPropertyInfo& property) {
     QStringList examples;
     for (const std::u16string& id : property.referenceKinds) {
@@ -24,9 +26,13 @@ QString referenceHint(const v8::metadata::ObjectPropertyInfo& property) {
     }
     if (examples.isEmpty()) {
         examples.append(QStringLiteral("Catalog.Имя"));
-        if (property.kind == v8::metadata::ObjectPropertyKind::ReferenceList) {
+        if (property.kind == v8::metadata::ObjectPropertyKind::ReferenceList ||
+            property.kind == v8::metadata::ObjectPropertyKind::TypeList) {
             examples.append(QStringLiteral("Document.Имя"));
         }
+    }
+    if (property.kind == v8::metadata::ObjectPropertyKind::TypeList && examples.size() > 2) {
+        examples = examples.mid(0, 2);
     }
     return examples.join(QStringLiteral("; "));
 }
@@ -61,7 +67,8 @@ ObjectDialog::ObjectDialog(const QString& kindId, QWidget* parent) : QDialog(par
         PropertyField field;
         field.key = toQString(property.key);
         const bool reference = property.kind == v8::metadata::ObjectPropertyKind::Reference ||
-                               property.kind == v8::metadata::ObjectPropertyKind::ReferenceList;
+                               property.kind == v8::metadata::ObjectPropertyKind::ReferenceList ||
+                               property.kind == v8::metadata::ObjectPropertyKind::TypeList;
         if (property.values.empty()) {
             field.edit = new QLineEdit(this);
             if (reference) {

@@ -114,10 +114,36 @@ constexpr ReferenceKindEntry kReferenceKindEntries[] = {
     {u"WebSocketClient", u"a7641777-7813-45c6-96ef-9d51587a6ac6"},
 };
 
+/// Где в заголовке описателя вида лежит TypeId его ссылочного типа (ADR-0106).
+///
+/// Заголовок — `{<служебное число>,<UUID>,…}`; UUID идут парами
+/// `TypeId`/`ValueId`.  У справочника, документа, плана обмена и плана видов
+/// характеристик пары идут в порядке «объект», «ссылка», «выборка», «список»,
+/// поэтому TypeId ссылки — третье значение; у перечисления и определяемого типа
+/// первым идёт TypeId ссылки.  Видов, которых здесь нет, движок типом
+/// определяемого типа не принимает: у регистров, констант и отчётов
+/// ссылочного типа нет, а у планов счетов и видов расчёта, бизнес-процессов и
+/// задач раскладка заголовка ещё не измерена.
+struct ReferenceTypeIdPositionEntry {
+    const char16_t* kindId;
+    /// Сколько UUID пропустить после служебного числа.
+    std::size_t uuidsBefore;
+};
+
+constexpr ReferenceTypeIdPositionEntry kReferenceTypeIdPositions[] = {
+    {u"Catalog", 2},
+    {u"Document", 2},
+    {u"ExchangePlan", 2},
+    {u"ChartOfCharacteristicTypes", 2},
+    {u"Enum", 0},
+    {u"DefinedType", 0},
+};
+
 #include "kinds/command_group.inc"
 #include "kinds/settings_storage.inc"
 #include "kinds/functional_option_parameter.inc"
 #include "kinds/functional_option.inc"
+#include "kinds/defined_type.inc"
 
 /// Виды, которые умеет писать общий движок.  Порядок — порядок коллекций в
 /// корне конфигурации.
@@ -126,4 +152,5 @@ constexpr const detail::ObjectKindEntry* kObjectKindEntries[] = {
     &kSettingsStorageKind,
     &kFunctionalOptionsParameterKind,
     &kFunctionalOptionKind,
+    &kDefinedTypeKind,
 };

@@ -102,3 +102,28 @@ V8_TEST(object_dialog_reference_properties) {
     CHECK_EQ(result.properties.at(0).second.toStdString(), "Constant.УчетПоСкладам");
     CHECK_EQ(result.properties.at(1).second.toStdString(), "Catalog.Валюты");
 }
+
+/// Определяемый тип: единственное свойство — набор типов, в диалоге это пути
+/// объектов через `;`, пустой набор показывается пустым полем (ADR-0106).
+V8_TEST(object_dialog_defined_type) {
+    ObjectDialog dialog(QStringLiteral("DefinedType"));
+    CHECK_EQ(dialog.windowTitle().toStdString(), "Определяемый тип");
+    const ObjectForm empty = dialog.form();
+    CHECK_EQ(empty.properties.size(), 1);
+    if (empty.properties.size() == 1) {
+        CHECK_EQ(empty.properties.at(0).first.toStdString(), "TYPE");
+        CHECK(empty.properties.at(0).second.isEmpty());
+    }
+
+    ObjectForm form;
+    form.name = QStringLiteral("ТипСсылки");
+    form.properties.append(
+        {QStringLiteral("TYPE"), QStringLiteral("Catalog.Товары; Document.Заказ")});
+    dialog.setValues(form);
+    const ObjectForm result = dialog.form();
+    CHECK_EQ(result.name.toStdString(), "ТипСсылки");
+    CHECK_EQ(result.properties.size(), 1);
+    if (result.properties.size() == 1) {
+        CHECK_EQ(result.properties.at(0).second.toStdString(), "Catalog.Товары; Document.Заказ");
+    }
+}

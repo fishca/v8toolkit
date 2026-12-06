@@ -4383,6 +4383,48 @@ std::vector<std::u16string> settingsStorageGeneratedIds(std::u16string_view text
     return ids;
 }
 
+/// UUID из заголовка описателя `{<служебное число>,<UUID>,…}` по его номеру:
+/// у справочника третье значение — TypeId `CatalogRef` (ADR-0106).
+std::u16string descriptorHeaderUuid(std::u16string_view text, std::size_t index) {
+    const std::size_t first = text.find(u'{');
+    if (first == std::u16string_view::npos) {
+        return {};
+    }
+    const std::size_t second = text.find(u'{', first + 1);
+    if (second == std::u16string_view::npos) {
+        return {};
+    }
+    std::size_t pos = second + 1;
+    while (pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9') {
+        ++pos;
+    }
+    while (pos < text.size() && text[pos] != u',') {
+        ++pos;
+    }
+    ++pos;
+    std::size_t current = 0;
+    while (pos < text.size()) {
+        const char16_t ch = text[pos];
+        if (ch == u' ' || ch == u'\t' || ch == u'\n' || ch == u'\r' || ch == u',') {
+            ++pos;
+            continue;
+        }
+        if (pos + 36 <= text.size()) {
+            const std::u16string candidate(text.substr(pos, 36));
+            if (v8::base::Guid::parse(candidate).has_value()) {
+                if (current == index) {
+                    return candidate;
+                }
+                ++current;
+                pos += 36;
+                continue;
+            }
+        }
+        break;
+    }
+    return {};
+}
+
 } // namespace
 
 /// Хранилище настроек: вид без настраиваемых свойств, но с внутренними
@@ -4809,4 +4851,198 @@ V8_TEST(metadata_reference_kind_vocabulary) {
         }
     }
     CHECK(hasCatalog);
+}
+
+/// Определяемый тип: набор ссылочных типов записывается TypeId целей
+/// (`{"Pattern",{"#",…}}`); путь объекта переводится в TypeId по заголовку
+/// описателя цели и возвращается путём при чтении (ADR-0106).
+V8_TEST(metadata_defined_type_round_trip) {
+    TempFile file("defined-type");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"СправочникТипов";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::applyEmptyCatalog(*editor, catalog, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::findObjectKind(u"Определяемые типы") != nullptr);
+    CHECK(v8::metadata::findObjectKindByCollection(u"c045099e-13b9-4fb6-9d50-fca00202971e") !=
+          nullptr);
+    const std::vector<v8::metadata::ObjectPropertyInfo> properties =
+        v8::metadata::objectKindProperties(u"DefinedType");
+    CHECK_EQ(properties.size(), 1u);
+    if (properties.size() == 1u) {
+        CHECK_EQ(properties.front().key, u"TYPE");
+        CHECK_EQ(properties.front().title, u"Тип");
+        CHECK(properties.front().kind == v8::metadata::ObjectPropertyKind::TypeList);
+        CHECK(properties.front().required);
+        CHECK_EQ(properties.front().referenceKinds.size(), 6u);
+    }
+    std::u16string catalogText;
+    CHECK(readConfigText(file.path(), kCatalogUuid, &catalogText, &error));
+    // У справочника TypeId `CatalogRef` — третье значение заголовка.
+    const std::u16string catalogRefTypeId = descriptorHeaderUuid(catalogText, 2);
+    CHECK(!catalogRefTypeId.empty());
+    std::u16string firstUuid;
+    std::u16string firstRaw;
+    std::u16string firstTypeId;
+    std::u16string firstValueId;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"DefinedType";
+        draft.name = u"ТипСсылки";
+        draft.synonym = u"Тип ссылки";
+        draft.properties.emplace_back(u"TYPE", u"Catalog.СправочникТипов");
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        firstUuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    CHECK(readConfigText(file.path(), firstUuid, &firstRaw, &error));
+    CHECK(firstRaw.find(u"{1,\n{0,") == 0u);
+    CHECK(firstRaw.find(u'@') == std::u16string::npos);
+    CHECK(firstRaw.find(u"{\"Pattern\",\n{\"#\"," + catalogRefTypeId + u"}\n}") !=
+          std::u16string::npos);
+    // Два внутренних идентификатора порождённого типа сгенерированы.
+    firstTypeId = descriptorHeaderUuid(firstRaw, 0);
+    firstValueId = descriptorHeaderUuid(firstRaw, 1);
+    CHECK(!firstTypeId.empty());
+    CHECK(!firstValueId.empty());
+    CHECK(firstTypeId != firstValueId);
+    CHECK(firstTypeId != firstUuid);
+    {
+        v8::metadata::ObjectInfo info;
+        CHECK(v8::metadata::readObject(file.path(), u"Определяемый тип", u"ТипСсылки", &info,
+                                       &error));
+        CHECK_EQ(info.kind, u"DefinedType");
+        CHECK_EQ(info.properties.size(), 1u);
+        if (info.properties.size() == 1u) {
+            CHECK_EQ(info.properties.front().first, u"TYPE");
+            CHECK_EQ(info.properties.front().second, u"Catalog.СправочникТипов");
+        }
+    }
+    // Второй определяемый тип: справочник и первый определяемый тип.
+    std::u16string secondRaw;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"DefinedType";
+        draft.name = u"ТипНабор";
+        draft.properties.emplace_back(u"TYPE",
+                                      u"Catalog.СправочникТипов; DefinedType.ТипСсылки");
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        v8::metadata::ObjectInfo info;
+        CHECK(v8::metadata::readObject(file.path(), u"DefinedType", u"ТипНабор", &info, &error,
+                                       &secondRaw));
+        CHECK_EQ(info.properties.size(), 1u);
+        if (info.properties.size() == 1u) {
+            CHECK_EQ(info.properties.front().second,
+                     u"Catalog.СправочникТипов; DefinedType.ТипСсылки");
+        }
+    }
+    CHECK(secondRaw.find(u"{\"#\"," + catalogRefTypeId) != std::u16string::npos);
+    CHECK(secondRaw.find(u"{\"#\"," + firstTypeId) != std::u16string::npos);
+    // Набор типов сокращается и переименовывается правкой.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"DefinedType";
+        update.name = u"ТипНабор";
+        update.newName = u"НовыйНабор";
+        update.properties.emplace_back(u"TYPE", u"DefinedType.ТипСсылки");
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        v8::metadata::ObjectInfo info;
+        std::u16string raw;
+        CHECK(v8::metadata::readObject(file.path(), u"DefinedType", u"НовыйНабор", &info, &error,
+                                       &raw));
+        CHECK_EQ(info.properties.size(), 1u);
+        if (info.properties.size() == 1u) {
+            CHECK_EQ(info.properties.front().second, u"DefinedType.ТипСсылки");
+        }
+        std::size_t references = 0;
+        for (std::size_t pos = 0; (pos = raw.find(u"{\"#\",", pos)) != std::u16string::npos;
+             pos += 5) {
+            ++references;
+        }
+        CHECK_EQ(references, 1u);
+    }
+    // Без типа объект не пишется: платформа такой определяемый тип не примет.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"DefinedType";
+        draft.name = u"БезТипа";
+        v8::metadata::ObjectResult created;
+        CHECK(!v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(error.find(u"не заполнено") != std::u16string::npos);
+        CHECK(error.find(u"Тип") != std::u16string::npos);
+        CHECK(error.find(u"тип объекта") != std::u16string::npos);
+    }
+    // Нессылочный вид в наборе типов отклоняется, как и неизвестный объект.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"DefinedType";
+        draft.name = u"ПлохойТип";
+        draft.properties.emplace_back(u"TYPE", u"CommandGroup.Группа");
+        v8::metadata::ObjectResult created;
+        CHECK(!v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(error.find(u"принимает только виды") != std::u16string::npos);
+        draft.name = u"НетЦели";
+        draft.properties.clear();
+        draft.properties.emplace_back(u"TYPE", u"Catalog.НетТакого");
+        CHECK(!v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(error.find(u"не найден") != std::u16string::npos);
+    }
+    // Обязательный набор типов нельзя очистить и правкой.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"DefinedType";
+        update.name = u"НовыйНабор";
+        update.properties.emplace_back(u"TYPE", u"");
+        v8::metadata::ObjectResult saved;
+        CHECK(!v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(error.find(u"обязательно") != std::u16string::npos);
+    }
+    std::vector<v8::metadata::ObjectInfo> types;
+    CHECK(v8::metadata::listObjects(file.path(), u"DefinedType", &types, &error));
+    CHECK_EQ(types.size(), 2u);
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"DefinedType", u"НовыйНабор", &error));
+        CHECK(editor->save(&error));
+    }
+    types.clear();
+    CHECK(v8::metadata::listObjects(file.path(), u"DefinedType", &types, &error));
+    CHECK_EQ(types.size(), 1u);
 }

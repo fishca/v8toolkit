@@ -412,8 +412,16 @@ const detail::ObjectKindPropertyEntry* findKindProperty(const detail::ObjectKind
 /// Состояние конфигурации, по которому разрешается путь ссылки: файлы `CONFIG`
 /// (описатели объектов) и текст корня (списки классов коллекций, ADR-0105).
 struct ObjectReferenceScope {
+    ObjectReferenceScope(const std::vector<FileRow>* fileRows, const std::u16string* rootText)
+        : rows(fileRows), configText(rootText) {}
+
     const std::vector<FileRow>* rows = nullptr;
     const std::u16string* configText = nullptr;
+    /// Кэш «TypeId ссылки → путь объекта» для набора типов определяемого типа
+    /// (ADR-0106): строится один раз на операцию чтения, иначе каждый
+    /// определяемый тип перечитывал бы описатели всех справочников и документов.
+    mutable std::map<std::u16string, std::u16string> typeIdPaths;
+    mutable bool typeIndexBuilt = false;
 };
 
 const ReferenceKindEntry* findReferenceKindById(std::u16string_view id) {
@@ -483,10 +491,9 @@ std::vector<std::u16string> referenceKindIds(std::u16string_view list) {
     return ids;
 }
 
-/// Имя объекта по его UUID из описателя `uuid`; пусто, если описатель не
-/// читается или заголовок не опознан.
-std::optional<std::u16string> objectNameByUuid(const ObjectReferenceScope& scope,
-                                               std::u16string_view uuid) {
+/// Текст описателя объекта по UUID; пусто, если файла нет или он не читается.
+std::optional<std::u16string> objectDescriptorText(const ObjectReferenceScope& scope,
+                                                   std::u16string_view uuid) {
     if (scope.rows == nullptr) {
         return std::nullopt;
     }
@@ -494,7 +501,14 @@ std::optional<std::u16string> objectNameByUuid(const ObjectReferenceScope& scope
     if (row == nullptr) {
         return std::nullopt;
     }
-    const std::optional<std::u16string> text = decodePayload(row->stored, nullptr);
+    return decodePayload(row->stored, nullptr);
+}
+
+/// Имя объекта по его UUID из описателя `uuid`; пусто, если описатель не
+/// читается или заголовок не опознан.
+std::optional<std::u16string> objectNameByUuid(const ObjectReferenceScope& scope,
+                                               std::u16string_view uuid) {
+    const std::optional<std::u16string> text = objectDescriptorText(scope, uuid);
     if (!text.has_value()) {
         return std::nullopt;
     }
@@ -729,6 +743,212 @@ void captureReferenceList(std::u16string_view value, std::u16string_view itemTem
     }
 }
 
+/// Где в заголовке описателя вида лежит TypeId его ссылочного типа
+/// (ADR-0106); nullptr — вид не может быть типом определяемого типа.
+const ReferenceTypeIdPositionEntry* findTypeIdPosition(std::u16string_view kindId) {
+    for (const ReferenceTypeIdPositionEntry& entry : kReferenceTypeIdPositions) {
+        if (v8::base::equalsIgnoreCase(entry.kindId, kindId)) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+/// TypeId ссылочного типа из текста описателя: заголовок
+/// `{<служебное число>,<TypeId>,<ValueId>,…}` — второе `{` описателя.  Сколько
+/// UUID пропустить до нужного, задаёт `uuidsBefore`.  Пустая строка — заголовок
+/// не опознан, а не «нулевой» TypeId (ADR-0106).
+std::u16string referenceTypeIdFromDescriptor(std::u16string_view text,
+                                             std::size_t uuidsBefore) {
+    const std::size_t first = text.find(u'{');
+    if (first == std::u16string_view::npos) {
+        return {};
+    }
+    const std::size_t second = text.find(u'{', first + 1);
+    if (second == std::u16string_view::npos) {
+        return {};
+    }
+    std::size_t pos = second + 1;
+    skipSpace(text, pos);
+    const std::size_t markerStart = pos;
+    while (pos < text.size() && isDigit16(text[pos])) {
+        ++pos;
+    }
+    if (pos == markerStart) {
+        return {};
+    }
+    skipSpace(text, pos);
+    if (pos >= text.size() || text[pos] != u',') {
+        return {};
+    }
+    ++pos;
+    for (std::size_t i = 0; i <= uuidsBefore; ++i) {
+        skipSpace(text, pos);
+        if (pos + 36 > text.size()) {
+            return {};
+        }
+        const std::u16string candidate(text.substr(pos, 36));
+        if (!v8::base::Guid::parse(candidate).has_value()) {
+            return {};
+        }
+        if (i == uuidsBefore) {
+            return candidate;
+        }
+        pos += 36;
+        skipSpace(text, pos);
+        if (pos >= text.size() || text[pos] != u',') {
+            return {};
+        }
+        ++pos;
+    }
+    return {};
+}
+
+/// TypeId ссылочного типа объекта: `Catalog.Товары` → TypeId `CatalogRef.Товары`.
+bool objectReferenceTypeId(const ObjectReferenceScope& scope, const ReferenceKindEntry& kind,
+                           std::u16string_view uuid, std::u16string* typeId,
+                           std::u16string* error) {
+    const ReferenceTypeIdPositionEntry* position = findTypeIdPosition(kind.id);
+    if (position == nullptr) {
+        setError(error, u"Вид «" + std::u16string(kind.id) +
+                            u"» не может быть типом определяемого типа: у него нет "
+                            u"ссылочного типа");
+        return false;
+    }
+    const std::optional<std::u16string> text = objectDescriptorText(scope, uuid);
+    if (!text.has_value()) {
+        setError(error, u"Не удалось прочитать описатель объекта для типа");
+        return false;
+    }
+    std::u16string found = referenceTypeIdFromDescriptor(*text, position->uuidsBefore);
+    if (found.empty()) {
+        const std::optional<std::u16string> name = objectNameByUuid(scope, uuid);
+        std::u16string path = std::u16string(kind.id);
+        if (name.has_value()) {
+            path += u"." + *name;
+        }
+        setError(error, u"Не удалось найти TypeId ссылочного типа «" + path +
+                            u"» в заголовке описателя");
+        return false;
+    }
+    *typeId = std::move(found);
+    return true;
+}
+
+/// Кэш «TypeId ссылки → путь объекта»: один проход по всем видам, у которых
+/// есть ссылочный тип, на операцию чтения (ADR-0106).
+void buildTypeIdPathIndex(const ObjectReferenceScope& scope) {
+    if (scope.typeIndexBuilt) {
+        return;
+    }
+    scope.typeIndexBuilt = true;
+    if (scope.configText == nullptr || scope.rows == nullptr) {
+        return;
+    }
+    for (const ReferenceKindEntry& entry : kReferenceKindEntries) {
+        const ReferenceTypeIdPositionEntry* position = findTypeIdPosition(entry.id);
+        if (position == nullptr) {
+            continue;
+        }
+        std::u16string listError;
+        const std::vector<std::u16string> uuids =
+            classListUuids(*scope.configText, entry.collectionUuid, &listError);
+        if (!listError.empty()) {
+            continue;
+        }
+        for (const std::u16string& uuid : uuids) {
+            const std::optional<std::u16string> text = objectDescriptorText(scope, uuid);
+            if (!text.has_value()) {
+                continue;
+            }
+            const std::u16string typeId =
+                referenceTypeIdFromDescriptor(*text, position->uuidsBefore);
+            if (typeId.empty()) {
+                continue;
+            }
+            const std::optional<std::u16string> name = objectNameByUuid(scope, uuid);
+            if (!name.has_value()) {
+                continue;
+            }
+            scope.typeIdPaths.emplace(typeId, std::u16string(entry.id) + u"." + *name);
+        }
+    }
+}
+
+/// Путь объекта по TypeId его ссылочного типа (`Catalog.Товары`); пусто —
+/// TypeId не найден (например, примитивный или классовый тип).
+std::optional<std::u16string> typeIdToObjectPath(const ObjectReferenceScope& scope,
+                                                 std::u16string_view typeId) {
+    buildTypeIdPathIndex(scope);
+    const auto found = scope.typeIdPaths.find(std::u16string(typeId));
+    if (found == scope.typeIdPaths.end()) {
+        return std::nullopt;
+    }
+    return found->second;
+}
+
+/// TypeId из значения-набора типов `{"Pattern",{"#",<TypeId>},…}`: строки и
+/// прочие типы (примитивы, классовые) пропускаются, UUID дедуплицируются.
+void captureTypeSetIds(std::u16string_view value, std::vector<std::u16string>* typeIds) {
+    typeIds->clear();
+    const std::u16string flat = withoutCarriageReturns(value);
+    const std::u16string_view text = flat;
+    constexpr std::u16string_view prefix = u"{\"#\",";
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        const std::size_t found = text.find(prefix, pos);
+        if (found == std::u16string_view::npos) {
+            return;
+        }
+        std::size_t start = found + prefix.size();
+        skipSpace(text, start);
+        if (start + 36 <= text.size()) {
+            const std::u16string candidate(text.substr(start, 36));
+            if (v8::base::Guid::parse(candidate).has_value() &&
+                std::find(typeIds->begin(), typeIds->end(), candidate) == typeIds->end()) {
+                typeIds->push_back(candidate);
+            }
+        }
+        pos = found + prefix.size();
+    }
+}
+
+/// Значение «Тип» определяемого типа так, как его видит диалог и CLI: пути
+/// объектов через `; `.  Неизвестный TypeId показывается как есть, а набор без
+/// ссылочных типов (примитивы) — одной строкой, чтобы поле свойства не
+/// разъезжалось на несколько строк, но данные не терялись.
+std::u16string typeSetDisplayValue(const ObjectReferenceScope& scope,
+                                   const std::u16string& stored) {
+    std::vector<std::u16string> typeIds;
+    captureTypeSetIds(stored, &typeIds);
+    if (typeIds.empty()) {
+        std::u16string compact;
+        bool pendingSpace = false;
+        for (const char16_t ch : stored) {
+            if (ch == u' ' || ch == u'\t' || ch == u'\n' || ch == u'\r') {
+                pendingSpace = !compact.empty();
+                continue;
+            }
+            if (pendingSpace) {
+                if (ch != u'}' && ch != u']' && ch != u',' && ch != u';') {
+                    compact.push_back(u' ');
+                }
+                pendingSpace = false;
+            }
+            compact.push_back(ch);
+        }
+        return compact;
+    }
+    std::u16string result;
+    for (const std::u16string& typeId : typeIds) {
+        if (!result.empty()) {
+            result += u"; ";
+        }
+        result += typeIdToObjectPath(scope, typeId).value_or(typeId);
+    }
+    return result;
+}
+
 /// Значение свойства так, как его видит диалог и CLI: ссылка — путь объекта,
 /// список — пути через `; `.  Неразрешённый UUID показывается как есть, чтобы
 /// не терять данные ссылки, которую движок не знает.
@@ -752,6 +972,9 @@ std::u16string referenceDisplayValue(const detail::ObjectKindPropertyEntry& prop
         }
         return result;
     }
+    if (property.kind == ObjectPropertyKind::TypeList) {
+        return typeSetDisplayValue(scope, stored);
+    }
     return stored;
 }
 
@@ -763,6 +986,11 @@ bool objectPropertyValueMissing(const detail::ObjectKindPropertyEntry& property,
         std::vector<std::u16string> uuids;
         captureReferenceList(value, property.itemTemplate, &uuids);
         return uuids.empty();
+    }
+    if (property.kind == ObjectPropertyKind::TypeList) {
+        std::vector<std::u16string> typeIds;
+        captureTypeSetIds(value, &typeIds);
+        return typeIds.empty();
     }
     return v8::base::trim(std::u16string(value)).empty();
 }
@@ -790,6 +1018,58 @@ std::vector<std::u16string> splitReferenceList(std::u16string_view value) {
     return items;
 }
 
+/// Текст набора типов: `{"Pattern",\n{"#",<TypeId>},\n…\n}` — ровно так
+/// платформа пишет определяемый тип (замер ADR-0106).  Пустой набор сюда не
+/// попадает: свойство «Тип» обязательное.
+std::u16string renderTypeSet(const std::vector<std::u16string>& typeIds) {
+    std::u16string value = u"{\"Pattern\"";
+    for (const std::u16string& typeId : typeIds) {
+        value += u",\n{\"#\",";
+        value += typeId;
+        value += u'}';
+    }
+    value += u"\n}";
+    return value;
+}
+
+/// Значение свойства «Тип»: каждый путь переводится в TypeId ссылочного типа
+/// цели, повторные типы схлопываются.  Вид, у которого нет ссылочного типа,
+/// отклоняется с подсказкой, а не пишется наугад (ADR-0106).
+bool resolveTypeSetValue(const detail::ObjectKindPropertyEntry& property,
+                         const ObjectReferenceScope& scope, std::u16string_view rawValue,
+                         std::u16string* value, std::u16string* error) {
+    std::vector<std::u16string> typeIds;
+    for (const std::u16string& item : splitReferenceList(rawValue)) {
+        std::u16string uuid;
+        if (!resolveReferencePath(property, scope, item, &uuid, error)) {
+            return false;
+        }
+        const std::u16string path = v8::base::trim(item);
+        const std::size_t dot = path.find(u'.');
+        const ReferenceKindEntry* kind =
+            findReferenceKindByPrefix(v8::base::trim(path.substr(0, dot)));
+        if (kind == nullptr) {
+            setError(error, u"Неизвестный вид в типе «" + path + u"»");
+            return false;
+        }
+        if (findTypeIdPosition(kind->id) == nullptr) {
+            setError(error, u"Вид «" + std::u16string(kind->id) +
+                                u"» не может быть типом определяемого типа: поддерживаются "
+                                u"ссылочные типы Catalog, Document, Enum, ExchangePlan, "
+                                u"ChartOfCharacteristicTypes и DefinedType");
+            return false;
+        }
+        std::u16string typeId;
+        if (!objectReferenceTypeId(scope, *kind, uuid, &typeId, error)) {
+            return false;
+        }
+        if (std::find(typeIds.begin(), typeIds.end(), typeId) == typeIds.end()) {
+            typeIds.push_back(std::move(typeId));
+        }
+    }
+    *value = renderTypeSet(typeIds);
+    return true;
+}
 
 /// Значения настраиваемых свойств из текста описателя; служебные заполнители
 /// шаблона (UUID, имя, синоним, комментарий) в результат не попадают.  Ссылки
@@ -832,6 +1112,9 @@ bool resolveObjectPropertyValue(const detail::ObjectKindPropertyEntry& property,
             uuids.push_back(std::move(uuid));
         }
         return renderReferenceList(uuids, property.itemTemplate, value, error);
+    }
+    if (property.kind == ObjectPropertyKind::TypeList) {
+        return resolveTypeSetValue(property, scope, rawValue, value, error);
     }
     const std::u16string trimmed = v8::base::trim(rawValue);
     if (trimmed.empty()) {
@@ -927,6 +1210,11 @@ std::optional<std::u16string> renderObjectText(
             setError(error, u"У вида «" + std::u16string(entry.title) +
                                 u"» не заполнено свойство «" + std::u16string(property.title) +
                                 u"»: укажите хотя бы один путь объекта, "
+                                u"например Catalog.Организации");
+        } else if (property.kind == ObjectPropertyKind::TypeList) {
+            setError(error, u"У вида «" + std::u16string(entry.title) +
+                                u"» не заполнено свойство «" + std::u16string(property.title) +
+                                u"»: укажите хотя бы один тип объекта, "
                                 u"например Catalog.Организации");
         } else {
             const std::vector<std::u16string> allowed = referenceKindIds(property.referenceKinds);

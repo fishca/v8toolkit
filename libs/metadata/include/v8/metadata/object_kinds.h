@@ -69,6 +69,10 @@ enum class ObjectPropertyKind {
     Text,          ///< free-form platform value, e.g. a number
     Reference,     ///< a path to a metadata object: `Catalog.Организации`
     ReferenceList, ///< paths separated by `;`
+    /// A defined type's type set: paths of metadata objects whose generated
+    /// reference type is listed in the descriptor as
+    /// `{"Pattern",{"#",<TypeId>},…}` (ADR-0106).
+    TypeList,
 };
 
 /// A property of the descriptor template the generic writer can set.  The
