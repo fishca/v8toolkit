@@ -137,6 +137,7 @@ constexpr ReferenceKindEntry kReferenceKindEntries[] = {
     {u"IntegrationService", u"bf3420b0-f6f9-41a0-b83a-fe9d4ab0b65d"},
     {u"Bot", u"6e6dc072-b7ac-41e7-8f88-278d25b6da2a"},
     {u"WebSocketClient", u"a7641777-7813-45c6-96ef-9d51587a6ac6"},
+    {u"WSReference", u"d26096fb-7a5d-4df9-af63-47d04771fa9b"},
 };
 
 /// Где в заголовке описателя вида лежит TypeId его ссылочного типа (ADR-0106).
@@ -176,6 +177,10 @@ constexpr ReferenceTypeIdPositionEntry kReferenceTypeIdPositions[] = {
 #include "kinds/xdto_package.inc"
 #include "kinds/web_service.inc"
 #include "kinds/http_service.inc"
+#include "kinds/ws_reference.inc"
+#include "kinds/websocket_client.inc"
+#include "kinds/integration_service.inc"
+#include "kinds/style.inc"
 
 /// Виды, которые умеет писать общий движок.  Порядок — порядок коллекций в
 /// корне конфигурации.
@@ -192,4 +197,8 @@ constexpr const detail::ObjectKindEntry* kObjectKindEntries[] = {
     &kXdtoPackageKind,
     &kWebServiceKind,
     &kHttpServiceKind,
+    &kWsReferenceKind,
+    &kWebSocketClientKind,
+    &kIntegrationServiceKind,
+    &kStyleKind,
 };

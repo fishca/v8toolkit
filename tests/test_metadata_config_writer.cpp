@@ -6257,3 +6257,391 @@ V8_TEST(metadata_http_service_round_trip) {
     CHECK(!readConfigText(file.path(), uuid, &ignored, &error));
     CHECK(!readConfigText(file.path(), uuid + u".0", &ignored, &error));
 }
+
+/// WS-ссылка: адрес описания необязателен, порождаемый тип один (менеджер),
+/// поэтому движок подставляет пару TypeId/ValueId и своего payload не пишет
+/// (ADR-0111).
+V8_TEST(metadata_ws_reference_round_trip) {
+    TempFile file("ws-reference");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::findObjectKind(u"WS-ссылки") != nullptr);
+    CHECK(v8::metadata::findObjectKindByCollection(u"d26096fb-7a5d-4df9-af63-47d04771fa9b") !=
+          nullptr);
+    CHECK(v8::metadata::objectKindPayloads(u"WSReference").empty());
+    CHECK_EQ(v8::metadata::objectKindProperties(u"WSReference").size(), 1u);
+    // Без адреса платформа ссылку принимает: описатель с пустой строкой.
+    std::u16string emptyUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"WSReference";
+        draft.name = u"Ссылка0";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        emptyUuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    std::u16string emptyDescriptor;
+    CHECK(readConfigText(file.path(), emptyUuid, &emptyDescriptor, &error));
+    CHECK(emptyDescriptor.find(u"{2,\n{\"\",0},") != std::u16string::npos);
+    CHECK(emptyDescriptor.find(u'@') == std::u16string::npos);
+    std::u16string uuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"WSReference";
+        draft.name = u"Ссылка1";
+        draft.synonym = u"Ссылка синоним";
+        draft.comment = u"Для проверки";
+        draft.properties.emplace_back(u"LOCATIONURL", u"http://example.org/ws?wsdl");
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        uuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    std::u16string descriptor;
+    CHECK(readConfigText(file.path(), uuid, &descriptor, &error));
+    CHECK(descriptor.find(u"{2,\n{\"http://example.org/ws?wsdl\",0},") != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,0," + uuid + u"},\"Ссылка1\"") != std::u16string::npos);
+    CHECK(descriptor.find(u'@') == std::u16string::npos);
+    // Пара TypeId/ValueId менеджера — новые UUID, отличные от UUID объекта;
+    // третий GUID в описателе — нулевой заполнитель шаблона.
+    {
+        const std::vector<std::u16string> ids = guidsInText(descriptor, uuid);
+        CHECK_EQ(ids.size(), 3u);
+        if (ids.size() == 3u) {
+            CHECK_EQ(ids[0], u"00000000-0000-0000-0000-000000000000");
+            CHECK(ids[1] != ids[2]);
+        }
+    }
+    {
+        v8::metadata::ObjectInfo info;
+        CHECK(
+            v8::metadata::readObject(file.path(), u"WSReference", u"Ссылка1", &info, &error));
+        CHECK_EQ(info.kind, u"WSReference");
+        CHECK_EQ(info.properties.size(), 1u);
+        if (info.properties.size() == 1u) {
+            CHECK_EQ(info.properties[0].first, u"LOCATIONURL");
+            CHECK_EQ(info.properties[0].second, u"http://example.org/ws?wsdl");
+        }
+    }
+    // Правка адреса: описатель получает новый адрес, прочие поля сохраняются.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"WSReference";
+        update.name = u"Ссылка1";
+        update.newName = std::u16string(u"Ссылка2");
+        update.properties.emplace_back(u"LOCATIONURL", u"http://example.org/ws2?wsdl");
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string updated;
+    CHECK(readConfigText(file.path(), uuid, &updated, &error));
+    CHECK(updated.find(u"\"http://example.org/ws2?wsdl\",0") != std::u16string::npos);
+    CHECK(updated.find(u"},\"Ссылка2\"") != std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"WSReference", u"Ссылка2", &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string ignored;
+    CHECK(!readConfigText(file.path(), uuid, &ignored, &error));
+}
+
+/// WebSocket-клиент: адрес сервера, учётные данные и аутентификация ОС; таймаут
+/// пишется умолчанием платформы 30, порождаемых типов нет (ADR-0111).
+V8_TEST(metadata_websocket_client_round_trip) {
+    TempFile file("websocket-client");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::findObjectKind(u"WebSocketClient") != nullptr);
+    CHECK(v8::metadata::findObjectKindByCollection(u"a7641777-7813-45c6-96ef-9d51587a6ac6") !=
+          nullptr);
+    CHECK(v8::metadata::objectKindPayloads(u"WebSocketClient").empty());
+    CHECK_EQ(v8::metadata::objectKindProperties(u"WebSocketClient").size(), 4u);
+    std::u16string uuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"WebSocketClient";
+        draft.name = u"Клиент0";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        uuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    std::u16string descriptor;
+    CHECK(readConfigText(file.path(), uuid, &descriptor, &error));
+    CHECK(descriptor.find(u"},0,\"\",\"\",\"\",\n{0},0,0,30,0},0}") != std::u16string::npos);
+    CHECK(descriptor.find(u'@') == std::u16string::npos);
+    // Поля клиента: адрес, пользователь, пароль, аутентификация ОС.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"WebSocketClient";
+        update.name = u"Клиент0";
+        update.newName = std::u16string(u"Клиент1");
+        update.synonym = u"Клиент синоним";
+        update.properties.emplace_back(u"URL", u"ws://example.org/socket");
+        update.properties.emplace_back(u"USER", u"Пользователь");
+        update.properties.emplace_back(u"PASSWORD", u"Пароль");
+        update.properties.emplace_back(u"OSAUTH", u"true");
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string updated;
+    CHECK(readConfigText(file.path(), uuid, &updated, &error));
+    CHECK(updated.find(u"\"ws://example.org/socket\",\"Пользователь\",\"Пароль\",") !=
+          std::u16string::npos);
+    CHECK(updated.find(u"{0},0,1,30,0},0}") != std::u16string::npos);
+    {
+        v8::metadata::ObjectInfo info;
+        CHECK(v8::metadata::readObject(file.path(), u"WebSocketClient", u"Клиент1", &info,
+                                       &error));
+        CHECK_EQ(info.properties.size(), 4u);
+        if (info.properties.size() == 4u) {
+            CHECK_EQ(info.properties[0].first, u"URL");
+            CHECK_EQ(info.properties[0].second, u"ws://example.org/socket");
+            CHECK_EQ(info.properties[3].second, u"1");
+        }
+    }
+    // Незнакомое имя значения отклоняется: в описатель попало бы непонятное.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"WebSocketClient";
+        update.name = u"Клиент1";
+        update.properties.emplace_back(u"OSAUTH", u"Иногда");
+        v8::metadata::ObjectResult saved;
+        CHECK(!v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(error.find(u"Аутентификация ОС") != std::u16string::npos);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"WebSocketClient", u"Клиент1", &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string ignored;
+    CHECK(!readConfigText(file.path(), uuid, &ignored, &error));
+}
+
+/// Сервис интеграции: адрес внешнего сервиса необязателен, пара TypeId/ValueId
+/// менеджера, пустой состав каналов и модуль payload `<uuid>.0` контейнером 1.5
+/// (ADR-0111).
+V8_TEST(metadata_integration_service_round_trip) {
+    TempFile file("integration-service");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::findObjectKind(u"Сервисы интеграции") != nullptr);
+    CHECK(v8::metadata::findObjectKindByCollection(u"bf3420b0-f6f9-41a0-b83a-fe9d4ab0b65d") !=
+          nullptr);
+    const std::vector<v8::metadata::ObjectPayloadInfo> payloads =
+        v8::metadata::objectKindPayloads(u"IntegrationService");
+    CHECK_EQ(payloads.size(), 1u);
+    if (payloads.size() == 1u) {
+        CHECK_EQ(payloads.front().suffix, u"0");
+        CHECK_EQ(payloads.front().title, u"Модуль");
+        CHECK(payloads.front().kind == v8::metadata::ObjectPayloadKind::Module);
+    }
+    std::u16string uuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"IntegrationService";
+        draft.name = u"Сервис1";
+        draft.properties.emplace_back(u"ADDRESS", u"http://bus.example/one");
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        uuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    std::u16string descriptor;
+    CHECK(readConfigText(file.path(), uuid, &descriptor, &error));
+    CHECK(descriptor.find(u",\"http://bus.example/one\"},1,") != std::u16string::npos);
+    CHECK(descriptor.find(u"{acb7e81f-0637-4ebd-88ff-954ba075ae51,0}") != std::u16string::npos);
+    CHECK(descriptor.find(u'@') == std::u16string::npos);
+    {
+        // Нулевой UUID, пара TypeId/ValueId менеджера и класс каналов сервиса.
+        const std::vector<std::u16string> ids = guidsInText(descriptor, uuid);
+        CHECK_EQ(ids.size(), 4u);
+    }
+    {
+        v8::metadata::ObjectInfo info;
+        CHECK(v8::metadata::readObject(file.path(), u"IntegrationService", u"Сервис1", &info,
+                                       &error));
+        CHECK_EQ(info.properties.size(), 1u);
+        if (info.properties.size() == 1u) {
+            CHECK_EQ(info.properties[0].first, u"ADDRESS");
+            CHECK_EQ(info.properties[0].second, u"http://bus.example/one");
+        }
+    }
+    const std::u16string source = u"Процедура Обработчик(Сообщение) Экспорт\nКонецПроцедуры";
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::writeObjectPayload(*editor, u"IntegrationService", u"Сервис1", u"0",
+                                               source, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        std::u16string text;
+        CHECK(v8::metadata::readObjectPayload(file.path(), u"IntegrationService", u"Сервис1",
+                                              u"0", &text, &error));
+        CHECK_EQ(text, source);
+    }
+    // Правка адреса и переименование не трогают модуль.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"IntegrationService";
+        update.name = u"Сервис1";
+        update.newName = std::u16string(u"Сервис2");
+        update.properties.emplace_back(u"ADDRESS", u"http://bus.example/two");
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string updated;
+    CHECK(readConfigText(file.path(), uuid, &updated, &error));
+    CHECK(updated.find(u"\"http://bus.example/two\"") != std::u16string::npos);
+    {
+        std::u16string text;
+        CHECK(v8::metadata::readObjectPayload(file.path(), u"IntegrationService", u"Сервис2",
+                                              u"0", &text, &error));
+        CHECK_EQ(text, source);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"IntegrationService", u"Сервис2", &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string ignored;
+    CHECK(!readConfigText(file.path(), uuid, &ignored, &error));
+    CHECK(!readConfigText(file.path(), uuid + u".0", &ignored, &error));
+}
+
+/// Стиль: настраиваемых свойств и порождаемых типов нет, описатель состоит из
+/// общих полей и констант вида (ADR-0111).
+V8_TEST(metadata_style_round_trip) {
+    TempFile file("style");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::findObjectKind(u"Стили") != nullptr);
+    CHECK(v8::metadata::findObjectKindByCollection(u"3e5404af-6ef8-4c73-ad11-91bd2dfac4c8") !=
+          nullptr);
+    CHECK(v8::metadata::objectKindProperties(u"Style").empty());
+    CHECK(v8::metadata::objectKindPayloads(u"Style").empty());
+    std::u16string uuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"Style";
+        draft.name = u"Стиль1";
+        draft.synonym = u"Стиль синоним";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        uuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    std::u16string descriptor;
+    CHECK(readConfigText(file.path(), uuid, &descriptor, &error));
+    CHECK(descriptor.find(u"{1,\n{3,\n{3,\n{1,0," + uuid + u"},\"Стиль1\"") !=
+          std::u16string::npos);
+    CHECK(descriptor.find(u'@') == std::u16string::npos);
+    {
+        const std::vector<std::u16string> ids = guidsInText(descriptor, uuid);
+        CHECK_EQ(ids.size(), 1u);
+        if (ids.size() == 1u) {
+            CHECK_EQ(ids[0], u"00000000-0000-0000-0000-000000000000");
+        }
+    }
+    {
+        v8::metadata::ObjectInfo info;
+        CHECK(v8::metadata::readObject(file.path(), u"Style", u"Стиль1", &info, &error));
+        CHECK(info.properties.empty());
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"Style";
+        update.name = u"Стиль1";
+        update.newName = std::u16string(u"Стиль2");
+        update.comment = u"Новый комментарий";
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string updated;
+    CHECK(readConfigText(file.path(), uuid, &updated, &error));
+    CHECK(updated.find(u"\"Новый комментарий\"") != std::u16string::npos);
+    CHECK(updated.find(u"},\"Стиль2\"") != std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"Style", u"Стиль2", &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string ignored;
+    CHECK(!readConfigText(file.path(), uuid, &ignored, &error));
+}

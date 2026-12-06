@@ -292,3 +292,59 @@ V8_TEST(object_dialog_services) {
     http.setValues(httpForm);
     CHECK_EQ(http.form().properties.at(0).second.toStdString(), "api");
 }
+
+/// WS-ссылка, WebSocket-клиент, сервис интеграции и стиль: диалоги строятся по
+/// реестру, у стиля настраиваемых свойств нет, у клиента три текстовых поля и
+/// именованная аутентификация ОС (ADR-0111).
+V8_TEST(object_dialog_ws_and_style_kinds) {
+    ObjectDialog ws(QStringLiteral("WSReference"));
+    CHECK_EQ(ws.windowTitle().toStdString(), "WS-ссылка");
+    const ObjectForm wsDefaults = ws.form();
+    CHECK_EQ(wsDefaults.properties.size(), 1);
+    if (wsDefaults.properties.size() == 1) {
+        CHECK_EQ(wsDefaults.properties.at(0).first.toStdString(), "LOCATIONURL");
+        CHECK(wsDefaults.properties.at(0).second.isEmpty());
+    }
+    ObjectForm wsForm;
+    wsForm.properties.append(
+        {QStringLiteral("LOCATIONURL"), QStringLiteral("http://example.org/ws?wsdl")});
+    ws.setValues(wsForm);
+    CHECK_EQ(ws.form().properties.at(0).second.toStdString(),
+             "http://example.org/ws?wsdl");
+
+    ObjectDialog socket(QStringLiteral("WebSocketClient"));
+    CHECK_EQ(socket.windowTitle().toStdString(), "WebSocket-клиент");
+    const ObjectForm socketDefaults = socket.form();
+    CHECK_EQ(socketDefaults.properties.size(), 4);
+    if (socketDefaults.properties.size() == 4) {
+        CHECK_EQ(socketDefaults.properties.at(0).first.toStdString(), "URL");
+        CHECK_EQ(socketDefaults.properties.at(1).first.toStdString(), "USER");
+        CHECK_EQ(socketDefaults.properties.at(2).first.toStdString(), "PASSWORD");
+        CHECK_EQ(socketDefaults.properties.at(3).first.toStdString(), "OSAUTH");
+        // Именованное значение показывается именем, а не числом платформы.
+        CHECK_EQ(socketDefaults.properties.at(3).second.toStdString(), "false");
+    }
+    ObjectForm socketForm;
+    socketForm.properties.append({QStringLiteral("URL"), QStringLiteral("ws://example.org/ws")});
+    socketForm.properties.append({QStringLiteral("USER"), QStringLiteral("Пользователь")});
+    socketForm.properties.append({QStringLiteral("PASSWORD"), QStringLiteral("Пароль")});
+    socketForm.properties.append({QStringLiteral("OSAUTH"), QStringLiteral("1")});
+    socket.setValues(socketForm);
+    const ObjectForm socketResult = socket.form();
+    CHECK_EQ(socketResult.properties.at(0).second.toStdString(), "ws://example.org/ws");
+    // Число платформы выбирает то же значение, что и имя: 1 — true.
+    CHECK_EQ(socketResult.properties.at(3).second.toStdString(), "true");
+
+    ObjectDialog service(QStringLiteral("IntegrationService"));
+    CHECK_EQ(service.windowTitle().toStdString(), "Сервис интеграции");
+    const ObjectForm serviceDefaults = service.form();
+    CHECK_EQ(serviceDefaults.properties.size(), 1);
+    if (serviceDefaults.properties.size() == 1) {
+        CHECK_EQ(serviceDefaults.properties.at(0).first.toStdString(), "ADDRESS");
+        CHECK(serviceDefaults.properties.at(0).second.isEmpty());
+    }
+
+    ObjectDialog style(QStringLiteral("Style"));
+    CHECK_EQ(style.windowTitle().toStdString(), "Стиль");
+    CHECK(style.form().properties.isEmpty());
+}
