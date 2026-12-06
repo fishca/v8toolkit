@@ -127,3 +127,52 @@ V8_TEST(object_dialog_defined_type) {
         CHECK_EQ(result.properties.at(0).second.toStdString(), "Catalog.Товары; Document.Заказ");
     }
 }
+
+/// Общая команда: группа команд обязательна и задаётся путём объекта,
+/// отображение и флаги — именованные значения, которые диалог показывает
+/// подписями конфигуратора (ADR-0107).
+V8_TEST(object_dialog_common_command) {
+    ObjectDialog dialog(QStringLiteral("CommonCommand"));
+    CHECK_EQ(dialog.windowTitle().toStdString(), "Общая команда");
+    const ObjectForm defaults = dialog.form();
+    CHECK_EQ(defaults.properties.size(), 5);
+    if (defaults.properties.size() == 5) {
+        CHECK_EQ(defaults.properties.at(0).first.toStdString(), "GROUP");
+        CHECK(defaults.properties.at(0).second.isEmpty());
+        CHECK_EQ(defaults.properties.at(1).first.toStdString(), "REPRESENTATION");
+        CHECK_EQ(defaults.properties.at(1).second.toStdString(), "Auto");
+        CHECK_EQ(defaults.properties.at(2).second.toStdString(), "Single");
+        CHECK_EQ(defaults.properties.at(3).second.toStdString(), "false");
+        CHECK_EQ(defaults.properties.at(4).second.toStdString(), "false");
+    }
+
+    ObjectForm form;
+    form.name = QStringLiteral("Команда");
+    form.synonym = QStringLiteral("Команда синоним");
+    form.properties.append(
+        {QStringLiteral("GROUP"), QStringLiteral("CommandGroup.Информация")});
+    form.properties.append({QStringLiteral("REPRESENTATION"), QStringLiteral("PictureAndText")});
+    form.properties.append({QStringLiteral("PARAMETER_USE"), QStringLiteral("Multiple")});
+    form.properties.append({QStringLiteral("MODIFIES_DATA"), QStringLiteral("true")});
+    form.properties.append({QStringLiteral("INCLUDE_HELP"), QStringLiteral("true")});
+    dialog.setValues(form);
+    const ObjectForm result = dialog.form();
+    CHECK_EQ(result.name.toStdString(), "Команда");
+    CHECK_EQ(result.synonym.toStdString(), "Команда синоним");
+    CHECK_EQ(result.properties.size(), 5);
+    if (result.properties.size() == 5) {
+        CHECK_EQ(result.properties.at(0).second.toStdString(), "CommandGroup.Информация");
+        CHECK_EQ(result.properties.at(1).second.toStdString(), "PictureAndText");
+        CHECK_EQ(result.properties.at(2).second.toStdString(), "Multiple");
+        CHECK_EQ(result.properties.at(3).second.toStdString(), "true");
+        CHECK_EQ(result.properties.at(4).second.toStdString(), "true");
+    }
+
+    // Числа платформы выбирают те же значения, что и имена.
+    ObjectForm numeric;
+    numeric.properties.append({QStringLiteral("REPRESENTATION"), QStringLiteral("1")});
+    numeric.properties.append({QStringLiteral("PARAMETER_USE"), QStringLiteral("1")});
+    dialog.setValues(numeric);
+    CHECK_EQ(dialog.form().properties.at(1).second.toStdString(), "Picture");
+    CHECK_EQ(dialog.form().properties.at(2).second.toStdString(), "Multiple");
+}

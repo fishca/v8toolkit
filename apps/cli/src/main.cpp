@@ -221,7 +221,8 @@ void printUsage() {
     printLine(u"  v8tool 1cd setobject <файл.1CD> <вид> <имя> [--new-name <имя>] [--synonym <текст>] [--comment <текст>]");
     printLine(u"                                                 [--property ключ=значение]");
     printLine(u"  v8tool 1cd removeobject <файл.1CD> <вид> <имя>");
-    printLine(u"                                                 вид — CommandGroup («Группы команд»), "
+    printLine(u"                                                 вид — CommonCommand («Общие "
+              u"команды»), CommandGroup («Группы команд»), "
               u"SettingsStorage («Хранилища настроек»),");
     printLine(u"                                                 FunctionalOption («Функциональные "
               u"опции»), FunctionalOptionsParameter («Параметры");
@@ -232,6 +233,8 @@ void printUsage() {
     printLine(u"                                                 --property use=Catalog.Организации "
               u"(список — через «;»),");
     printLine(u"                                                 --property location=Constant.Имя,");
+    printLine(u"                                                 --property group=CommandGroup.Имя "
+              u"(группа общей команды обязательна),");
     printLine(u"                                                 --property type=Catalog.Товары "
               u"(набор типов определяемого типа — через «;»)");
     printLine(u"                                                 (--dry-run, --no-backup)");

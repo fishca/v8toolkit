@@ -139,6 +139,7 @@ constexpr ReferenceTypeIdPositionEntry kReferenceTypeIdPositions[] = {
     {u"DefinedType", 0},
 };
 
+#include "kinds/common_command.inc"
 #include "kinds/command_group.inc"
 #include "kinds/settings_storage.inc"
 #include "kinds/functional_option_parameter.inc"
@@ -148,6 +149,7 @@ constexpr ReferenceTypeIdPositionEntry kReferenceTypeIdPositions[] = {
 /// Виды, которые умеет писать общий движок.  Порядок — порядок коллекций в
 /// корне конфигурации.
 constexpr const detail::ObjectKindEntry* kObjectKindEntries[] = {
+    &kCommonCommandKind,
     &kCommandGroupKind,
     &kSettingsStorageKind,
     &kFunctionalOptionsParameterKind,

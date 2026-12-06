@@ -5046,3 +5046,202 @@ V8_TEST(metadata_defined_type_round_trip) {
     CHECK(v8::metadata::listObjects(file.path(), u"DefinedType", &types, &error));
     CHECK_EQ(types.size(), 1u);
 }
+
+/// Значение свойства объекта по ключу: список свойств идёт в порядке описателя,
+/// а не в порядке реестра вида.
+std::u16string propertyOf(const v8::metadata::ObjectInfo& info, std::u16string_view key) {
+    for (const auto& [name, value] : info.properties) {
+        if (name == key) {
+            return value;
+        }
+    }
+    return {};
+}
+
+/// Общая команда: обязательная ссылка на группу команд, отображение и флаги/// числами платформы, чтение путём, переименование и удаление (ADR-0107).
+V8_TEST(metadata_common_command_round_trip) {
+    TempFile file("common-command");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::findObjectKind(u"Общие команды") != nullptr);
+    CHECK(v8::metadata::findObjectKindByCollection(u"2f1a5187-fb0e-4b05-9489-dc5dd6412348") !=
+          nullptr);
+    const std::vector<v8::metadata::ObjectPropertyInfo> properties =
+        v8::metadata::objectKindProperties(u"CommonCommand");
+    CHECK_EQ(properties.size(), 5u);
+    if (properties.size() == 5u) {
+        CHECK_EQ(properties.front().key, u"GROUP");
+        CHECK_EQ(properties.front().title, u"Группа команд");
+        CHECK(properties.front().kind == v8::metadata::ObjectPropertyKind::Reference);
+        CHECK(properties.front().required);
+        CHECK_EQ(properties.front().referenceKinds.size(), 1u);
+        if (properties.front().referenceKinds.size() == 1u) {
+            CHECK_EQ(properties.front().referenceKinds.front(), u"CommandGroup");
+        }
+        CHECK_EQ(properties.at(1).key, u"REPRESENTATION");
+        CHECK_EQ(properties.at(1).defaultValue, u"3");
+        CHECK_EQ(properties.at(2).key, u"PARAMETER_USE");
+        CHECK_EQ(properties.at(2).defaultValue, u"0");
+        CHECK_EQ(properties.at(3).key, u"MODIFIES_DATA");
+        CHECK_EQ(properties.at(4).key, u"INCLUDE_HELP");
+    }
+    // Две группы команд: одна для создания, вторая — для правки ссылки.
+    std::u16string groupUuid;
+    std::u16string otherGroupUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"CommandGroup";
+        draft.name = u"ГруппыКоманд";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        groupUuid = created.uuid;
+        draft.name = u"ДругаяГруппа";
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        otherGroupUuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    // Без группы команда не пишется: платформа такой описатель не примет.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"CommonCommand";
+        draft.name = u"БезГруппы";
+        v8::metadata::ObjectResult created;
+        CHECK(!v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(error.find(u"Группа команд") != std::u16string::npos);
+        CHECK(error.find(u"CommandGroup") != std::u16string::npos);
+    }
+    // Ссылка не на группу команд отклоняется до записи.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"CommonCommand";
+        draft.name = u"ЧужаяГруппа";
+        draft.properties.emplace_back(u"GROUP", u"Catalog.Товары");
+        v8::metadata::ObjectResult created;
+        CHECK(!v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(error.find(u"принимает только виды") != std::u16string::npos);
+    }
+    std::u16string uuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"CommonCommand";
+        draft.name = u"Команда1";
+        draft.synonym = u"Команда синоним";
+        draft.comment = u"Для проверки";
+        draft.properties.emplace_back(u"group", u"CommandGroup.ГруппыКоманд");
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        CHECK(!created.uuid.empty());
+        uuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    std::u16string descriptor;
+    CHECK(readConfigText(file.path(), uuid, &descriptor, &error));
+    // Идентификатор класса команд — тот же, что пишет платформа.
+    CHECK(descriptor.find(u"{2," + uuid + u",078a6af8-d22c-4248-9c33-7e90075a3d2c}") !=
+          std::u16string::npos);
+    CHECK(descriptor.find(u"{1," + groupUuid + u"}") != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,0," + uuid + u"},\"Команда1\"") != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,\"ru\",\"Команда синоним\"}") != std::u16string::npos);
+    CHECK(descriptor.find(u"\"Для проверки\"") != std::u16string::npos);
+    // Подсказка, быстрая клавиша и тип параметра — значения по умолчанию.
+    CHECK(descriptor.find(u"{0},1,\n{0,0,0},0,") != std::u16string::npos);
+    CHECK(descriptor.find(u"{\"Pattern\"}") != std::u16string::npos);
+    CHECK(descriptor.find(u'@') == std::u16string::npos);
+    {
+        v8::metadata::ObjectInfo info;
+        std::u16string raw;
+        CHECK(v8::metadata::readObject(file.path(), u"Общая команда", u"Команда1", &info, &error,
+                                       &raw));
+        CHECK_EQ(info.uuid, uuid);
+        CHECK_EQ(info.kind, u"CommonCommand");
+        CHECK_EQ(info.synonym, u"Команда синоним");
+        CHECK_EQ(info.comment, u"Для проверки");
+        CHECK(raw == descriptor);
+        CHECK_EQ(info.properties.size(), 5u);
+        if (info.properties.size() == 5u) {
+            CHECK_EQ(propertyOf(info, u"GROUP"), u"CommandGroup.ГруппыКоманд");
+            CHECK_EQ(propertyOf(info, u"REPRESENTATION"), u"3");
+            CHECK_EQ(propertyOf(info, u"PARAMETER_USE"), u"0");
+            CHECK_EQ(propertyOf(info, u"MODIFIES_DATA"), u"0");
+            CHECK_EQ(propertyOf(info, u"INCLUDE_HELP"), u"0");
+        }
+    }
+    // Правка: имя, отображение, флаги и ссылка на другую группу.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"CommonCommand";
+        update.name = u"Команда1";
+        update.newName = u"Команда2";
+        update.synonym = u"Вторая команда";
+        update.comment = u"";
+        update.properties.emplace_back(u"REPRESENTATION", u"PictureAndText");
+        update.properties.emplace_back(u"PARAMETER_USE", u"Multiple");
+        update.properties.emplace_back(u"MODIFIES_DATA", u"true");
+        update.properties.emplace_back(u"INCLUDE_HELP", u"true");
+        update.properties.emplace_back(u"GROUP", u"CommandGroup.ДругаяГруппа");
+        v8::metadata::ObjectResult saved;
+        CHECK(v8::metadata::updateObject(*editor, update, &saved, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        v8::metadata::ObjectInfo info;
+        std::u16string raw;
+        CHECK(v8::metadata::readObject(file.path(), u"CommonCommand", u"Команда2", &info, &error,
+                                       &raw));
+        CHECK_EQ(info.synonym, u"Вторая команда");
+        CHECK(info.comment.empty());
+        CHECK_EQ(info.properties.size(), 5u);
+        if (info.properties.size() == 5u) {
+            CHECK_EQ(propertyOf(info, u"GROUP"), u"CommandGroup.ДругаяГруппа");
+            CHECK_EQ(propertyOf(info, u"REPRESENTATION"), u"2");
+            CHECK_EQ(propertyOf(info, u"PARAMETER_USE"), u"1");
+            CHECK_EQ(propertyOf(info, u"MODIFIES_DATA"), u"1");
+            CHECK_EQ(propertyOf(info, u"INCLUDE_HELP"), u"1");
+        }
+        CHECK(raw.find(u"{1," + otherGroupUuid + u"}") != std::u16string::npos);
+        CHECK(raw.find(u",2,\n") != std::u16string::npos);
+        CHECK(raw.find(u"00000000-0000-0000-0000-000000000000,0},1,1,0}") != std::u16string::npos);
+    }
+    std::vector<v8::metadata::ObjectInfo> commands;
+    CHECK(v8::metadata::listObjects(file.path(), u"commoncommand", &commands, &error));
+    CHECK_EQ(commands.size(), 1u);
+    if (!commands.empty()) {
+        CHECK_EQ(commands.front().name, u"Команда2");
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"CommonCommand", u"Команда2", &error));
+        CHECK(editor->save(&error));
+    }
+    commands.clear();
+    CHECK(v8::metadata::listObjects(file.path(), u"CommonCommand", &commands, &error));
+    CHECK(commands.empty());
+    CHECK(!readConfigText(file.path(), uuid, &descriptor, &error));
+    std::u16string versionsText;
+    CHECK(readConfigText(file.path(), u"versions", &versionsText, &error));
+    CHECK(versionsText.find(uuid) == std::u16string::npos);
+}
