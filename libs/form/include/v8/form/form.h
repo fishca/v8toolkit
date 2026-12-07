@@ -246,6 +246,10 @@ struct Command {
 /// type decides whether the field is a multiline editor, a date picker or a
 /// drop-down list (ADR-0127).
 struct ObjectAttribute {
+    /// UUID реквизита из выгрузки или конфигурации.  Двоичная форма хранит
+    /// DataPath ссылкой `Объект.<guid>`, поэтому по нему подпись и находится
+    /// (ADR-0127).
+    std::u16string guid;
     std::u16string name;
     std::u16string synonym;
     ValueKind kind = ValueKind::Unknown;

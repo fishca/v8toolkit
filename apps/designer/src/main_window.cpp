@@ -145,6 +145,85 @@ QString toQString(const std::u16string& text) {
     return QString::fromStdU16String(text);
 }
 
+/// Вид значения по строке типа из метаданных конфигурации («Дата»,
+/// «СправочникСсылка.Организации», «Строка(100)», …).  Двоичная форма из
+/// `.1CD` хранит вместо имён реквизитов только UUID, поэтому подписи и вид
+/// поля восстанавливаются по описанию объекта (ADR-0127).
+v8::form::ValueKind valueKindFromCfType(const std::u16string& typeText) {
+    if (typeText.empty()) {
+        return v8::form::ValueKind::Unknown;
+    }
+    if (typeText == u"Булево") {
+        return v8::form::ValueKind::Boolean;
+    }
+    if (typeText == u"Дата" || typeText.rfind(u"Дата", 0) == 0) {
+        return v8::form::ValueKind::Date;
+    }
+    if (typeText == u"Число" || typeText.rfind(u"Число", 0) == 0) {
+        return v8::form::ValueKind::Number;
+    }
+    if (typeText.rfind(u"Строка", 0) == 0) {
+        return typeText == u"Строка" ? v8::form::ValueKind::UnlimitedString
+                                     : v8::form::ValueKind::String;
+    }
+    if (typeText.find(u"ПеречислениеСсылка") != std::u16string::npos) {
+        return v8::form::ValueKind::Enum;
+    }
+    if (typeText.find(u"Ссылка") != std::u16string::npos) {
+        return v8::form::ValueKind::Reference;
+    }
+    // «ОпределяемыйТип.ДенежнаяСумма…» — составной тип, но суммы 1С всегда
+    // показывает числом: пустая сумма — «0».
+    if (typeText.find(u"Денежная") != std::u16string::npos ||
+        typeText.find(u"Сумма") != std::u16string::npos) {
+        return v8::form::ValueKind::Number;
+    }
+    return v8::form::ValueKind::Unknown;
+}
+
+v8::form::ObjectAttribute formAttributeFromEntry(const v8::metadata::cf::Entry& entry) {
+    v8::form::ObjectAttribute attribute;
+    attribute.guid = entry.guid;
+    attribute.name = entry.name;
+    attribute.synonym = entry.synonym;
+    attribute.typeName = entry.typeText;
+    attribute.kind = valueKindFromCfType(entry.typeText);
+    attribute.multiLine = entry.typeText == u"Строка";
+    for (const v8::metadata::cf::Entry& child : entry.children) {
+        attribute.columns.push_back(formAttributeFromEntry(child));
+    }
+    return attribute;
+}
+
+/// Описание документа/справочника из конфигурации в той же модели, что и
+/// XML-выгрузка объекта: синонимы, UUID и виды реквизитов.  Двоичная форма
+/// ссылается на реквизиты UUID, и без этого слоя поля показывались бы именами
+/// UUID, как в базе для разработки.
+v8::form::ObjectInfo formObjectInfo(const v8::metadata::cf::Object& object) {
+    v8::form::ObjectInfo info;
+    info.name = object.name;
+    info.synonym = object.synonym;
+    if (object.typeTitle == u"Документ") {
+        info.kind = u"Document";
+    } else if (object.typeTitle == u"Справочник") {
+        info.kind = u"Catalog";
+    } else {
+        info.kind = object.typeTitle;
+    }
+    for (const v8::metadata::cf::Section& section : object.sections) {
+        if (section.kind == v8::metadata::cf::SectionKind::Attributes) {
+            for (const v8::metadata::cf::Entry& entry : section.entries) {
+                info.attributes.push_back(formAttributeFromEntry(entry));
+            }
+        } else if (section.kind == v8::metadata::cf::SectionKind::TabularSections) {
+            for (const v8::metadata::cf::Entry& entry : section.entries) {
+                info.tabularSections.push_back(formAttributeFromEntry(entry));
+            }
+        }
+    }
+    return info;
+}
+
 /// Hex-представление двоичного макета: конфигуратор 1С для двоичных данных
 /// открывает редактор, здесь достаточно первых строк для опознания.
 QString hexPreview(const std::vector<std::uint8_t>& bytes, std::size_t limit) {
@@ -6469,7 +6548,8 @@ void MainWindow::openCfEntry(QTreeWidgetItem* item) {
     if (section.kind == v8::metadata::cf::SectionKind::Forms) {
         const QString formCatalog =
             category.typeTitle == u"Справочник" ? toQString(object.name) : QString();
-        openFormTab(title, key, payload, formCatalog, toQString(entry.name));
+        const v8::form::ObjectInfo objectInfo = formObjectInfo(object);
+        openFormTab(title, key, payload, formCatalog, toQString(entry.name), &objectInfo);
     } else {
         openTemplateTab(title, key, payload);
     }
@@ -6828,7 +6908,8 @@ bool MainWindow::openContentByName(const QString& objectQuery, const QString& en
     if (kind == v8::metadata::cf::SectionKind::Forms) {
         const QString formCatalog =
             object->typeTitle == u"Справочник" ? toQString(object->name) : QString();
-        openFormTab(title, key, payload, formCatalog, toQString(entry->name));
+        const v8::form::ObjectInfo objectInfo = formObjectInfo(*object);
+        openFormTab(title, key, payload, formCatalog, toQString(entry->name), &objectInfo);
     } else {
         openTemplateTab(title, key, payload);
     }
@@ -8384,7 +8465,8 @@ bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
 
 void MainWindow::openFormTab(const QString& title, const QString& elementName,
                              const std::vector<std::uint8_t>& payload,
-                             const QString& catalogName, const QString& formName) {
+                             const QString& catalogName, const QString& formName,
+                             const v8::form::ObjectInfo* objectInfo) {
     v8::form::Form form;
     std::u16string error;
     if (!v8::form::parseForm(payload, &form, &error)) {
@@ -8404,6 +8486,9 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
     }
 
     auto* view = new FormView(tabs_, objectInspector_);
+    if (objectInfo != nullptr) {
+        view->setObjectInfo(*objectInfo);
+    }
     if (!catalogName.isEmpty() && !formName.isEmpty()) {
         view->setAddFieldHandler([this, catalogName, formName](const QString& group) {
             addFieldToFormInDatabase(catalogName, formName, group);

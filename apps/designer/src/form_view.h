@@ -38,6 +38,12 @@ public:
     /// `elementName` — элемент базы, из которого прочитаны данные.
     void setForm(const v8::form::Form& form, const QString& title, const QString& elementName);
 
+    /// Описание объекта метаданных из базы: двоичная форма хранит вместо
+    /// имён реквизитов их UUID, и по этому описанию поля получают подписи
+    /// и вид значения.  Перечитывание формы после правки сохраняет описание,
+    /// поэтому подписи не пропадают.
+    void setObjectInfo(const v8::form::ObjectInfo& info);
+
     /// Открывает страницу формы по индексу — для снимков и проверки
     /// отрисовки конкретной вкладки без кликов мышью.
     void selectFormPage(int index);
@@ -130,6 +136,8 @@ private:
     /// Снимок формы на момент открытия — для «Отменить изменения» в
     /// бинарной форме, где исходный файл недоступен.
     v8::form::Form savedForm_;
+    /// Описание объекта для формы из базы: UUID реквизитов → подписи.
+    v8::form::ObjectInfo objectInfo_;
     QString title_;
     QString elementName_;
     QLabel* header_ = nullptr;

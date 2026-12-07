@@ -527,8 +527,12 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
 
 void FormView::setForm(const v8::form::Form& form, const QString& title,
                        const QString& elementName) {
-    form_ = form;
-    savedForm_ = form;
+    v8::form::Form next = form;
+    if (!objectInfo_.name.empty()) {
+        v8::form::applyObjectInfo(objectInfo_, &next);
+    }
+    form_ = next;
+    savedForm_ = next;
     title_ = title;
     elementName_ = elementName;
     selectedItem_ = nullptr;
@@ -559,6 +563,10 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
 
     tabs_->setTabText(1, QStringLiteral("Реквизиты (%1)").arg(attributes_->rowCount()));
     tabs_->setTabText(2, QStringLiteral("Команды (%1)").arg(commands_->rowCount()));
+}
+
+void FormView::setObjectInfo(const v8::form::ObjectInfo& info) {
+    objectInfo_ = info;
 }
 
 void FormView::selectFormPage(int index) {

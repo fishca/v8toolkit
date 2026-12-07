@@ -1440,7 +1440,7 @@ V8_TEST(object_xml_applies_synonyms_types_and_tabular_columns) {
             </Synonym>
         </Properties>
         <ChildObjects>
-            <Attribute>
+            <Attribute uuid="11111111-1111-1111-1111-111111111111">
                 <Properties>
                     <Name>Комментарий</Name>
                     <Synonym>
@@ -1487,6 +1487,7 @@ V8_TEST(object_xml_applies_synonyms_types_and_tabular_columns) {
     CHECK(error.empty());
     CHECK_EQ(object.name, u"АвансовыйОтчет");
     CHECK_EQ(object.attributes.size(), 2u);
+    CHECK_EQ(object.attributes[0].guid, u"11111111-1111-1111-1111-111111111111");
 
     v8::form::Form form;
     v8::form::Item comment;
@@ -1520,4 +1521,55 @@ V8_TEST(object_xml_applies_synonyms_types_and_tabular_columns) {
     // Стандартный реквизит документа «Объект.Date» рисуется полем даты,
     // хотя в списке реквизитов его нет.
     CHECK(form.items[3].valueKind == v8::form::ValueKind::Date);
+}
+
+V8_TEST(object_info_resolves_binary_guid_data_paths) {
+    v8::form::ObjectInfo info;
+    info.kind = u"Document";
+    info.name = u"АвансовыйОтчет";
+    v8::form::ObjectAttribute status;
+    status.guid = u"fce3fc63-bb19-47dd-9246-49c1012c2ea4";
+    status.name = u"Статус";
+    status.synonym = u"Статус";
+    status.kind = v8::form::ValueKind::Enum;
+    info.attributes.push_back(status);
+
+    v8::form::ObjectAttribute table;
+    table.guid = u"22222222-2222-2222-2222-222222222222";
+    table.name = u"ПрочиеРасходы";
+    v8::form::ObjectAttribute column;
+    column.guid = u"33333333-3333-3333-3333-333333333333";
+    column.name = u"Сумма";
+    column.synonym = u"Сумма расхода";
+    column.kind = v8::form::ValueKind::Number;
+    table.columns.push_back(column);
+    info.tabularSections.push_back(table);
+
+    v8::form::Form form;
+    v8::form::Item statusItem;
+    statusItem.type = v8::form::ItemType::Field;
+    statusItem.fieldKind = v8::form::FieldKind::Input;
+    statusItem.dataPath = u"Объект.fce3fc63-bb19-47dd-9246-49c1012c2ea4";
+    v8::form::Item number;
+    number.type = v8::form::ItemType::Field;
+    number.fieldKind = v8::form::FieldKind::Input;
+    number.dataPath = u"Объект.Code";
+    v8::form::Item tableItem;
+    tableItem.type = v8::form::ItemType::Table;
+    tableItem.dataPath = u"Объект.22222222-2222-2222-2222-222222222222";
+    v8::form::Item columnItem;
+    columnItem.type = v8::form::ItemType::Column;
+    columnItem.dataPath =
+        u"Объект.22222222-2222-2222-2222-222222222222."
+        u"33333333-3333-3333-3333-333333333333";
+    tableItem.children.push_back(columnItem);
+    form.items = {statusItem, number, tableItem};
+
+    v8::form::applyObjectInfo(info, &form);
+    CHECK_EQ(form.items[0].synonym, u"Статус");
+    CHECK(form.items[0].valueKind == v8::form::ValueKind::Enum);
+    // Внутренний «Code» документа — это номер, а не код справочника.
+    CHECK_EQ(form.items[1].synonym, u"Номер");
+    CHECK_EQ(form.items[2].children[0].synonym, u"Сумма расхода");
+    CHECK(form.items[2].children[0].valueKind == v8::form::ValueKind::Number);
 }

@@ -37,6 +37,7 @@ class HeaderBar;
 
 namespace v8::form {
 struct Item;
+struct ObjectInfo;
 }
 
 class FormDesigner;
@@ -384,11 +385,14 @@ private:
     /// `--open-form`/`--open-template` shows the same object it opened even when
     /// two collections have objects with the same name.
     void selectCfObjectNode(const v8::metadata::cf::Object& object);
-    /// Opens a parsed managed form in its own read-only tab.
+    /// Opens a parsed managed form in its own read-only tab.  `objectInfo`
+    /// описывает объект метаданных: по нему двоичная форма из базы получает
+    /// подписи реквизитов вместо UUID.
     void openFormTab(const QString& title, const QString& elementName,
                      const std::vector<std::uint8_t>& payload,
                      const QString& catalogName = QString(),
-                     const QString& formName = QString());
+                     const QString& formName = QString(),
+                     const v8::form::ObjectInfo* objectInfo = nullptr);
     /// Opens a spreadsheet document (MXL) in its own read-only tab; binary
     /// templates are shown as a hex preview.
     void openTemplateTab(const QString& title, const QString& elementName,

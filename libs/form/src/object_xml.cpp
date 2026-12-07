@@ -97,6 +97,7 @@ ObjectAttribute parseAttribute(const Node* node) {
     // `<ChildObjects><Attribute>`; в форме те же данные лежат по-другому.
     const Node* properties = elementChild(node, u"Properties");
     const Node* source = properties != nullptr ? properties : node;
+    attribute.guid = node->attributeValue(u"uuid");
     attribute.name = elementText(source, u"Name");
     attribute.synonym = localized(elementChild(source, u"Synonym"));
     attribute.multiLine = boolOf(source, u"MultiLine", false);
@@ -133,8 +134,11 @@ std::u16string lastSegment(std::u16string_view path) {
 
 const ObjectAttribute* findAttribute(const std::vector<ObjectAttribute>& list,
                                      std::u16string_view name) {
+    // Двоичная форма адресует реквизиты UUID, XML-выгрузка — именем.  Оба
+    // ключа равноправны: в DataPath двоичной формы стоит `Объект.<guid>`.
     for (const ObjectAttribute& attribute : list) {
-        if (v8::base::equalsIgnoreCase(attribute.name, name)) {
+        if (v8::base::equalsIgnoreCase(attribute.name, name) ||
+            (!attribute.guid.empty() && v8::base::equalsIgnoreCase(attribute.guid, name))) {
             return &attribute;
         }
     }
@@ -173,6 +177,17 @@ void applyItem(const ObjectInfo& info, Item* item) {
             const ObjectAttribute* attribute = nullptr;
             if (!section.empty() && column.empty()) {
                 attribute = findAttribute(info.attributes, section);
+                if (attribute == nullptr) {
+                    // Поле колонки табличной части в двоичной форме может
+                    // прийти одним UUID, без UUID самой таблицы.  Подпись всё
+                    // равно берётся из описания колонки.
+                    for (const ObjectAttribute& table : info.tabularSections) {
+                        attribute = findAttribute(table.columns, section);
+                        if (attribute != nullptr) {
+                            break;
+                        }
+                    }
+                }
             } else if (!column.empty()) {
                 if (const ObjectAttribute* sectionAttribute =
                         findAttribute(info.tabularSections, section)) {
@@ -186,11 +201,23 @@ void applyItem(const ObjectInfo& info, Item* item) {
                 // документа; в списке реквизитов их нет, но платформа рисует
                 // дату календарём, а номер строкой.
                 const std::u16string name = lastSegment(section);
+                const bool document = v8::base::equalsIgnoreCase(info.kind, u"Document") ||
+                                      v8::base::equalsIgnoreCase(info.kind, u"Документ");
                 if (v8::base::equalsIgnoreCase(name, u"Date") ||
                     v8::base::equalsIgnoreCase(name, u"Дата")) {
                     item->valueKind = ValueKind::Date;
                 } else if (v8::base::equalsIgnoreCase(name, u"Number") ||
                            v8::base::equalsIgnoreCase(name, u"Номер")) {
+                    item->valueKind = ValueKind::String;
+                } else if (document &&
+                           (v8::base::equalsIgnoreCase(name, u"Code") ||
+                            v8::base::equalsIgnoreCase(name, u"Код"))) {
+                    // Внутренний код «-2» у документа — это номер, а не код:
+                    // 1С подписывает его «Номер», хотя двоичный DataPath
+                    // записан как у справочника («Code»).
+                    if (item->synonym.empty()) {
+                        item->synonym = u"Номер";
+                    }
                     item->valueKind = ValueKind::String;
                 }
             }
