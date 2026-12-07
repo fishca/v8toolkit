@@ -207,6 +207,44 @@ if(WIN32)
     target_link_libraries(v8designer PRIVATE dwmapi)
 endif()
 
+# Запуск прямо из каталога сборки: рядом с exe должны лежать DLL того самого Qt,
+# с которым мы слинковались.  Своими силами этого не сделаешь — нужно
+# vcpkg-исключение и копия собственного Qt (ADR-0129).
+function(v8_deploy_qt_runtime target)
+    if(NOT WIN32 OR NOT TARGET Qt6::Core)
+        return()
+    endif()
+    # `vcpkg integrate install` включает app-local деплой MSBuild: он копирует
+    # рядом с exe DLL по имени из vcpkg-дерева.  Там бывает другой Qt, чем у нас
+    # в .lib, и приложение не запускается вовсе (0xC0000139 — нет экспорта).
+    if(MSVC)
+        set_target_properties(${target} PROPERTIES VS_GLOBAL_VcpkgApplocalDeps "false")
+    endif()
+    set(runtime $<TARGET_FILE:Qt6::Core> $<TARGET_FILE:Qt6::Gui> $<TARGET_FILE:Qt6::Widgets>)
+    if(TARGET Qt6::Svg)
+        list(APPEND runtime $<TARGET_FILE:Qt6::Svg>)
+    endif()
+    set(plugins "")
+    foreach(plugin IN ITEMS Qt6::QWindowsIntegrationPlugin Qt6::QOffscreenIntegrationPlugin)
+        if(TARGET ${plugin})
+            list(APPEND plugins $<TARGET_FILE:${plugin}>)
+        endif()
+    endforeach()
+    add_custom_command(TARGET ${target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${runtime}
+            "$<TARGET_FILE_DIR:${target}>"
+        VERBATIM)
+    if(plugins)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                "$<TARGET_FILE_DIR:${target}>/platforms"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${plugins}
+                "$<TARGET_FILE_DIR:${target}>/platforms"
+            VERBATIM)
+    endif()
+endfunction()
+
+v8_deploy_qt_runtime(v8designer)
 
 if(V8_BUILD_TESTS)
     add_subdirectory(tests)

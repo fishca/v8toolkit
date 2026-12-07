@@ -38,3 +38,9 @@ if(WIN32)
 endif()
 
 add_test(NAME v8_designer_tests COMMAND v8_designer_tests)
+
+# Тесты лежат в том же каталоге, что и v8designer: им нужен тот же Qt, а не
+# app-local копия из vcpkg-дерева (ADR-0129).
+if(COMMAND v8_deploy_qt_runtime)
+    v8_deploy_qt_runtime(v8_designer_tests)
+endif()
