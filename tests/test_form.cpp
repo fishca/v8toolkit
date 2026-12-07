@@ -1232,3 +1232,106 @@ V8_TEST(form_xml_writer_adds_usual_button) {
         }
     }
 }
+
+V8_TEST(form_xml_parses_max_width) {
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+    <ChildItems>
+        <InputField name="Номер" id="1">
+            <AutoMaxWidth>false</AutoMaxWidth>
+            <MaxWidth>9</MaxWidth>
+        </InputField>
+        <InputField name="Поле" id="2">
+            <Width>20</Width>
+            <AutoMaxWidth>false</AutoMaxWidth>
+            <MaxWidth>28</MaxWidth>
+        </InputField>
+        <InputField name="Авто" id="3">
+            <MaxWidth>30</MaxWidth>
+        </InputField>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 3u);
+    if (form.items.size() != 3u) {
+        return;
+    }
+    const v8::form::Item& number = form.items[0];
+    CHECK(number.hasMaxWidth);
+    CHECK_EQ(number.maxWidthUnits, 9);
+    CHECK(number.hasAutoMaxWidth);
+    CHECK(!number.autoMaxWidth);
+    CHECK_EQ(number.widthUnits, -1);
+
+    const v8::form::Item& both = form.items[1];
+    CHECK_EQ(both.widthUnits, 20);
+    CHECK_EQ(both.maxWidthUnits, 28);
+    CHECK(!both.autoMaxWidth);
+
+    // `<MaxWidth>` без `<AutoMaxWidth>` платформа не пишет; в одиночку это
+    // не размер, и флаг автоширины остаётся включённым.
+    const v8::form::Item& autoWidth = form.items[2];
+    CHECK(autoWidth.hasMaxWidth);
+    CHECK_EQ(autoWidth.maxWidthUnits, 30);
+    CHECK(!autoWidth.hasAutoMaxWidth);
+    CHECK(autoWidth.autoMaxWidth);
+}
+
+V8_TEST(form_xml_parses_choice_list_values) {
+    // Форма платформы: подпись варианта лежит в xr:Value/Presentation, а у
+    // самого xr:Item стоит пустой xr:Presentation.
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"
+      xmlns:v8="http://v8.1c.ru/8.1/data/core"
+      xmlns:xr="http://v8.1c.ru/8.3/xcf/readable"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <ChildItems>
+        <RadioButtonField name="ОднаВалюта" id="1">
+            <TitleLocation>None</TitleLocation>
+            <ChoiceList>
+                <xr:Item>
+                    <xr:Presentation/>
+                    <xr:CheckState>0</xr:CheckState>
+                    <xr:Value xsi:type="FormChoiceListDesTimeValue">
+                        <Presentation>
+                            <v8:item>
+                                <v8:lang>ru</v8:lang>
+                                <v8:content>В одной валюте</v8:content>
+                            </v8:item>
+                        </Presentation>
+                        <Value xsi:type="xs:decimal">0</Value>
+                    </xr:Value>
+                </xr:Item>
+                <xr:Item>
+                    <xr:Presentation/>
+                    <xr:Value xsi:type="FormChoiceListDesTimeValue">
+                        <Presentation>
+                            <v8:item>
+                                <v8:lang>ru</v8:lang>
+                                <v8:content>Мультивалютный</v8:content>
+                            </v8:item>
+                        </Presentation>
+                        <Value xsi:type="xs:decimal">1</Value>
+                    </xr:Value>
+                </xr:Item>
+            </ChoiceList>
+        </RadioButtonField>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 1u);
+    if (form.items.size() != 1u) {
+        return;
+    }
+    CHECK_EQ(form.items[0].choiceItems.size(), std::size_t{2});
+    if (form.items[0].choiceItems.size() == 2) {
+        CHECK_EQ(form.items[0].choiceItems[0], u"В одной валюте");
+        CHECK_EQ(form.items[0].choiceItems[1], u"Мультивалютный");
+    }
+}

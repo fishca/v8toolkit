@@ -107,6 +107,12 @@ private:
     /// растяжениями (см. formui/form_layout.h).  Возвращает true, если в
     /// макет попал хотя бы один элемент.
     bool layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body);
+    /// Ширина колонки подписей для контейнера: максимум по подписям полей,
+    /// которые раскладываются в этом контейнере по вертикали.  Вложенная
+    /// вертикальная группа считает свою колонку сама, страницы — тоже.
+    /// Горизонтальный ряд наследует колонку родителя, поэтому подписи
+    /// «Номер:» и «от:» стоят на одной вертикали с соседними строками.
+    int captionColumnWidth(const std::vector<v8::form::Item>& items) const;
     /// Применяет к готовому виджету явные размеры и растяжение элемента.
     void applyItemGeometry(QWidget* widget, const v8::form::Item& item);
     QWidget* buildItemWidget(const v8::form::Item& item);
@@ -156,6 +162,10 @@ private:
     QTableWidget* attributes_ = nullptr;
     QTableWidget* commands_ = nullptr;
     QTabWidget* formPages_ = nullptr;
+    /// Текущая колонка подписей контейнера, который раскладывается сейчас.
+    /// Горизонтальные ряды читают её у родителя; вертикальные контейнеры
+    /// пересчитывают её по своим полям (см. captionColumnWidth).
+    int captionWidth_ = 0;
     int activePage_ = 0;
     QPlainTextEdit* module_ = nullptr;
 };

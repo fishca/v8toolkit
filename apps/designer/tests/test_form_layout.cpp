@@ -75,3 +75,50 @@ V8_TEST(form_layout_group_grows_with_table_descendant) {
     page.children.push_back(item(v8::form::ItemType::Field));
     CHECK(!v8::formui::layout::growsVertically(page));
 }
+
+V8_TEST(form_layout_fixed_max_width_is_a_size) {
+    v8::form::Item field = item(v8::form::ItemType::Field);
+    field.hasMaxWidth = true;
+    field.maxWidthUnits = 28;
+    field.hasAutoMaxWidth = true;
+    field.autoMaxWidth = false;
+    // AutoMaxWidth=false + MaxWidth=28 — это и есть ширина поля (280 px).
+    CHECK_EQ(v8::formui::layout::widthUnits(field), 28);
+    CHECK_EQ(v8::formui::layout::fixedWidth(field), 280);
+
+    // Явная Width главнее MaxWidth: это размер, а MaxWidth — ограничение.
+    field.widthUnits = 10;
+    CHECK_EQ(v8::formui::layout::widthUnits(field), 10);
+    CHECK_EQ(v8::formui::layout::fixedWidth(field), 100);
+
+    // При растяжении Width — вес, а не размер; фиксированной ширины нет.
+    field.hasHorizontalStretch = true;
+    field.horizontalStretch = true;
+    CHECK_EQ(v8::formui::layout::fixedWidth(field), -1);
+    CHECK_EQ(v8::formui::layout::horizontalWeight(field), 10);
+
+    // MaxWidth без выключенной автомаксимальной ширины — не размер.
+    v8::form::Item autoWidth = item(v8::form::ItemType::Field);
+    autoWidth.hasMaxWidth = true;
+    autoWidth.maxWidthUnits = 30;
+    CHECK_EQ(v8::formui::layout::widthUnits(autoWidth), -1);
+    CHECK_EQ(v8::formui::layout::fixedWidth(autoWidth), -1);
+
+    // Максимальная ширина табличной колонки тоже становится её шириной.
+    v8::form::Item column = item(v8::form::ItemType::Column);
+    column.hasMaxWidth = true;
+    column.maxWidthUnits = 10;
+    column.hasAutoMaxWidth = true;
+    column.autoMaxWidth = false;
+    CHECK_EQ(v8::formui::layout::widthUnits(column), 10);
+
+    // У группы MaxWidth — ограничение ширины, а не её значение: ширину группы
+    // задаёт раскладка (или явный Width).
+    v8::form::Item group = item(v8::form::ItemType::Group);
+    group.hasMaxWidth = true;
+    group.maxWidthUnits = 28;
+    group.hasAutoMaxWidth = true;
+    group.autoMaxWidth = false;
+    CHECK_EQ(v8::formui::layout::widthUnits(group), -1);
+    CHECK_EQ(v8::formui::layout::fixedWidth(group), -1);
+}

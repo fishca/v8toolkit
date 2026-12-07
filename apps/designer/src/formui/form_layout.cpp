@@ -52,13 +52,34 @@ int verticalWeight(const v8::form::Item& item) {
     return item.heightUnits > 0 ? std::clamp(item.heightUnits, 1, 200) : 1;
 }
 
+int widthUnits(const v8::form::Item& item) {
+    if (item.widthUnits > 0) {
+        return item.widthUnits;
+    }
+    // `<MaxWidth>` без выключенной автомаксимальной ширины — не размер, а
+    // подсказка для автоподбора: платформа пишет оба тега только парой.
+    // У группы `MaxWidth` — ограничение ширины, а не её значение; ширину
+    // группы задаёт раскладка (или явный `Width`).
+    const bool fieldLike = item.type == v8::form::ItemType::Field ||
+                           item.type == v8::form::ItemType::Column;
+    if (fieldLike && item.hasMaxWidth && item.hasAutoMaxWidth && !item.autoMaxWidth &&
+        item.maxWidthUnits > 0) {
+        return item.maxWidthUnits;
+    }
+    return -1;
+}
+
 int fixedWidth(const v8::form::Item& item) {
-    if (stretchesHorizontally(item) || item.widthUnits <= 0) {
+    if (stretchesHorizontally(item)) {
+        return -1;
+    }
+    const int units = widthUnits(item);
+    if (units <= 0) {
         return -1;
     }
     // Нижняя граница — читаемая подпись/поле, верхняя — защита от значений,
     // которыми 1С описывает очень широкие табличные реквизиты.
-    return unitsToPx(item.widthUnits, 40, 800);
+    return unitsToPx(units, 40, 800);
 }
 
 int fixedHeight(const v8::form::Item& item) {

@@ -238,6 +238,18 @@ Item parseItem(const Node* node) {
     item.titleLocation = titleLocationOf(node);
     item.widthUnits = intOf(node, u"Width", -1);
     item.heightUnits = intOf(node, u"Height", -1);
+    // Платформа пишет `AutoMaxWidth=false` только вместе с `MaxWidth`: это
+    // фиксированная максимальная ширина поля (у полей без `Width` она и есть
+    // отображаемая ширина — так выглядят «Номер» и «Дата» документа 1С).
+    if (elementChild(node, u"MaxWidth") != nullptr) {
+        item.hasMaxWidth = true;
+        item.maxWidthUnits = intOf(node, u"MaxWidth", -1);
+    }
+    if (const Node* autoMaxWidth = elementChild(node, u"AutoMaxWidth")) {
+        item.hasAutoMaxWidth = true;
+        item.autoMaxWidth = autoMaxWidth->textContent() == u"true" ||
+                            autoMaxWidth->textContent() == u"1";
+    }
     if (const Node* stretch = elementChild(node, u"HorizontalStretch")) {
         item.hasHorizontalStretch = true;
         item.horizontalStretch = stretch->textContent() == u"true" ||
@@ -361,7 +373,18 @@ Item parseItem(const Node* node) {
                 if (choice->kind() != xml::NodeKind::Element) {
                     continue;
                 }
-                std::u16string text = localized(elementChild(choice.get(), u"Presentation"));
+                // Платформа хранит подпись варианта внутри
+                // `xr:Value/FormChoiceListDesTimeValue/Presentation`, а не
+                // прямо в `xr:Item`: у элемента списка стоит пустой
+                // `<xr:Presentation/>`.  Без этого переключатели показывали
+                // синоним реквизита вместо своих вариантов.
+                const Node* value = elementChild(choice.get(), u"Value");
+                const Node* presentation =
+                    value != nullptr ? elementChild(value, u"Presentation") : nullptr;
+                if (presentation == nullptr) {
+                    presentation = elementChild(choice.get(), u"Presentation");
+                }
+                std::u16string text = localized(presentation);
                 if (text.empty()) {
                     text = choice->attributeValue(u"Presentation");
                 }

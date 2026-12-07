@@ -143,6 +143,14 @@ struct Item {
     /// while an explicit `<VerticalStretch>false</VerticalStretch>` disables it.
     bool hasHorizontalStretch = false;
     bool hasVerticalStretch = false;
+    /// `<MaxWidth>` вместе с `<AutoMaxWidth>false</AutoMaxWidth>`: платформа
+    /// фиксирует максимальную ширину элемента в единицах формы.  Теги всегда
+    /// идут парой; `<MaxWidth>` без выключенной автомаксимальной ширины —
+    /// не размер, поэтому сам по себе не читается как ширина.
+    int maxWidthUnits = -1;
+    bool hasMaxWidth = false;
+    bool autoMaxWidth = true;
+    bool hasAutoMaxWidth = false;
     /// Captions of a choice list (radio buttons, for example).
     std::vector<std::u16string> choiceItems;
     std::vector<Item> children;

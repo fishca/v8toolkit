@@ -38,4 +38,11 @@ int verticalWeight(const v8::form::Item& item);
 int fixedWidth(const v8::form::Item& item);
 int fixedHeight(const v8::form::Item& item);
 
+/// Ширина элемента в единицах формы: явный `Width`, а при его отсутствии —
+/// фиксированная максимальная ширина (`AutoMaxWidth=false` вместе с
+/// `MaxWidth`).  Платформа пишет так ширину полей, у которых не задана
+/// «Ширина», но выключена «Автомаксимальная ширина»; у групп `MaxWidth` —
+/// ограничение, а не размер.  -1 — ширина по содержимому.
+int widthUnits(const v8::form::Item& item);
+
 } // namespace v8::formui::layout
