@@ -192,9 +192,9 @@ void Label::setTitle(bool title) {
 
 FieldRow::FieldRow(const QString& caption, QWidget* field, QWidget* parent)
     : QWidget(parent), field_(field) {
-    auto* layout = new QHBoxLayout(this);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(4);
+    layout_ = new QHBoxLayout(this);
+    layout_->setContentsMargins(0, 0, 0, 0);
+    layout_->setSpacing(4);
 
     caption_ = new Label(caption + QStringLiteral(":"), this);
     const bool tallField = field_->minimumHeight() > style::kFieldHeight + 4;
@@ -207,13 +207,28 @@ FieldRow::FieldRow(const QString& caption, QWidget* field, QWidget* parent)
     caption_->setFixedWidth(120);
     field_->setParent(this);
 
-    layout->addWidget(caption_);
-    layout->addWidget(field_);
-    layout->addStretch(1);
+    layout_->addWidget(caption_);
+    layout_->addWidget(field_);
+    layout_->addStretch(1);
 }
 
 void FieldRow::setCaptionWidth(int width) {
     caption_->setFixedWidth(width);
+}
+
+void FieldRow::setFieldExpanding(bool expanding) {
+    if (expanding == fieldExpanding_) {
+        return;
+    }
+    fieldExpanding_ = expanding;
+    if (expanding) {
+        // Свободное место должно уходить полю, а не пружине после него.
+        QLayoutItem* spacer = layout_->takeAt(layout_->count() - 1);
+        delete spacer;
+        field_->setSizePolicy(QSizePolicy::Expanding, field_->sizePolicy().verticalPolicy());
+    } else {
+        layout_->addStretch(1);
+    }
 }
 
 int FieldRow::captionNaturalWidth() const {

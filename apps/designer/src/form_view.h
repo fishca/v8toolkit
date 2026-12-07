@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QPixmap>
 #include <QString>
 #include <QVariant>
 
@@ -40,6 +41,10 @@ public:
     /// Открывает страницу формы по индексу — для снимков и проверки
     /// отрисовки конкретной вкладки без кликов мышью.
     void selectFormPage(int index);
+
+    /// Снимок всей поверхности формы (без дерева и инспектора).  Нужен для
+    /// сравнения с формой 1С: `--form-preview-screenshot` пишет его в файл.
+    QPixmap grabPreview() const;
 
     /// Пересобирает превью после смены светлой/тёмной темы: контролы формы
     /// читают палитру при создании.
@@ -97,6 +102,13 @@ private:
     void highlightWidget(QWidget* widget);
     void clearHighlight();
     void addItemsToLayout(QVBoxLayout* layout, const std::vector<v8::form::Item>& items);
+    /// Раскладывает дочерние элементы группы в `body` по правилам 1С:
+    /// горизонтальный ряд, сетка `ColumnsCount` или вертикальный стек с
+    /// растяжениями (см. formui/form_layout.h).  Возвращает true, если в
+    /// макет попал хотя бы один элемент.
+    bool layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body);
+    /// Применяет к готовому виджету явные размеры и растяжение элемента.
+    void applyItemGeometry(QWidget* widget, const v8::form::Item& item);
     QWidget* buildItemWidget(const v8::form::Item& item);
     QWidget* buildGroupWidget(const v8::form::Item& item);
     QWidget* buildCommandBarWidget(const v8::form::Item& item);

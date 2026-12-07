@@ -525,6 +525,11 @@ int main(int argc, char** argv) {
     }
 
     const int screenshotIndex = arguments.indexOf(QStringLiteral("--screenshot"));
+    // `--form-preview-screenshot <файл>` снимает только поверхность открытой
+    // формы (без дерева и инспектора) — так превью сравнимо с экраном формы
+    // в 1С, а не с окном конфигуратора.
+    const int formPreviewShotIndex =
+        arguments.indexOf(QStringLiteral("--form-preview-screenshot"));
     // `--dialog-screenshot <вид> <файл>` — снимок диалога в текущей половине
     // оформления: у диалогов нет своих QSS, их рисует тема Qlementine, и
     // проверить это на снимке нужно так же, как меню и галерею.
@@ -666,6 +671,25 @@ int main(int argc, char** argv) {
             if (!failure.isEmpty()) {
                 qWarning("v8designer: снимок галереи не записан в %s: %s",
                          qUtf8Printable(galleryShotPath), qUtf8Printable(failure));
+            }
+            QCoreApplication::quit();
+        });
+    } else if (formPreviewShotIndex >= 0 && formPreviewShotIndex + 1 < arguments.size()) {
+        const QString path = arguments.at(formPreviewShotIndex + 1);
+        QTimer::singleShot(800, &application, [&window, path] {
+            const QPixmap pixmap = window.grabOpenFormPreview();
+            QString failure;
+            if (pixmap.isNull()) {
+                failure = QStringLiteral("форма не открыта или не отрисована");
+            } else {
+                QImageWriter writer(path);
+                if (!writer.write(pixmap.toImage())) {
+                    failure = writer.errorString();
+                }
+            }
+            if (!failure.isEmpty()) {
+                qWarning("v8designer: снимок формы не записан в %s: %s",
+                         qUtf8Printable(path), qUtf8Printable(failure));
             }
             QCoreApplication::quit();
         });

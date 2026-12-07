@@ -18,7 +18,9 @@ add_executable(v8_designer_tests
     ../src/shell/chrome.cpp
     ../src/formdesign/form_document_json.cpp
     test_scheduled_job_dialog.cpp
-    test_object_dialog.cpp)
+    test_object_dialog.cpp
+    test_form_layout.cpp
+    ../src/formui/form_layout.cpp)
 
 target_include_directories(v8_designer_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/tests

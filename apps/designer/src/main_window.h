@@ -6,6 +6,7 @@
 
 #include <QHash>
 #include <QMainWindow>
+#include <QPixmap>
 #include <QString>
 
 #include "catalog_create.h"
@@ -71,6 +72,11 @@ public:
                          const QString& itemName = QString(),
                          const QString& titleEdit = QString(),
                          bool saveAfter = false);
+
+    /// Снимок поверхности открытой формы без дерева, инспектора и закладок
+    /// окна.  `--form-preview-screenshot` пишет его в файл — так превью
+    /// сравнивается с экраном формы в 1С.
+    QPixmap grabOpenFormPreview() const;
 
     /// Opens a template of a metadata object by names (`--open-template`).
     bool openTemplateByName(const QString& objectQuery, const QString& templateQuery);

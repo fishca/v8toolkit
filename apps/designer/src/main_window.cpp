@@ -1123,6 +1123,13 @@ FormView* MainWindow::currentFormView() const {
     return dynamic_cast<FormView*>(tabs_->currentWidget());
 }
 
+QPixmap MainWindow::grabOpenFormPreview() const {
+    if (FormView* view = currentFormView()) {
+        return view->grabPreview();
+    }
+    return QPixmap();
+}
+
 void MainWindow::showMessagesDock() {
     if (outputDock_ == nullptr) {
         return;
