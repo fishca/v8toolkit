@@ -1,7 +1,6 @@
 #include "object_palette.h"
 
 #include <QAbstractItemView>
-#include <QColor>
 #include <QFont>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -12,18 +11,8 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
-#include "formui/form_style.h"
-#include "shell/fluent.h"
-
-namespace {
-
-QLabel* mutedLabel(QWidget* parent, const QString& text = QString()) {
-    auto* label = new QLabel(text, parent);
-    label->setStyleSheet(QStringLiteral("color: ") + v8::shell::tokens().secondary.name());
-    return label;
-}
-
-} // namespace
+#include "shell/chrome.h"
+#include "shell/theme.h"
 
 namespace {
 
@@ -39,13 +28,12 @@ ObjectPalette::ObjectPalette(QWidget* parent) : QWidget(parent) {
     layout->setSpacing(6);
 
     auto* header = new QHBoxLayout();
-    title_ = new QLabel(this);
-    title_->setFont(v8::formui::style::font(18, true));
-    title_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kHeading.name());
+    title_ = v8::shell::label(QString(), v8::shell::LabelRole::Title, this);
 
     // Виджет пока только читает: редактирование появится на следующем этапе,
     // и подпись честно говорит, что поля неактивны (ADR-0018).
-    badge_ = mutedLabel(this, QStringLiteral("режим просмотра"));
+    badge_ = v8::shell::label(QStringLiteral("режим просмотра"), v8::shell::LabelRole::Hint,
+                             this);
     badge_->setToolTip(
         QStringLiteral("Свойства объекта пока читаются только для просмотра.\n"
                        "Редактирование и сохранение в базу появятся на следующем этапе."));
@@ -54,7 +42,7 @@ ObjectPalette::ObjectPalette(QWidget* parent) : QWidget(parent) {
     header->addStretch();
     header->addWidget(badge_);
 
-    subtitle_ = mutedLabel(this);
+    subtitle_ = v8::shell::label(QString(), v8::shell::LabelRole::Hint, this);
 
     sections_ = new QListWidget(this);
     sections_->setObjectName(QStringLiteral("objectSections"));
@@ -63,7 +51,8 @@ ObjectPalette::ObjectPalette(QWidget* parent) : QWidget(parent) {
 
     pages_ = new QStackedWidget(this);
 
-    placeholder_ = mutedLabel(this, QStringLiteral("Выберите объект в дереве метаданных."));
+    placeholder_ = v8::shell::label(QStringLiteral("Выберите объект в дереве метаданных."),
+                                   v8::shell::LabelRole::Hint, this);
 
     auto* body = new QHBoxLayout();
     body->setSpacing(12);
@@ -117,13 +106,10 @@ void ObjectPalette::setView(const v8::metadata::cf::ObjectView& view) {
         // Палитра в режиме просмотра — справочная таблица, а не список
         // действий: синяя заливка выбранной строки (Windows 11) делала из неё
         // самый яркий объект экрана, хотя читать нужно значения. Как и в 1С,
-        // строка не выделяется и не забирает клавиатурный фокус.
+        // строка не выделяется и не забирает клавиатурный фокус.  Подсветку
+        // наведения рисует сам Qlementine — отдельной таблицы стилей нет.
         table->setSelectionMode(QAbstractItemView::NoSelection);
         table->setFocusPolicy(Qt::NoFocus);
-        // При наведении ячейка тоже не заливается акцентным синим Windows 11:
-        // подсветка ничего не сообщает, а синий перетягивает внимание
-        // с значений.
-        table->setStyleSheet(QStringLiteral("QTableView::item:hover { background: transparent; }"));
         table->setAlternatingRowColors(true);
         table->setShowGrid(false);
         table->setWordWrap(false);
@@ -197,15 +183,9 @@ void ObjectPalette::showSection(int index) {
 }
 
 void ObjectPalette::refreshAppearance() {
-    if (title_ != nullptr) {
-        title_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kHeading.name());
-    }
-    const QString muted = QStringLiteral("color: ") + v8::shell::tokens().secondary.name();
-    for (QLabel* label : {badge_, subtitle_, placeholder_}) {
-        if (label != nullptr) {
-            label->setStyleSheet(muted);
-        }
-    }
+    // Подписи на ролях Qlementine перекрашиваются сами вместе с палитрой;
+    // таблицы рисует стиль, но их вьюпорты нужно перерисовать после смены
+    // светлой/тёмной половины.
     for (int index = 0; index < pages_->count(); ++index) {
         if (QWidget* page = pages_->widget(index)) {
             page->update();

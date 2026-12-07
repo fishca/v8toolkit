@@ -21,27 +21,12 @@
 
 #include <optional>
 
+#include "shell/chrome.h"
+
 namespace {
 
-const char* fieldKindName(v8::form::FieldKind kind) {
-    switch (kind) {
-    case v8::form::FieldKind::Input:
-        return "Поле ввода";
-    case v8::form::FieldKind::CheckBox:
-        return "Флажок";
-    case v8::form::FieldKind::RadioButton:
-        return "Переключатель";
-    case v8::form::FieldKind::Calendar:
-        return "Поле даты";
-    case v8::form::FieldKind::Label:
-        return "Надпись";
-    default:
-        return "Другое поле";
-    }
-}
-
 void addElementField(QFormLayout* form, const QString& label, QWidget* editor) {
-    auto* text = new QLabel(label);
+    auto* text = v8::shell::label(label, v8::shell::LabelRole::Hint);
     text->setObjectName(QStringLiteral("designerFieldLabel"));
     form->addRow(text, editor);
 }
@@ -94,11 +79,10 @@ void FormInspector::rebuild() {
 }
 
 void FormInspector::addSection(QVBoxLayout* layout, const QString& title) {
-    auto* heading = new QLabel(title);
+    auto* heading = v8::shell::label(title, v8::shell::LabelRole::Section);
     heading->setObjectName(QStringLiteral("designerSection"));
     layout->addWidget(heading);
-    auto* line = new QFrame;
-    line->setFrameShape(QFrame::HLine);
+    auto* line = new v8::shell::Separator;
     line->setObjectName(QStringLiteral("designerSeparator"));
     layout->addWidget(line);
 }

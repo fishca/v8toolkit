@@ -5,7 +5,7 @@
 #include <QPainter>
 #include <QPainterPath>
 
-#include "fluent.h"
+#include "theme.h"
 
 namespace v8::shell {
 

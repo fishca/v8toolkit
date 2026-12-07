@@ -85,7 +85,8 @@
 #include "mxl_view.h"
 #include "object_palette.h"
 #include "object_inspector.h"
-#include "shell/fluent.h"
+#include "shell/chrome.h"
+#include "shell/theme.h"
 #include "shell/metadata_tree.h"
 #include "v8/base/diagnostic.h"
 #include "v8/base/string_utils.h"
@@ -422,7 +423,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     updatePageChrome();
 
     statusBar()->setObjectName(QStringLiteral("mainStatus"));
-    themeStatus_ = new QLabel(statusBar());
+    themeStatus_ = v8::shell::label(QString(), v8::shell::LabelRole::Hint, statusBar());
     themeStatus_->setObjectName(QStringLiteral("statusTheme"));
     statusBar()->addPermanentWidget(themeStatus_);
 
@@ -579,49 +580,8 @@ void MainWindow::buildMenu() {
         themeActions_.insert(id, action);
     }
 
-    QMenu* styleMenu = viewMenu->addMenu(QStringLiteral("Стиль интерфейса"));
-    styleMenu->setToolTip(
-        QStringLiteral("Стиль Qt для стандартных контролов; цвета задаёт гамма формы"));
-    QAction* nativeViewAction = styleMenu->addAction(QStringLiteral("Нативный вид"));
-    nativeViewAction->setCheckable(true);
-    nativeViewAction->setChecked(v8::shell::nativeViewEnabled());
-    nativeViewAction->setToolTip(
-        QStringLiteral("Без таблицы стилей оболочки: видны чекбоксы, стрелки и "
-                       "отступы выбранного стиля Qt"));
-    connect(nativeViewAction, &QAction::toggled, this, [this](bool enabled) {
-        v8::shell::setNativeView(enabled, true);
-        appendOutput(enabled ? QStringLiteral("Включён нативный вид (без QSS)")
-                             : QStringLiteral("Возвращено оформление оболочки"));
-    });
-    styleMenu->addSeparator();
-    auto* styleGroup = new QActionGroup(this);
-    styleGroup->setExclusive(true);
-    const QString platformStyle = v8::shell::platformInterfaceStyle();
-    const QString activeStyle = v8::shell::currentInterfaceStyle();
-    QAction* systemStyle = styleMenu->addAction(QStringLiteral("Системный (по умолчанию)"));
-    systemStyle->setCheckable(true);
-    systemStyle->setChecked(activeStyle == platformStyle);
-    connect(systemStyle, &QAction::triggered, this, [this] {
-        v8::shell::applyInterfaceStyle(QString(), true);
-        appendOutput(QStringLiteral("Стиль интерфейса: системный"));
-    });
-    styleGroup->addAction(systemStyle);
-    styleMenu->addSeparator();
-    for (const QString& styleId : v8::shell::interfaceStyles()) {
-        const QString lower = styleId.toLower();
-        if (lower == platformStyle) {
-            continue;
-        }
-        QAction* action = styleMenu->addAction(v8::shell::interfaceStyleLabel(lower));
-        action->setCheckable(true);
-        action->setChecked(lower == activeStyle);
-        connect(action, &QAction::triggered, this, [this, styleId, lower] {
-            v8::shell::applyInterfaceStyle(styleId, true);
-            appendOutput(QStringLiteral("Стиль интерфейса: %1")
-                             .arg(v8::shell::interfaceStyleLabel(lower)));
-        });
-        styleGroup->addAction(action);
-    }
+    // Стиля интерфейса больше нет: оболочка собрана на Qlementine (ADR-0124),
+    // а оформление меняется светлой/тёмной половиной и гаммой формы.
 
     viewMenu->addSeparator();
     QAction* galleryAction = viewMenu->addAction(QStringLiteral("Галерея элементов управления"));
@@ -738,44 +698,6 @@ void MainWindow::buildMenu() {
                            "Язык: C++20, Qt 6. Лицензия: MIT.")
                 .arg(QCoreApplication::applicationVersion()));
     });
-
-    // Классическое меню: открытый верхний пункт рисуется вкладкой, у которой
-    // нет нижней границы, — она сливается с выпадающим списком.  Состояние
-    // :selected QSS отдаёт и при простом наведении, поэтому открытость
-    // помечается свойством бара: только оно включает рамку «вкладки».
-    // При переключении между соседними меню aboutToHide старого приходит уже
-    // после aboutToShow нового, поэтому после скрытия состояние пересчитывается
-    // по видимости, а не просто сбрасывается.
-    const auto applyMenuOpen = [this](bool open) {
-        if (menuBar()->property("menuOpen").toBool() == open) {
-            return;
-        }
-        menuBar()->setProperty("menuOpen", open);
-        menuBar()->style()->unpolish(menuBar());
-        menuBar()->style()->polish(menuBar());
-        menuBar()->update();
-    };
-    const auto syncMenuOpen = [this, applyMenuOpen] {
-        bool open = false;
-        for (QAction* topLevel : menuBar()->actions()) {
-            if (QMenu* topLevelMenu = topLevel->menu()) {
-                if (topLevelMenu->isVisible()) {
-                    open = true;
-                    break;
-                }
-            }
-        }
-        applyMenuOpen(open);
-    };
-    for (QAction* topLevel : menuBar()->actions()) {
-        if (QMenu* topLevelMenu = topLevel->menu()) {
-            connect(topLevelMenu, &QMenu::aboutToShow, this,
-                    [applyMenuOpen] { applyMenuOpen(true); });
-            connect(topLevelMenu, &QMenu::aboutToHide, this, [this, syncMenuOpen] {
-                QTimer::singleShot(0, this, [syncMenuOpen] { syncMenuOpen(); });
-            });
-        }
-    }
 }
 
 void MainWindow::buildCentralWidget() {
@@ -785,22 +707,27 @@ void MainWindow::buildCentralWidget() {
     rootLayout->setContentsMargins(0, 0, 0, 0);
     rootLayout->setSpacing(0);
 
+    // Шапка приложения: иконка, название, подпись и переключатель оформления.
+    // Всё остальное в оболочке рисует тема Qlementine (ADR-0124).
+    header_ = new v8::shell::HeaderBar(root);
+    themeButton_ = header_->themeButton();
+    connect(themeButton_, &QPushButton::clicked, this, [this] { toggleAppearance(); });
+    rootLayout->addWidget(header_);
+
     // Командная панель переключается между обычными действиями и действиями
     // конструктора форм: две страницы QStackedWidget, чтобы не плодить вторую
-    // панель над вкладкой.
+    // панель над вкладкой.  Панель именно QToolBar: при нехватке ширины она
+    // прячет хвост в кнопку «>>», а не тянет за собой минимальную ширину окна.
     commandStack_ = new QStackedWidget(this);
-    commandStack_->setObjectName(QStringLiteral("commandBar"));
+    commandStack_->setObjectName(QStringLiteral("commandBarStack"));
 
     normalCommands_ = new QWidget(commandStack_);
     auto* normalLayout = new QHBoxLayout(normalCommands_);
     normalLayout->setContentsMargins(0, 0, 0, 0);
     normalLayout->setSpacing(4);
 
-    auto* runButton = new QPushButton(QStringLiteral("Выполнить (F5)"), normalCommands_);
-    runButton->setObjectName(QStringLiteral("primaryButton"));
-    runButton->setFont(v8::shell::font(12, true));
+    auto* runButton = new v8::shell::AccentButton(QStringLiteral("Выполнить (F5)"), normalCommands_);
     runButton->setShortcut(QKeySequence(Qt::Key_F5));
-    runButton->setCursor(Qt::PointingHandCursor);
     connect(runButton, &QPushButton::clicked, this, [this] { runModule(); });
 
     updateDbButton_ = new QPushButton(QStringLiteral("Обновить БД"), normalCommands_);
@@ -825,9 +752,6 @@ void MainWindow::buildCentralWidget() {
     galleryButton->setCursor(Qt::PointingHandCursor);
     connect(galleryButton, &QPushButton::clicked, this, [this] { openControlGallery(); });
 
-    commandHint_ = new QLabel(QStringLiteral("BSL · модуль"), this);
-    commandHint_->setObjectName(QStringLiteral("commandHint"));
-
     normalLayout->addWidget(runButton);
     normalLayout->addWidget(checkButton);
     updateDbButton_->setObjectName(QStringLiteral("secondaryButton"));
@@ -841,10 +765,7 @@ void MainWindow::buildCentralWidget() {
     designerLayout->setContentsMargins(0, 0, 0, 0);
     designerLayout->setSpacing(4);
 
-    auto* saveButton = new QPushButton(QStringLiteral("Сохранить"), designerCommands_);
-    saveButton->setObjectName(QStringLiteral("primaryButton"));
-    saveButton->setFont(v8::shell::font(12, true));
-    saveButton->setCursor(Qt::PointingHandCursor);
+    auto* saveButton = new v8::shell::AccentButton(QStringLiteral("Сохранить"), designerCommands_);
     connect(saveButton, &QPushButton::clicked, this, [this] { saveCurrentForm(); });
     designerSaveButton_ = saveButton;
 
@@ -904,7 +825,9 @@ void MainWindow::buildCentralWidget() {
     commandStack_->addWidget(designerCommands_);
     commandStack_->setCurrentWidget(normalCommands_);
 
-    commandToolBar_ = new QToolBar(QStringLiteral("Команды"), this);
+    // Панель именно QToolBar: при нехватке ширины она прячет хвост в кнопку
+    // «>>», а не тянет за собой минимальную ширину окна.
+    commandToolBar_ = new QToolBar(QStringLiteral("Команды"), root);
     commandToolBar_->setObjectName(QStringLiteral("mainCommandBar"));
     commandToolBar_->setMovable(false);
     commandToolBar_->setFloatable(false);
@@ -914,17 +837,12 @@ void MainWindow::buildCentralWidget() {
     auto* toolbarSpacer = new QWidget(commandToolBar_);
     toolbarSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     commandToolBar_->addWidget(toolbarSpacer);
-    commandToolBar_->addWidget(commandHint_);
-    themeButton_ = new QPushButton(commandToolBar_);
-    themeButton_->setObjectName(QStringLiteral("themeButton"));
-    themeButton_->setCursor(Qt::PointingHandCursor);
-    connect(themeButton_, &QPushButton::clicked, this, [this] { toggleAppearance(); });
-    commandToolBar_->addWidget(themeButton_);
-    addToolBar(Qt::TopToolBarArea, commandToolBar_);
+    rootLayout->addWidget(commandToolBar_);
 
     auto* content = new QWidget(root);
     auto* contentLayout = new QVBoxLayout(content);
-    contentLayout->setContentsMargins(12, 0, 12, 8);
+    const int contentPad = v8::shell::spacing();
+    contentLayout->setContentsMargins(contentPad + 4, contentPad, contentPad + 4, contentPad);
     contentLayout->setSpacing(0);
 
     metadataDock_ = new QDockWidget(QStringLiteral("Объекты метаданных"), this);
@@ -933,7 +851,7 @@ void MainWindow::buildCentralWidget() {
     metadataDock_->setFeatures(QDockWidget::DockWidgetMovable |
                                QDockWidget::DockWidgetFloatable |
                                QDockWidget::DockWidgetClosable);
-    metadataDock_->setMinimumWidth(320);
+    metadataDock_->setMinimumWidth(300);
 
     navPanel_ = new QWidget(content);
     auto* left = navPanel_;
@@ -953,7 +871,7 @@ void MainWindow::buildCentralWidget() {
     tree_ = new v8::shell::MetadataTree(left);
     tree_->setObjectName(QStringLiteral("metadataTree"));
     tree_->setHeaderHidden(true);
-    tree_->setMinimumWidth(300);
+    tree_->setMinimumWidth(260);
     tree_->setIconSize(QSize(16, 16));
     tree_->setUniformRowHeights(true);
     tree_->setItemDelegate(new TreeRowDelegate(tree_));
@@ -1037,7 +955,13 @@ void MainWindow::buildCentralWidget() {
     outputDock_->setFeatures(QDockWidget::DockWidgetMovable |
                              QDockWidget::DockWidgetFloatable |
                              QDockWidget::DockWidgetClosable);
-    outputDock_->setWidget(outputTab_);
+    auto* outputCard = new v8::shell::Card();
+    outputCard->layout()->setContentsMargins(v8::shell::spacing() / 2,
+                                             v8::shell::spacing() / 2,
+                                             v8::shell::spacing() / 2,
+                                             v8::shell::spacing() / 2);
+    outputCard->layout()->addWidget(outputTab_);
+    outputDock_->setWidget(outputCard);
     outputDock_->setMinimumHeight(140);
     addDockWidget(Qt::BottomDockWidgetArea, outputDock_);
     resizeDocks({outputDock_}, {160}, Qt::Vertical);
@@ -1098,7 +1022,13 @@ void MainWindow::buildCentralWidget() {
         }
     });
 
-    metadataDock_->setWidget(navPanel_);
+    // Панель метаданных — карточка Qlementine: фон Main1 со скруглением и
+    // рамкой темы, а заголовок дока рисует сам стиль.
+    auto* navCard = new v8::shell::Card();
+    navCard->layout()->setContentsMargins(v8::shell::spacing(), v8::shell::spacing(),
+                                          v8::shell::spacing(), v8::shell::spacing());
+    navCard->layout()->addWidget(navPanel_);
+    metadataDock_->setWidget(navCard);
     addDockWidget(Qt::LeftDockWidgetArea, metadataDock_);
     contentLayout->addWidget(tabs_, 1);
     rootLayout->addWidget(content, 1);
@@ -1139,8 +1069,14 @@ void MainWindow::createObjectInspectorDock() {
     objectInspectorDock_->setFeatures(QDockWidget::DockWidgetMovable |
                                       QDockWidget::DockWidgetFloatable |
                                       QDockWidget::DockWidgetClosable);
-    objectInspectorDock_->setWidget(objectInspectorStack_);
-    objectInspectorDock_->setMinimumWidth(480);
+    auto* inspectorCard = new v8::shell::Card();
+    inspectorCard->layout()->setContentsMargins(v8::shell::spacing(),
+                                                v8::shell::spacing(),
+                                                v8::shell::spacing(),
+                                                v8::shell::spacing());
+    inspectorCard->layout()->addWidget(objectInspectorStack_);
+    objectInspectorDock_->setWidget(inspectorCard);
+    objectInspectorDock_->setMinimumWidth(380);
     addDockWidget(Qt::RightDockWidgetArea, objectInspectorDock_);
     objectInspectorDock_->hide();
 
@@ -1190,6 +1126,13 @@ FormView* MainWindow::currentFormView() const {
         return nullptr;
     }
     return dynamic_cast<FormView*>(tabs_->currentWidget());
+}
+
+QPixmap MainWindow::grabOpenFormPreview() const {
+    if (FormView* view = currentFormView()) {
+        return view->grabPreview();
+    }
+    return QPixmap();
 }
 
 void MainWindow::showMessagesDock() {
@@ -8471,10 +8414,10 @@ void MainWindow::openTemplateTab(const QString& title, const QString& elementNam
     // редактором двоичных данных.  Показываем размер и начало данных.
     auto* page = new QWidget(tabs_);
     auto* layout = new QVBoxLayout(page);
-    auto* hint = new QLabel(
+    auto* hint = v8::shell::label(
         QStringLiteral("Двоичные данные макета: %1 байт. Табличный документ MXL не найден.")
             .arg(static_cast<qulonglong>(payload.size())),
-        page);
+        v8::shell::LabelRole::Hint, page);
     hint->setWordWrap(true);
     hint->setObjectName(QStringLiteral("contentHint"));
     hint->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -8612,7 +8555,7 @@ void MainWindow::openModuleTab(const QString& title, const QString& elementName,
     } else {
         hint = hintText;
     }
-    auto* hintLabel = new QLabel(hint, tab);
+    auto* hintLabel = v8::shell::label(hint, v8::shell::LabelRole::Hint, tab);
     hintLabel->setObjectName(QStringLiteral("contentHint"));
     hintLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
@@ -11119,6 +11062,17 @@ void MainWindow::applyAppearance(bool rebuildViews, bool includeGallery) {
         themeButton_->setToolTip(dark ? QStringLiteral("Переключить на светлое оформление")
                                       : QStringLiteral("Переключить на тёмное оформление"));
     }
+    if (header_ != nullptr) {
+        header_->refreshAppearance();
+        const QString hint =
+            commandHintText_.isEmpty() ? QString() : QStringLiteral(" · ") + commandHintText_;
+        header_->setSubtitle(v8::shell::themeDescription() + hint);
+    }
+    // Полотно MDI и заголовки подокон рисуются токенами темы: их тоже
+    // перерисовываем, иначе после смены оформления остаётся прежний цвет.
+    if (tabs_ != nullptr) {
+        tabs_->refreshAppearance();
+    }
     if (themeStatus_ != nullptr) {
         themeStatus_->setText(v8::shell::themeDescription());
     }
@@ -11180,7 +11134,7 @@ void MainWindow::updateThemeChecks() {
 }
 
 void MainWindow::updateCommandHint() {
-    if (commandHint_ == nullptr || tabs_ == nullptr) {
+    if (tabs_ == nullptr) {
         return;
     }
     QWidget* current = tabs_->currentWidget();
@@ -11198,5 +11152,8 @@ void MainWindow::updateCommandHint() {
     } else if (current != nullptr) {
         hint = QStringLiteral("Просмотр");
     }
-    commandHint_->setText(hint);
+    commandHintText_ = hint;
+    if (header_ != nullptr) {
+        header_->setSubtitle(v8::shell::themeDescription() + QStringLiteral(" · ") + hint);
+    }
 }

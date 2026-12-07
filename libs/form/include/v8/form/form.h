@@ -134,6 +134,15 @@ struct Item {
     /// Width and height in form units (tenths of a pixel), -1 — auto.
     int widthUnits = -1;
     int heightUnits = -1;
+    /// `<HorizontalStretch>`/`<VerticalStretch>`: when stretching is enabled
+    /// `Width`/`Height` is the share weight of the free space, not the size.
+    bool horizontalStretch = false;
+    bool verticalStretch = false;
+    /// Whether the stretch tag is present in Form.xml at all.  For a table the
+    /// absent tag means stretching by default (the platform fills the page),
+    /// while an explicit `<VerticalStretch>false</VerticalStretch>` disables it.
+    bool hasHorizontalStretch = false;
+    bool hasVerticalStretch = false;
     /// Captions of a choice list (radio buttons, for example).
     std::vector<std::u16string> choiceItems;
     std::vector<Item> children;
@@ -157,6 +166,15 @@ struct Command {
     std::u16string synonym;
 };
 
+/// Вертикальная прокрутка формы (`<VerticalScroll>`).  Значения повторяют
+/// перечисление платформы: useIfNecessary, Auto, AlwaysShow, Never.
+enum class ScrollPolicy {
+    UseIfNecessary,
+    Auto,
+    AlwaysShow,
+    Never,
+};
+
 /// Parsed managed form.
 struct Form {
     /// Serialization version: 3 for forms written by older platforms, 4 for
@@ -169,6 +187,8 @@ struct Form {
     std::u16string moduleText;
     /// 0 None, 1 Auto, 2 Top, 3 Bottom.
     int commandBarLocation = 1;
+    /// `<VerticalScroll>` формы; отсутствие тега — useIfNecessary.
+    ScrollPolicy verticalScroll = ScrollPolicy::UseIfNecessary;
     std::vector<Item> items;
     std::vector<Attribute> attributes;
     std::vector<Command> commands;

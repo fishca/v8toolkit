@@ -4,15 +4,21 @@
 #include <QMdiSubWindow>
 #include <QPainter>
 #include <QResizeEvent>
+#include <QStyle>
 #include <QStyleOptionTitleBar>
 #include <QWidget>
 
+#include "shell/theme.h"
+
 namespace {
 
-/// MDI-подокно с полностью акцентным заголовком.  Системный стиль рисует
-/// активную плашку из своей палитры и часто оставляет белую вставку даже при
-/// QSS; после базовой отрисовки перекрываем заголовок цветом темы и рисуем
-/// подписи кнопок, сохраняя штатную обработку нажатий QMdiSubWindow.
+/// MDI-подокно в оформлении Qlementine: заголовок — нейтральная полоса темы,
+/// активное окно помечается акцентной линией, а не акцентной заливкой.
+///
+/// QMdiSubWindow рисует заголовок базовым стилем, который не знает темы
+/// оболочки, поэтому после штатной отрисовки заголовок перекрывается цветами
+/// Qlementine и подписями кнопок; обработку нажатий по-прежнему делает
+/// QMdiSubWindow.
 class ThemedMdiSubWindow : public QMdiSubWindow {
 public:
     explicit ThemedMdiSubWindow(QWidget* parent = nullptr) : QMdiSubWindow(parent) {
@@ -40,9 +46,8 @@ protected:
     }
     void paintEvent(QPaintEvent* event) override {
         QMdiSubWindow::paintEvent(event);
-        const QColor accent = palette().color(QPalette::Active, QPalette::Highlight);
-        const QColor onAccent = palette().color(QPalette::Active, QPalette::HighlightedText);
-        if (!accent.isValid() || !onAccent.isValid()) {
+        const v8::shell::Tokens& t = v8::shell::tokens();
+        if (width() <= 0 || height() <= 0) {
             return;
         }
         QStyleOptionTitleBar option;
@@ -53,28 +58,46 @@ protected:
         option.subControls = QStyle::SC_All;
         const int titleHeight =
             style()->pixelMetric(QStyle::PM_TitleBarHeight, &option, this);
-        if (titleHeight <= 0 || width() <= 0) {
+        if (titleHeight <= 0 || height() <= titleHeight) {
             return;
         }
-        QPainter painter(this);
+
+        const bool active = isActiveWindow();
         const QRect titleRect(0, 0, width(), titleHeight);
-        painter.fillRect(titleRect, accent);
-        painter.setPen(onAccent);
-        painter.drawText(titleRect.adjusted(8, 0, -72, 0),
-                         Qt::AlignLeft | Qt::AlignVCenter,
+        QPainter painter(this);
+        // Тело окна — слой панели: документ не сливается с полотном MDI.
+        painter.fillRect(rect(), t.layer);
+        painter.fillRect(titleRect, active ? t.layerAlt : t.layer);
+        // Активное окно помечается акцентной линией под заголовком: в
+        // Qlementine акцент служит маркером, а не заливкой шапки.
+        if (active) {
+            painter.fillRect(QRect(0, titleHeight - 2, width(), 2), t.accent);
+        }
+
+        painter.setFont(v8::shell::font(12, true));
+        painter.setPen(active ? t.text : t.secondary);
+        const QRect textRect = titleRect.adjusted(10, 0, -78, 0);
+        painter.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter,
                          fontMetrics().elidedText(windowTitle(), Qt::ElideRight,
-                                                  qMax(0, titleRect.width() - 80)));
-        // Кнопки рисуем сами: штатные иконки windows-стиля на акцентном фоне
-        // теряются, а их hit-test остаётся в QMdiSubWindow.
-        const int buttonSize = qMax(16, titleHeight - 6);
-        int buttonX = width() - 4 - buttonSize;
+                                                  textRect.width()));
+
+        // Кнопки рисуем сами: штатные иконки базового стиля не подхватывают
+        // цвета темы, а hit-test остаётся у QMdiSubWindow.
+        painter.setFont(v8::shell::font(12));
+        painter.setPen(active ? t.secondary : t.tertiary);
+        const int buttonSize = qMax(16, titleHeight - 8);
+        int buttonX = width() - 8 - buttonSize;
         for (const QString& glyph : {QStringLiteral("×"), QStringLiteral("□"),
                                      QStringLiteral("—")}) {
-            const QRect buttonRect(buttonX, 3, buttonSize, buttonSize);
+            const QRect buttonRect(buttonX, (titleHeight - buttonSize) / 2, buttonSize,
+                                   buttonSize);
             painter.drawText(buttonRect, Qt::AlignCenter, glyph);
-            buttonX -= buttonSize + 2;
+            buttonX -= buttonSize + 4;
         }
-        painter.setPen(QPen(accent, 2));
+
+        painter.setRenderHint(QPainter::Antialiasing, false);
+        painter.setPen(QPen(t.stroke, 1));
+        painter.drawRect(rect().adjusted(0, 0, -1, -1));
     }
 
 private:
@@ -89,6 +112,7 @@ DocumentArea::DocumentArea(QWidget* parent) : QMdiArea(parent) {
     setOption(QMdiArea::DontMaximizeSubWindowOnActivation, true);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    setBackground(QBrush(v8::shell::tokens().layerAlt));
     connect(this, &QMdiArea::subWindowActivated, this, &DocumentArea::handleSubWindowActivated);
 }
 
@@ -207,6 +231,17 @@ QWidget* DocumentArea::widget(int index) const {
 
 QMdiSubWindow* DocumentArea::subWindowFor(QWidget* widget) const {
     return windows_.value(widget);
+}
+
+void DocumentArea::refreshAppearance() {
+    // Полотно и заголовки подокон рисуются токенами темы: после смены гаммы
+    // их нужно перерисовать, иначе остаётся прежняя палитра.
+    setBackground(QBrush(v8::shell::tokens().layerAlt));
+    for (QMdiSubWindow* window : findChildren<QMdiSubWindow*>()) {
+        window->update();
+    }
+    viewport()->update();
+    update();
 }
 
 bool DocumentArea::eventFilter(QObject* watched, QEvent* event) {

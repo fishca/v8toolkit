@@ -18,12 +18,15 @@
 #include <QTimer>
 #include <QTranslator>
 
+#include "catalog_attribute_dialog.h"
+#include "form_field_dialog.h"
 #include "formdesign/form_designer.h"
 #include "formdesign/form_inspector.h"
 #include "formui/form_theme.h"
 #include "formui/gallery.h"
 #include "main_window.h"
-#include "shell/fluent.h"
+#include "object_dialog.h"
+#include "shell/theme.h"
 #include "v8/base/version.h"
 
 int main(int argc, char** argv) {
@@ -32,10 +35,28 @@ int main(int argc, char** argv) {
     // Стандартные кнопки и подписи Qt («Отмена», «Да», «Нет», «Открыть»)
     // должны быть русскими, как и весь интерфейс: без перевода Qt оставляет
     // английские строки в диалогах ввода имени, открытия файла и вопросов.
+    // Qt 6 зовёт файл qtbase_ru.qm, но в развёрнутых сборках встречается и
+    // старое имя qt_ru.qm — пробуем оба, чтобы кнопки диалогов не оставались
+    // английскими.
     QTranslator qtBaseTranslator;
-    if (qtBaseTranslator.load(QStringLiteral("qtbase_ru"),
-                              QLibraryInfo::path(QLibraryInfo::TranslationsPath))) {
+    bool translated = false;
+    const QString translationsPath = QLibraryInfo::path(QLibraryInfo::TranslationsPath);
+    for (const QString& location :
+         {translationsPath, QCoreApplication::applicationDirPath() + QStringLiteral("/translations")}) {
+        for (const QString& name : {QStringLiteral("qtbase_ru"), QStringLiteral("qt_ru")}) {
+            if (qtBaseTranslator.load(name, location)) {
+                translated = true;
+                break;
+            }
+        }
+        if (translated) {
+            break;
+        }
+    }
+    if (translated) {
         application.installTranslator(&qtBaseTranslator);
+    } else {
+        qWarning("v8designer: русский перевод Qt не найден (%s)", qUtf8Printable(translationsPath));
     }
     // Единственный источник версии — CMake project(VERSION): CLI и
     // конфигуратор печатают одно и то же число.
@@ -72,25 +93,20 @@ int main(int argc, char** argv) {
         v8::formui::setAppearance(v8::formui::Appearance::Dark);
     }
 
-    // Стиль Qt выбирается после гаммы и светлой/тёмной половины: смена стиля
-    // пересобирает палитру, и ей нужна уже выбранная гамма.  Пункт «Системный»
-    // возвращает стиль, зафиксированный до первого переключения.
-    v8::shell::platformInterfaceStyle();
-    v8::shell::setNativeView(v8::shell::savedNativeView() ||
-                                 arguments.contains(QStringLiteral("--native-view")),
-                             false);
+    // Единственный стиль интерфейса — Qlementine (ADR-0124): он рисует и
+    // стандартные контролы, и оболочку.  Тема собирается после выбора
+    // светлой/тёмной половины: цвета, акцент и метрики — из Qlementine.
     v8::shell::setTreeRowHeight(v8::shell::savedTreeRowHeight(), false);
     const int styleIndex = arguments.indexOf(QStringLiteral("--ui-style"));
-    const QString cliStyle = styleIndex >= 0 && styleIndex + 1 < arguments.size()
-                                 ? arguments.at(styleIndex + 1)
-                                 : QString();
-    const QString styleToApply =
-        cliStyle.isEmpty() ? v8::shell::savedInterfaceStyle() : cliStyle;
-    if (!styleToApply.isEmpty()) {
-        v8::shell::applyInterfaceStyle(styleToApply, false);
+    if (styleIndex >= 0 && styleIndex + 1 < arguments.size() &&
+        arguments.at(styleIndex + 1).compare(QStringLiteral("qlementine"),
+                                             Qt::CaseInsensitive) != 0) {
+        // Ключ оставлен ради прежних скриптов снимков: других стилей нет.
+        qWarning("v8designer: стили Qt больше не переключаются, интерфейс собран на Qlementine");
     }
+    v8::shell::apply();
     // Диагностика для smoke-прогонов: какой стиль реально создан.  Без этого
-    // проверить переключатель можно только глазами по скриншоту.
+    // проверить сборку можно только глазами по скриншоту.
     if (arguments.contains(QStringLiteral("--print-style"))) {
         const QString styleName = v8::shell::currentInterfaceStyle();
         // У GUI-приложения Windows нет наследуемого stdout при запуске из
@@ -133,6 +149,10 @@ int main(int argc, char** argv) {
             continue;
         }
         if (argument == QStringLiteral("--menu-screenshot")) {
+            i += 2;
+            continue;
+        }
+        if (argument == QStringLiteral("--dialog-screenshot")) {
             i += 2;
             continue;
         }
@@ -587,6 +607,15 @@ int main(int argc, char** argv) {
     }
 
     const int screenshotIndex = arguments.indexOf(QStringLiteral("--screenshot"));
+    // `--form-preview-screenshot <файл>` снимает только поверхность открытой
+    // формы (без дерева и инспектора) — так превью сравнимо с экраном формы
+    // в 1С, а не с окном конфигуратора.
+    const int formPreviewShotIndex =
+        arguments.indexOf(QStringLiteral("--form-preview-screenshot"));
+    // `--dialog-screenshot <вид> <файл>` — снимок диалога в текущей половине
+    // оформления: у диалогов нет своих QSS, их рисует тема Qlementine, и
+    // проверить это на снимке нужно так же, как меню и галерею.
+    const int dialogShotIndex = arguments.indexOf(QStringLiteral("--dialog-screenshot"));
     // `--menu-screenshot <пункт> <файл>` открывает выпадающее меню так же, как
     // клик по верхнему пункту, и снимает окно вместе с ним.  QWidget::grab()
     // отдельное окно-popup не захватывает, поэтому меню рисуется в снимок
@@ -644,6 +673,58 @@ int main(int argc, char** argv) {
             }
             QCoreApplication::quit();
         });
+    } else if (dialogShotIndex >= 0 && dialogShotIndex + 2 < arguments.size()) {
+        const QString dialogName = arguments.at(dialogShotIndex + 1);
+        const QString path = arguments.at(dialogShotIndex + 2);
+        QTimer::singleShot(500, &application, [&window, dialogName, path] {
+            QDialog* dialog = nullptr;
+            if (dialogName == QStringLiteral("object")) {
+                // Тот же диалог, что открывает пункт «Создать справочник»:
+                // поля строятся из реестра видов, а не из отдельного кода снимка.
+                auto* object = new ObjectDialog(QStringLiteral("Catalog"), &window);
+                ObjectForm form;
+                form.name = QStringLiteral("Номенклатура");
+                form.synonym = QStringLiteral("Номенклатура");
+                form.comment = QStringLiteral("Товары и услуги");
+                object->setValues(form);
+                dialog = object;
+            } else if (dialogName == QStringLiteral("attribute")) {
+                auto* attribute = new CatalogAttributeDialog(&window);
+                attribute->setReferenceTargets({QStringLiteral("Справочник.Номенклатура"),
+                                                QStringLiteral("Справочник.Склады")});
+                attribute->setExisting(QStringLiteral("Артикул"),
+                                       v8::metadata::AttributeKind::String, 20, 10, 2,
+                                       QStringLiteral("Артикул"),
+                                       QStringLiteral("Уникальный код товара"));
+                dialog = attribute;
+            } else if (dialogName == QStringLiteral("field")) {
+                dialog = new FormFieldDialog(&window);
+            }
+            QString failure;
+            if (dialog == nullptr) {
+                failure = QStringLiteral("неизвестный диалог: %1").arg(dialogName);
+            } else {
+                dialog->adjustSize();
+                dialog->show();
+                QCoreApplication::processEvents();
+                const QPixmap pixmap = dialog->grab();
+                if (pixmap.isNull()) {
+                    failure = QStringLiteral("диалог не отрисован");
+                } else {
+                    QImageWriter writer(path);
+                    if (!writer.write(pixmap.toImage())) {
+                        failure = writer.errorString();
+                    }
+                }
+                dialog->hide();
+                delete dialog;
+            }
+            if (!failure.isEmpty()) {
+                qWarning("v8designer: снимок диалога не записан в %s: %s", qUtf8Printable(path),
+                         qUtf8Printable(failure));
+            }
+            QCoreApplication::quit();
+        });
     } else if (!galleryShotPath.isEmpty()) {
         QTimer::singleShot(700, &application, [&window, galleryShotPath] {
             QString failure;
@@ -675,6 +756,25 @@ int main(int argc, char** argv) {
             }
             QCoreApplication::quit();
         });
+    } else if (formPreviewShotIndex >= 0 && formPreviewShotIndex + 1 < arguments.size()) {
+        const QString path = arguments.at(formPreviewShotIndex + 1);
+        QTimer::singleShot(800, &application, [&window, path] {
+            const QPixmap pixmap = window.grabOpenFormPreview();
+            QString failure;
+            if (pixmap.isNull()) {
+                failure = QStringLiteral("форма не открыта или не отрисована");
+            } else {
+                QImageWriter writer(path);
+                if (!writer.write(pixmap.toImage())) {
+                    failure = writer.errorString();
+                }
+            }
+            if (!failure.isEmpty()) {
+                qWarning("v8designer: снимок формы не записан в %s: %s",
+                         qUtf8Printable(path), qUtf8Printable(failure));
+            }
+            QCoreApplication::quit();
+        });
     } else if (screenshotIndex >= 0 && screenshotIndex + 1 < arguments.size()) {
         const QString path = arguments.at(screenshotIndex + 1);
         QTimer::singleShot(600, &application, [&window, path] {
@@ -698,7 +798,24 @@ int main(int argc, char** argv) {
         });
     } else if (arguments.contains(QStringLiteral("--smoke-test"))) {
         QTimer::singleShot(150, &application, [&application, catalogFailed] {
-            application.exit(catalogFailed ? 1 : 0);
+            // Смоук проверяет и оформление: глобальной QSS быть не должно, а
+            // стиль — Qlementine (если он собран).  Иначе регресс «вернули
+            // таблицу стилей» заметят только глазами по снимку.
+            const bool styleSheetFree = qApp->styleSheet().isEmpty();
+#ifdef V8_WITH_QLEMENTINE
+            const bool qlementine = v8::shell::currentInterfaceStyle() ==
+                                    QStringLiteral("qlementine");
+#else
+            const bool qlementine = true;
+#endif
+            if (!styleSheetFree) {
+                qWarning("v8designer: у приложения непустая таблица стилей");
+            }
+            if (!qlementine) {
+                qWarning("v8designer: стиль %s вместо Qlementine",
+                         qUtf8Printable(v8::shell::currentInterfaceStyle()));
+            }
+            application.exit(catalogFailed || !styleSheetFree || !qlementine ? 1 : 0);
         });
     }
 

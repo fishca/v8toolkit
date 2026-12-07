@@ -1,5 +1,39 @@
 qt_standard_project_setup()
 
+# Qlementine — современный QStyle для Qt Widgets (MIT).  Библиотека нужна
+# только конфигуратору, поэтому подключается здесь, а не в корне: CLI и
+# тесты собираются без Qt, если UI выключен.  Версия зафиксирована тегом и
+# SHA256, чтобы вид приложения не менялся от пересборки к пересборке.
+option(V8_USE_QLEMENTINE "Build the Qt configurator with the Qlementine style" ON)
+if(V8_USE_QLEMENTINE)
+    find_package(Qt6 QUIET COMPONENTS Svg)
+    if(NOT TARGET Qt6::Svg)
+        message(STATUS "Qt6 Svg not found: Qlementine disabled")
+        set(V8_USE_QLEMENTINE OFF)
+    endif()
+endif()
+
+if(V8_USE_QLEMENTINE)
+    include(FetchContent)
+    FetchContent_Declare(qlementine
+        URL https://github.com/oclero/qlementine/archive/refs/tags/v1.6.0.tar.gz
+        URL_HASH SHA256=91b0a94c4fc7ea29c4fbeb2d9894aec5d1cbcd654aa3389974bdf6933355a4ec
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        PATCH_COMMAND ${CMAKE_COMMAND}
+            -DSOURCE_DIR=<SOURCE_DIR>
+            -P ${CMAKE_CURRENT_LIST_DIR}/cmake/patch-qlementine.cmake)
+    FetchContent_MakeAvailable(qlementine)
+    # Чужой код не должен валить сборку своими предупреждениями: библиотека
+    # сама включает -Werror.  Наши -Wall/-Wextra остаются, но не как ошибки.
+    if(NOT MSVC)
+        foreach(_qlementine_target qlementine qlementinestyleplugin)
+            if(TARGET ${_qlementine_target})
+                target_compile_options(${_qlementine_target} PRIVATE -Wno-error)
+            endif()
+        endforeach()
+    endif()
+endif()
+
 file(GLOB V8_DESIGNER_ICON_FILES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/metadata/*.png"
     "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/app/*.png")
@@ -74,8 +108,10 @@ qt_add_executable(v8designer
     src/object_palette.h
     src/object_inspector.cpp
     src/object_inspector.h
-    src/shell/fluent.cpp
-    src/shell/fluent.h
+    src/shell/theme.cpp
+    src/shell/theme.h
+    src/shell/chrome.cpp
+    src/shell/chrome.h
     src/shell/metadata_tree.cpp
     src/shell/metadata_tree.h
     src/formui/form_style.h
@@ -85,6 +121,8 @@ qt_add_executable(v8designer
     src/formui/form_icons.h
     src/formui/form_fields.cpp
     src/formui/form_fields.h
+    src/formui/form_layout.cpp
+    src/formui/form_layout.h
     src/formui/form_buttons.cpp
     src/formui/form_buttons.h
     src/formui/form_containers.cpp
@@ -117,6 +155,11 @@ target_include_directories(v8designer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
 target_link_libraries(v8designer PRIVATE Qt6::Widgets v8::bsl v8::metadata v8::form
     v8::formdesign v8::mxl)
+
+if(TARGET qlementine)
+    target_link_libraries(v8designer PRIVATE qlementine)
+    target_compile_definitions(v8designer PRIVATE V8_WITH_QLEMENTINE=1)
+endif()
 
 if(WIN32)
     # Тёмная шапка окна Windows 11: DwmSetWindowAttribute.

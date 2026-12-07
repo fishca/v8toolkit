@@ -238,6 +238,16 @@ Item parseItem(const Node* node) {
     item.titleLocation = titleLocationOf(node);
     item.widthUnits = intOf(node, u"Width", -1);
     item.heightUnits = intOf(node, u"Height", -1);
+    if (const Node* stretch = elementChild(node, u"HorizontalStretch")) {
+        item.hasHorizontalStretch = true;
+        item.horizontalStretch = stretch->textContent() == u"true" ||
+                                 stretch->textContent() == u"1";
+    }
+    if (const Node* stretch = elementChild(node, u"VerticalStretch")) {
+        item.hasVerticalStretch = true;
+        item.verticalStretch = stretch->textContent() == u"true" ||
+                               stretch->textContent() == u"1";
+    }
     item.columnsCount = intOf(node, u"ColumnsCount", intOf(node, u"ColumnCount", 0));
     if (const Node* picture = elementChild(node, u"Picture")) {
         item.picture = picture->textContent();
@@ -520,6 +530,17 @@ bool parseFormXml(std::u16string_view xmlText, Form* form, std::u16string* error
         return false;
     }
     form->title = titleOf(root);
+
+    // `<VerticalScroll>` — свойство самой формы; у групп и страниц своей
+    // прокрутки в формате нет (см. docs/internal/1c-form-and-mxl.md).
+    const std::u16string scroll = elementText(root, u"VerticalScroll");
+    if (scroll == u"Auto") {
+        form->verticalScroll = ScrollPolicy::Auto;
+    } else if (scroll == u"AlwaysShow") {
+        form->verticalScroll = ScrollPolicy::AlwaysShow;
+    } else if (scroll == u"Never") {
+        form->verticalScroll = ScrollPolicy::Never;
+    }
 
     // Порядок важен: AutoCommandBar в XML стоит до ChildItems, и в превью он
     // должен остаться первой строкой.

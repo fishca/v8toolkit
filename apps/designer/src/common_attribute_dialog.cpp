@@ -9,6 +9,8 @@
 #include <QSpinBox>
 #include <QVBoxLayout>
 
+#include "shell/chrome.h"
+
 CommonAttributeDialog::CommonAttributeDialog(const QStringList& catalogs, QWidget* parent)
     : QDialog(parent) {
     setWindowTitle(QStringLiteral("Общий реквизит"));
@@ -50,11 +52,11 @@ CommonAttributeDialog::CommonAttributeDialog(const QStringList& catalogs, QWidge
     fields->addRow(QStringLiteral("Состав (справочники):"), content_);
     fields->addRow(QString(), autoUse_);
     layout->addLayout(fields);
-    auto* hint = new QLabel(
+    auto* hint = v8::shell::label(
         QStringLiteral("Состав — справочники, в таблицы которых добавляется реквизит. "
                        "Табличные части и отдельные реквизиты объектов в этом срезе не "
                        "поддерживаются."),
-        this);
+        v8::shell::LabelRole::Hint, this);
     hint->setWordWrap(true);
     hint->setObjectName(QStringLiteral("contentHint"));
     layout->addWidget(hint);

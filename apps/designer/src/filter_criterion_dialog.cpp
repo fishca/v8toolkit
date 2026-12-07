@@ -7,6 +7,8 @@
 #include <QLineEdit>
 #include <QVBoxLayout>
 
+#include "shell/chrome.h"
+
 FilterCriterionDialog::FilterCriterionDialog(const QStringList& catalogs, QWidget* parent)
     : QDialog(parent) {
     setWindowTitle(QStringLiteral("Критерий отбора"));
@@ -31,7 +33,7 @@ FilterCriterionDialog::FilterCriterionDialog(const QStringList& catalogs, QWidge
     fields->addRow(QStringLiteral("Тип:"), type_);
     fields->addRow(QStringLiteral("Состав:"), content_);
     layout->addLayout(fields);
-    auto* hint = new QLabel(
+    auto* hint = v8::shell::hintLabel(
         QStringLiteral("Тип — ссылочный тип критерия, например Catalog.Справочник1. "
                        "Состав — ссылочные реквизиты через запятую, например "
                        "Catalog.Справочник1.Attribute.РеквизитСсылка. Их тип должен "

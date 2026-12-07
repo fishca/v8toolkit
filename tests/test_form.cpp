@@ -585,6 +585,78 @@ V8_TEST(form_xml_parses_titles_data_paths_and_tables) {
 }
 
 
+V8_TEST(form_xml_parses_stretch_grid_and_scroll) {
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <VerticalScroll>AlwaysShow</VerticalScroll>
+    <AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+    <ChildItems>
+        <UsualGroup name="Колонки" id="3">
+            <Group>Horizontal</Group>
+            <ColumnsCount>2</ColumnsCount>
+            <ChildItems>
+                <InputField name="Первый" id="4">
+                    <HorizontalStretch>true</HorizontalStretch>
+                    <VerticalStretch>true</VerticalStretch>
+                </InputField>
+                <InputField name="Второй" id="5">
+                    <HorizontalStretch>false</HorizontalStretch>
+                </InputField>
+            </ChildItems>
+        </UsualGroup>
+        <Table name="Список" id="6">
+            <VerticalStretch>false</VerticalStretch>
+            <ChildItems/>
+        </Table>
+        <InputField name="Авто" id="7"/>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK(error.empty());
+    CHECK(form.verticalScroll == v8::form::ScrollPolicy::AlwaysShow);
+    CHECK_EQ(form.items.size(), 4u);
+    if (form.items.size() != 4u) {
+        return;
+    }
+    const v8::form::Item& columns = form.items[1];
+    CHECK(columns.type == v8::form::ItemType::Group);
+    CHECK(columns.orientation == 1);
+    CHECK_EQ(columns.columnsCount, 2);
+    CHECK_EQ(columns.children.size(), 2u);
+    if (columns.children.size() == 2u) {
+        const v8::form::Item& first = columns.children[0];
+        CHECK(first.hasHorizontalStretch);
+        CHECK(first.horizontalStretch);
+        CHECK(first.hasVerticalStretch);
+        CHECK(first.verticalStretch);
+        const v8::form::Item& second = columns.children[1];
+        CHECK(second.hasHorizontalStretch);
+        CHECK(!second.horizontalStretch);
+        // Тег VerticalStretch у второго поля отсутствует: у полей это значит
+        // «не растягивать», у таблиц — «растягивать» (см. form_layout).
+        CHECK(!second.hasVerticalStretch);
+        CHECK(!second.verticalStretch);
+    }
+    const v8::form::Item& table = form.items[2];
+    CHECK(table.type == v8::form::ItemType::Table);
+    CHECK(table.hasVerticalStretch);
+    CHECK(!table.verticalStretch);
+    const v8::form::Item& autoField = form.items[3];
+    CHECK(!autoField.hasHorizontalStretch);
+    CHECK(!autoField.hasVerticalStretch);
+
+    // Без `<VerticalScroll>` форма получает платформенное значение по
+    // умолчанию — прокрутку по необходимости.
+    CHECK(v8::form::parseFormXml(
+        u"<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"><ChildItems>"
+        u"<InputField name=\"Поле\" id=\"1\"/></ChildItems></Form>",
+        &form, &error));
+    CHECK(form.verticalScroll == v8::form::ScrollPolicy::UseIfNecessary);
+}
+
+
 V8_TEST(form_xml_writer_updates_extended_properties) {
     const auto path = std::filesystem::temp_directory_path() / "v8_form_writer_props_test.xml";
     std::filesystem::remove(path);

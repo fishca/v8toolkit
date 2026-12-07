@@ -10,6 +10,7 @@
 #include <QStringList>
 #include <QWidget>
 
+class QHBoxLayout;
 class QVBoxLayout;
 
 namespace v8::formui {
@@ -41,6 +42,10 @@ public:
     FieldRow(const QString& caption, QWidget* field, QWidget* parent = nullptr);
 
     void setCaptionWidth(int width);
+    /// Растягивать ли само поле на всю ширину строки.  Для поля с
+    /// `HorizontalStretch=true` пружина после поля снимается: иначе
+    /// свободное место уходит в неё, а поле остаётся своего размера.
+    void setFieldExpanding(bool expanding);
     /// Ширина подписи с учётом двоеточия и небольшого зазора — по ней
     /// выравнивается колонка подписей в группе.
     int captionNaturalWidth() const;
@@ -48,6 +53,8 @@ public:
 private:
     QLabel* caption_ = nullptr;
     QWidget* field_ = nullptr;
+    QHBoxLayout* layout_ = nullptr;
+    bool fieldExpanding_ = false;
 };
 
 /// Поле ввода 1С: белая рамка #a0a0a0, высота 25 px и встроенная кнопка

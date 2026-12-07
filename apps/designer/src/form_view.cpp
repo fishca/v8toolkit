@@ -49,8 +49,11 @@
 #include "formui/form_buttons.h"
 #include "formui/form_containers.h"
 #include "formui/form_fields.h"
+#include "formui/form_layout.h"
 #include "formui/form_style.h"
 #include "formui/form_table.h"
+#include "shell/chrome.h"
+#include "shell/theme.h"
 
 namespace {
 
@@ -158,6 +161,26 @@ QString fieldCaption(const v8::form::Form& form, const v8::form::Item& item) {
     if (key == u"Code") {
         return QStringLiteral("Код");
     }
+    // Стандартные реквизиты объекта платформа хранит английскими именами;
+    // в форме 1С показывает их синонимы, а не «Number».
+    if (key == u"Number") {
+        return QStringLiteral("Номер");
+    }
+    if (key == u"Date") {
+        return QStringLiteral("Дата");
+    }
+    if (key == u"Posted") {
+        return QStringLiteral("Проведён");
+    }
+    if (key == u"DeletionMark") {
+        return QStringLiteral("Пометка удаления");
+    }
+    if (key == u"LineNumber") {
+        return QStringLiteral("N");
+    }
+    if (key == u"Ref") {
+        return QStringLiteral("Ссылка");
+    }
     return key.empty() ? QStringLiteral("Поле") : humanizeName(key);
 }
 
@@ -222,23 +245,6 @@ bool isServiceItem(const v8::form::Item& item) {
     return item.type == v8::form::ItemType::Decoration && item.title.empty();
 }
 
-/// Подпись колонки таблицы: собственный заголовок поля, а при его отсутствии —
-/// имя без префикса таблицы («ТабличнаяЧасть1Реквизит1» → «Реквизит1»).
-QString tableColumnLabel(const v8::form::Item& table, const v8::form::Item& column) {
-    if (!column.title.empty()) {
-        return toQString(column.title);
-    }
-    QString name = toQString(column.name);
-    const QString prefix = toQString(table.name);
-    if (!prefix.isEmpty() && name.startsWith(prefix) && name.size() > prefix.size()) {
-        name = name.mid(prefix.size());
-        if (name.startsWith(QLatin1Char('_'))) {
-            name = name.mid(1);
-        }
-    }
-    return name.isEmpty() ? QStringLiteral("Колонка") : name;
-}
-
 /// Рамка вокруг выбранного в дереве элемента.  Отдельный прозрачный виджет
 /// поверх области прокрутки: собственного «выделения» у произвольных
 /// formui-контролов нет, а менять их стиль на время выбора нельзя.
@@ -266,14 +272,12 @@ protected:
 FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(parent) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 10, 12, 10);
+    layout->setSpacing(v8::shell::spacing());
 
-    header_ = new QLabel(this);
-    header_->setFont(v8::formui::style::font(20, true));
-    header_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kHeading.name());
+    header_ = v8::shell::label(QString(), v8::shell::LabelRole::Title, this);
     header_->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
-    hint_ = new QLabel(this);
-    hint_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kMuted.name());
+    hint_ = v8::shell::label(QString(), v8::shell::LabelRole::Hint, this);
     hint_->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
     tabs_ = new QTabWidget(this);
@@ -291,23 +295,13 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
     leftLayout->setSpacing(6);
     // Дерево элементов и инспектор — закладки одного окна, как в
     // Конфигураторе 1С; вкладки снизу, чтобы не отнимать высоту у списка.
+    // Рисует их Qlementine: своих таблиц стилей у закладок больше нет.
     leftTabs_ = new QTabWidget(leftPanel);
     leftTabs_->setObjectName(QStringLiteral("formLeftTabs"));
     leftTabs_->setTabPosition(QTabWidget::South);
-    leftTabs_->setDocumentMode(false);
+    leftTabs_->setDocumentMode(true);
     leftTabs_->setUsesScrollButtons(true);
     leftTabs_->setElideMode(Qt::ElideRight);
-    leftTabs_->setStyleSheet(QStringLiteral(
-        "QTabWidget::pane { border: 1px solid palette(mid); }"
-        "QTabBar::tab { background: palette(button); color: palette(button-text);"
-        "  border: 1px solid palette(mid); border-top: none;"
-        "  border-bottom-left-radius: 3px; border-bottom-right-radius: 3px;"
-        "  padding: 0px 5px; margin-right: 1px; min-width: 56px;"
-        "  min-height: 17px; font-size: 7.5pt; }"
-        "QTabBar::tab:selected { background: palette(highlight);"
-        "  color: palette(highlighted-text); font-weight: 600;"
-        "  border-color: palette(highlight); }"
-        "QTabBar::tab:hover:!selected { background: palette(alternate-base); }"));
 
     auto* elementsPage = new QWidget(leftTabs_);
     auto* elementsLayout = new QVBoxLayout(elementsPage);
@@ -508,13 +502,14 @@ void FormView::selectFormPage(int index) {
     }
 }
 
+QPixmap FormView::grabPreview() const {
+    if (previewContent_ == nullptr) {
+        return QPixmap();
+    }
+    return previewContent_->grab();
+}
+
 void FormView::refreshAppearance() {
-    if (header_ != nullptr) {
-        header_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kHeading.name());
-    }
-    if (hint_ != nullptr) {
-        hint_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kMuted.name());
-    }
     fillPreview();
     update();
 }
@@ -1404,8 +1399,16 @@ void FormView::fillPreview() {
         previewContent_ = new QWidget(previewArea_);
         previewContent_->setObjectName(QStringLiteral("formPreviewContent"));
         previewContent_->setAttribute(Qt::WA_StyledBackground, true);
-        previewContent_->setStyleSheet(QStringLiteral(
-            "QWidget#formPreviewContent { border: 1px solid #7EA6D8; }"));
+        // Поверхность формы должна занимать всю видимую область, как окно
+        // 1С: тогда таблица с растяжением забирает свободную высоту, а не
+        // рисуется высотой в три демонстрационные строки.
+        previewContent_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
+        // Это не оболочка, а граница самой управляемой формы: цвет берётся из
+        // гаммы формы (formui), поэтому на тёмной гамме рамка не остаётся
+        // светло-голубой.
+        previewContent_->setStyleSheet(
+            QStringLiteral("QWidget#formPreviewContent { border: 1px solid %1; }")
+                .arg(v8::formui::style::kBorder.name()));
         previewLayout_ = new QVBoxLayout(previewContent_);
         previewLayout_->setContentsMargins(16, 12, 16, 16);
         previewLayout_->setSpacing(8);
@@ -1437,7 +1440,7 @@ void FormView::fillPreview() {
         captionWidth = std::clamp(captionWidth, 110, 200);
         for (v8::formui::FieldRow* row : rows) {
             row->setCaptionWidth(captionWidth);
-            row->setMinimumWidth(captionWidth + 150);
+            row->setMinimumWidth(captionWidth + 210);
         }
     }
 
@@ -1459,26 +1462,198 @@ void FormView::fillPreview() {
     };
     previewContent_->setMinimumWidth(hasComplexLayout(hasComplexLayout, form_.items) ? 900 : 600);
 
-    if (previewLayout_->count() == 0) {
-        auto* empty = new QLabel(QStringLiteral("В форме нет видимых элементов."), previewContent_);
-        empty->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kMuted.name());
-        previewLayout_->addWidget(empty);
+    // `<VerticalScroll>` — свойство формы 1С.  У групп своей прокрутки в
+    // формате нет; группу с явной высотой прокручивает QScrollArea, которую
+    // строит buildGroupWidget.
+    switch (form_.verticalScroll) {
+    case v8::form::ScrollPolicy::AlwaysShow:
+        previewArea_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+        break;
+    case v8::form::ScrollPolicy::Never:
+        previewArea_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        break;
+    case v8::form::ScrollPolicy::Auto:
+    case v8::form::ScrollPolicy::UseIfNecessary:
+        previewArea_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        break;
     }
-    previewLayout_->addStretch(1);
+
+    if (previewLayout_->count() == 0) {
+        previewLayout_->addWidget(v8::shell::label(
+            QStringLiteral("В форме нет видимых элементов."),
+            v8::shell::LabelRole::Hint, previewContent_));
+    }
+    // Если что-то растягивается по вертикали (таблица или поле с
+    // VerticalStretch), добавочный stretch-фактор в конце отнял бы у него
+    // свободную высоту.
+    const bool anyGrows =
+        std::any_of(form_.items.begin(), form_.items.end(),
+                    [](const v8::form::Item& item) {
+                        return item.visible &&
+                               v8::formui::layout::growsVertically(item);
+                    });
+    if (!anyGrows) {
+        previewLayout_->addStretch(1);
+    }
 }
 
 void FormView::addItemsToLayout(QVBoxLayout* layout,
                                 const std::vector<v8::form::Item>& items) {
+    using namespace v8::formui::layout;
     for (const v8::form::Item& item : items) {
         if (!item.visible) {
             continue;
         }
         QWidget* widget = buildItemWidget(item);
-        if (widget != nullptr) {
-            registerWidget(item, widget);
-            layout->addWidget(widget);
+        if (widget == nullptr) {
+            continue;
+        }
+        registerWidget(item, widget);
+        applyItemGeometry(widget, item);
+        // Вертикальное место получают элементы, которые в 1С заполняют
+        // свободную высоту: поля с VerticalStretch=true, таблицы (у них это
+        // умолчание) и контейнеры, внутри которых такая таблица есть.
+        int weight = verticalWeight(item);
+        if (weight == 0 && growsVertically(item)) {
+            weight = 1;
+        }
+        layout->addWidget(widget, weight);
+    }
+}
+
+void FormView::applyItemGeometry(QWidget* widget, const v8::form::Item& item) {
+    using namespace v8::formui::layout;
+    // У поля с подписью слева Width относится к самому полю: редактор уже
+    // получил фиксированную ширину в buildFieldWidget, а FieldRow остаётся
+    // шириной «подпись + поле».  Фиксировать ещё и строку значило бы отрезать
+    // подпись от поля.
+    const bool rowCaption =
+        item.type == v8::form::ItemType::Field &&
+        (item.titleLocation == v8::form::TitleLocation::Auto ||
+         item.titleLocation == v8::form::TitleLocation::Left);
+    if (const int width = fixedWidth(item); width > 0 && !rowCaption) {
+        widget->setFixedWidth(width);
+    }
+    if (const int height = fixedHeight(item); height > 0) {
+        // У прокручиваемой группы высоту задаёт её QScrollArea: фиксировать
+        // ещё и саму группу значило бы отрезать заголовок рамки.
+        const bool scrollableGroup =
+            item.type == v8::form::ItemType::Group && item.heightUnits > 0;
+        if (!scrollableGroup) {
+            widget->setFixedHeight(height);
         }
     }
+    QSizePolicy policy = widget->sizePolicy();
+    if (stretchesHorizontally(item)) {
+        policy.setHorizontalPolicy(QSizePolicy::Expanding);
+    }
+    if (stretchesVertically(item)) {
+        policy.setVerticalPolicy(QSizePolicy::Expanding);
+    }
+    widget->setSizePolicy(policy);
+}
+
+bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body) {
+    using namespace v8::formui::layout;
+    bool hasChildren = false;
+
+    if (item.orientation == 1) {
+        if (item.columnsCount > 1) {
+            // Группа с ColumnsCount: элементы идут построчно по N колонок;
+            // колонки делят ширину поровну, как сетка 1С.
+            auto* gridWidget = new QWidget(previewContent_);
+            auto* grid = new QGridLayout(gridWidget);
+            grid->setContentsMargins(0, 0, 0, 0);
+            grid->setHorizontalSpacing(12);
+            grid->setVerticalSpacing(4);
+            const int columns = std::clamp(item.columnsCount, 1, 12);
+            int index = 0;
+            for (const v8::form::Item& child : item.children) {
+                if (!child.visible) {
+                    continue;
+                }
+                QWidget* widget = buildItemWidget(child);
+                if (widget == nullptr) {
+                    continue;
+                }
+                registerWidget(child, widget);
+                applyItemGeometry(widget, child);
+                if (fixedWidth(child) < 0) {
+                    widget->setSizePolicy(QSizePolicy::Expanding,
+                                          widget->sizePolicy().verticalPolicy());
+                }
+                grid->addWidget(widget, index / columns, index % columns,
+                                Qt::AlignTop);
+                ++index;
+                hasChildren = true;
+            }
+            for (int column = 0; column < columns; ++column) {
+                grid->setColumnStretch(column, 1);
+            }
+            if (hasChildren) {
+                body->addWidget(gridWidget);
+            } else {
+                delete gridWidget;
+            }
+            return hasChildren;
+        }
+
+        auto* row = new QWidget(previewContent_);
+        auto* rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(8);
+        bool anyStretch = false;
+        for (const v8::form::Item& child : item.children) {
+            if (!child.visible) {
+                continue;
+            }
+            QWidget* widget = buildItemWidget(child);
+            if (widget == nullptr) {
+                continue;
+            }
+            registerWidget(child, widget);
+            applyItemGeometry(widget, child);
+            // При HorizontalStretch=true ширина — вес, а не размер; при
+            // выключенном растяжении Width фиксирует ширину.
+            const int weight = horizontalWeight(child);
+            rowLayout->addWidget(widget, weight);
+            anyStretch = anyStretch || weight > 0;
+            hasChildren = true;
+        }
+        if (!anyStretch) {
+            rowLayout->addStretch(1);
+        }
+        if (hasChildren) {
+            body->addWidget(row);
+        } else {
+            delete row;
+        }
+        return hasChildren;
+    }
+
+    bool anyStretch = false;
+    for (const v8::form::Item& child : item.children) {
+        if (!child.visible) {
+            continue;
+        }
+        QWidget* widget = buildItemWidget(child);
+        if (widget == nullptr) {
+            continue;
+        }
+        registerWidget(child, widget);
+        applyItemGeometry(widget, child);
+        int weight = verticalWeight(child);
+        if (weight == 0 && growsVertically(child)) {
+            weight = 1;
+        }
+        anyStretch = anyStretch || weight > 0;
+        body->addWidget(widget, weight);
+        hasChildren = true;
+    }
+    if (!anyStretch) {
+        body->addStretch(1);
+    }
+    return hasChildren;
 }
 
 QWidget* FormView::buildItemWidget(const v8::form::Item& item) {
@@ -1595,7 +1770,16 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
             auto* pageLayout = new QVBoxLayout(pageWidget);
             pageLayout->setContentsMargins(10, 10, 10, 10);
             addItemsToLayout(pageLayout, page.children);
-            pageLayout->addStretch(1);
+            // Таблица внутри страницы забирает свободную высоту; если её нет,
+            // страница прижимает содержимое к верху, как в 1С.
+            const bool pageGrows =
+                std::any_of(page.children.begin(), page.children.end(),
+                            [](const v8::form::Item& child) {
+                                return v8::formui::layout::growsVertically(child);
+                            });
+            if (!pageGrows) {
+                pageLayout->addStretch(1);
+            }
             const QString pageTitle =
                 !page.title.empty() ? toQString(page.title)
                                     : (!page.name.empty() ? toQString(page.name)
@@ -1630,67 +1814,28 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
     body->setSpacing(6);
 
     bool hasChildren = false;
-    if (item.orientation == 1) {
-        auto* row = new QWidget(group);
-        if (item.columnsCount > 1) {
-            auto* grid = new QGridLayout(row);
-            grid->setContentsMargins(0, 0, 0, 0);
-            grid->setHorizontalSpacing(12);
-            grid->setVerticalSpacing(4);
-            int index = 0;
-            for (const v8::form::Item& child : item.children) {
-                if (!child.visible) {
-                    continue;
-                }
-                QWidget* widget = buildItemWidget(child);
-                if (widget == nullptr) {
-                    continue;
-                }
-                registerWidget(child, widget);
-                grid->addWidget(widget, index / item.columnsCount,
-                                index % item.columnsCount);
-                ++index;
-                hasChildren = true;
-            }
-            for (int column = 0; column < item.columnsCount; ++column) {
-                grid->setColumnStretch(column, 1);
-            }
-        } else {
-            auto* rowLayout = new QHBoxLayout(row);
-            rowLayout->setContentsMargins(0, 0, 0, 0);
-            rowLayout->setSpacing(8);
-            for (const v8::form::Item& child : item.children) {
-                if (!child.visible) {
-                    continue;
-                }
-                QWidget* widget = buildItemWidget(child);
-                if (widget != nullptr) {
-                    registerWidget(child, widget);
-                    // Явная ширина в единицах формы — доля колонки; без неё
-                    // элемент получает обычный sizeHint, а не 1 % от строки.
-                    // Растяжка 100-width превращала поля в микроколонки.
-                    const int factor = child.widthUnits > 0
-                                           ? std::clamp(child.widthUnits, 1, 200)
-                                           : 0;
-                    rowLayout->addWidget(widget, factor);
-                    hasChildren = true;
-                }
-            }
-            rowLayout->addStretch(1);
-        }
-        body->addWidget(row);
+    if (item.heightUnits > 0) {
+        // Прокручиваемая группа: в 1С размер контейнера ограничивает вложенные
+        // элементы.  Формат формы не хранит отдельного признака прокрутки
+        // группы, поэтому прокрутку даёт явная высота Height — так же, как
+        // платформа ограничивает группу по высоте.
+        auto* scroller = new QScrollArea(group);
+        scroller->setWidgetResizable(true);
+        scroller->setFrameShape(QFrame::NoFrame);
+        scroller->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        auto* content = new QWidget(scroller);
+        auto* contentLayout = new QVBoxLayout(content);
+        contentLayout->setContentsMargins(0, 0, 0, 0);
+        contentLayout->setSpacing(6);
+        hasChildren = layoutGroupChildren(item, contentLayout);
+        scroller->setWidget(content);
+        const int height = v8::formui::layout::fixedHeight(item);
+        scroller->setFixedHeight(height > 0 ? height
+                                            : std::max(60, item.heightUnits *
+                                                               v8::formui::layout::kUnitPx));
+        body->addWidget(scroller);
     } else {
-        for (const v8::form::Item& child : item.children) {
-            if (!child.visible) {
-                continue;
-            }
-            QWidget* widget = buildItemWidget(child);
-            if (widget != nullptr) {
-                registerWidget(child, widget);
-                body->addWidget(widget);
-                hasChildren = true;
-            }
-        }
+        hasChildren = layoutGroupChildren(item, body);
     }
     if (!hasChildren && item.title.empty()) {
         delete group;
@@ -1704,7 +1849,12 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     QWidget* editor = nullptr;
     switch (item.fieldKind) {
     case v8::form::FieldKind::Label: {
-        auto* label = new v8::formui::Label(caption, previewContent_);
+        // У LabelField с TitleLocation=None подписи нет: элемент показывает
+        // значение реквизита.  Имя из DataPath — не текст надписи, иначе
+        // служебные поля («ТипИтогаОстаткаАвансов») превращались в текст.
+        auto* label = new v8::formui::Label(
+            item.titleLocation == v8::form::TitleLocation::None ? QString() : caption,
+            previewContent_);
         label->setWordWrap(true);
         return label;
     }
@@ -1731,7 +1881,7 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     }
     case v8::form::FieldKind::Calendar: {
         auto* date = new v8::formui::DateField(previewContent_);
-        date->setMinimumWidth(140);
+        date->setMinimumWidth(180);
         editor = date;
         break;
     }
@@ -1742,8 +1892,13 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
             previewContent_);
         placeholder->setAlignment(Qt::AlignCenter);
         placeholder->setMinimumHeight(160);
+        // Заглушка табличного документа живёт внутри формы: её рамка и фон —
+        // цвета гаммы формы, а не устройства; QSS здесь только для рамки.
         placeholder->setStyleSheet(
-            QStringLiteral("border: 1px solid #b1b1b1; background: #ffffff; color: #606060;"));
+            QStringLiteral("border: 1px solid %1; background: %2; color: %3;")
+                .arg(v8::formui::style::kBorder.name(),
+                     v8::formui::style::kFieldBackground.name(),
+                     v8::formui::style::kMuted.name()));
         return placeholder;
     }
     case v8::form::FieldKind::Input:
@@ -1755,8 +1910,11 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
                                    ? std::clamp(item.heightUnits * 10, 56, 360)
                                    : 64;
             text->setMinimumHeight(height);
-            if (item.widthUnits > 0) {
+            if (item.widthUnits > 0 &&
+                !v8::formui::layout::stretchesHorizontally(item)) {
                 text->setMinimumWidth(std::clamp(item.widthUnits * 10, 160, 700));
+            } else {
+                text->setMinimumWidth(240);
             }
             editor = text;
             break;
@@ -1766,10 +1924,16 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
             item.fieldKind != v8::form::FieldKind::Unknown) {
             input->setPlaceholderText(toQString(v8::form::fieldKindTitle(item.fieldKind)));
         }
-        if (item.widthUnits > 0) {
+        if (item.widthUnits > 0 &&
+            !v8::formui::layout::stretchesHorizontally(item)) {
             input->setFixedWidth(std::clamp(item.widthUnits * 10, 90, 700));
         } else {
-            input->setMinimumWidth(140);
+            // Автоширина поля в 1С зависит от типа данных.  Тип реквизита в
+            // Form.xml не хранится, поэтому берём типовую ширину поля ввода:
+            // 210 px — это и есть «полоска ввода» 1С для ссылочных полей.
+            // При HorizontalStretch=true Width — вес, а не размер, и ширина
+            // поля должна расти вместе с колонкой.
+            input->setMinimumWidth(210);
         }
         editor = input;
         break;
@@ -1793,7 +1957,8 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
         const int captionWidth =
             qBound(110, row->fontMetrics().horizontalAdvance(caption) + 12, 260);
         row->setCaptionWidth(captionWidth);
-        row->setMinimumWidth(captionWidth + 150);
+        row->setFieldExpanding(v8::formui::layout::stretchesHorizontally(item));
+        row->setMinimumWidth(captionWidth + 210);
         return row;
     }
 
@@ -1864,8 +2029,10 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
         return column.name.empty() ? QStringLiteral("Колонка") : toQString(column.name);
     };
     QStringList headers;
+    /// Ширина колонки в единицах формы 1С; 0 — автоширина.
+    QVector<int> columnWidths;
     const std::function<void(const v8::form::Item&)> collect =
-        [&headers, &collect, &columnLabel](const v8::form::Item& node) {
+        [&headers, &columnWidths, &collect, &columnLabel](const v8::form::Item& node) {
             for (const v8::form::Item& child : node.children) {
                 if (!child.visible || isServiceItem(child)) {
                     continue;
@@ -1873,6 +2040,7 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
                 if (child.type == v8::form::ItemType::Field ||
                     child.type == v8::form::ItemType::Column) {
                     headers << columnLabel(child);
+                    columnWidths.append(child.widthUnits);
                 } else if (child.type == v8::form::ItemType::Group &&
                            (child.groupKind == 8 || child.groupKind == 5 || child.groupKind == 3)) {
                     collect(child);
@@ -1882,18 +2050,41 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
     collect(item);
     if (headers.isEmpty()) {
         headers << QStringLiteral("Колонка 1") << QStringLiteral("Колонка 2");
+        columnWidths << 0 << 0;
     }
 
     auto* table = new v8::formui::Table(previewContent_);
     table->setColumnCount(headers.size());
     table->setHorizontalHeaderLabels(headers);
     table->verticalHeader()->setVisible(false);
-    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    // Явная Width колонки — фиксированная ширина в тех же единицах, что и у
+    // остальных элементов (10 px на единицу); колонки без Width делят остаток.
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    int stretchColumns = 0;
+    for (int index = 0; index < headers.size(); ++index) {
+        const int units = columnWidths.value(index);
+        if (units > 0) {
+            table->setColumnWidth(index, std::clamp(units * 10, 40, 400));
+        } else {
+            table->horizontalHeader()->setSectionResizeMode(index, QHeaderView::Stretch);
+            ++stretchColumns;
+        }
+    }
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setSelectionMode(QAbstractItemView::NoSelection);
     table->setRowCount(3);
-    table->setMinimumHeight(140);
-    table->setMaximumHeight(280);
+    if (v8::formui::layout::stretchesVertically(item)) {
+        // Таблица по умолчанию заполняет высоту страницы; собственные
+        // полосы прокрутки QTableWidget даёт сам.
+        table->setMinimumHeight(120);
+    } else if (const int height = v8::formui::layout::fixedHeight(item); height > 0) {
+        table->setFixedHeight(height);
+    } else {
+        table->setFixedHeight(160);
+    }
+    if (stretchColumns == 0) {
+        table->horizontalHeader()->setStretchLastSection(false);
+    }
     for (int row = 0; row < table->rowCount(); ++row) {
         for (int column = 0; column < table->columnCount(); ++column) {
             table->setItem(row, column, new QTableWidgetItem(QString()));

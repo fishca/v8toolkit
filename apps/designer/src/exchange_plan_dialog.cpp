@@ -8,6 +8,8 @@
 #include <QSpinBox>
 #include <QVBoxLayout>
 
+#include "shell/chrome.h"
+
 ExchangePlanDialog::ExchangePlanDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(QStringLiteral("План обмена"));
     setModal(true);
@@ -37,7 +39,7 @@ ExchangePlanDialog::ExchangePlanDialog(QWidget* parent) : QDialog(parent) {
     fields->addRow(QString(), distributedInfoBase_);
     fields->addRow(QString(), includeConfigurationExtensions_);
     layout->addLayout(fields);
-    auto* hint = new QLabel(
+    auto* hint = v8::shell::hintLabel(
         QStringLiteral("Состав — объекты через запятую: Catalog.Номенклатура, "
                        "Document.Заказ. Суффикс «: allow» включает авторегистрацию "
                        "изменений для объекта. Форматы реквизитов и форм плана в этом "

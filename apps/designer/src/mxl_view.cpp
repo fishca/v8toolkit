@@ -23,6 +23,8 @@
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
+#include "shell/chrome.h"
+
 namespace {
 
 constexpr double kDpi = 96.0;
@@ -770,7 +772,7 @@ MxlView::MxlView(QWidget* parent) : QWidget(parent) {
         zoomLabel_->setText(QStringLiteral("%1%").arg(percent));
     });
 
-    hint_ = new QLabel(this);
+    hint_ = v8::shell::label(QString(), v8::shell::LabelRole::Hint, this);
     hint_->setObjectName(QStringLiteral("contentHint"));
     hint_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     hint_->setWordWrap(true);

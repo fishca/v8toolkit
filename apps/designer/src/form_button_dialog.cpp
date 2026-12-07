@@ -8,6 +8,8 @@
 #include <QLineEdit>
 #include <QVBoxLayout>
 
+#include "shell/chrome.h"
+
 FormButtonDialog::FormButtonDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(QStringLiteral("Новая кнопка"));
     setModal(true);
@@ -17,7 +19,7 @@ FormButtonDialog::FormButtonDialog(QWidget* parent) : QDialog(parent) {
     layout->setContentsMargins(12, 12, 12, 12);
     layout->setSpacing(8);
 
-    auto* hint = new QLabel(
+    auto* hint = v8::shell::hintLabel(
         QStringLiteral("Кнопка добавляется в выбранную группу или командную панель. Пока доступны "
                        "стандартные команды формы; собственная команда — "
                        "следующий шаг."),

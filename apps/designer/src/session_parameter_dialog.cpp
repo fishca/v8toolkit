@@ -8,6 +8,8 @@
 #include <QSpinBox>
 #include <QVBoxLayout>
 
+#include "shell/chrome.h"
+
 SessionParameterDialog::SessionParameterDialog(const QStringList& catalogs, QWidget* parent)
     : QDialog(parent) {
     setWindowTitle(QStringLiteral("Параметр сеанса"));
@@ -39,10 +41,10 @@ SessionParameterDialog::SessionParameterDialog(const QStringList& catalogs, QWid
     fields->addRow(QStringLiteral("Дробная часть:"), fraction_);
     fields->addRow(QStringLiteral("Справочник:"), reference_);
     layout->addLayout(fields);
-    auto* hint = new QLabel(
+    auto* hint = v8::shell::label(
         QStringLiteral("Параметр сеанса хранится только в конфигурации: физической "
                        "таблицы нет, «Обновить БД» для него не требуется."),
-        this);
+        v8::shell::LabelRole::Hint, this);
     hint->setWordWrap(true);
     hint->setObjectName(QStringLiteral("contentHint"));
     layout->addWidget(hint);

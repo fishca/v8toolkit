@@ -11,6 +11,8 @@
 #include <QSpinBox>
 #include <QVBoxLayout>
 
+#include "shell/chrome.h"
+
 using v8::metadata::AttributeKind;
 
 CatalogAttributeDialog::CatalogAttributeDialog(QWidget* parent) : QDialog(parent) {
@@ -58,11 +60,11 @@ CatalogAttributeDialog::CatalogAttributeDialog(QWidget* parent) : QDialog(parent
     form->addRow(QStringLiteral("Комментарий"), comment_);
 
     layout->addLayout(form);
-    auto* hint = new QLabel(
+    auto* hint = v8::shell::label(
         QStringLiteral("Реквизит меняет таблицу справочника, поэтому правка пишется в "
                        "неприменённую конфигурацию. Нажмите «Обновить БД» — конфигуратор "
                        "применит её сам, без установленной 1С."),
-        this);
+        v8::shell::LabelRole::Hint, this);
     hint->setObjectName(QStringLiteral("contentHint"));
     hint->setWordWrap(true);
     hint->setTextInteractionFlags(Qt::TextSelectableByMouse);
