@@ -355,7 +355,11 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
     auto* splitter = new QSplitter(Qt::Horizontal, formPage);
 
     auto* leftPanel = new QWidget(splitter);
-    leftPanel->setMinimumWidth(460);
+    // 260, а не 460: в окне 1280 конфигуратор отдаёт форме подокно ~560 px, и
+    // жёсткие 460 оставляли предпросмотру 90 px — форма из базы выглядела
+    // обрезанной, хотя сетка считалась верно.  Панель элементов уступает
+    // предпросмотру, а не наоборот.
+    leftPanel->setMinimumWidth(240);
     auto* leftLayout = new QVBoxLayout(leftPanel);
     leftLayout->setContentsMargins(0, 0, 0, 0);
     leftLayout->setSpacing(6);
@@ -377,7 +381,7 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
     tree_->setHeaderLabels({QStringLiteral("Элемент"), QStringLiteral("Вид")});
     tree_->setColumnWidth(0, 200);
     tree_->header()->setStretchLastSection(true);
-    tree_->setMinimumWidth(240);
+    tree_->setMinimumWidth(200);
     tree_->setRootIsDecorated(true);
     tree_->setUniformRowHeights(true);
     tree_->setAlternatingRowColors(true);
@@ -415,6 +419,7 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
     leftLayout->addWidget(actions, 0);
 
     previewPanel_ = new QWidget(splitter);
+    previewPanel_->setMinimumWidth(280);
     auto* previewPanelLayout = new QVBoxLayout(previewPanel_);
     previewPanelLayout->setContentsMargins(0, 0, 0, 0);
     previewArea_ = new QScrollArea(previewPanel_);
