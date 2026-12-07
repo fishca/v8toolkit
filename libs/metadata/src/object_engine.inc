@@ -1111,7 +1111,18 @@ void fillObjectProperties(const detail::ObjectKindEntry& entry, std::u16string_v
                           const ObjectReferenceScope& scope,
                           std::vector<std::pair<std::u16string, std::u16string>>* properties) {
     std::vector<CapturedObjectProperty> captured;
-    if (!captureObjectProperties(text, entry.templateText, &captured, nullptr)) {
+    std::u16string_view templateText = entry.templateText;
+    std::u16string truncated;
+    if (std::u16string_view(entry.id) == u"InformationRegister") {
+        // Поля регистра заменяют пустые коллекции шаблона, поэтому хвост
+        // описателя не совпадает с шаблоном; свойства лежат до `},6,`.
+        const std::size_t end = templateText.find(u"},6,");
+        if (end != std::u16string_view::npos) {
+            truncated.assign(templateText.substr(0, end + 4));
+            templateText = truncated;
+        }
+    }
+    if (!captureObjectProperties(text, templateText, &captured, nullptr)) {
         return;
     }
     for (CapturedObjectProperty& item : captured) {
@@ -2167,23 +2178,38 @@ bool readObject(const std::filesystem::path& databasePath, std::u16string_view k
     info->comment = std::move(header.comment);
     const ObjectReferenceScope scope{&rows, &configText};
     fillObjectProperties(*entry, text, scope, &info->properties);
+    if (std::u16string_view(entry->id) == u"InformationRegister") {
+        parseInformationRegisterFields(text, &info->fields, nullptr);
+    }
     if (rawText != nullptr) {
         *rawText = std::move(text);
     }
     return true;
 }
 
-/// Creates the physical table of a kind that needs one (ADR-0113).  Today the
-/// document and document journal tables are created here; other
-/// `createsTables` kinds are not written by the engine yet.
+/// Creates the physical table of a kind that needs one (ADR-0113).  The
+/// document, document journal and information register tables are created
+/// here; other `createsTables` kinds are not written by the engine yet.
 bool createObjectTable(DatabaseEditor& editor, const detail::ObjectKindEntry& entry,
-                       const std::u16string& uuid, std::uint32_t* tableNumber,
-                       std::u16string* error) {
+                       const ObjectDraft& draft, const std::u16string& uuid,
+                       std::uint32_t* tableNumber, std::u16string* error) {
     if (std::u16string_view(entry.id) == u"Document") {
         return createDocumentTable(editor, uuid, tableNumber, error);
     }
     if (std::u16string_view(entry.id) == u"DocumentJournal") {
         return createDocumentJournalTable(editor, uuid, tableNumber, error);
+    }
+    if (std::u16string_view(entry.id) == u"InformationRegister") {
+        // Периодичность — число платформы из свойства `PERIODICITY`; основной
+        // отбор по периоду на таблицу не влияет.
+        bool periodic = false;
+        for (const auto& [key, value] : draft.properties) {
+            if (v8::base::equalsIgnoreCase(key, u"PERIODICITY")) {
+                periodic = v8::base::trim(value) != u"0" && !v8::base::trim(value).empty();
+            }
+        }
+        return createInformationRegisterTable(editor, uuid, draft.fields, periodic, tableNumber,
+                                              error);
     }
     setError(error, u"Вид «" + std::u16string(entry.title) +
                         u"» создаёт таблицы, но движок пока не умеет их создавать");
@@ -2229,6 +2255,50 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
         setError(error, u"Некорректный UUID объекта: «" + uuid + u"»");
         return false;
     }
+    // Поля регистра сведений разрешаются до записи описателя: ссылка цели
+    // ищется в той же конфигурации, что и объект (ADR-0118).
+    ObjectDraft prepared = draft;
+    const bool informationRegister = std::u16string_view(entry->id) == u"InformationRegister";
+    if (informationRegister) {
+        if (prepared.fields.empty()) {
+            setError(error, u"Регистр сведений без измерений и ресурсов платформа не "
+                            u"принимает: укажите хотя бы одно поле");
+            return false;
+        }
+        bool hasDimension = false;
+        for (InformationRegisterFieldDraft& field : prepared.fields) {
+            if (field.kind == InformationRegisterFieldKind::Dimension) {
+                hasDimension = true;
+            }
+            field.name = v8::base::trim(field.name);
+            if (!isValidObjectName(field.name)) {
+                setError(error, u"Недопустимое имя поля регистра: «" + field.name + u"»");
+                return false;
+            }
+            if (field.uuid.empty()) {
+                field.uuid = v8::base::Guid::generate().toString();
+            }
+            if (field.attributeKind != AttributeKind::Reference) {
+                continue;
+            }
+            AttributeResult resolved;
+            resolved.kind = field.attributeKind;
+            std::vector<std::u16string> targets{field.referenceName};
+            if (!resolveDocumentReferenceTargets(rows, targets, &resolved, error)) {
+                return false;
+            }
+            field.referenceUuid = resolved.referenceUuid;
+            field.referenceTypeUuid = resolved.referenceTypeUuid;
+        }
+        if (!hasDimension) {
+            setError(error, u"Регистр сведений без измерений платформа не принимает: "
+                            u"добавьте хотя бы одно измерение");
+            return false;
+        }
+    } else if (!prepared.fields.empty()) {
+        setError(error, u"Поля задаются только у регистра сведений");
+        return false;
+    }
     const std::optional<std::u16string> descriptor = renderObjectText(
         *entry, ObjectReferenceScope{&rows, &configText}, uuid, name, draft.synonym,
         draft.comment, draft.properties, error);
@@ -2236,6 +2306,10 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
         return false;
     }
     std::u16string descriptorText = *descriptor;
+    if (informationRegister &&
+        !replaceInformationRegisterFields(&descriptorText, prepared.fields, error)) {
+        return false;
+    }
     if (!draft.values.empty()) {
         if (entry->valuesCollectionUuid == nullptr) {
             setError(error, u"У вида «" + std::u16string(entry->title) +
@@ -2288,7 +2362,8 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
     // таблица без описателя — тот же безвредный «хвост», что оставляет
     // платформа при удалении объекта (ADR-0044, ADR-0113).
     std::uint32_t tableNumber = 0;
-    if (entry->createsTables && !createObjectTable(editor, *entry, uuid, &tableNumber, error)) {
+    if (entry->createsTables &&
+        !createObjectTable(editor, *entry, prepared, uuid, &tableNumber, error)) {
         return false;
     }
     // Первым пишется описатель: если позже что-то сорвётся, в конфигурации
@@ -2335,6 +2410,15 @@ bool updateObject(DatabaseEditor& editor, const ObjectUpdate& update, ObjectResu
     if (entry == nullptr) {
         setError(error, unknownObjectKindMessage(update.kind));
         return false;
+    }
+    if (std::u16string_view(entry->id) == u"InformationRegister") {
+        for (const auto& [key, value] : update.properties) {
+            if (v8::base::equalsIgnoreCase(key, u"PERIODICITY")) {
+                setError(error, u"Смена периодичности регистра сведений перестраивает "
+                                u"таблицу: пока это делает платформа");
+                return false;
+            }
+        }
     }
     if (entry->storage == ObjectKindStorage::Staged) {
         setError(error, u"Вид «" + std::u16string(entry->title) +

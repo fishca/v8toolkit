@@ -44,6 +44,8 @@ qt_add_executable(v8designer
     src/scheduled_job_dialog.h
     src/object_dialog.cpp
     src/object_dialog.h
+    src/information_register_dialog.cpp
+    src/information_register_dialog.h
     src/catalog_edit.cpp
     src/catalog_edit.h
     src/catalog_edit_dialog.cpp

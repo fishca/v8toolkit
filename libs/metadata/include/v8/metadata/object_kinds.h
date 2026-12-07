@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+#include "v8/metadata/config_writer.h"
+
 namespace v8::storage {
 class DatabaseEditor;
 } // namespace v8::storage
@@ -192,6 +194,9 @@ struct ObjectInfo {
     /// order of `objectKindProperties`.  Empty when the descriptor text does
     /// not match the kind template.
     std::vector<std::pair<std::u16string, std::u16string>> properties;
+    /// Measurements and resources of an information register, in descriptor
+    /// order (ADR-0118).  Empty for every other kind.
+    std::vector<InformationRegisterFieldInfo> fields;
 };
 
 /// Draft of a new object: name is validated and must be free; an empty uuid
@@ -207,6 +212,10 @@ struct ObjectDraft {
     /// Child values written together with the descriptor (ADR-0112): empty for
     /// kinds without a values collection, an empty UUID is generated.
     std::vector<ObjectValueInfo> values;
+    /// Measurements and resources of an information register (ADR-0118).
+    /// Required for `InformationRegister`: the platform refuses a register
+    /// with no fields at all.
+    std::vector<InformationRegisterFieldDraft> fields;
 };
 
 /// Changes of an existing object; empty optionals mean "leave as is".

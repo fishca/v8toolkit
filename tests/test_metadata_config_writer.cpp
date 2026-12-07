@@ -8576,3 +8576,209 @@ V8_TEST(metadata_document_journal_columns_round_trip) {
         CHECK(problems.empty());
     }
 }
+
+V8_TEST(metadata_information_register_round_trip) {
+    TempFile file("information_register");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string registerUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult created;
+        v8::metadata::ObjectDraft document;
+        document.kind = u"Document";
+        document.name = u"Контрагент";
+        CHECK(v8::metadata::addObject(*editor, document, &created, &error));
+
+        v8::metadata::ObjectDraft registerDraft;
+        registerDraft.kind = u"InformationRegister";
+        registerDraft.name = u"НашРегистр";
+        registerDraft.synonym = u"Наш регистр";
+        v8::metadata::InformationRegisterFieldDraft dimension;
+        dimension.kind = v8::metadata::InformationRegisterFieldKind::Dimension;
+        dimension.name = u"Контрагент";
+        dimension.synonym = u"Контрагент";
+        dimension.attributeKind = v8::metadata::AttributeKind::Reference;
+        dimension.referenceName = u"Document.Контрагент";
+        v8::metadata::InformationRegisterFieldDraft resource;
+        resource.kind = v8::metadata::InformationRegisterFieldKind::Resource;
+        resource.name = u"Сумма";
+        resource.attributeKind = v8::metadata::AttributeKind::Number;
+        resource.digits = 10;
+        resource.fraction = 2;
+        registerDraft.fields = {dimension, resource};
+        registerDraft.properties.emplace_back(u"PERIODICITY", u"4");
+        registerDraft.properties.emplace_back(u"STANDARDCOMMANDS", u"1");
+        registerDraft.properties.emplace_back(u"MAINFILTER", u"1");
+        CHECK(v8::metadata::addObject(*editor, registerDraft, &created, &error));
+        registerUuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    // Регистр без полей платформа не принимает — движок отклоняет.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft empty;
+        empty.kind = u"InformationRegister";
+        empty.name = u"Пустой";
+        v8::metadata::ObjectResult result;
+        CHECK(!v8::metadata::addObject(*editor, empty, &result, &error));
+        CHECK(error.find(u"без измерений") != std::u16string::npos);
+        v8::metadata::ObjectDraft onlyResource;
+        onlyResource.kind = u"InformationRegister";
+        onlyResource.name = u"ТолькоРесурс";
+        v8::metadata::InformationRegisterFieldDraft resourceOnly;
+        resourceOnly.kind = v8::metadata::InformationRegisterFieldKind::Resource;
+        resourceOnly.name = u"Сумма";
+        resourceOnly.attributeKind = v8::metadata::AttributeKind::Number;
+        onlyResource.fields = {resourceOnly};
+        CHECK(!v8::metadata::addObject(*editor, onlyResource, &result, &error));
+        CHECK(error.find(u"без измерений") != std::u16string::npos);
+    }
+
+    v8::metadata::ObjectInfo info;
+    std::u16string descriptor;
+    CHECK(v8::metadata::readObject(file.path(), u"InformationRegister", u"НашРегистр", &info,
+                                   &error, &descriptor));
+    CHECK_EQ(info.fields.size(), 2u);
+    if (info.fields.size() == 2u) {
+        CHECK(info.fields[0].kind == v8::metadata::InformationRegisterFieldKind::Dimension);
+        CHECK_EQ(info.fields[0].name, u"Контрагент");
+        CHECK(info.fields[0].attributeKind == v8::metadata::AttributeKind::Reference);
+        CHECK(info.fields[1].kind == v8::metadata::InformationRegisterFieldKind::Resource);
+        CHECK_EQ(info.fields[1].name, u"Сумма");
+        CHECK_EQ(info.fields[1].typeText, u"Число(10,2)");
+    }
+    CHECK(descriptor.find(u"{13134202-f60b-11d5-a3c7-0050bae0a776,1,{{8,") !=
+          std::u16string::npos);
+    CHECK(descriptor.find(u"{13134203-f60b-11d5-a3c7-0050bae0a776,1,{{10,") !=
+          std::u16string::npos);
+    CHECK(descriptor.find(u"{\"Pattern\",\r\n{\"#\",") != std::u16string::npos);
+    CHECK(descriptor.find(u"{\"Pattern\",\r\n{\"N\",10,2,0}") != std::u16string::npos);
+    CHECK_EQ(info.properties.size(), 4u);
+
+    const auto readSchema = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* schema = database->findTable(u"DBSCHEMA");
+        if (schema == nullptr) {
+            return false;
+        }
+        std::vector<std::uint8_t> payload;
+        if (!readBlobPayload(*schema, 0, u"SERIALIZEDDATA", payload, &error)) {
+            return false;
+        }
+        *out = textOfPayload(payload);
+        return true;
+    };
+    const auto readDbNames = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* params = database->findTable(u"PARAMS");
+        if (params == nullptr) {
+            return false;
+        }
+        std::vector<FileRecord> rows;
+        if (!readFiles(*params, rows, &error)) {
+            return false;
+        }
+        for (const FileRecord& row : rows) {
+            if (row.name == u"DBNames") {
+                *out = v8::base::fromUtf8(textOf(row));
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto numberAfter = [](std::u16string_view text, std::u16string_view marker) {
+        std::u16string number;
+        const std::size_t at = text.find(marker);
+        if (at == std::u16string_view::npos) {
+            return number;
+        }
+        std::size_t pos = at + marker.size();
+        while (pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9') {
+            number.push_back(text[pos]);
+            ++pos;
+        }
+        return number;
+    };
+
+    std::u16string dbNames;
+    CHECK(readDbNames(&dbNames));
+    const std::u16string table = numberAfter(dbNames, u"{" + registerUuid + u",\"InfoRg\",");
+    CHECK(!table.empty());
+    std::u16string dimensionField;
+    std::u16string resourceField;
+    if (info.fields.size() == 2u) {
+        dimensionField = numberAfter(dbNames, u"{" + info.fields[0].uuid + u",\"Fld\",");
+        resourceField = numberAfter(dbNames, u"{" + info.fields[1].uuid + u",\"Fld\",");
+        CHECK(!dimensionField.empty());
+        CHECK(!resourceField.empty());
+    }
+    std::u16string schema;
+    CHECK(readSchema(&schema));
+    CHECK(schema.find(u"{\"InfoRg" + table + u"\",\"N\"," + table + u",\"\",") !=
+          std::u16string::npos);
+    CHECK(schema.find(u"{\"ByPeriod\",1,") != std::u16string::npos);
+    CHECK(schema.find(u"{\"ByDims\",1,") != std::u16string::npos);
+    CHECK(schema.find(u"{\"Fld" + dimensionField + u"\",0,\r\n{1,\r\n{\"R\",0,0,") !=
+          std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* registerTable =
+                database->findTable(u"_InfoRg" + table);
+            CHECK(registerTable != nullptr);
+            if (registerTable != nullptr) {
+                CHECK(registerTable->findField(u"_PERIOD") != nullptr);
+                CHECK(registerTable->findField(u"_FLD" + dimensionField + u"RREF") != nullptr);
+                CHECK(registerTable->findField(u"_FLD" + resourceField) != nullptr);
+            }
+        }
+    }
+    {
+        std::vector<std::u16string> problems;
+        CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+        CHECK(problems.empty());
+    }
+    // Удаление — общий движок: описатель и запись списка уходят, таблица
+    // остаётся, как у платформы.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult result;
+        CHECK(v8::metadata::removeObject(*editor, u"InformationRegister", u"НашРегистр", &error));
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::ObjectInfo> registers;
+    CHECK(v8::metadata::listObjects(file.path(), u"InformationRegister", &registers, &error));
+    CHECK(registers.empty());
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            CHECK(database->findTable(u"_InfoRg" + table) != nullptr);
+        }
+    }
+}

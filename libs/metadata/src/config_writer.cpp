@@ -6757,6 +6757,8 @@ std::u16string attributeTypeText(AttributeKind kind, std::uint32_t length, std::
         return u"Дата";
     case AttributeKind::Boolean:
         return u"Булево";
+    case AttributeKind::Reference:
+        return u"СправочникСсылка";
     case AttributeKind::String:
     default:
         return u"Строка(" + numberText(length) + u")";
@@ -12968,6 +12970,7 @@ bool removeExchangePlan(DatabaseEditor& editor, std::u16string_view uuid,
 #include "document_attributes.inc"
 #include "document_tabulars.inc"
 #include "document_journal_columns.inc"
+#include "information_registers.inc"
 
 #include "filter_criteria.inc"
 #include "event_subscriptions.inc"

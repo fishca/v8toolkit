@@ -220,6 +220,10 @@ void printUsage() {
               u"Document.<имя>.Attribute.<имя>[;…]");
     printLine(u"  v8tool 1cd setjournalcolumn|removejournalcolumn <база> <журнал> <имя> "
               u"[--new-name|--references|--synonym|--comment]");
+    printLine(u"  v8tool 1cd inforegisters <файл.1CD>  регистры сведений");
+    printLine(u"  v8tool 1cd inforegisterfields <файл.1CD> <имя>  измерения и ресурсы");
+    printLine(u"  v8tool 1cd addinforegister <файл.1CD> <имя> --dimension <имя:тип> "
+              u"[--resource <имя:тип>]… [--periodicity …]");
     printLine(u"  v8tool 1cd planforms <файл.1CD> <план>  формы плана обмена");    printLine(u"  v8tool 1cd addplanform <файл.1CD> <план> <имя> [--synonym] [--from]");
     printLine(u"  v8tool 1cd setplanform <файл.1CD> <план> <имя> [--new-name|--synonym]");
     printLine(u"  v8tool 1cd removeplanform <файл.1CD> <план> <имя>  удалить форму плана");
@@ -4327,6 +4331,158 @@ int saveObjectValues(const std::filesystem::path& basePath, std::u16string_view 
     return 0;
 }
 
+/// Регистры сведений (ADR-0118): список, поля и создание с измерениями и
+/// ресурсами.  Периодичность задаётся именем платформы (`Nonperiodical`,
+/// `Day`, …) или числом 0..7.
+int runInformationRegisterFields(const std::filesystem::path& basePath,
+                                 const std::string& nameUtf8) {
+    v8::metadata::ObjectInfo info;
+    std::u16string error;
+    if (!v8::metadata::readObject(basePath, u"InformationRegister",
+                                  v8::base::fromUtf8(nameUtf8), &info, &error)) {
+        printError(error);
+        return 1;
+    }
+    if (info.fields.empty()) {
+        printLine(u"Полей нет");
+        return 0;
+    }
+    printLine(padRight(u"Вид", 14) + padRight(u"Имя", 24) + padRight(u"Тип", 20) +
+              padRight(u"Синоним", 24) + u"UUID");
+    for (const v8::metadata::InformationRegisterFieldInfo& field : info.fields) {
+        const std::u16string kind = field.kind == v8::metadata::InformationRegisterFieldKind::Dimension
+                                        ? u"Измерение"
+                                        : u"Ресурс";
+        printLine(padRight(kind, 14) + padRight(field.name, 24) + padRight(field.typeText, 20) +
+                  padRight(field.synonym, 24) + field.uuid);
+    }
+    return 0;
+}
+
+int runAddInformationRegister(const std::filesystem::path& basePath, const std::string& nameUtf8,
+                              const std::vector<std::string>& args,
+                              v8::storage::WriteOptions options) {
+    v8::metadata::ObjectDraft draft;
+    draft.kind = u"InformationRegister";
+    draft.name = v8::base::fromUtf8(nameUtf8);
+    std::u16string periodicity = u"0";
+    std::u16string error;
+    const auto addField = [&](const std::string& spec, bool resource) {
+        const std::size_t colon = spec.find(':');
+        if (colon == std::string::npos) {
+            error = u"Поле задаётся как <имя:тип>, например Валюта:ref:Catalog.Валюты";
+            return false;
+        }
+        v8::metadata::InformationRegisterFieldDraft field;
+        field.kind = resource ? v8::metadata::InformationRegisterFieldKind::Resource
+                              : v8::metadata::InformationRegisterFieldKind::Dimension;
+        field.name = v8::base::fromUtf8(spec.substr(0, colon));
+        v8::metadata::CatalogAttributeDraft parsed;
+        if (!parseAttributeType(spec.substr(colon + 1), &parsed, &error)) {
+            return false;
+        }
+        field.attributeKind = parsed.kind;
+        field.length = parsed.length;
+        field.digits = parsed.digits;
+        field.fraction = parsed.fraction;
+        field.referenceName = parsed.referenceName;
+        draft.fields.push_back(std::move(field));
+        return true;
+    };
+    const auto periodicityNumber = [](const std::u16string& value) -> std::optional<std::uint32_t> {
+        if (value.size() == 1 && value[0] >= u'0' && value[0] <= u'7') {
+            return static_cast<std::uint32_t>(value[0] - u'0');
+        }
+        const std::pair<const char16_t*, std::uint32_t> known[] = {
+            {u"Nonperiodical", 0}, {u"Second", 1}, {u"Minute", 2}, {u"Hour", 3},
+            {u"Day", 4},           {u"Month", 5},  {u"Quarter", 6}, {u"Year", 7},
+        };
+        for (const auto& [name, number] : known) {
+            if (v8::base::equalsIgnoreCase(name, value)) {
+                return number;
+            }
+        }
+        return std::nullopt;
+    };
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const auto takeValue = [&](const char* flag, std::string& value) {
+            const std::string key(flag);
+            if (args[i] == key && i + 1 < args.size()) {
+                value = args[++i];
+                return true;
+            }
+            if (args[i].rfind(key + "=", 0) == 0) {
+                value = args[i].substr(key.size() + 1);
+                return true;
+            }
+            return false;
+        };
+        std::string value;
+        if (takeValue("--dimension", value)) {
+            if (!addField(value, false)) {
+                printError(error);
+                return 2;
+            }
+        } else if (takeValue("--resource", value)) {
+            if (!addField(value, true)) {
+                printError(error);
+                return 2;
+            }
+        } else if (takeValue("--synonym", value)) {
+            draft.synonym = v8::base::fromUtf8(value);
+        } else if (takeValue("--comment", value)) {
+            draft.comment = v8::base::fromUtf8(value);
+        } else if (takeValue("--periodicity", value)) {
+            const std::optional<std::uint32_t> number =
+                periodicityNumber(v8::base::fromUtf8(value));
+            if (!number.has_value()) {
+                printError(u"Неизвестная периодичность: " + v8::base::fromUtf8(value));
+                return 2;
+            }
+            periodicity = v8::base::fromUtf8(std::to_string(*number));
+        } else if (args[i] == "--dry-run") {
+            options.dryRun = true;
+        } else if (args[i] == "--no-backup") {
+            options.backup = false;
+        } else {
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+    }
+    if (draft.fields.empty()) {
+        printError(u"Регистр без полей платформа не принимает: укажите --dimension <имя:тип> "
+                   u"или --resource <имя:тип>");
+        return 2;
+    }
+    if (std::none_of(draft.fields.begin(), draft.fields.end(),
+                     [](const v8::metadata::InformationRegisterFieldDraft& field) {
+                         return field.kind ==
+                                v8::metadata::InformationRegisterFieldKind::Dimension;
+                     })) {
+        printError(u"Регистр сведений без измерений платформа не принимает: укажите "
+                   u"--dimension <имя:тип>");
+        return 2;
+    }
+    const bool periodic = periodicity != u"0";
+    draft.properties.emplace_back(u"PERIODICITY", periodicity);
+    draft.properties.emplace_back(u"STANDARDCOMMANDS", u"1");
+    draft.properties.emplace_back(u"MAINFILTER", periodic ? u"1" : u"0");
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(basePath, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::ObjectResult result;
+    if (!v8::metadata::addObject(*editor, draft, &result, &error) || !editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Регистр сведений «" + result.name + u"» создан" +
+              (options.dryRun ? u" (проверка, файл не изменён)" : u""));
+    return 0;
+}
+
 } // namespace
 
 /// Значения вида, у которого коллекция значений лежит в описателе
@@ -4690,6 +4846,31 @@ int runOneCd(const std::vector<std::string>& args,
     if (subcommand == "objects" || subcommand == "object" || subcommand == "addobject" ||
         subcommand == "setobject" || subcommand == "removeobject") {
         return runObjectKindCommand(subcommand, args, paths);
+    }
+    if (subcommand == "inforegisters") {
+        std::vector<std::string> adjusted(args);
+        adjusted.emplace_back("--kind");
+        adjusted.emplace_back("InformationRegister");
+        return runObjectKindCommand("objects", adjusted, paths);
+    }
+    if (subcommand == "inforegisterfields") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd inforegisterfields <база> <имя>");
+            return 2;
+        }
+        return runInformationRegisterFields(paths[3], args[4]);
+    }
+    if (subcommand == "addinforegister") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd addinforegister <база> <имя> "
+                       u"--dimension <имя:тип> [--resource <имя:тип>]… "
+                       u"[--periodicity Nonperiodical|Second|Minute|Hour|Day|Month|Quarter|Year] "
+                       u"[--synonym <текст>] [--comment <текст>] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        std::vector<std::string> rest(args.begin() + 5, args.end());
+        return runAddInformationRegister(paths[3], args[4], rest, options);
     }
     if (subcommand == "values" || subcommand == "addvalue" || subcommand == "setvalue" ||
         subcommand == "removevalue" || subcommand == "movevalue") {

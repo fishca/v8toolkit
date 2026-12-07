@@ -1,5 +1,7 @@
 #include "main_window.h"
 
+#include "information_register_dialog.h"
+
 #include <algorithm>
 #include <filesystem>
 #include <memory>
@@ -4081,6 +4083,65 @@ bool MainWindow::removeScheduledJob(int categoryIndex, int objectIndex, bool int
     return true;
 }
 
+namespace {
+
+/// Тип поля регистра из диалога: `Строка(20)`, `Число(10,2)`, `Дата`,
+/// `Булево` или путь ссылки `Catalog.Валюты` / `Document.Заказ`.
+bool parseInformationRegisterFieldType(const QString& text,
+                                       v8::metadata::InformationRegisterFieldDraft* field) {
+    const QString type = text.trimmed();
+    if (type.startsWith(QStringLiteral("Catalog.")) ||
+        type.startsWith(QStringLiteral("Document."))) {
+        field->attributeKind = v8::metadata::AttributeKind::Reference;
+        field->referenceName = type.toStdU16String();
+        return true;
+    }
+    const auto qualifiers = [&](int* first, int* second) {
+        const int open = type.indexOf(QLatin1Char('('));
+        const int close = type.indexOf(QLatin1Char(')'));
+        if (open < 0 || close <= open) {
+            return;
+        }
+        const QStringList parts =
+            type.mid(open + 1, close - open - 1).split(QLatin1Char(','));
+        if (!parts.isEmpty()) {
+            *first = parts[0].trimmed().toInt();
+        }
+        if (second != nullptr && parts.size() > 1) {
+            *second = parts[1].trimmed().toInt();
+        }
+    };
+    if (type.startsWith(QStringLiteral("Строка"))) {
+        field->attributeKind = v8::metadata::AttributeKind::String;
+        int length = field->length;
+        qualifiers(&length, nullptr);
+        if (length > 0) {
+            field->length = static_cast<std::uint32_t>(length);
+        }
+        return true;
+    }
+    if (type.startsWith(QStringLiteral("Число"))) {
+        field->attributeKind = v8::metadata::AttributeKind::Number;
+        int digits = static_cast<int>(field->digits);
+        int fraction = static_cast<int>(field->fraction);
+        qualifiers(&digits, &fraction);
+        field->digits = static_cast<std::uint32_t>(digits);
+        field->fraction = static_cast<std::uint32_t>(fraction);
+        return true;
+    }
+    if (type == QStringLiteral("Дата")) {
+        field->attributeKind = v8::metadata::AttributeKind::Date;
+        return true;
+    }
+    if (type == QStringLiteral("Булево")) {
+        field->attributeKind = v8::metadata::AttributeKind::Boolean;
+        return true;
+    }
+    return false;
+}
+
+} // namespace
+
 bool MainWindow::addObjectKindFromTree(const std::u16string& kindId) {
     if (cfReader_ == nullptr) {
         return false;
@@ -4088,6 +4149,79 @@ bool MainWindow::addObjectKindFromTree(const std::u16string& kindId) {
     const v8::metadata::ObjectKindInfo* kind = v8::metadata::findObjectKind(kindId);
     if (kind == nullptr) {
         return false;
+    }
+    if (kind->id == u"InformationRegister") {
+        InformationRegisterDialog dialog(this);
+        if (dialog.exec() != QDialog::Accepted) {
+            return false;
+        }
+        const InformationRegisterForm form = dialog.form();
+        if (form.name.trimmed().isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("Регистр сведений"),
+                                 QStringLiteral("Укажите имя регистра"));
+            return false;
+        }
+        v8::metadata::ObjectDraft draft;
+        draft.kind = kind->id;
+        draft.name = form.name.toStdU16String();
+        draft.synonym = form.synonym.toStdU16String();
+        draft.comment = form.comment.toStdU16String();
+        const std::pair<QString, const char16_t*> periodicities[] = {
+            {QStringLiteral("Nonperiodical"), u"0"},
+            {QStringLiteral("Day"), u"4"},
+            {QStringLiteral("Month"), u"5"},
+            {QStringLiteral("Quarter"), u"6"},
+            {QStringLiteral("Year"), u"7"},
+        };
+        std::u16string periodicity = u"0";
+        for (const auto& [name, number] : periodicities) {
+            if (name == form.periodicity) {
+                periodicity = number;
+            }
+        }
+        draft.properties.emplace_back(u"PERIODICITY", periodicity);
+        draft.properties.emplace_back(u"STANDARDCOMMANDS", u"1");
+        draft.properties.emplace_back(u"MAINFILTER", periodicity == u"0" ? u"0" : u"1");
+        for (const InformationRegisterFieldForm& item : form.fields) {
+            if (item.name.trimmed().isEmpty()) {
+                QMessageBox::warning(this, QStringLiteral("Регистр сведений"),
+                                     QStringLiteral("У каждого поля должно быть имя"));
+                return false;
+            }
+            v8::metadata::InformationRegisterFieldDraft field;
+            field.kind = item.kind == QStringLiteral("Resource")
+                             ? v8::metadata::InformationRegisterFieldKind::Resource
+                             : v8::metadata::InformationRegisterFieldKind::Dimension;
+            field.name = item.name.toStdU16String();
+            if (!parseInformationRegisterFieldType(item.type, &field)) {
+                QMessageBox::warning(
+                    this, QStringLiteral("Регистр сведений"),
+                    QStringLiteral("Неизвестный тип поля «%1»: Строка(20), Число(10,2), Дата, "
+                                   "Булево или Catalog.Имя / Document.Имя")
+                        .arg(item.type));
+                return false;
+            }
+            draft.fields.push_back(std::move(field));
+        }
+        if (draft.fields.empty()) {
+            QMessageBox::warning(this, QStringLiteral("Регистр сведений"),
+                                 QStringLiteral("Платформа не принимает регистр без измерений и "
+                                                "ресурсов: добавьте хотя бы одно поле"));
+            return false;
+        }
+        bool hasDimension = false;
+        for (const v8::metadata::InformationRegisterFieldDraft& field : draft.fields) {
+            if (field.kind == v8::metadata::InformationRegisterFieldKind::Dimension) {
+                hasDimension = true;
+            }
+        }
+        if (!hasDimension) {
+            QMessageBox::warning(this, QStringLiteral("Регистр сведений"),
+                                 QStringLiteral("Платформа не принимает регистр без измерений: "
+                                                "добавьте хотя бы одно измерение"));
+            return false;
+        }
+        return createObjectKind(draft);
     }
     ObjectDialog dialog(toQString(kind->id), this);
     if (dialog.exec() != QDialog::Accepted) {
@@ -4163,6 +4297,38 @@ bool MainWindow::addObjectKindByName(const QString& kind, const QString& name) {
     v8::metadata::ObjectDraft draft;
     draft.kind = info->id;
     draft.name = name.toStdU16String();
+    return createObjectKind(draft);
+}
+
+bool MainWindow::addInformationRegisterByName(const QString& name, const QString& dimension,
+                                              const QString& resource) {
+    v8::metadata::ObjectDraft draft;
+    draft.kind = u"InformationRegister";
+    draft.name = name.toStdU16String();
+    draft.properties.emplace_back(u"PERIODICITY", u"0");
+    draft.properties.emplace_back(u"STANDARDCOMMANDS", u"1");
+    draft.properties.emplace_back(u"MAINFILTER", u"0");
+    const std::pair<QString, bool> specs[] = {{dimension, false}, {resource, true}};
+    for (const auto& [spec, resourceField] : specs) {
+        if (spec.trimmed().isEmpty()) {
+            continue;
+        }
+        const int colon = spec.indexOf(QLatin1Char(':'));
+        if (colon <= 0) {
+            appendOutput(QStringLiteral("Поле задаётся как имя:тип"));
+            return false;
+        }
+        v8::metadata::InformationRegisterFieldDraft field;
+        field.kind = resourceField
+                         ? v8::metadata::InformationRegisterFieldKind::Resource
+                         : v8::metadata::InformationRegisterFieldKind::Dimension;
+        field.name = spec.left(colon).toStdU16String();
+        if (!parseInformationRegisterFieldType(spec.mid(colon + 1), &field)) {
+            appendOutput(QStringLiteral("Неизвестный тип поля: ") + spec.mid(colon + 1));
+            return false;
+        }
+        draft.fields.push_back(std::move(field));
+    }
     return createObjectKind(draft);
 }
 

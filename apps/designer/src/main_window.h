@@ -144,6 +144,11 @@ public:
     bool addDocumentJournalColumnByName(const QString& journal, const QString& name,
                                         const QString& references);
 
+    /// Smoke-путь: создать регистр сведений с измерением и ресурсом
+    /// (`--add-inforegister`); тип задаётся как `Строка(20)` или `Catalog.Имя`.
+    bool addInformationRegisterByName(const QString& name, const QString& dimension,
+                                      const QString& resource);
+
     /// Графы журнала документов (ADR-0117): диалог, запись и применение без
     /// платформы.  Графа — элемент коллекции `5aee69df-…`, который ссылается на
     /// реквизиты зарегистрированных документов; поле таблицы журнала

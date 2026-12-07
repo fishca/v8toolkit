@@ -169,6 +169,10 @@ int main(int argc, char** argv) {
             i += 2;
             continue;
         }
+        if (argument == QStringLiteral("--add-inforegister")) {
+            i += 3;
+            continue;
+        }
         if (argument == QStringLiteral("--open-form-xml")) {
             ++i;
             continue;
@@ -251,6 +255,17 @@ int main(int argc, char** argv) {
     if (addObjectKindIndex >= 0 && addObjectKindIndex + 2 < arguments.size()) {
         if (!window.addObjectKindByName(arguments.at(addObjectKindIndex + 1),
                                         arguments.at(addObjectKindIndex + 2))) {
+            catalogFailed = true;
+        }
+    }
+
+    // `--add-inforegister <имя> <измерение:тип> <ресурс:тип>`: тот же путь,
+    // что у диалога создания регистра (ADR-0118).
+    const int addInfoRegisterIndex = arguments.indexOf(QStringLiteral("--add-inforegister"));
+    if (addInfoRegisterIndex >= 0 && addInfoRegisterIndex + 3 < arguments.size()) {
+        if (!window.addInformationRegisterByName(arguments.at(addInfoRegisterIndex + 1),
+                                                 arguments.at(addInfoRegisterIndex + 2),
+                                                 arguments.at(addInfoRegisterIndex + 3))) {
             catalogFailed = true;
         }
     }

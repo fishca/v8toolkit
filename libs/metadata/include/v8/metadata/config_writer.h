@@ -234,6 +234,66 @@ struct AttributeResult {
     std::vector<std::u16string> referenceNames;
 };
 
+/// Поле регистра сведений: измерение или ресурс (коллекции `13134203` и
+/// `13134202` описателя).  Реквизит регистра (`13134205`) пока не пишется.
+enum class InformationRegisterFieldKind {
+    Dimension,
+    Resource,
+};
+
+struct InformationRegisterFieldDraft {
+    InformationRegisterFieldKind kind = InformationRegisterFieldKind::Dimension;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    /// Идентификатор поля; пустой — движок генерирует и записывает его в
+    /// описатель и в `DBNames` одним и тем же.
+    std::u16string uuid;
+    AttributeKind attributeKind = AttributeKind::String;
+    std::uint32_t length = 20;
+    std::uint32_t digits = 10;
+    std::uint32_t fraction = 2;
+    /// Для `Reference`: путь цели `Catalog.<имя>` или `Document.<имя>`.
+    std::u16string referenceName;
+    /// Заполняются движком при создании: UUID объекта-цели, UUID типа ссылки
+    /// из заголовка его описателя и имя таблицы-цели в `DBSCHEMA`
+    /// (`Reference57`, `Document75`).
+    std::u16string referenceUuid;
+    std::u16string referenceTypeUuid;
+    std::u16string referenceTable;
+};
+
+struct InformationRegisterFieldInfo {
+    std::u16string uuid;
+    InformationRegisterFieldKind kind = InformationRegisterFieldKind::Dimension;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    AttributeKind attributeKind = AttributeKind::String;
+    std::uint32_t length = 0;
+    std::uint32_t digits = 0;
+    std::uint32_t fraction = 0;
+    std::u16string typeText;
+    /// Для ссылки: UUID типа и имя цели (для диалога правки).
+    std::u16string referenceTypeUuid;
+    std::u16string referenceName;
+};
+
+/// Создаёт физическую таблицу `_InfoRg<номер>` с полями измерений и ресурсов
+/// и записями `DBSCHEMA`/`DBNames` (ADR-0118).  Номера полей берутся из
+/// счётчика `Fld` таблицы `DBNames`; аддитивные изменения состава полей после
+/// создания пока выполняются платформой.
+bool createInformationRegisterTable(v8::storage::DatabaseEditor& editor,
+                                    const std::u16string& objectUuid,
+                                    const std::vector<InformationRegisterFieldDraft>& fields,
+                                    bool periodic, std::uint32_t* tableNumber,
+                                    std::u16string* error);
+
+/// Читает измерения и ресурсы из описателя регистра.
+bool parseInformationRegisterFields(std::u16string_view descriptorText,
+                                    std::vector<InformationRegisterFieldInfo>* fields,
+                                    std::u16string* error);
+
 /// Реквизиты справочника из текущей конфигурации (применённой или
 /// неприменённой — как их видит конфигуратор, ADR-0030).
 bool readCatalogAttributes(const std::filesystem::path& databasePath, std::u16string_view catalog,
