@@ -13,6 +13,8 @@
 #include <QTimeEdit>
 #include <QVBoxLayout>
 
+#include "shell/chrome.h"
+
 ScheduledJobDialog::ScheduledJobDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(QStringLiteral("Регламентное задание"));
     setModal(true);
@@ -75,7 +77,7 @@ ScheduledJobDialog::ScheduledJobDialog(QWidget* parent) : QDialog(parent) {
     scheduleFields_->addRow(QStringLiteral("День месяца:"), dayOfMonth_);
     layout->addWidget(schedule);
 
-    auto* hint = new QLabel(
+    auto* hint = v8::shell::hintLabel(
         QStringLiteral("Метод — процедура существующего общего модуля, например "
                        "CommonModule.ОбщийМодуль1.Выполнить. Для сложного расписания "
                        "(несколько дней, месяцы, недели месяца) выберите «Не менять»: "

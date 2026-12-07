@@ -2,31 +2,58 @@
 
 #include "theme.h"
 
+#include <QFont>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QLabel>
+#include <QPalette>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QVBoxLayout>
 
 #include <algorithm>
 
+#ifdef V8_WITH_QLEMENTINE
+#include <oclero/qlementine/Common.hpp>
+#include <oclero/qlementine/widgets/Label.hpp>
+#endif
+
 namespace v8::shell {
 
-namespace {
-
-/// Перекрашивает QLabel без QSS: цвет текста задаётся палитрой виджета.
-void setLabelColor(QLabel* label, const QColor& color) {
-    if (label == nullptr) {
-        return;
+QLabel* label(const QString& text, LabelRole role, QWidget* parent) {
+#ifdef V8_WITH_QLEMENTINE
+    using oclero::qlementine::TextRole;
+    TextRole textRole = TextRole::Subtitle;
+    switch (role) {
+    case LabelRole::Title:
+        textRole = TextRole::H4;
+        break;
+    case LabelRole::Section:
+        textRole = TextRole::H5;
+        break;
+    case LabelRole::Hint:
+        textRole = TextRole::Subtitle;
+        break;
     }
-    QPalette palette = label->palette();
+    // Qlementine::Label сам следит за палитрой приложения: после смены
+    // оформления подпись получает шрифт и цвет роли заново.
+    return new oclero::qlementine::Label(text, textRole, parent);
+#else
+    auto* result = new QLabel(text, parent);
+    const int pixels = role == LabelRole::Title ? 18 : (role == LabelRole::Section ? 13 : 12);
+    result->setFont(font(pixels, role != LabelRole::Hint));
+    QPalette palette = result->palette();
+    const QColor color = role == LabelRole::Hint ? tokens().secondary : tokens().text;
     palette.setColor(QPalette::WindowText, color);
     palette.setColor(QPalette::Text, color);
-    label->setPalette(palette);
+    result->setPalette(palette);
+    return result;
+#endif
 }
 
-} // namespace
+QLabel* hintLabel(const QString& text, QWidget* parent) {
+    return label(text, LabelRole::Hint, parent);
+}
 
 AccentButton::AccentButton(const QString& text, QWidget* parent) : QPushButton(text, parent) {
     setCursor(Qt::PointingHandCursor);
@@ -89,8 +116,8 @@ HeaderBar::HeaderBar(QWidget* parent) : QWidget(parent) {
     auto* titles = new QVBoxLayout();
     titles->setContentsMargins(0, 0, 0, 0);
     titles->setSpacing(1);
-    title_ = new QLabel(QStringLiteral("Конфигуратор"), this);
-    subtitle_ = new QLabel(this);
+    title_ = label(QStringLiteral("Конфигуратор"), LabelRole::Section, this);
+    subtitle_ = label(QString(), LabelRole::Hint, this);
     titles->addWidget(title_);
     titles->addWidget(subtitle_);
     layout->addLayout(titles);
@@ -111,10 +138,8 @@ void HeaderBar::setSubtitle(const QString& text) {
 }
 
 void HeaderBar::refreshAppearance() {
-    title_->setFont(v8::shell::font(15, true));
-    subtitle_->setFont(v8::shell::font(12));
-    setLabelColor(title_, tokens().text);
-    setLabelColor(subtitle_, tokens().tertiary);
+    // Шрифт и цвет подписей — из ролей Qlementine: они обновились вместе с
+    // палитрой приложения, здесь остаётся только перерисовать полосу.
     update();
 }
 
@@ -146,6 +171,21 @@ void Card::paintEvent(QPaintEvent* event) {
     painter.setBrush(t.layer);
     painter.setPen(QPen(t.stroke, 1));
     painter.drawRoundedRect(body, radius, radius);
+}
+
+Separator::Separator(QWidget* parent) : QWidget(parent) {
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+}
+
+QSize Separator::sizeHint() const {
+    return QSize(1, 1);
+}
+
+void Separator::paintEvent(QPaintEvent* event) {
+    Q_UNUSED(event);
+    QPainter painter(this);
+    painter.setPen(QPen(tokens().stroke, 1));
+    painter.drawLine(0, 0, width(), 0);
 }
 
 } // namespace v8::shell

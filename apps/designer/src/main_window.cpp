@@ -418,7 +418,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     updatePageChrome();
 
     statusBar()->setObjectName(QStringLiteral("mainStatus"));
-    themeStatus_ = new QLabel(statusBar());
+    themeStatus_ = v8::shell::label(QString(), v8::shell::LabelRole::Hint, statusBar());
     themeStatus_->setObjectName(QStringLiteral("statusTheme"));
     statusBar()->addPermanentWidget(themeStatus_);
 
@@ -693,44 +693,6 @@ void MainWindow::buildMenu() {
                            "Язык: C++20, Qt 6. Лицензия: MIT.")
                 .arg(QCoreApplication::applicationVersion()));
     });
-
-    // Классическое меню: открытый верхний пункт рисуется вкладкой, у которой
-    // нет нижней границы, — она сливается с выпадающим списком.  Состояние
-    // :selected QSS отдаёт и при простом наведении, поэтому открытость
-    // помечается свойством бара: только оно включает рамку «вкладки».
-    // При переключении между соседними меню aboutToHide старого приходит уже
-    // после aboutToShow нового, поэтому после скрытия состояние пересчитывается
-    // по видимости, а не просто сбрасывается.
-    const auto applyMenuOpen = [this](bool open) {
-        if (menuBar()->property("menuOpen").toBool() == open) {
-            return;
-        }
-        menuBar()->setProperty("menuOpen", open);
-        menuBar()->style()->unpolish(menuBar());
-        menuBar()->style()->polish(menuBar());
-        menuBar()->update();
-    };
-    const auto syncMenuOpen = [this, applyMenuOpen] {
-        bool open = false;
-        for (QAction* topLevel : menuBar()->actions()) {
-            if (QMenu* topLevelMenu = topLevel->menu()) {
-                if (topLevelMenu->isVisible()) {
-                    open = true;
-                    break;
-                }
-            }
-        }
-        applyMenuOpen(open);
-    };
-    for (QAction* topLevel : menuBar()->actions()) {
-        if (QMenu* topLevelMenu = topLevel->menu()) {
-            connect(topLevelMenu, &QMenu::aboutToShow, this,
-                    [applyMenuOpen] { applyMenuOpen(true); });
-            connect(topLevelMenu, &QMenu::aboutToHide, this, [this, syncMenuOpen] {
-                QTimer::singleShot(0, this, [syncMenuOpen] { syncMenuOpen(); });
-            });
-        }
-    }
 }
 
 void MainWindow::buildCentralWidget() {
@@ -7886,10 +7848,10 @@ void MainWindow::openTemplateTab(const QString& title, const QString& elementNam
     // редактором двоичных данных.  Показываем размер и начало данных.
     auto* page = new QWidget(tabs_);
     auto* layout = new QVBoxLayout(page);
-    auto* hint = new QLabel(
+    auto* hint = v8::shell::label(
         QStringLiteral("Двоичные данные макета: %1 байт. Табличный документ MXL не найден.")
             .arg(static_cast<qulonglong>(payload.size())),
-        page);
+        v8::shell::LabelRole::Hint, page);
     hint->setWordWrap(true);
     hint->setObjectName(QStringLiteral("contentHint"));
     hint->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -8027,7 +7989,7 @@ void MainWindow::openModuleTab(const QString& title, const QString& elementName,
     } else {
         hint = hintText;
     }
-    auto* hintLabel = new QLabel(hint, tab);
+    auto* hintLabel = v8::shell::label(hint, v8::shell::LabelRole::Hint, tab);
     hintLabel->setObjectName(QStringLiteral("contentHint"));
     hintLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 

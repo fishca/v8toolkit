@@ -6,6 +6,8 @@
 #include <QLineEdit>
 #include <QVBoxLayout>
 
+#include "shell/chrome.h"
+
 FormFieldDialog::FormFieldDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(QStringLiteral("Новое поле формы"));
     setModal(true);
@@ -15,7 +17,7 @@ FormFieldDialog::FormFieldDialog(QWidget* parent) : QDialog(parent) {
     layout->setContentsMargins(12, 12, 12, 12);
     layout->setSpacing(8);
 
-    auto* hint = new QLabel(
+    auto* hint = v8::shell::hintLabel(
         QStringLiteral("Поле добавляется в выбранную группу или страницу. "
                        "DataPath — реквизит объекта, например Объект.Артикул."),
         this);

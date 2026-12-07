@@ -9,6 +9,8 @@
 #include <QLineEdit>
 #include <QVBoxLayout>
 
+#include "shell/chrome.h"
+
 CommonModuleDialog::CommonModuleDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(QStringLiteral("Свойства общего модуля"));
     setModal(true);
@@ -49,10 +51,10 @@ CommonModuleDialog::CommonModuleDialog(QWidget* parent) : QDialog(parent) {
     reuseLayout->addRow(QStringLiteral("Повторное использование:"), reuse_);
     layout->addLayout(reuseLayout);
 
-    auto* hint = new QLabel(
+    auto* hint = v8::shell::label(
         QStringLiteral("Флаги влияют на компиляцию модуля; серверный код не должен "
                        "попадать в клиентский контекст."),
-        this);
+        v8::shell::LabelRole::Hint, this);
     hint->setWordWrap(true);
     hint->setObjectName(QStringLiteral("contentHint"));
     layout->addWidget(hint);

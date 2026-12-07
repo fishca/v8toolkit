@@ -3,7 +3,6 @@
 #include <QAbstractItemView>
 #include <QCheckBox>
 #include <QComboBox>
-#include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -11,13 +10,15 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSpinBox>
-#include <QTabBar>
 #include <QTabWidget>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
 
 #include <algorithm>
+
+#include "shell/chrome.h"
+#include "shell/theme.h"
 
 namespace {
 
@@ -51,60 +52,25 @@ const QStringList& pageOrder() {
     return order;
 }
 
-QString tabsStyleSheet() {
-    return QStringLiteral(
-        "QTabWidget::pane {"
-        "  border: 1px solid palette(mid);"
-        "  top: -1px;"
-        "}"
-        "QTabBar::tab {"
-        "  background: palette(button);"
-        "  color: palette(button-text);"
-        "  border: 1px solid palette(mid);"
-        "  border-bottom: none;"
-        "  border-top-left-radius: 3px;"
-        "  border-top-right-radius: 3px;"
-        "  padding: 0px 4px;"
-        "  margin-right: 1px;"
-        "  min-width: 30px;"
-        "  min-height: 17px;"
-        "  font-size: 7.5pt;"
-        "}"
-        "QTabBar::tab:selected {"
-        "  background: palette(highlight);"
-        "  color: palette(highlighted-text);"
-        "  font-weight: 600;"
-        "  border-color: palette(highlight);"
-        "}"
-        "QTabBar::tab:hover:!selected {"
-        "  background: palette(alternate-base);"
-        "}"
-        "QTabBar::tab:disabled {"
-        "  color: palette(mid);"
-        "}");
-}
-
 } // namespace
 
 ObjectInspector::ObjectInspector(QWidget* parent) : QWidget(parent) {
     setObjectName(QStringLiteral("objectInspector"));
+    // Кнопки и редакторы ниже — обычные контролы Qlementine: высоту, отступы
+    // и скругления задаёт тема, поэтому фиксированных размеров здесь нет.
     auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(3, 3, 3, 3);
-    layout->setSpacing(2);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(v8::shell::spacing() / 2 + 1);
 
     auto* header = new QWidget(this);
     auto* headerLayout = new QHBoxLayout(header);
-    headerLayout->setContentsMargins(1, 0, 1, 0);
-    headerLayout->setSpacing(6);
-    objectName_ = new QLabel(QStringLiteral("—"), header);
+    headerLayout->setContentsMargins(0, 0, 0, 0);
+    headerLayout->setSpacing(v8::shell::spacing());
+    objectName_ = v8::shell::label(QStringLiteral("—"), v8::shell::LabelRole::Section, header);
     objectName_->setObjectName(QStringLiteral("objectInspectorName"));
-    QFont nameFont = objectName_->font();
-    nameFont.setBold(true);
-    objectName_->setFont(nameFont);
     objectName_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    objectKind_ = new QLabel(QString(), header);
+    objectKind_ = v8::shell::label(QString(), v8::shell::LabelRole::Hint, header);
     objectKind_->setObjectName(QStringLiteral("objectInspectorKind"));
-    objectKind_->setStyleSheet(QStringLiteral("color: palette(mid);"));
     headerLayout->addWidget(objectName_, 1);
     headerLayout->addWidget(objectKind_, 0);
     layout->addWidget(header);
@@ -113,23 +79,20 @@ ObjectInspector::ObjectInspector(QWidget* parent) : QWidget(parent) {
     filter_->setObjectName(QStringLiteral("objectInspectorFilter"));
     filter_->setPlaceholderText(QStringLiteral("Фильтр…"));
     filter_->setClearButtonEnabled(true);
-    filter_->setFixedHeight(22);
     layout->addWidget(filter_);
 
     tabs_ = new QTabWidget(this);
     tabs_->setObjectName(QStringLiteral("objectInspectorTabs"));
     tabs_->setTabPosition(QTabWidget::North);
-    tabs_->setDocumentMode(false);
+    // Документный режим — плоские вкладки Qlementine без рамки вокруг
+    // страницы: в доке они читаются как заголовки, а не как отдельное окно.
+    tabs_->setDocumentMode(true);
     tabs_->setUsesScrollButtons(true);
     tabs_->setElideMode(Qt::ElideRight);
-    tabs_->tabBar()->setExpanding(true);
-    tabs_->tabBar()->setDrawBase(true);
-    tabs_->setStyleSheet(tabsStyleSheet());
     layout->addWidget(tabs_, 1);
 
-    status_ = new QLabel(this);
+    status_ = v8::shell::label(QString(), v8::shell::LabelRole::Hint, this);
     status_->setObjectName(QStringLiteral("objectInspectorStatus"));
-    status_->setStyleSheet(QStringLiteral("color: palette(mid);"));
     status_->setWordWrap(true);
     status_->setVisible(false);
     layout->addWidget(status_);
@@ -137,13 +100,12 @@ ObjectInspector::ObjectInspector(QWidget* parent) : QWidget(parent) {
     auto* buttons = new QWidget(this);
     auto* buttonLayout = new QHBoxLayout(buttons);
     buttonLayout->setContentsMargins(0, 0, 0, 0);
-    buttonLayout->setSpacing(4);
+    buttonLayout->setSpacing(v8::shell::spacing());
     revertButton_ = new QPushButton(QStringLiteral("Отменить"), buttons);
     revertButton_->setObjectName(QStringLiteral("objectInspectorRevert"));
-    revertButton_->setFixedHeight(24);
-    saveButton_ = new QPushButton(QStringLiteral("Сохранить"), buttons);
+    saveButton_ = new v8::shell::AccentButton(QStringLiteral("Сохранить"), buttons);
     saveButton_->setObjectName(QStringLiteral("objectInspectorSave"));
-    saveButton_->setFixedHeight(24);
+    saveButton_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     buttonLayout->addWidget(revertButton_);
     buttonLayout->addWidget(saveButton_, 1);
     layout->addWidget(buttons);
@@ -228,14 +190,9 @@ QTreeWidget* ObjectInspector::createPropertyTree(QWidget* parent) {
     tree->setExpandsOnDoubleClick(false);
     tree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     tree->header()->setStretchLastSection(true);
-    tree->header()->setFixedHeight(20);
     tree->setMinimumHeight(74);
-    tree->setStyleSheet(QStringLiteral(
-        "QTreeWidget { outline: 0; }"
-        "QTreeView::item { padding: 0px; }"
-        "QTreeView::item:selected { background: palette(highlight); color: palette(highlighted-text); }"));
     if (QScrollBar* bar = tree->verticalScrollBar()) {
-        bar->setSingleStep(16);
+        bar->setSingleStep(v8::shell::treeRowHeight());
     }
     return tree;
 }
@@ -283,10 +240,6 @@ void ObjectInspector::rebuild() {
     events_->setSelectionMode(QAbstractItemView::SingleSelection);
     events_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     events_->header()->setStretchLastSection(true);
-    events_->header()->setFixedHeight(20);
-    events_->setStyleSheet(QStringLiteral(
-        "QTreeWidget { outline: 0; }"
-        "QTreeView::item { padding: 0px; }"));
     if (eventNames_.isEmpty()) {
         auto* empty = new QTreeWidgetItem(events_);
         empty->setText(0, QStringLiteral("Событий нет"));
@@ -323,7 +276,6 @@ QWidget* ObjectInspector::makeEditor(const ObjectInspectorProperty& property,
         auto* box = new QCheckBox(parent);
         box->setChecked(property.boolValue);
         box->setEnabled(property.enabled);
-        box->setStyleSheet(QStringLiteral("QCheckBox { margin: 1px 2px; }"));
         connect(box, &QCheckBox::toggled, this, [this, key](bool checked) {
             if (!updating_) {
                 setDirty(true);
@@ -335,14 +287,12 @@ QWidget* ObjectInspector::makeEditor(const ObjectInspectorProperty& property,
     case ObjectInspectorProperty::Kind::Integer: {
         auto* spin = new QSpinBox(parent);
         spin->setKeyboardTracking(false);
-        spin->setFrame(false);
         spin->setRange(property.automatic ? -1 : 0, 9999);
         if (property.automatic) {
             spin->setSpecialValueText(QStringLiteral("Авто"));
         }
         spin->setValue(property.intValue);
         spin->setEnabled(property.enabled);
-        spin->setFixedHeight(20);
         connect(spin, &QSpinBox::valueChanged, this, [this, key](int value) {
             if (!updating_) {
                 setDirty(true);
@@ -353,7 +303,6 @@ QWidget* ObjectInspector::makeEditor(const ObjectInspectorProperty& property,
     }
     case ObjectInspectorProperty::Kind::Choice: {
         auto* combo = new QComboBox(parent);
-        combo->setFrame(false);
         for (int i = 0; i < property.choiceLabels.size(); ++i) {
             const int value = i < property.choiceValues.size() ? property.choiceValues[i] : i;
             combo->addItem(property.choiceLabels[i], value);
@@ -363,7 +312,6 @@ QWidget* ObjectInspector::makeEditor(const ObjectInspectorProperty& property,
             combo->setCurrentIndex(index);
         }
         combo->setEnabled(property.enabled);
-        combo->setFixedHeight(20);
         connect(combo, &QComboBox::currentIndexChanged, this, [this, combo, key](int) {
             if (!updating_) {
                 setDirty(true);
@@ -377,10 +325,8 @@ QWidget* ObjectInspector::makeEditor(const ObjectInspectorProperty& property,
     default: {
         auto* edit = new QLineEdit(parent);
         edit->setText(property.textValue);
-        edit->setFrame(false);
         edit->setEnabled(property.enabled);
         edit->setPlaceholderText(property.description);
-        edit->setFixedHeight(20);
         connect(edit, &QLineEdit::editingFinished, this, [this, edit, key, value = property.textValue] {
             if (!updating_ && edit->text() != value) {
                 setDirty(true);

@@ -7,6 +7,8 @@
 #include <QPlainTextEdit>
 #include <QVBoxLayout>
 
+#include "shell/chrome.h"
+
 CatalogEditDialog::CatalogEditDialog(const QString& name, const QString& synonym,
                                      const QString& comment, const QString& objectPresentation,
                                      const QString& extendedObjectPresentation,
@@ -31,7 +33,7 @@ CatalogEditDialog::CatalogEditDialog(const QString& name, const QString& synonym
     explanation_->setTabChangesFocus(true);
     explanation_->setFixedHeight(56);
 
-    auto* hint = new QLabel(
+    auto* hint = v8::shell::hintLabel(
         tr("Имя — идентификатор в конфигурации: буквы, цифры и «_», первым символом не цифра.\n"
            "Остальные поля — произвольный текст; пустое поле очищает свойство."),
         this);

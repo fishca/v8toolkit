@@ -7,6 +7,8 @@
 #include <QLineEdit>
 #include <QVBoxLayout>
 
+#include "shell/chrome.h"
+
 FormGroupDialog::FormGroupDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(QStringLiteral("Новая группа"));
     setModal(true);
@@ -16,7 +18,7 @@ FormGroupDialog::FormGroupDialog(QWidget* parent) : QDialog(parent) {
     layout->setContentsMargins(12, 12, 12, 12);
     layout->setSpacing(8);
 
-    auto* hint = new QLabel(
+    auto* hint = v8::shell::hintLabel(
         QStringLiteral("Группа добавляется в выбранную группу или страницу. "
                        "Ориентация задаёт расположение будущих дочерних элементов."),
         this);

@@ -27,7 +27,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0019](0019-forms-and-mxl-viewing.md) | Отображение управляемых форм и макетов MXL из базы | accepted |
 | [0020](0020-form-controls-and-palettes.md) | Свои элементы управления формы и цветовые гаммы | accepted, дополнен [0021](0021-form-typography.md) и [0022](0022-fluent-shell-and-dark-theme.md) |
 | [0021](0021-form-typography.md) | Типографика контролов формы: шрифт, кегли и роли текста | accepted, дополнен [0022](0022-fluent-shell-and-dark-theme.md) |
-| [0022](0022-fluent-shell-and-dark-theme.md) | Fluent-оболочка конфигуратора, Fluent-облик форм и тёмная тема | accepted |
+| [0022](0022-fluent-shell-and-dark-theme.md) | Fluent-оболочка конфигуратора, Fluent-облик форм и тёмная тема | accepted; в части оболочки заменён [0116](0116-qlementine-style.md), оформление форм в силе |
 | [0023](0023-form-designer.md) | Конструктор управляемых форм и формат `.v8form` | accepted, использует [0020](0020-form-controls-and-palettes.md) и [0022](0022-fluent-shell-and-dark-theme.md) |
 | [0024](0024-1cd-write.md) | Запись в файловую базу 1CD: локальная правка и пересборка | accepted, уточняет [0009](0009-1cd-reader.md) и [0008](0008-proprietary-formats-policy.md) |
 | [0025](0025-1cd-indexes.md) | Индексы 1CD: чтение, проверка и пересборка | accepted, выполняет M2 из [0024](0024-1cd-write.md) |
@@ -81,7 +81,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0080](0080-command-toolbar.md) | Командная панель под основным меню | implemented |
 | [0081](0081-empty-tree-at-startup.md) | Пустое дерево при запуске без базы, корень «Конфигурация» | superseded by [0082](0082-empty-tree-standard-branches.md) в части веток |
 | [0082](0082-empty-tree-standard-branches.md) | Стандартные ветки 1С в дереве при запуске без базы | implemented |
-| [0083](0083-classic-menu-tab.md) | Классическое меню: вкладка верхнего пункта соединена с выпадающим списком | implemented |
+| [0083](0083-classic-menu-tab.md) | Классическое меню: вкладка верхнего пункта соединена с выпадающим списком | заменён [0116](0116-qlementine-style.md): меню рисует Qlementine |
 | [0084](0084-empty-database-creation.md) | Создание пустой файловой базы без платформы: `1cd createbase` и «Файл → Создать базу…» | implemented |
 | [0085](0085-first-edit-any-object.md) | Первая правка пустой базы — любой объект, а не только справочник | implemented |
 | [0086](0086-initial-config-format-1989.md) | Первая конфигурация: шаблон 8.3.27.1989 и DATASIZE BLOB | implemented |
@@ -114,7 +114,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0113](0113-documents.md) | Документы: описатель и физическая таблица | implemented |
 | [0114](0114-document-journals.md) | Журналы документов: описатель и физическая таблица | implemented |
 | [0115](0115-document-attributes.md) | Реквизиты документа: описатель и поля нативной таблицы | implemented |
-| [0116](0116-qlementine-style.md) | Qlementine — оболочка конфигуратора целиком | accepted, эксперимент `redesign/qlementine` |
+| [0116](0116-qlementine-style.md) | Qlementine — оболочка и диалоги конфигуратора целиком | implemented, эксперимент `redesign/qlementine` |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

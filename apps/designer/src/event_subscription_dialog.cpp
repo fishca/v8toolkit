@@ -7,6 +7,8 @@
 #include <QLineEdit>
 #include <QVBoxLayout>
 
+#include "shell/chrome.h"
+
 EventSubscriptionDialog::EventSubscriptionDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(QStringLiteral("Подписка на событие"));
     setModal(true);
@@ -57,7 +59,7 @@ EventSubscriptionDialog::EventSubscriptionDialog(QWidget* parent) : QDialog(pare
     fields->addRow(QStringLiteral("Событие:"), event_);
     fields->addRow(QStringLiteral("Обработчик:"), handler_);
     layout->addLayout(fields);
-    auto* hint = new QLabel(
+    auto* hint = v8::shell::hintLabel(
         QStringLiteral("Источники — объекты через запятую (Catalog.Имя, Document.Имя) "
                        "или наборы типов (CatalogObject, DocumentObject). Обработчик — "
                        "метод существующего общего модуля, например "

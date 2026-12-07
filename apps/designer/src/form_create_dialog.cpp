@@ -11,6 +11,8 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 
+#include "shell/chrome.h"
+
 FormCreateDialog::FormCreateDialog(const QString& catalogName, bool databaseMode, QWidget* parent)
     : QDialog(parent), databaseMode_(databaseMode) {
     setWindowTitle(databaseMode ? QStringLiteral("Создать форму в базе")
@@ -22,7 +24,7 @@ FormCreateDialog::FormCreateDialog(const QString& catalogName, bool databaseMode
     layout->setContentsMargins(12, 12, 12, 12);
     layout->setSpacing(8);
 
-    auto* hint = new QLabel(
+    auto* hint = v8::shell::hintLabel(
         databaseMode
             ? QStringLiteral("Пустая управляемая форма создаётся прямо в базе, "
                              "без Конфигуратора и без выгрузки. Объект: %1.")

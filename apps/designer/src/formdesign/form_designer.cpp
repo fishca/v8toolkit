@@ -6,6 +6,7 @@
 #include "form_design_common.h"
 #include "form_document_json.h"
 #include "form_inspector.h"
+#include "shell/chrome.h"
 
 #include <QFrame>
 #include <QLabel>
@@ -81,11 +82,13 @@ void FormDesigner::buildUi() {
     auto* leftLayout = new QVBoxLayout(left);
     leftLayout->setContentsMargins(10, 10, 10, 10);
     leftLayout->setSpacing(6);
-    auto* paletteTitle = new QLabel(QStringLiteral("Элементы"), left);
+    auto* paletteTitle =
+        v8::shell::label(QStringLiteral("Элементы"), v8::shell::LabelRole::Section, left);
     paletteTitle->setObjectName(QStringLiteral("designerSection"));
     palette_ = new ElementPalette(left);
     palette_->setMinimumHeight(230);
-    auto* treeTitle = new QLabel(QStringLiteral("Структура формы"), left);
+    auto* treeTitle =
+        v8::shell::label(QStringLiteral("Структура формы"), v8::shell::LabelRole::Section, left);
     treeTitle->setObjectName(QStringLiteral("designerSection"));
     tree_ = new ElementTree(left);
     tree_->setMinimumHeight(220);

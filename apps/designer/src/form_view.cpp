@@ -51,6 +51,8 @@
 #include "formui/form_fields.h"
 #include "formui/form_style.h"
 #include "formui/form_table.h"
+#include "shell/chrome.h"
+#include "shell/theme.h"
 
 namespace {
 
@@ -222,23 +224,6 @@ bool isServiceItem(const v8::form::Item& item) {
     return item.type == v8::form::ItemType::Decoration && item.title.empty();
 }
 
-/// Подпись колонки таблицы: собственный заголовок поля, а при его отсутствии —
-/// имя без префикса таблицы («ТабличнаяЧасть1Реквизит1» → «Реквизит1»).
-QString tableColumnLabel(const v8::form::Item& table, const v8::form::Item& column) {
-    if (!column.title.empty()) {
-        return toQString(column.title);
-    }
-    QString name = toQString(column.name);
-    const QString prefix = toQString(table.name);
-    if (!prefix.isEmpty() && name.startsWith(prefix) && name.size() > prefix.size()) {
-        name = name.mid(prefix.size());
-        if (name.startsWith(QLatin1Char('_'))) {
-            name = name.mid(1);
-        }
-    }
-    return name.isEmpty() ? QStringLiteral("Колонка") : name;
-}
-
 /// Рамка вокруг выбранного в дереве элемента.  Отдельный прозрачный виджет
 /// поверх области прокрутки: собственного «выделения» у произвольных
 /// formui-контролов нет, а менять их стиль на время выбора нельзя.
@@ -266,14 +251,12 @@ protected:
 FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(parent) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 10, 12, 10);
+    layout->setSpacing(v8::shell::spacing());
 
-    header_ = new QLabel(this);
-    header_->setFont(v8::formui::style::font(20, true));
-    header_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kHeading.name());
+    header_ = v8::shell::label(QString(), v8::shell::LabelRole::Title, this);
     header_->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
-    hint_ = new QLabel(this);
-    hint_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kMuted.name());
+    hint_ = v8::shell::label(QString(), v8::shell::LabelRole::Hint, this);
     hint_->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
     tabs_ = new QTabWidget(this);
@@ -291,23 +274,13 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
     leftLayout->setSpacing(6);
     // Дерево элементов и инспектор — закладки одного окна, как в
     // Конфигураторе 1С; вкладки снизу, чтобы не отнимать высоту у списка.
+    // Рисует их Qlementine: своих таблиц стилей у закладок больше нет.
     leftTabs_ = new QTabWidget(leftPanel);
     leftTabs_->setObjectName(QStringLiteral("formLeftTabs"));
     leftTabs_->setTabPosition(QTabWidget::South);
-    leftTabs_->setDocumentMode(false);
+    leftTabs_->setDocumentMode(true);
     leftTabs_->setUsesScrollButtons(true);
     leftTabs_->setElideMode(Qt::ElideRight);
-    leftTabs_->setStyleSheet(QStringLiteral(
-        "QTabWidget::pane { border: 1px solid palette(mid); }"
-        "QTabBar::tab { background: palette(button); color: palette(button-text);"
-        "  border: 1px solid palette(mid); border-top: none;"
-        "  border-bottom-left-radius: 3px; border-bottom-right-radius: 3px;"
-        "  padding: 0px 5px; margin-right: 1px; min-width: 56px;"
-        "  min-height: 17px; font-size: 7.5pt; }"
-        "QTabBar::tab:selected { background: palette(highlight);"
-        "  color: palette(highlighted-text); font-weight: 600;"
-        "  border-color: palette(highlight); }"
-        "QTabBar::tab:hover:!selected { background: palette(alternate-base); }"));
 
     auto* elementsPage = new QWidget(leftTabs_);
     auto* elementsLayout = new QVBoxLayout(elementsPage);
@@ -509,12 +482,6 @@ void FormView::selectFormPage(int index) {
 }
 
 void FormView::refreshAppearance() {
-    if (header_ != nullptr) {
-        header_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kHeading.name());
-    }
-    if (hint_ != nullptr) {
-        hint_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kMuted.name());
-    }
     fillPreview();
     update();
 }
@@ -1404,8 +1371,12 @@ void FormView::fillPreview() {
         previewContent_ = new QWidget(previewArea_);
         previewContent_->setObjectName(QStringLiteral("formPreviewContent"));
         previewContent_->setAttribute(Qt::WA_StyledBackground, true);
-        previewContent_->setStyleSheet(QStringLiteral(
-            "QWidget#formPreviewContent { border: 1px solid #7EA6D8; }"));
+        // Это не оболочка, а граница самой управляемой формы: цвет берётся из
+        // гаммы формы (formui), поэтому на тёмной гамме рамка не остаётся
+        // светло-голубой.
+        previewContent_->setStyleSheet(
+            QStringLiteral("QWidget#formPreviewContent { border: 1px solid %1; }")
+                .arg(v8::formui::style::kBorder.name()));
         previewLayout_ = new QVBoxLayout(previewContent_);
         previewLayout_->setContentsMargins(16, 12, 16, 16);
         previewLayout_->setSpacing(8);
@@ -1460,9 +1431,9 @@ void FormView::fillPreview() {
     previewContent_->setMinimumWidth(hasComplexLayout(hasComplexLayout, form_.items) ? 900 : 600);
 
     if (previewLayout_->count() == 0) {
-        auto* empty = new QLabel(QStringLiteral("В форме нет видимых элементов."), previewContent_);
-        empty->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kMuted.name());
-        previewLayout_->addWidget(empty);
+        previewLayout_->addWidget(v8::shell::label(
+            QStringLiteral("В форме нет видимых элементов."),
+            v8::shell::LabelRole::Hint, previewContent_));
     }
     previewLayout_->addStretch(1);
 }
@@ -1742,8 +1713,13 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
             previewContent_);
         placeholder->setAlignment(Qt::AlignCenter);
         placeholder->setMinimumHeight(160);
+        // Заглушка табличного документа живёт внутри формы: её рамка и фон —
+        // цвета гаммы формы, а не устройства; QSS здесь только для рамки.
         placeholder->setStyleSheet(
-            QStringLiteral("border: 1px solid #b1b1b1; background: #ffffff; color: #606060;"));
+            QStringLiteral("border: 1px solid %1; background: %2; color: %3;")
+                .arg(v8::formui::style::kBorder.name(),
+                     v8::formui::style::kFieldBackground.name(),
+                     v8::formui::style::kMuted.name()));
         return placeholder;
     }
     case v8::form::FieldKind::Input:

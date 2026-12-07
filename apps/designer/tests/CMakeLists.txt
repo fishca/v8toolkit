@@ -14,6 +14,8 @@ add_executable(v8_designer_tests
     ../src/scheduled_job_dialog.h
     ../src/object_dialog.cpp
     ../src/object_dialog.h
+    ../src/shell/theme.cpp
+    ../src/shell/chrome.cpp
     ../src/formdesign/form_document_json.cpp
     test_scheduled_job_dialog.cpp
     test_object_dialog.cpp)
@@ -23,5 +25,8 @@ target_include_directories(v8_designer_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 
 target_link_libraries(v8_designer_tests PRIVATE v8::formdesign v8::metadata Qt6::Widgets)
+if(WIN32)
+    target_link_libraries(v8_designer_tests PRIVATE dwmapi)
+endif()
 
 add_test(NAME v8_designer_tests COMMAND v8_designer_tests)
