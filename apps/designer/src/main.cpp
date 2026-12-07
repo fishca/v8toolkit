@@ -186,6 +186,10 @@ int main(int argc, char** argv) {
             i += 3;
             continue;
         }
+        if (argument == QStringLiteral("--add-document-attribute")) {
+            i += 3;
+            continue;
+        }
         if (argument == QStringLiteral("--add-tabsection")) {
             i += 2;
             continue;
@@ -262,6 +266,17 @@ int main(int argc, char** argv) {
         if (!window.addAttributeByName(arguments.at(addAttributeIndex + 1),
                                        arguments.at(addAttributeIndex + 2),
                                        arguments.at(addAttributeIndex + 3))) {
+            catalogFailed = true;
+        }
+    }
+
+    const int addDocumentAttributeIndex =
+        arguments.indexOf(QStringLiteral("--add-document-attribute"));
+    if (addDocumentAttributeIndex >= 0 && addDocumentAttributeIndex + 3 < arguments.size()) {
+        if (!window.addDocumentAttributeByName(
+                arguments.at(addDocumentAttributeIndex + 1),
+                arguments.at(addDocumentAttributeIndex + 2),
+                arguments.at(addDocumentAttributeIndex + 3))) {
             catalogFailed = true;
         }
     }

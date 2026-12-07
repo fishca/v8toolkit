@@ -1967,6 +1967,13 @@ bool isReservedTabularAttributeName(std::u16string_view name) {
     return isReservedCatalogAttributeName(name);
 }
 
+bool isReservedDocumentAttributeName(std::u16string_view name) {
+    // Стандартные реквизиты документа — поля его таблицы (ADR-0115).
+    // Платформа проверяет уникальность имён по описателю: «Дата» и «Номер»
+    // она отвергает так же, как «Ссылка» (замер 8.3.27).
+    return reservedNameIn(name, {u"Ссылка", u"ВерсияДанных", u"ПометкаУдаления",
+                                 u"Дата", u"Номер", u"Проведен"});
+}
 
 bool isValidCatalogName(std::u16string_view name, std::u16string* error) {
     const std::u16string trimmed = v8::base::trim(name);
@@ -6587,6 +6594,16 @@ bool collectAttributeItems(std::u16string_view text, std::vector<ValueSpan>* ite
     return collectAttributeItemsWith(text, kAttributesCollection, items);
 }
 
+/// Коллекция реквизитов документа: `45e46cbc-…` (замер ADR-0115).  У
+/// справочника коллекция другая — `cf4abea7-…`, поэтому и разборщик свой.
+constexpr std::u16string_view kDocumentAttributesCollection =
+    u"45e46cbc-3e24-4165-8b7b-cc98a6f80211";
+
+bool collectDocumentAttributeItems(std::u16string_view text,
+                                   std::vector<ValueSpan>* items) {
+    return collectAttributeItemsWith(text, kDocumentAttributesCollection, items);
+}
+
 /// Таблица текущей конфигурации: неприменённая `CONFIGSAVE`, если в ней есть
 /// строки, иначе применённая `CONFIG` (ADR-0030).
 const Table* currentFileTable(const Database& database, std::vector<FileRow>* rows,
@@ -7195,8 +7212,8 @@ bool syncConfigurationSchema(DatabaseEditor& editor, ApplyResult* result,
     }
     if (!editor.setBlob(u"DBSCHEMA", schemaRecord, u"SERIALIZEDDATA", encodeFileText(schemaText),
                         error) ||
-        !editor.setBlob(u"PARAMS", dbNamesRecord, u"BINARYDATA", encodeFileText(dbNamesText),
-                        error)) {
+        !editor.setBlob(u"PARAMS", dbNamesRecord, u"BINARYDATA",
+                        v8::storage::deflateStored(encodeFileText(dbNamesText)), error)) {
         return false;
     }
     if (result != nullptr) {
@@ -7221,13 +7238,26 @@ namespace {
 bool collectExchangePlanAttributeItems(std::u16string_view text,
                                        std::vector<ValueSpan>* items);
 
-/// Применение реквизитов планов обмена (DBNames kind `Node`, таблица
-/// `_Node<NN>`) без платформы.  Структура элемента реквизита плана отличается
-/// от справочной обёрткой `{4,…}`; поля таблицы и `DBSCHEMA` перестраиваются
-/// тем же способом, что у справочников (ADR-0043).
+/// Вид, у которого реквизит — поле его физической таблицы, а схему, `DBNames`
+/// и саму таблицу перестраивает наше применение конфигурации: узел плана
+/// обмена (`Node`, `_Node<NN>`) и документ (`Document`, `_Document<NN>`)
+/// (ADR-0043, ADR-0115).  Элементы коллекции реквизитов у видов разные,
+/// поэтому разборщик передаётся профилем.
+struct AppliedAttributesProfile {
+    const char16_t* dbKind;
+    std::u16string tablePrefix;
+    std::u16string schemaPrefix;
+    /// «плана обмена» или «документа» — для сообщений об ошибке.
+    std::u16string title;
+    bool (*collect)(std::u16string_view text, std::vector<ValueSpan>* items);
+};
+
+/// Применение реквизитов вида без платформы: поля таблицы и `DBSCHEMA`
+/// перестраиваются тем же способом, что у справочников (ADR-0043).
 bool applyNodeAttributeChanges(DatabaseEditor& editor, const std::vector<FileRow>& stagedRows,
                                const std::vector<FileRow>& appliedRows,
                                const std::map<std::u16string, std::u16string>& referenceTables,
+                               const AppliedAttributesProfile& profile,
                                std::vector<DbNameEntry>& names, std::u16string& dbNamesText,
                                std::uint32_t dbNamesRecord, std::u16string& schemaText,
                                std::uint32_t schemaRecord, std::uint32_t* maxField,
@@ -7274,7 +7304,7 @@ bool applyNodeAttributeChanges(DatabaseEditor& editor, const std::vector<FileRow
     for (const FileRow& staged : stagedRows) {
         const DbNameEntry* nodeEntry = nullptr;
         for (const DbNameEntry& entry : names) {
-            if (entry.guid == staged.name && entry.kind == u"Node") {
+            if (entry.guid == staged.name && entry.kind == profile.dbKind) {
                 nodeEntry = &entry;
                 break;
             }
@@ -7293,9 +7323,9 @@ bool applyNodeAttributeChanges(DatabaseEditor& editor, const std::vector<FileRow
         }
         std::vector<ValueSpan> stagedItems;
         std::vector<ValueSpan> appliedItems;
-        if (!collectExchangePlanAttributeItems(*stagedText, &stagedItems) ||
-            !collectExchangePlanAttributeItems(*appliedText, &appliedItems)) {
-            setError(error, u"Коллекция реквизитов плана обмена не опознана");
+        if (!profile.collect(*stagedText, &stagedItems) ||
+            !profile.collect(*appliedText, &appliedItems)) {
+            setError(error, u"Коллекция реквизитов " + profile.title + u" не опознана");
             return false;
         }
         std::vector<AttributeResult> stagedAttributes;
@@ -7316,8 +7346,8 @@ bool applyNodeAttributeChanges(DatabaseEditor& editor, const std::vector<FileRow
                 appliedAttributes.push_back(std::move(attribute));
             }
         }
-        const std::u16string tableName = u"_Node" + numberText(nodeEntry->number);
-        const std::u16string schemaTableName = u"Node" + numberText(nodeEntry->number);
+        const std::u16string tableName = profile.tablePrefix + numberText(nodeEntry->number);
+        const std::u16string schemaTableName = profile.schemaPrefix + numberText(nodeEntry->number);
         std::vector<std::u16string> fieldLines;
         std::vector<std::u16string> removedFields;
         std::vector<RetypePlan> retypePlans;
@@ -7330,8 +7360,8 @@ bool applyNodeAttributeChanges(DatabaseEditor& editor, const std::vector<FileRow
             if (old == appliedAttributes.end()) {
                 if (attribute.kind == AttributeKind::Reference &&
                     !isCompositeReference(attribute) && attribute.referenceTable.empty()) {
-                    setError(error, u"Не найден справочник для ссылочного реквизита плана «" +
-                                        attribute.name + u"»");
+                    setError(error, u"Не найден справочник для ссылочного реквизита " + profile.title +
+                                        u" «" + attribute.name + u"»");
                     return false;
                 }
                 const std::uint32_t fieldNumber = ++*maxField;
@@ -7360,7 +7390,7 @@ bool applyNodeAttributeChanges(DatabaseEditor& editor, const std::vector<FileRow
             }
             if (old->kind == AttributeKind::Reference ||
                 attribute.kind == AttributeKind::Reference) {
-                setError(error, u"Смена типа реквизита плана «" + attribute.name +
+                setError(error, u"Смена типа реквизита " + profile.title + u" «" + attribute.name +
                                     u"» на ссылку и обратно — платформой");
                 return false;
             }
@@ -7372,7 +7402,7 @@ bool applyNodeAttributeChanges(DatabaseEditor& editor, const std::vector<FileRow
                 }
             }
             if (fieldEntry == nullptr) {
-                setError(error, u"У реквизита плана «" + attribute.name +
+                setError(error, u"У реквизита " + profile.title + u" «" + attribute.name +
                                     u"» нет записи поля в DBNames");
                 return false;
             }
@@ -7430,7 +7460,7 @@ bool applyNodeAttributeChanges(DatabaseEditor& editor, const std::vector<FileRow
                 }
             }
             if (fieldEntry == nullptr) {
-                setError(error, u"У реквизита плана «" + attribute.name +
+                setError(error, u"У реквизита " + profile.title + u" «" + attribute.name +
                                     u"» нет записи поля в DBNames");
                 return false;
             }
@@ -7559,13 +7589,15 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
             maxTableNumber = entry.number;
         }
     }
-    // Ссылочные реквизиты: тип ссылки в тексте — uuid `CatalogRef`, а схеме
-    // нужно имя таблицы-цели.  Собираем соответствие по заголовкам справочников.
+    // Ссылочные реквизиты: тип ссылки в тексте — uuid `CatalogRef` или
+    // `DocumentRef`, а схеме нужно имя таблицы-цели.  Собираем соответствие
+    // по заголовкам справочников и документов (у документа это `Document<NN>`).
     std::map<std::u16string, std::u16string> referenceTables;
     for (const FileRow& row : stagedRows) {
         const DbNameEntry* reference = nullptr;
         for (const DbNameEntry& entry : names) {
-            if (entry.kind == u"Reference" && entry.guid == row.name) {
+            if ((entry.kind == u"Reference" || entry.kind == u"Document") &&
+                entry.guid == row.name) {
                 reference = &entry;
                 break;
             }
@@ -7579,7 +7611,9 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
         }
         std::u16string typeUuid;
         if (referenceTypeUuidOf(*text, &typeUuid)) {
-            referenceTables[typeUuid] = u"Reference" + numberText(reference->number);
+            referenceTables[typeUuid] =
+                (reference->kind == u"Document" ? u"Document" : u"Reference") +
+                numberText(reference->number);
         }
     }
     const auto withReference = [&](const AttributeResult& attribute) {
@@ -8052,14 +8086,33 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
 
     std::size_t nodeAttributesAdded = 0;
     std::size_t nodeAttributesRemoved = 0;
-    if (!applyNodeAttributeChanges(editor, stagedRows, appliedRows, referenceTables, names,
-                                   dbNamesText, dbNamesRecord, schemaText, schemaRecord,
+    // Узлы планов обмена: элемент коллекции `{4,…}` (ADR-0043).
+    const AppliedAttributesProfile nodeProfile{
+        u"Node", u"_Node", u"Node", u"плана обмена", collectExchangePlanAttributeItems};
+    if (!applyNodeAttributeChanges(editor, stagedRows, appliedRows, referenceTables, nodeProfile,
+                                   names, dbNamesText, dbNamesRecord, schemaText, schemaRecord,
                                    &maxField, &nodeAttributesAdded, &nodeAttributesRemoved,
                                    error)) {
         return false;
     }
     attributesAdded += nodeAttributesAdded;
     attributesRemoved += nodeAttributesRemoved;
+
+    // Реквизиты документа: та же коллекция `45e46cbc`, элемент `{6,…}`
+    // (ADR-0115).  Поля таблицы `_Document<NN>` и запись `DocumentNN` в
+    // `DBSCHEMA` перестраиваются тем же применением.
+    std::size_t documentAttributesAdded = 0;
+    std::size_t documentAttributesRemoved = 0;
+    const AppliedAttributesProfile documentProfile{
+        u"Document", u"_Document", u"Document", u"документа", collectDocumentAttributeItems};
+    if (!applyNodeAttributeChanges(editor, stagedRows, appliedRows, referenceTables,
+                                   documentProfile, names, dbNamesText, dbNamesRecord, schemaText,
+                                   schemaRecord, &maxField, &documentAttributesAdded,
+                                   &documentAttributesRemoved, error)) {
+        return false;
+    }
+    attributesAdded += documentAttributesAdded;
+    attributesRemoved += documentAttributesRemoved;
 
     // Табличные части (ADR-0044): новые получают таблицу и записи `VT`/
     // `LineNo`, существующие — правку полей реквизитов.  Таблица ТЧ состоит
@@ -8357,8 +8410,8 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
     }
     if (!editor.setBlob(u"DBSCHEMA", schemaRecord, u"SERIALIZEDDATA", encodeFileText(schemaText),
                         error) ||
-        !editor.setBlob(u"PARAMS", dbNamesRecord, u"BINARYDATA", encodeFileText(dbNamesText),
-                        error)) {
+        !editor.setBlob(u"PARAMS", dbNamesRecord, u"BINARYDATA",
+                        v8::storage::deflateStored(encodeFileText(dbNamesText)), error)) {
         return false;
     }
 
@@ -12765,6 +12818,8 @@ bool removeExchangePlan(DatabaseEditor& editor, std::u16string_view uuid,
 #include "exchange_plan_forms.inc"
 #include "exchange_plan_tabulars.inc"
 #include "exchange_plan_commands.inc"
+
+#include "document_attributes.inc"
 
 #include "filter_criteria.inc"
 #include "event_subscriptions.inc"

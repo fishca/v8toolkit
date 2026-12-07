@@ -106,6 +106,25 @@ public:
     /// Правит реквизит из дерева: имя, тип, синоним, комментарий.
     bool editCatalogAttribute(int categoryIndex, int objectIndex, int entryIndex, bool interactive);
 
+    /// Реквизиты документа: диалог, запись и применение без платформы
+    /// (ADR-0115).  Документ — вид с физической таблицей, поэтому правка
+    /// идёт сразу в применённую конфигурацию.
+    bool addDocumentAttribute(int categoryIndex, int objectIndex, bool interactive);
+    bool editDocumentAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                               bool interactive);
+    bool removeDocumentAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                 bool interactive);
+    /// Smoke-путь: добавить реквизит документа (`string:20`, `number:10.2`,
+    /// `date`, `bool`, `ref:Catalog.Имя`).
+    bool addDocumentAttributeByName(const QString& document, const QString& name,
+                                    const QString& typeText);
+    /// Общая запись реквизита документа: открывает базу, пишет метаданные и
+    /// применяет конфигурацию (add — добавить, иначе правка).
+    bool writeDocumentAttributeChange(bool add,
+                                      const v8::metadata::DocumentAttributeDraft& draft,
+                                      const v8::metadata::DocumentAttributeUpdate& update,
+                                      QString* message, QString* error);
+
     /// Smoke-путь: добавить реквизит по имени справочника и типу
     /// (`string:20`, `number:10.2`, `date`, `bool`).
     bool addAttributeByName(const QString& catalog, const QString& name, const QString& typeText);

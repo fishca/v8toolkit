@@ -7550,3 +7550,375 @@ V8_TEST(metadata_document_journal_round_trip) {
     }
 }
 
+
+/// Реквизиты документа: коллекция `45e46cbc-…`, элемент `{6,…}`, поле
+/// `_Document<NN>`.  Документ создаётся без платформы и сразу получает
+/// реквизиты: применение перестраивает таблицу, `DBSCHEMA` и `DBNames`
+/// (ADR-0115).
+V8_TEST(metadata_document_attributes_round_trip) {
+    TempFile file("document_attributes");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string orderUuid;
+    std::u16string paymentUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        for (const auto& [name, target] :
+             {std::pair<std::u16string, std::u16string*>(u"Заказ", &orderUuid),
+              std::pair<std::u16string, std::u16string*>(u"Оплата", &paymentUuid)}) {
+            v8::metadata::ObjectDraft draft;
+            draft.kind = u"Document";
+            draft.name = name;
+            v8::metadata::ObjectResult created;
+            CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+            *target = created.uuid;
+        }
+        CHECK(editor->save(&error));
+    }
+    const auto readSchema = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* schema = database->findTable(u"DBSCHEMA");
+        if (schema == nullptr) {
+            return false;
+        }
+        std::vector<std::uint8_t> payload;
+        if (!readBlobPayload(*schema, 0, u"SERIALIZEDDATA", payload, &error)) {
+            return false;
+        }
+        *out = textOfPayload(payload);
+        return true;
+    };
+    const auto readDbNames = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* params = database->findTable(u"PARAMS");
+        if (params == nullptr) {
+            return false;
+        }
+        std::vector<FileRecord> rows;
+        if (!readFiles(*params, rows, &error)) {
+            return false;
+        }
+        for (const FileRecord& row : rows) {
+            if (row.name == u"DBNames") {
+                *out = v8::base::fromUtf8(textOf(row));
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto numberAfter = [](std::u16string_view text, std::u16string_view marker) {
+        std::u16string number;
+        const std::size_t at = text.find(marker);
+        if (at == std::u16string_view::npos) {
+            return number;
+        }
+        std::size_t pos = at + marker.size();
+        while (pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9') {
+            number.push_back(text[pos]);
+            ++pos;
+        }
+        return number;
+    };
+    const auto counters = [](std::u16string_view text, std::uint64_t* outer,
+                             std::uint64_t* inner) {
+        *outer = 0;
+        *inner = 0;
+        const std::size_t first = text.find(u'{');
+        if (first == std::u16string_view::npos) {
+            return;
+        }
+        std::size_t pos = first + 1;
+        while (pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9') {
+            *outer = *outer * 10 + static_cast<std::uint64_t>(text[pos] - u'0');
+            ++pos;
+        }
+        const std::size_t second = text.find(u'{', pos);
+        if (second == std::u16string_view::npos) {
+            return;
+        }
+        pos = second + 1;
+        while (pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9') {
+            *inner = *inner * 10 + static_cast<std::uint64_t>(text[pos] - u'0');
+            ++pos;
+        }
+    };
+
+    std::u16string dbNamesBefore;
+    CHECK(readDbNames(&dbNamesBefore));
+    std::uint64_t outerBefore = 0;
+    std::uint64_t innerBefore = 0;
+    counters(dbNamesBefore, &outerBefore, &innerBefore);
+    const std::u16string orderTable =
+        numberAfter(dbNamesBefore, u"{" + orderUuid + u",\"Document\",");
+    const std::u16string paymentTable =
+        numberAfter(dbNamesBefore, u"{" + paymentUuid + u",\"Document\",");
+    CHECK(!orderTable.empty());
+    CHECK(!paymentTable.empty());
+
+    {
+        // Документа нет — понятная ошибка, ничего не пишется.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::DocumentAttributeDraft draft;
+        draft.document = u"НетТакого";
+        draft.name = u"Поле";
+        v8::metadata::AttributeResult result;
+        CHECK(!v8::metadata::addDocumentAttribute(*editor, draft, &result, &error));
+        CHECK(error.find(u"не найден") != std::u16string::npos);
+        editor->discard();
+    }
+
+    std::u16string stringUuid;
+    std::u16string numberUuid;
+    std::u16string referenceUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::AttributeResult result;
+        v8::metadata::DocumentAttributeDraft draft;
+        draft.document = u"Заказ";
+        draft.name = u"Комментарий";
+        draft.synonym = u"Комментарий документа";
+        draft.kind = v8::metadata::AttributeKind::String;
+        draft.length = 25;
+        CHECK(v8::metadata::addDocumentAttribute(*editor, draft, &result, &error));
+        stringUuid = result.uuid;
+        CHECK_EQ(result.name, u"Комментарий");
+        draft = {};
+        draft.document = u"Заказ";
+        draft.name = u"Сумма";
+        draft.kind = v8::metadata::AttributeKind::Number;
+        draft.digits = 10;
+        draft.fraction = 2;
+        CHECK(v8::metadata::addDocumentAttribute(*editor, draft, &result, &error));
+        numberUuid = result.uuid;
+        draft = {};
+        draft.document = u"Заказ";
+        draft.name = u"СсылкаНаОплату";
+        draft.kind = v8::metadata::AttributeKind::Reference;
+        draft.referenceName = u"Document.Оплата";
+        CHECK(v8::metadata::addDocumentAttribute(*editor, draft, &result, &error));
+        referenceUuid = result.uuid;
+        CHECK_EQ(result.typeText, u"ДокументСсылка.Оплата");
+
+        // Стандартные имена, повторы и несуществующая цель отклоняются.
+        draft = {};
+        draft.document = u"Заказ";
+        draft.name = u"Дата";
+        CHECK(!v8::metadata::addDocumentAttribute(*editor, draft, &result, &error));
+        CHECK(error.find(u"зарезервировано") != std::u16string::npos);
+        draft = {};
+        draft.document = u"Заказ";
+        draft.name = u"Сумма";
+        CHECK(!v8::metadata::addDocumentAttribute(*editor, draft, &result, &error));
+        CHECK(error.find(u"уже есть") != std::u16string::npos);
+        draft = {};
+        draft.document = u"Заказ";
+        draft.name = u"ПлохаяСсылка";
+        draft.kind = v8::metadata::AttributeKind::Reference;
+        draft.referenceName = u"Document.НетТакого";
+        CHECK(!v8::metadata::addDocumentAttribute(*editor, draft, &result, &error));
+        CHECK(!error.empty());
+        CHECK(editor->save(&error));
+    }
+
+    std::vector<v8::metadata::AttributeResult> attributes;
+    CHECK(v8::metadata::listDocumentAttributes(file.path(), u"Заказ", &attributes, &error));
+    CHECK_EQ(attributes.size(), 3u);
+    if (attributes.size() == 3u) {
+        CHECK_EQ(attributes[0].name, u"Комментарий");
+        CHECK_EQ(attributes[0].kind, v8::metadata::AttributeKind::String);
+        CHECK_EQ(attributes[0].length, 25u);
+        CHECK_EQ(attributes[0].synonym, u"Комментарий документа");
+        CHECK_EQ(attributes[1].name, u"Сумма");
+        CHECK_EQ(attributes[1].kind, v8::metadata::AttributeKind::Number);
+        CHECK_EQ(attributes[1].digits, 10u);
+        CHECK_EQ(attributes[1].fraction, 2u);
+        CHECK_EQ(attributes[2].name, u"СсылкаНаОплату");
+        CHECK_EQ(attributes[2].kind, v8::metadata::AttributeKind::Reference);
+        CHECK_EQ(attributes[2].typeText, u"ДокументСсылка.Оплата");
+    }
+
+    std::u16string schema;
+    std::u16string dbNames;
+    CHECK(readSchema(&schema));
+    CHECK(readDbNames(&dbNames));
+    const std::u16string stringField =
+        numberAfter(dbNames, u"{" + stringUuid + u",\"Fld\",");
+    const std::u16string numberField =
+        numberAfter(dbNames, u"{" + numberUuid + u",\"Fld\",");
+    const std::u16string referenceField =
+        numberAfter(dbNames, u"{" + referenceUuid + u",\"Fld\",");
+    CHECK(!stringField.empty());
+    CHECK(!numberField.empty());
+    CHECK(!referenceField.empty());
+    {
+        std::uint64_t outerAfter = 0;
+        std::uint64_t innerAfter = 0;
+        counters(dbNames, &outerAfter, &innerAfter);
+        // Каждый реквизит добавляет запись поля: оба счётчика растут на единицу.
+        CHECK_EQ(outerAfter, outerBefore + 3);
+        CHECK_EQ(innerAfter, innerBefore + 3);
+    }
+    // Описатель: коллекция `45e46cbc`, элементы `{6,…}`, шаблоны типов.
+    std::u16string descriptor;
+    CHECK(readConfigText(file.path(), orderUuid, &descriptor, &error));
+    CHECK(descriptor.find(u"{45e46cbc-3e24-4165-8b7b-cc98a6f80211,3,") !=
+          std::u16string::npos);
+    CHECK(descriptor.find(u"{6,\r\n{27,") != std::u16string::npos);
+    CHECK(descriptor.find(u"{\"Pattern\",\r\n{\"S\",25,1}\r\n}") != std::u16string::npos);
+    CHECK(descriptor.find(u"{\"Pattern\",\r\n{\"N\",10,2,0}\r\n}") != std::u16string::npos);
+    CHECK(descriptor.find(u"{\"Pattern\",\r\n{\"#\",") != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,0," + stringUuid + u"},\"Комментарий\"") != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,0," + referenceUuid + u"},\"СсылкаНаОплату\"") !=
+          std::u16string::npos);
+    CHECK_EQ(descriptor.find(u"@"), std::u16string::npos);
+    // Схема: поля реквизитов в записи таблицы документа.
+    CHECK(schema.find(u"{\"Document" + orderTable + u"\",\"N\"," + orderTable + u",\"\",\r\n{9,") !=
+          std::u16string::npos);
+    CHECK(schema.find(u"{\"Fld" + stringField + u"\",0,\r\n{1,\r\n{\"S\",2147483673,0,\"\",0}") !=
+          std::u16string::npos);
+    CHECK(schema.find(u"{\"Fld" + numberField + u"\",0,\r\n{1,\r\n{\"N\",10,2,\"\",0}") !=
+          std::u16string::npos);
+    CHECK(schema.find(u"{\"Fld" + referenceField + u"\",0,\r\n{1,\r\n{\"R\",0,0,\"Document" +
+                      paymentTable + u"\",3}") != std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* table = database->findTable(u"_Document" + orderTable);
+            CHECK(table != nullptr);
+            if (table != nullptr) {
+                CHECK_EQ(table->fields().size(), 9u);
+                CHECK_EQ(table->indexes().size(), 3u);
+                const v8::storage::Field* text = table->findField(u"_FLD" + stringField);
+                CHECK(text != nullptr);
+                if (text != nullptr) {
+                    CHECK_EQ(text->length, 25u);
+                }
+                const v8::storage::Field* number = table->findField(u"_FLD" + numberField);
+                CHECK(number != nullptr);
+                if (number != nullptr) {
+                    CHECK_EQ(number->length, 10u);
+                    CHECK_EQ(number->precision, 2u);
+                }
+                CHECK(table->findField(u"_FLD" + referenceField + u"RREF") != nullptr);
+            }
+        }
+    }
+    {
+        // Правка: имя, синоним и смена типа перестраивают поле и шаблон.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::DocumentAttributeUpdate rename;
+        rename.document = u"Заказ";
+        rename.name = u"Комментарий";
+        rename.newName = u"Примечание";
+        rename.synonym = u"Примечание документа";
+        v8::metadata::AttributeResult result;
+        CHECK(v8::metadata::updateDocumentAttribute(*editor, rename, &result, &error));
+        CHECK_EQ(result.name, u"Примечание");
+        v8::metadata::DocumentAttributeUpdate retype;
+        retype.document = u"Заказ";
+        retype.name = u"Сумма";
+        retype.kind = v8::metadata::AttributeKind::String;
+        retype.length = 15;
+        CHECK(v8::metadata::updateDocumentAttribute(*editor, retype, &result, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listDocumentAttributes(file.path(), u"Заказ", &attributes, &error));
+    CHECK_EQ(attributes.size(), 3u);
+    if (attributes.size() == 3u) {
+        CHECK_EQ(attributes[0].name, u"Примечание");
+        CHECK_EQ(attributes[0].synonym, u"Примечание документа");
+        CHECK_EQ(attributes[1].kind, v8::metadata::AttributeKind::String);
+        CHECK_EQ(attributes[1].length, 15u);
+    }
+    CHECK(readConfigText(file.path(), orderUuid, &descriptor, &error));
+    CHECK(descriptor.find(u"},\"Примечание\"") != std::u16string::npos);
+    CHECK(descriptor.find(u"},\"Комментарий\"") == std::u16string::npos);
+    CHECK(readSchema(&schema));
+    CHECK(schema.find(u"{\"Fld" + numberField + u"\",0,\r\n{1,\r\n{\"S\",2147483663,0,\"\",0}") !=
+          std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* table = database->findTable(u"_Document" + orderTable);
+            CHECK(table != nullptr);
+            if (table != nullptr) {
+                const v8::storage::Field* number = table->findField(u"_FLD" + numberField);
+                CHECK(number != nullptr);
+                if (number != nullptr) {
+                    CHECK_EQ(number->length, 15u);
+                }
+            }
+        }
+    }
+    {
+        // Удаление убирает поле и запись схемы; строка DBNames остаётся.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeDocumentAttribute(*editor, u"Заказ", u"СсылкаНаОплату",
+                                                    &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listDocumentAttributes(file.path(), u"Заказ", &attributes, &error));
+    CHECK_EQ(attributes.size(), 2u);
+    CHECK(readSchema(&schema));
+    CHECK(schema.find(u"{\"Fld" + referenceField + u"\",0,") == std::u16string::npos);
+    CHECK(readDbNames(&dbNames));
+    CHECK(dbNames.find(u"{" + referenceUuid + u",\"Fld\"," + referenceField + u"}") !=
+          std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* table = database->findTable(u"_Document" + orderTable);
+            CHECK(table != nullptr);
+            if (table != nullptr) {
+                CHECK(table->findField(u"_FLD" + referenceField + u"RREF") == nullptr);
+                CHECK_EQ(table->fields().size(), 8u);
+            }
+        }
+    }
+    {
+        // Повторное удаление и несуществующий реквизит — понятные ошибки.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(!v8::metadata::removeDocumentAttribute(*editor, u"Заказ", u"СсылкаНаОплату",
+                                                     &error));
+        CHECK(error.find(u"нет реквизита") != std::u16string::npos);
+        editor->discard();
+    }
+    {
+        std::vector<std::u16string> problems;
+        CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+        CHECK(problems.empty());
+    }
+}

@@ -2690,6 +2690,52 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         }
     }
 
+    // Реквизит документа: свойства и удаление, как у реквизита справочника
+    // (ADR-0115).  Документ пишет реквизиты сам, поэтому платформа не нужна.
+    if (kind == static_cast<int>(TreeNodeKind::Attribute)) {
+        const QVariant documentCategory = item->data(0, CategoryIndexRole);
+        const QVariant documentObject = item->data(0, ObjectIndexRole);
+        const QVariant documentSection = item->data(0, SectionIndexRole);
+        const QVariant documentEntry = item->data(0, EntryIndexRole);
+        if (documentCategory.isValid() && documentObject.isValid() && documentSection.isValid() &&
+            documentEntry.isValid() && cfReader_ != nullptr) {
+            v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+            const int categoryIndex = documentCategory.toInt();
+            if (categoryIndex >= 0 &&
+                categoryIndex < static_cast<int>(configuration.categories.size())) {
+                v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+                const int objectIndex = documentObject.toInt();
+                if (objectIndex >= 0 && objectIndex < static_cast<int>(category.objects.size()) &&
+                    category.objects[objectIndex].typeTitle == u"Документ") {
+                    v8::metadata::cf::Object& object = category.objects[objectIndex];
+                    const int sectionIndex = documentSection.toInt();
+                    if (sectionIndex >= 0 &&
+                        sectionIndex < static_cast<int>(object.sections.size()) &&
+                        object.sections[sectionIndex].kind ==
+                            v8::metadata::cf::SectionKind::Attributes) {
+                        QMenu menu(this);
+                        QAction* properties =
+                            menu.addAction(QStringLiteral("Свойства реквизита…"));
+                        connect(properties, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex, documentEntry] {
+                                    editDocumentAttribute(categoryIndex, objectIndex,
+                                                          documentEntry.toInt(), true);
+                                });
+                        QAction* remove =
+                            menu.addAction(QStringLiteral("Удалить реквизит…"));
+                        connect(remove, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex, documentEntry] {
+                                    removeDocumentAttribute(categoryIndex, objectIndex,
+                                                            documentEntry.toInt(), true);
+                                });
+                        menu.exec(tree_->viewport()->mapToGlobal(anchor));
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     // Реквизит справочника: своя палитра, как «Свойства» у реквизита в 1С.
     if (kind == static_cast<int>(TreeNodeKind::Attribute)) {
         const QVariant categoryData = item->data(0, CategoryIndexRole);
@@ -3055,6 +3101,15 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         connect(remove, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             removeGenericObject(categoryIndex, objectIndex, true);
         });
+        // Документ — вид с физической таблицей: реквизит перестраивает её
+        // нашим применением без платформы (ADR-0115).
+        if (genericKind->id == u"Document") {
+            QAction* addAttribute = menu.addAction(QStringLiteral("Добавить реквизит…"));
+            connect(addAttribute, &QAction::triggered, this,
+                    [this, categoryIndex, objectIndex] {
+                        addDocumentAttribute(categoryIndex, objectIndex, true);
+                    });
+        }
         if (!modules.empty()) {
             menu.addSeparator();
         }
@@ -8266,6 +8321,39 @@ QStringList catalogTargets(const v8::metadata::cf::Configuration& configuration)
     return names;
 }
 
+/// Цели ссылочного реквизита документа: `Catalog.<имя>` и `Document.<имя>` —
+/// документ может ссылаться и на справочник, и на другой документ (ADR-0115).
+QStringList documentAttributeTargets(const v8::metadata::cf::Configuration& configuration) {
+    QStringList names;
+    for (const v8::metadata::cf::Category& category : configuration.categories) {
+        if (category.typeTitle != u"Справочник" && category.typeTitle != u"Документ") {
+            continue;
+        }
+        const QString prefix = category.typeTitle == u"Справочник"
+                                   ? QStringLiteral("Catalog.")
+                                   : QStringLiteral("Document.");
+        for (const v8::metadata::cf::Object& object : category.objects) {
+            names << prefix + toQString(object.name);
+        }
+    }
+    names.sort();
+    return names;
+}
+
+/// «СправочникСсылка.Товары» → `Catalog.Товары`, «ДокументСсылка.Оплата» →
+/// `Document.Оплата`: обратный путь к имени цели диалога.
+QString referenceTargetFromTypeText(const QString& text) {
+    const QString catalog = QStringLiteral("СправочникСсылка.");
+    const QString document = QStringLiteral("ДокументСсылка.");
+    if (text.startsWith(catalog)) {
+        return QStringLiteral("Catalog.") + text.mid(catalog.size());
+    }
+    if (text.startsWith(document)) {
+        return QStringLiteral("Document.") + text.mid(document.size());
+    }
+    return QString();
+}
+
 /// «Строка(20)», «Число(10,2)», «Дата», «Булево» → параметры диалога.
 bool parseTypeText(const QString& text, v8::metadata::AttributeKind* kind, int* length, int* digits,
                    int* fraction) {
@@ -8302,7 +8390,8 @@ bool parseTypeText(const QString& text, v8::metadata::AttributeKind* kind, int* 
         *kind = v8::metadata::AttributeKind::Boolean;
         return true;
     }
-    if (trimmed.startsWith(QStringLiteral("СправочникСсылка"))) {
+    if (trimmed.startsWith(QStringLiteral("СправочникСсылка")) ||
+        trimmed.startsWith(QStringLiteral("ДокументСсылка"))) {
         *kind = v8::metadata::AttributeKind::Reference;
         return true;
     }
@@ -8558,6 +8647,306 @@ bool MainWindow::addAttributeByName(const QString& catalog, const QString& name,
     QString error;
     if (!writeAttributeChange(true, catalog, draft, v8::metadata::CatalogAttributeUpdate{}, &message,
                               &error)) {
+        appendOutput(error);
+        statusBar()->showMessage(error);
+        return false;
+    }
+    appendOutput(message);
+    return true;
+}
+
+bool MainWindow::writeDocumentAttributeChange(
+    bool add, const v8::metadata::DocumentAttributeDraft& draft,
+    const v8::metadata::DocumentAttributeUpdate& update, QString* message, QString* error) {
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        *error = QStringLiteral("База не открыта");
+        return false;
+    }
+    // Reader держит файл базы открытым: запись заменяет его целиком (ADR-0024).
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        *error = toQString(failure);
+        return false;
+    }
+    v8::metadata::AttributeResult result;
+    const bool written =
+        add ? v8::metadata::addDocumentAttribute(*editor, draft, &result, &failure)
+            : v8::metadata::updateDocumentAttribute(*editor, update, &result, &failure);
+    if (!written) {
+        editor->discard();
+        reloadConfigurationSilently();
+        *error = toQString(failure);
+        return false;
+    }
+    if (!editor->save(&failure)) {
+        reloadConfigurationSilently();
+        *error = toQString(failure);
+        return false;
+    }
+    reloadConfigurationSilently();
+    *message = QStringLiteral("Реквизит «%1» (%2) записан и применён без платформы 1С.")
+                   .arg(toQString(result.name), toQString(result.typeText));
+    return true;
+}
+
+bool MainWindow::addDocumentAttribute(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Документ") {
+        return false;
+    }
+    CatalogAttributeDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Реквизит документа"));
+    dialog.setReferenceTargets(documentAttributeTargets(configuration));
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::DocumentAttributeDraft draft;
+    draft.document = object.name;
+    draft.name = dialog.name().toStdU16String();
+    draft.synonym = dialog.synonym().toStdU16String();
+    draft.comment = dialog.comment().toStdU16String();
+    draft.kind = dialog.kind();
+    draft.length = static_cast<std::uint32_t>(dialog.length());
+    draft.digits = static_cast<std::uint32_t>(dialog.digits());
+    draft.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    if (dialog.kind() == v8::metadata::AttributeKind::Reference) {
+        draft.referenceName = dialog.referenceName().toStdU16String();
+    }
+    QString message;
+    QString error;
+    if (!writeDocumentAttributeChange(true, draft, v8::metadata::DocumentAttributeUpdate{},
+                                      &message, &error)) {
+        appendOutput(error);
+        statusBar()->showMessage(QStringLiteral("Реквизит документа не записан"));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит документа"), error);
+        }
+        return false;
+    }
+    appendOutput(message);
+    statusBar()->showMessage(QStringLiteral("Реквизит документа записан и применён"));
+    return true;
+}
+
+bool MainWindow::editDocumentAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                       bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Документ") {
+        return false;
+    }
+    const v8::metadata::cf::Section* attributes =
+        object.section(v8::metadata::cf::SectionKind::Attributes);
+    if (attributes == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(attributes->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& entry = attributes->entries[entryIndex];
+    v8::metadata::AttributeKind kind = v8::metadata::AttributeKind::String;
+    int length = 20;
+    int digits = 10;
+    int fraction = 2;
+    if (!parseTypeText(toQString(entry.typeText), &kind, &length, &digits, &fraction)) {
+        QMessageBox::warning(this, QStringLiteral("Реквизит документа"),
+                             QStringLiteral("Тип реквизита «%1» не поддерживается правкой.")
+                                 .arg(toQString(entry.typeText)));
+        return false;
+    }
+    CatalogAttributeDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Свойства реквизита документа"));
+    dialog.setReferenceTargets(documentAttributeTargets(configuration));
+    const QString existingReference =
+        kind == v8::metadata::AttributeKind::Reference
+            ? referenceTargetFromTypeText(toQString(entry.typeText))
+            : QString();
+    dialog.setExisting(toQString(entry.name), kind, length, digits, fraction,
+                       toQString(entry.synonym), toQString(entry.comment), existingReference);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::DocumentAttributeUpdate update;
+    update.document = object.name;
+    update.name = entry.name;
+    if (dialog.name().toStdU16String() != entry.name) {
+        update.newName = dialog.name().toStdU16String();
+    }
+    if (dialog.synonym().toStdU16String() != entry.synonym) {
+        update.synonym = dialog.synonym().toStdU16String();
+    }
+    if (dialog.comment().toStdU16String() != entry.comment) {
+        update.comment = dialog.comment().toStdU16String();
+    }
+    if (dialog.kind() != kind || dialog.length() != length || dialog.digits() != digits ||
+        dialog.fraction() != fraction) {
+        update.kind = dialog.kind();
+        update.length = static_cast<std::uint32_t>(dialog.length());
+        update.digits = static_cast<std::uint32_t>(dialog.digits());
+        update.fraction = static_cast<std::uint32_t>(dialog.fraction());
+        if (dialog.kind() == v8::metadata::AttributeKind::Reference) {
+            update.referenceName = dialog.referenceName().toStdU16String();
+        }
+    } else if (kind == v8::metadata::AttributeKind::Reference &&
+               !existingReference.isEmpty() &&
+               dialog.referenceName() != existingReference) {
+        update.referenceName = dialog.referenceName().toStdU16String();
+    }
+    QString message;
+    QString error;
+    if (!writeDocumentAttributeChange(false, v8::metadata::DocumentAttributeDraft{}, update,
+                                      &message, &error)) {
+        appendOutput(error);
+        statusBar()->showMessage(QStringLiteral("Реквизит документа не сохранён"));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит документа"), error);
+        }
+        return false;
+    }
+    appendOutput(message);
+    statusBar()->showMessage(QStringLiteral("Реквизит документа сохранён"));
+    return true;
+}
+
+bool MainWindow::removeDocumentAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                         bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Документ") {
+        return false;
+    }
+    const v8::metadata::cf::Section* attributes =
+        object.section(v8::metadata::cf::SectionKind::Attributes);
+    if (attributes == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(attributes->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& entry = attributes->entries[entryIndex];
+    if (interactive) {
+        const QString question =
+            QStringLiteral("Удалить реквизит «%1» из документа «%2»? Поле таблицы "
+                           "и запись схемы будут убраны.")
+                .arg(toQString(entry.name), toQString(object.name));
+        if (QMessageBox::question(this, QStringLiteral("Удалить реквизит документа"), question,
+                                  QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
+            return false;
+        }
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит документа"), toQString(failure));
+        }
+        return false;
+    }
+    if (!v8::metadata::removeDocumentAttribute(*editor, object.name, entry.name, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит документа"), toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Реквизит документа «%1» удалён и применён без платформы 1С.")
+                     .arg(toQString(entry.name)));
+    return true;
+}
+
+bool MainWindow::addDocumentAttributeByName(const QString& document, const QString& name,
+                                            const QString& typeText) {
+    v8::metadata::DocumentAttributeDraft draft;
+    draft.document = document.toStdU16String();
+    draft.name = name.toStdU16String();
+    draft.synonym = name.toStdU16String();
+    v8::metadata::AttributeKind kind = v8::metadata::AttributeKind::String;
+    int length = 20;
+    int digits = 10;
+    int fraction = 2;
+    const QString brief = typeText.trimmed();
+    if (brief.startsWith(QStringLiteral("ref"))) {
+        kind = v8::metadata::AttributeKind::Reference;
+        draft.referenceName = brief.section(QLatin1Char(':'), 1, 1).toStdU16String();
+    } else if (brief.startsWith(QStringLiteral("string")) ||
+               brief.startsWith(QStringLiteral("number")) || brief == QStringLiteral("date") ||
+               brief == QStringLiteral("bool") || brief == QStringLiteral("boolean")) {
+        const QString kindName = brief.section(QLatin1Char(':'), 0, 0);
+        const QString tail = brief.section(QLatin1Char(':'), 1, 1);
+        if (kindName == QStringLiteral("string")) {
+            kind = v8::metadata::AttributeKind::String;
+            if (!tail.isEmpty()) {
+                length = tail.toInt();
+            }
+        } else if (kindName == QStringLiteral("number")) {
+            kind = v8::metadata::AttributeKind::Number;
+            if (!tail.isEmpty()) {
+                digits = tail.section(QLatin1Char('.'), 0, 0).toInt();
+                fraction = tail.section(QLatin1Char('.'), 1, 1).toInt();
+            }
+        } else if (kindName == QStringLiteral("date")) {
+            kind = v8::metadata::AttributeKind::Date;
+        } else {
+            kind = v8::metadata::AttributeKind::Boolean;
+        }
+    } else if (!parseTypeText(typeText, &kind, &length, &digits, &fraction)) {
+        statusBar()->showMessage(QStringLiteral("Неизвестный тип: ") + typeText);
+        return false;
+    }
+    draft.kind = kind;
+    draft.length = static_cast<std::uint32_t>(length);
+    draft.digits = static_cast<std::uint32_t>(digits);
+    draft.fraction = static_cast<std::uint32_t>(fraction);
+    QString message;
+    QString error;
+    if (!writeDocumentAttributeChange(true, draft, v8::metadata::DocumentAttributeUpdate{},
+                                      &message, &error)) {
         appendOutput(error);
         statusBar()->showMessage(error);
         return false;

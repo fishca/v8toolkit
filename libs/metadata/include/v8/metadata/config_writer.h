@@ -323,6 +323,68 @@ bool updateCatalogAttribute(v8::storage::DatabaseEditor& editor,
 bool removeCatalogAttribute(v8::storage::DatabaseEditor& editor, std::u16string_view catalog,
                             std::u16string_view attributeName, std::u16string* error);
 
+/// Зарезервированные имена реквизитов документа: стандартные поля таблицы
+/// документа (`Ссылка`, `Дата`, `Номер`, `Проведен`, …).  Платформа отвергает
+/// их переопределение (замер 8.3.27: «Недопустимое имя реквизита - Дата»).
+bool isReservedDocumentAttributeName(std::u16string_view name);
+
+/// Реквизит документа: та же коллекция `45e46cbc-…`, что у справочника, но
+/// элемент описателя другой.  Документ — первый вид, который пишется в
+/// **применённую** конфигурацию и сразу перестраивает свою таблицу
+/// `_Document<номер>`: без этого созданный документ остаётся без полей
+/// (ADR-0115).
+struct DocumentAttributeDraft {
+    std::u16string document;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    AttributeKind kind = AttributeKind::String;
+    std::uint32_t length = 20;
+    std::uint32_t digits = 10;
+    std::uint32_t fraction = 2;
+    /// Цель ссылки: `Catalog.<имя>` или `Document.<имя>`; несколько целей
+    /// через `;`/`,` — для составного типа.
+    std::u16string referenceName;
+    std::vector<std::u16string> referenceNames;
+};
+
+struct DocumentAttributeUpdate {
+    std::u16string document;
+    std::u16string name;
+    std::optional<std::u16string> newName;
+    std::optional<std::u16string> synonym;
+    std::optional<std::u16string> comment;
+    std::optional<AttributeKind> kind;
+    std::optional<std::uint32_t> length;
+    std::optional<std::uint32_t> digits;
+    std::optional<std::uint32_t> fraction;
+    std::optional<std::u16string> referenceName;
+};
+
+/// Реквизиты документа из текущей конфигурации (`CONFIGSAVE`, если он есть,
+/// иначе `CONFIG`) — как их видит конфигуратор.
+bool listDocumentAttributes(const std::filesystem::path& databasePath,
+                            std::u16string_view document,
+                            std::vector<AttributeResult>* attributes, std::u16string* error);
+
+/// Добавляет реквизит документа и применяет конфигурацию сама: поле
+/// `_Fld<номер>`, запись `DBSCHEMA`, строка `DBNames` (ADR-0115).
+bool addDocumentAttribute(v8::storage::DatabaseEditor& editor,
+                          const DocumentAttributeDraft& draft, AttributeResult* result,
+                          std::u16string* error);
+
+/// Меняет имя, синоним, комментарий или тип реквизита документа; физическое
+/// поле перестраивается тем же применением.
+bool updateDocumentAttribute(v8::storage::DatabaseEditor& editor,
+                             const DocumentAttributeUpdate& update, AttributeResult* result,
+                             std::u16string* error);
+
+/// Удаляет реквизит документа: поле таблицы, запись `DBSCHEMA`, элемент
+/// описателя.  Строка `DBNames` остаётся, как и у справочника (ADR-0043).
+bool removeDocumentAttribute(v8::storage::DatabaseEditor& editor,
+                             std::u16string_view document,
+                             std::u16string_view attributeName, std::u16string* error);
+
 /// Записывает текст модуля объекта или менеджера справочника.
 ///
 /// Модуль хранится элементом `<uuid>.0` / `<uuid>.3`: вложенный контейнер
