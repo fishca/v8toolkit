@@ -22,6 +22,8 @@ ui_*.h
 
 # Logs and local artifacts
 *.log
+# Диагностика конфигуратора: сюда пишет --print-style
+v8designer-style.txt
 /build-log.txt
 *.autosave
 __pycache__/
