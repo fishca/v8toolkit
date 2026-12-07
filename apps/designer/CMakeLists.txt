@@ -51,6 +51,38 @@ foreach(icon_file IN LISTS V8_DESIGNER_ICON_FILES)
     set_source_files_properties("${icon_file}" PROPERTIES QT_RESOURCE_ALIAS "${icon_name}")
 endforeach()
 
+# Подпись сборки: время настройки и SHA коммита.  Это единственный способ
+# отличить запущенный exe от соседней старой сборки по снимку экрана — без неё
+# «исправление не сработало» и «запущен вчерашний бинарник» выглядят одинаково
+# (ADR-0128).  Настройка CMake перезапускается при правке CMakeLists, поэтому
+# момент честно означает сборку, а SHA — коммит, из которого она собрана.
+set(V8_BUILD_SHA "")
+find_package(Git QUIET)
+if(Git_FOUND)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" rev-parse --short=7 HEAD
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        RESULT_VARIABLE v8_git_result
+        OUTPUT_VARIABLE V8_BUILD_SHA
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET)
+    if(NOT v8_git_result EQUAL 0)
+        set(V8_BUILD_SHA "")
+    endif()
+endif()
+string(TIMESTAMP V8_BUILD_TIME "%d.%m.%Y %H:%M")
+set(V8_BUILD_STAMP_DIR "${CMAKE_CURRENT_BINARY_DIR}")
+configure_file(src/shell/v8_build_stamp.h.in
+    "${V8_BUILD_STAMP_DIR}/v8_build_stamp.h"
+    @ONLY)
+# Подпись должна меняться вместе с коммитом, иначе после `git commit` без
+# пересборки она врёт.  Журнал ссылок git обновляется при коммите и переключении
+# ветки: CMake перезапускает настройку и берёт новый SHA.
+if(EXISTS "${CMAKE_SOURCE_DIR}/.git/logs/HEAD")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${CMAKE_SOURCE_DIR}/.git/logs/HEAD")
+endif()
+
 qt_add_executable(v8designer
     src/main.cpp
     src/main_window.cpp
@@ -114,6 +146,8 @@ qt_add_executable(v8designer
     src/object_palette.h
     src/object_inspector.cpp
     src/object_inspector.h
+    src/shell/build_info.cpp
+    src/shell/build_info.h
     src/shell/theme.cpp
     src/shell/theme.h
     src/shell/chrome.cpp
@@ -157,7 +191,8 @@ qt_add_resources(v8designer "designer_icons"
     PREFIX "/icons"
     FILES ${V8_DESIGNER_ICON_FILES})
 
-target_include_directories(v8designer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(v8designer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${V8_BUILD_STAMP_DIR})
 
 target_link_libraries(v8designer PRIVATE Qt6::Widgets v8::bsl v8::metadata v8::form
     v8::formdesign v8::mxl)

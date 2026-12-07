@@ -543,6 +543,9 @@ private:
     QAction* duplicateFormAction_ = nullptr;
     QPushButton* themeButton_ = nullptr;
     QLabel* themeStatus_ = nullptr;
+    /// Подпись сборки в строке состояния: отличает запущенный exe от соседней
+    /// старой сборки (ADR-0128).
+    QLabel* buildStatus_ = nullptr;
     QAction* darkAction_ = nullptr;
     QHash<QString, QAction*> themeActions_;
     QPlainTextEdit* editor_ = nullptr;

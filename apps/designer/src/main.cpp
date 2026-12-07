@@ -1,6 +1,14 @@
+#include <cstdio>
 #include <string>
+#include <string_view>
+
+#ifdef _WIN32
+#include <io.h>
+#include <windows.h>
+#endif
 
 #include <QApplication>
+#include <QByteArray>
 #include <QCoreApplication>
 #include <QDebug>
 #include <QFile>
@@ -26,10 +34,42 @@
 #include "formui/gallery.h"
 #include "main_window.h"
 #include "object_dialog.h"
+#include "shell/build_info.h"
 #include "shell/theme.h"
 #include "v8/base/version.h"
 
+namespace {
+
+/// Печатает подпись сборки в stdout.  У оконного приложения Windows своей
+/// консоли нет, но вывод может быть перенаправлен в файл или канал: тогда
+/// пишем туда.  Если stdout недействителен, подключаемся к консоли оболочки —
+/// иначе `v8designer --version` из cmd промолчит.  При запуске из проводника
+/// консоли нет вовсе, и подпись остаётся в строке состояния и в «О программе».
+void printBuildInfo(const QByteArray& line) {
+#ifdef _WIN32
+    if (_get_osfhandle(1) == -1 && ::AttachConsole(ATTACH_PARENT_PROCESS) != 0) {
+        FILE* console = nullptr;
+        if (freopen_s(&console, "CONOUT$", "w", stdout) != 0 || console == nullptr) {
+            return;
+        }
+    }
+#endif
+    std::fwrite(line.constData(), 1, static_cast<std::size_t>(line.size()), stdout);
+    std::fflush(stdout);
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
+    // `--version` отвечает до создания QApplication: GUI-приложению не нужен
+    // ни экран, ни тема, чтобы назвать свою сборку (ADR-0128).
+    for (int i = 1; i < argc; ++i) {
+        if (std::string_view(argv[i]) == "--version") {
+            printBuildInfo((v8::shell::buildInfoLine() + QLatin1Char('\n')).toUtf8());
+            return 0;
+        }
+    }
+
     QApplication application(argc, argv);
     QCoreApplication::setApplicationName(QStringLiteral("v8designer"));
     // Стандартные кнопки и подписи Qt («Отмена», «Да», «Нет», «Открыть»)

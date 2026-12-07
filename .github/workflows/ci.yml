@@ -76,3 +76,11 @@ jobs:
 
       - name: Smoke test designer
         run: QT_QPA_PLATFORM=offscreen ./build-ui/apps/designer/v8designer --smoke-test
+
+      # Подпись сборки печатается до создания QApplication: экран и тема для
+      # неё не нужны.  Шаг заодно ловит сборку, где подстановка SHA сломалась.
+      - name: Designer build stamp
+        run: |
+          ./build-ui/apps/designer/v8designer --version
+          ./build-ui/apps/designer/v8designer --version \
+            | grep -E '[0-9]{2}\.[0-9]{2}\.[0-9]{4} [0-9]{2}:[0-9]{2}'

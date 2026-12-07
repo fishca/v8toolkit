@@ -1,0 +1,14 @@
+#pragma once
+
+// Сгенерировано CMake при настройке (apps/designer/CMakeLists.txt).
+// Значения описывают не программу, а конкретный запущенный файл: по ним видно,
+// та ли это сборка, что собрана последней.
+namespace v8::shell::build {
+
+/// SHA коммита рабочего дерева на момент настройки; пусто без git.
+inline constexpr char kCommit[] = "@V8_BUILD_SHA@";
+
+/// Момент настройки сборки, «дд.мм.гггг чч:мм».
+inline constexpr char kMoment[] = "@V8_BUILD_TIME@";
+
+} // namespace v8::shell::build

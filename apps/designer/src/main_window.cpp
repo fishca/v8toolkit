@@ -85,6 +85,7 @@
 #include "mxl_view.h"
 #include "object_palette.h"
 #include "object_inspector.h"
+#include "shell/build_info.h"
 #include "shell/chrome.h"
 #include "shell/theme.h"
 #include "shell/metadata_tree.h"
@@ -502,6 +503,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     updatePageChrome();
 
     statusBar()->setObjectName(QStringLiteral("mainStatus"));
+    // Подпись сборки — первое, что нужно при разборе снимка экрана: по ней
+    // видно, запущен ли свежий exe или соседняя старая сборка (ADR-0128).
+    buildStatus_ =
+        v8::shell::label(v8::shell::buildStamp(), v8::shell::LabelRole::Hint, statusBar());
+    buildStatus_->setObjectName(QStringLiteral("statusBuild"));
+    buildStatus_->setToolTip(QStringLiteral("%1\nФайл: %2")
+                                 .arg(v8::shell::buildInfoLine(),
+                                      QCoreApplication::applicationFilePath()));
+    statusBar()->addPermanentWidget(buildStatus_);
     themeStatus_ = v8::shell::label(QString(), v8::shell::LabelRole::Hint, statusBar());
     themeStatus_->setObjectName(QStringLiteral("statusTheme"));
     statusBar()->addPermanentWidget(themeStatus_);
@@ -770,12 +780,12 @@ void MainWindow::buildMenu() {
         QMessageBox::about(
             this, QStringLiteral("О программе"),
             QStringLiteral("<b>v8toolkit</b> — открытое ядро платформы в духе 1С.<br>"
-                           "Версия %1<br><br>"
+                           "Версия %1<br>%2<br><br>"
                            "M0: дерево метаданных, формы и макеты из базы, редактор модуля,<br>"
                            "интерпретатор подмножества BSL, галерея контролов формы,<br>"
                            "светлая и тёмная темы.<br>"
                            "Язык: C++20, Qt 6. Лицензия: MIT.")
-                .arg(QCoreApplication::applicationVersion()));
+                .arg(QCoreApplication::applicationVersion(), v8::shell::buildStamp()));
     });
 }
 

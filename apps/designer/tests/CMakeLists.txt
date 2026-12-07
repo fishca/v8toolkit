@@ -1,5 +1,6 @@
 add_executable(v8_designer_tests
     main.cpp
+    test_build_info.cpp
     test_catalog_create.cpp
     test_database_create.cpp
     test_form_document_json.cpp
@@ -16,6 +17,7 @@ add_executable(v8_designer_tests
     ../src/object_dialog.h
     ../src/accumulation_register_dialog.cpp
     ../src/accumulation_register_dialog.h
+    ../src/shell/build_info.cpp
     ../src/shell/theme.cpp
     ../src/shell/chrome.cpp
     ../src/formdesign/form_document_json.cpp
@@ -26,7 +28,9 @@ add_executable(v8_designer_tests
 
 target_include_directories(v8_designer_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/tests
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src
+    # Подпись сборки генерируется при настройке в каталог приложения.
+    ${V8_BUILD_STAMP_DIR})
 
 target_link_libraries(v8_designer_tests PRIVATE v8::formdesign v8::metadata Qt6::Widgets)
 if(WIN32)
