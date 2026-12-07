@@ -943,7 +943,8 @@ bool removeCommonAttribute(v8::storage::DatabaseEditor& editor, std::u16string_v
 
 /// План обмена: коллекция `857c4a91-e5f4-4fac-86ec-787626f1c108`.  Это
 /// самостоятельный объект метаданных: у него есть собственные узлы и
-/// реквизиты, но физическая таблица создаётся платформой при применении.
+/// реквизиты.  Физическую таблицу узлов `_Node<NN>` движок создаёт тем же
+/// применением, что и описатель (ADR-0122).
 /// Один объект состава плана обмена.  `metadata` — путь вида
 /// `Catalog.Номенклатура`; `uuid` заполняется при чтении и позволяет сохранить
 /// состав, даже если объект не удалось распознать по имени.
@@ -982,6 +983,9 @@ struct ExchangePlanInfo {
 struct ExchangePlanResult {
     std::u16string uuid;
     std::u16string name;
+    /// Физическая таблица узлов плана: `_Node<NN>` (номер — в `DBNames`).
+    std::u16string tableName;
+    std::uint32_t tableNumber = 0;
     bool configurationCreated = false;
     std::size_t cachesReset = 0;
 };

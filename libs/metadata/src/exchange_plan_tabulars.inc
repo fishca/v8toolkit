@@ -149,9 +149,6 @@ bool parseExchangePlanTabularItem(std::u16string_view item,
     }
     // Элемент коллекции — обёртка `{ {1,…},1,{реквизиты},0 }`; описание
     // ТЧ лежит в первом узле, а не во втором (в отличие от справочника).
-    if (root.children.empty() || !root.children[0].isList()) {
-        return false;
-    }
     const cf::TextNode& section = root.children[0];
     if (section.children.size() < 2 || !section.children[1].isList()) {
         return false;
@@ -220,82 +217,9 @@ bool commitExchangePlanText(DatabaseEditor& editor, const std::vector<FileRow>& 
 bool readPlanTableNumber(const std::vector<DbNameEntry>& names, const std::u16string& planUuid,
                          std::uint32_t* number);
 
-std::u16string buildExchangePlanTableDescriptor(std::uint32_t number,
-                                                 std::uint32_t codeLength,
-                                                 std::uint32_t descriptionLength) {
-    const std::u16string table = u"_Node" + numberText(number);
-    const std::u16string crlf = u"\n";
-    std::u16string text;
-    text += u"{\"" + table + u"\",0," + crlf;
-    text += u"{\"Fields\"," + crlf;
-    text += u"{\"_IDRREF\",\"B\",0,16,0,\"CS\"}," + crlf;
-    text += u"{\"_VERSION\",\"RV\",0,0,0,\"CS\"}," + crlf;
-    text += u"{\"_MARKED\",\"L\",0,0,0,\"CS\"}," + crlf;
-    text += u"{\"_CODE\",\"NVC\",0," + numberText(codeLength) + u",0,\"CI\"}," + crlf;
-    text += u"{\"_DESCRIPTION\",\"NVC\",0," + numberText(descriptionLength) + u",0,\"CI\"}," + crlf;
-    text += u"{\"_SENTNO\",\"N\",0,10,0,\"CS\"}," + crlf;
-    text += u"{\"_RECEIVEDNO\",\"N\",0,10,0,\"CS\"}," + crlf;
-    text += u"{\"_PREDEFINEDID\",\"B\",0,16,0,\"CS\"}," + crlf;
-    text += u"{\"_LASTUPDATE\",\"DT\",0,0,0,\"CS\"}" + crlf;
-    text += u"}," + crlf;
-    text += u"{\"Indexes\"," + crlf;
-    text += u"{\"_IDRREFIDX\",1," + crlf + u"{\"_IDRREF\",16}" + crlf + u"}," + crlf;
-    text += u"{\"_NODE" + numberText(number) + u"_1\",0," + crlf +
-            u"{\"_PREDEFINEDID\",16}" + crlf + u"}," + crlf;
-    text += u"{\"_NODE" + numberText(number) + u"_2\",1," + crlf +
-            u"{\"_CODE\"," + numberText(codeLength) + u"}," + crlf +
-            u"{\"_IDRREF\",16}" + crlf + u"}," + crlf;
-    text += u"{\"_NODE" + numberText(number) + u"_3\",1," + crlf +
-            u"{\"_DESCRIPTION\"," + numberText(descriptionLength) + u"}," + crlf +
-            u"{\"_IDRREF\",16}" + crlf + u"}" + crlf;
-    text += u"}," + crlf;
-    text += u"{\"Recordlock\",\"0\"}," + crlf;
-    text += u"{\"Files\",0,0,0}" + crlf;
-    text += u"}";
-    return text;
-}
-
-std::u16string planSchemaStringField(const std::u16string& name, std::uint32_t length) {
-    return u"{\"" + name + u"\",0,\r\n{1,\r\n{\"S\"," +
-           numberText(0x80000000ull + length) + u",0,\"\",0}\r\n},\"\",0}";
-}
-
-std::u16string buildExchangePlanTableSchemaEntry(std::uint32_t number,
-                                                 std::uint32_t codeLength,
-                                                 std::uint32_t descriptionLength) {
-    const std::u16string crlf = u"\r\n";
-    std::u16string text;
-    text += u"{\"Node" + numberText(number) + u"\",\"N\"," + numberText(number) +
-            u",\"\"," + crlf;
-    text += u"{9," + crlf;
-    text += u"{\"ID\",0," + crlf + u"{1," + crlf + u"{\"R\",0,0,\"Node" +
-            numberText(number) + u"\",2}" + crlf + u"},\"\",0}," + crlf;
-    text += u"{\"Version\",0," + crlf + u"{1," + crlf + u"{\"V\",0,0,\"\",0}" + crlf +
-            u"},\"\",0}," + crlf;
-    text += u"{\"Marked\",0," + crlf + u"{1," + crlf + u"{\"L\",0,0,\"\",0}" + crlf +
-            u"},\"\",0}," + crlf;
-    text += planSchemaStringField(u"Code", codeLength) + u"," + crlf;
-    text += planSchemaStringField(u"Description", descriptionLength) + u"," + crlf;
-    text += u"{\"SentNo\",0," + crlf + u"{1," + crlf + u"{\"N\",10,0,\"\",0}" + crlf +
-            u"},\"\",0}," + crlf;
-    text += u"{\"ReceivedNo\",0," + crlf + u"{1," + crlf + u"{\"N\",10,0,\"\",0}" + crlf +
-            u"},\"\",0}," + crlf;
-    text += u"{\"PredefinedID\",0," + crlf + u"{1," + crlf + u"{\"B\",16,0,\"\",0}" + crlf +
-            u"},\"\",0}," + crlf;
-    text += u"{\"LastUpdate\",0," + crlf + u"{1," + crlf + u"{\"T\",0,0,\"\",0}" + crlf +
-            u"},\"\",0}" + crlf;
-    text += u"},{0}," + crlf;
-    text += u"{3," + crlf;
-    text += u"{\"PredefinedID\",0," + crlf + u"{1,\"PredefinedID\"},0,0,0," + crlf +
-            u"{0},0,0}," + crlf;
-    text += u"{\"Code\",1," + crlf + u"{2,\"Code\",\"ID\"},0,0,0," + crlf +
-            u"{0},0,0}," + crlf;
-    text += u"{\"Descr\",1," + crlf + u"{2,\"Description\",\"ID\"},0,0,0," + crlf +
-            u"{0},0,0}" + crlf;
-    text += u"},1,\"R\"," + crlf + u"{0}," + crlf + u"{0},\"\",0,0}";
-    return text;
-}
-
+/// Табличная часть плана требует его таблицу узлов: если план создан прежней
+/// версией движка (без `_Node<NN>`), таблица создаётся здесь — с полями всех
+/// уже применённых реквизитов (ADR-0122).
 bool ensureExchangePlanTable(DatabaseEditor& editor, const std::vector<FileRow>& rows,
                              const FileRow& planRow, std::u16string_view planText,
                              std::vector<DbNameEntry>* names, std::u16string* dbNamesText,
@@ -304,47 +228,19 @@ bool ensureExchangePlanTable(DatabaseEditor& editor, const std::vector<FileRow>&
     if (readPlanTableNumber(*names, planRow.name, planNumber)) {
         return true;
     }
-    ExchangePlanInfo info;
-    info.uuid = planRow.name;
-    if (!parseExchangePlanText(planText, &info, error)) {
+    const std::map<std::u16string, std::u16string> referenceTables = referenceTableMap(rows, *names);
+    std::uint32_t number = 0;
+    if (!createExchangePlanNodeTable(editor, rows, planRow.name, planText, referenceTables, &number,
+                                     error)) {
         return false;
     }
-    std::uint32_t maxNumber = 0;
-    for (const DbNameEntry& entry : *names) {
-        maxNumber = std::max(maxNumber, entry.number);
-    }
-    const std::uint32_t number = ++maxNumber;
-    v8::storage::NewTableSpec spec;
-    spec.descriptor = buildExchangePlanTableDescriptor(number, info.codeLength,
-                                                       info.descriptionLength);
-    spec.indexes = {{16, true}, {16, false},
-                    {stringKeyWidth(info.codeLength) + 16, true},
-                    {stringKeyWidth(info.descriptionLength) + 16, true}};
-    v8::storage::TableLocations locations;
-    if (!editor.createTable(spec, &locations, error)) {
-        return false;
-    }
-    if (!addSchemaEntryText(editor, buildExchangePlanTableSchemaEntry(
-                                       number, info.codeLength, info.descriptionLength),
-                            error)) {
-        return false;
-    }
-    *dbNamesText = appendDbNamesEntryText(
-        *dbNamesText, u"{" + planRow.name + u",\"Node\"," + numberText(number) + u"}");
-    *dbNamesText = setDbNamesCounters(*dbNamesText, maxNumber,
-                                      static_cast<std::uint32_t>(names->size()) + 1);
-    const std::vector<std::uint8_t> payload = encodePayload(*dbNamesText);
-    if (!editor.setBlob(kParamsTable, dbNamesRecord, u"BINARYDATA",
-                        v8::storage::deflateStored(payload), error)) {
-        return false;
-    }
-    (void)rows;
-    std::size_t reset = 0;
-    if (!resetDerivedCaches(editor, &reset, error)) {
+    std::uint32_t record = 0;
+    if (!readDbNames(editor, *dbNamesText, record, error)) {
         return false;
     }
     *names = parseDbNameEntries(*dbNamesText);
     *planNumber = number;
+    (void)dbNamesRecord;
     return true;
 }
 

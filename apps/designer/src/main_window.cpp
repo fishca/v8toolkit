@@ -5248,6 +5248,7 @@ bool MainWindow::addExchangePlanAttribute(int categoryIndex, int objectIndex, bo
         }
         return false;
     }
+    v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Реквизит плана «%1» (%2) записан и применён без платформы 1С.")
                      .arg(toQString(result.name), toQString(result.typeText)));
@@ -5312,7 +5313,9 @@ bool MainWindow::editExchangePlanAttribute(int categoryIndex, int objectIndex, i
         update.comment = dialog.comment().toStdU16String();
     }
     if (dialog.kind() != kind || dialog.length() != length || dialog.digits() != digits ||
-        dialog.fraction() != fraction) {
+        dialog.fraction() != fraction ||
+        (dialog.kind() == v8::metadata::AttributeKind::Reference &&
+         dialog.referenceName() != existingReference)) {
         update.kind = dialog.kind();
         update.length = static_cast<std::uint32_t>(dialog.length());
         update.digits = static_cast<std::uint32_t>(dialog.digits());
@@ -5348,6 +5351,7 @@ bool MainWindow::editExchangePlanAttribute(int categoryIndex, int objectIndex, i
         }
         return false;
     }
+    v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Реквизит плана «%1» сохранён.").arg(toQString(result.name)));
     return true;
@@ -5415,6 +5419,7 @@ bool MainWindow::removeExchangePlanAttribute(int categoryIndex, int objectIndex,
         }
         return false;
     }
+    v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Реквизит плана «%1» удалён.").arg(toQString(name)));
     return true;
@@ -5478,6 +5483,7 @@ bool MainWindow::addExchangePlanTabularSection(int categoryIndex, int objectInde
         }
         return false;
     }
+    v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Табличная часть «%1» добавлена в план обмена «%2» "
                                 "и применена без платформы")
@@ -5556,6 +5562,7 @@ bool MainWindow::addExchangePlanTabularAttribute(int categoryIndex, int objectIn
         }
         return false;
     }
+    v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Реквизит ТЧ «%1» добавлен в «%2» и применён без платформы")
                      .arg(toQString(result.name), sectionName));
@@ -5618,6 +5625,7 @@ bool MainWindow::removeExchangePlanTabularSection(int categoryIndex, int objectI
         }
         return false;
     }
+    v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Табличная часть «%1» удалена").arg(sectionName));
     return true;
@@ -5688,6 +5696,7 @@ bool MainWindow::removeExchangePlanTabularAttribute(int categoryIndex, int objec
         }
         return false;
     }
+    v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Реквизит ТЧ «%1» удалён").arg(attributeName));
     return true;

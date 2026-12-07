@@ -6521,6 +6521,10 @@ int runOneCd(const std::vector<std::string>& args,
             printLine(u"Создана первая конфигурация базы: «Конфигурация», язык «Русский».");
         }
         printLine(u"План обмена «" + result.name + u"» создан: " + result.uuid);
+        if (!result.tableName.empty()) {
+            printLine(u"Таблица узлов " + result.tableName + u" (" + u16Number(result.tableNumber) +
+                      u" в DBNames).");
+        }
         if (result.cachesReset != 0) {
             printLine(u"Кэши состава PARAMS сброшены (" + u16Number(result.cachesReset) + u").");
         }

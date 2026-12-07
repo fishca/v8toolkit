@@ -120,6 +120,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0119](0119-accumulation-registers.md) | Регистры накопления без платформы | implemented |
 | [0120](0120-charts-of-accounts.md) | Планы счетов без платформы | implemented |
 | [0121](0121-accounting-registers.md) | Регистры бухгалтерии без платформы | implemented |
+| [0122](0122-exchange-plan-node-table.md) | Таблица узлов плана обмена создаётся движком | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

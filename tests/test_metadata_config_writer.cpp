@@ -3523,13 +3523,18 @@ V8_TEST(metadata_exchange_plans_round_trip) {
         const std::unique_ptr<v8::storage::DatabaseEditor> editor =
             v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
         CHECK(editor != nullptr);
+        // Длины кода и наименования после создания таблицы узлов меняет только
+        // платформа: движок поля и индексы не перестраивает (ADR-0122).
+        v8::metadata::ExchangePlanUpdate lengths;
+        lengths.uuid = plans.front().uuid;
+        lengths.codeLength = 7;
+        CHECK(!v8::metadata::updateExchangePlan(*editor, lengths, nullptr, &error));
+        CHECK(error.find(u"платформа") != std::u16string::npos);
         v8::metadata::ExchangePlanUpdate update;
         update.uuid = plans.front().uuid;
         update.name = u"ПланОбмена2";
         update.synonym = u"Новый план";
         update.comment = u"После правки";
-        update.codeLength = 7;
-        update.descriptionLength = 150;
         update.includeConfigurationExtensions = true;
         update.content.emplace();
         v8::metadata::ExchangePlanResult saved;
@@ -3543,8 +3548,8 @@ V8_TEST(metadata_exchange_plans_round_trip) {
         CHECK_EQ(plans.front().name, u"ПланОбмена2");
         CHECK_EQ(plans.front().synonym, u"Новый план");
         CHECK_EQ(plans.front().comment, u"После правки");
-        CHECK_EQ(plans.front().codeLength, 7u);
-        CHECK_EQ(plans.front().descriptionLength, 150u);
+        CHECK_EQ(plans.front().codeLength, 9u);
+        CHECK_EQ(plans.front().descriptionLength, 100u);
         CHECK(plans.front().distributedInfoBase);
         CHECK(plans.front().includeConfigurationExtensions);
         CHECK(plans.front().content.empty());
@@ -3865,6 +3870,452 @@ V8_TEST(metadata_exchange_plan_tabular_sections_round_trip) {
     CHECK(v8::metadata::listExchangePlanTabularSections(file.path(),
                                                         u"ПланОбмена1", &sections, &error));
     CHECK(sections.empty());
+}
+
+namespace {
+
+/// Тексты `DBSCHEMA` и `DBNames` базы: схема лежит в `DBSCHEMA`, карта таблиц —
+/// строкой `DBNames` таблицы `PARAMS`.
+bool readSchemaAndDbNames(const std::filesystem::path& path, std::u16string* schemaText,
+                          std::u16string* dbNamesText, std::u16string* error) {
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(path, error);
+    if (database == nullptr) {
+        return false;
+    }
+    const v8::storage::Table* schema = database->findTable(u"DBSCHEMA");
+    const v8::storage::Table* params = database->findTable(u"PARAMS");
+    if (schema == nullptr || params == nullptr) {
+        return false;
+    }
+    std::vector<std::uint8_t> payload;
+    if (!readBlobPayload(*schema, 0, u"SERIALIZEDDATA", payload, error)) {
+        return false;
+    }
+    *schemaText = textOfPayload(payload);
+    std::vector<FileRecord> rows;
+    if (!readFiles(*params, rows, error)) {
+        return false;
+    }
+    for (const FileRecord& row : rows) {
+        if (row.name == u"DBNames") {
+            *dbNamesText = v8::base::fromUtf8(textOf(row));
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Номер поля реквизита по `DBNames`: `{<guid>,"Fld",<номер>}`.
+std::u16string fieldNumberOf(const std::u16string& dbNamesText, const std::u16string& guid) {
+    const std::u16string needle = u"{" + guid + u",\"Fld\",";
+    const std::size_t pos = dbNamesText.find(needle);
+    if (pos == std::u16string::npos) {
+        return std::u16string();
+    }
+    std::size_t i = pos + needle.size();
+    std::u16string digits;
+    while (i < dbNamesText.size() && dbNamesText[i] >= u'0' && dbNamesText[i] <= u'9') {
+        digits += dbNamesText[i];
+        ++i;
+    }
+    return digits;
+}
+
+}  // namespace
+
+V8_TEST(metadata_exchange_plan_creates_node_table) {
+    TempFile file("exchange-plan-node-table");
+    std::u16string error;
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+    std::u16string planUuid;
+    std::u16string nodeTableName;
+    std::u16string catalogUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        v8::metadata::CatalogWriteResult catalogResult;
+        CHECK(v8::metadata::applyEmptyCatalog(*editor, catalog, &catalogResult, &error));
+        catalogUuid = catalogResult.uuid;
+        v8::metadata::ExchangePlanDraft plan;
+        plan.name = u"ПланОбмена1";
+        v8::metadata::ExchangePlanResult created;
+        if (!v8::metadata::addExchangePlan(*editor, plan, &created, &error)) {
+            CHECK(false);
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+            return;
+        }
+        CHECK(!created.tableName.empty());
+        CHECK(created.tableNumber != 0);
+        CHECK_EQ(created.tableName,
+                 u"_Node" + v8::base::fromUtf8(std::to_string(created.tableNumber)));
+        planUuid = created.uuid;
+        nodeTableName = created.tableName;
+        CHECK(editor->save(&error));
+    }
+    // Таблица узлов создана сразу: у неё стандартные поля, её описание в
+    // `DBSCHEMA` и строка `Node` в `DBNames` (ревью v0.36.1, ADR-0122).
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database == nullptr) {
+            return;
+        }
+        const v8::storage::Table* node = database->findTable(nodeTableName);
+        CHECK(node != nullptr);
+        if (node != nullptr) {
+            CHECK(fieldOffset(*node, u"_IDRREF") != 0xFFFFFFFFu);
+            CHECK(fieldOffset(*node, u"_VERSION") != 0xFFFFFFFFu);
+            CHECK(fieldOffset(*node, u"_CODE") != 0xFFFFFFFFu);
+            CHECK(fieldOffset(*node, u"_DESCRIPTION") != 0xFFFFFFFFu);
+            CHECK(fieldOffset(*node, u"_PREDEFINEDID") != 0xFFFFFFFFu);
+            CHECK(fieldOffset(*node, u"_LASTUPDATE") != 0xFFFFFFFFu);
+        }
+    }
+    std::u16string schemaText;
+    std::u16string dbNamesText;
+    CHECK(readSchemaAndDbNames(file.path(), &schemaText, &dbNamesText, &error));
+    const std::u16string nodeNumber = v8::base::fromUtf8(v8::base::toUtf8(nodeTableName).substr(5));
+    CHECK(schemaText.find(u"{\"Node" + nodeNumber + u"\"") != std::u16string::npos);
+    CHECK(dbNamesText.find(u"{" + planUuid + u",\"Node\"," + nodeNumber + u"}") !=
+          std::u16string::npos);
+    // Строка реквизита: поле добавляется тем же применением, что и у справочника.
+    std::u16string attributeUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::ExchangePlanAttributeDraft attribute;
+        attribute.plan = u"ПланОбмена1";
+        attribute.name = u"Свойство1";
+        attribute.length = 30;
+        v8::metadata::AttributeResult result;
+        if (!v8::metadata::addExchangePlanAttribute(*editor, attribute, &result, &error)) {
+            CHECK(false);
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+            return;
+        }
+        attributeUuid = result.uuid;
+        CHECK(editor->save(&error));
+    }
+    CHECK(readSchemaAndDbNames(file.path(), &schemaText, &dbNamesText, &error));
+    const std::u16string fieldNumber = fieldNumberOf(dbNamesText, attributeUuid);
+    CHECK(!fieldNumber.empty());
+    if (!fieldNumber.empty()) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* node = database->findTable(nodeTableName);
+            CHECK(node != nullptr);
+            if (node != nullptr) {
+                CHECK(fieldOffset(*node, u"_FLD" + fieldNumber) != 0xFFFFFFFFu);
+            }
+        }
+        CHECK(schemaText.find(u"\"Fld" + fieldNumber + u"\"") != std::u16string::npos);
+    }
+    // Ссылочный реквизит: поле `_FLD<n>RREF` и тип `Reference<NN>` в схеме.
+    std::u16string referenceUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::ExchangePlanAttributeDraft attribute;
+        attribute.plan = u"ПланОбмена1";
+        attribute.name = u"Ссылка1";
+        attribute.kind = v8::metadata::AttributeKind::Reference;
+        attribute.referenceName = u"Справочник1";
+        v8::metadata::AttributeResult result;
+        CHECK(v8::metadata::addExchangePlanAttribute(*editor, attribute, &result, &error));
+        CHECK_EQ(result.typeText, u"СправочникСсылка.Справочник1");
+        referenceUuid = result.uuid;
+        CHECK(editor->save(&error));
+    }
+    CHECK(readSchemaAndDbNames(file.path(), &schemaText, &dbNamesText, &error));
+    const std::u16string referenceField = fieldNumberOf(dbNamesText, referenceUuid);
+    CHECK(!referenceField.empty());
+    if (!referenceField.empty()) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* node = database->findTable(nodeTableName);
+            CHECK(node != nullptr);
+            if (node != nullptr) {
+                CHECK(fieldOffset(*node, u"_FLD" + referenceField + u"RREF") != 0xFFFFFFFFu);
+            }
+        }
+        CHECK(schemaText.find(u"{\"R\",0,0,\"Reference") != std::u16string::npos);
+    }
+    std::vector<std::u16string> problems;
+    CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+    CHECK(problems.empty());
+}
+
+V8_TEST(metadata_exchange_plan_form_rename_keeps_synonym) {
+    TempFile file("exchange-plan-form-rename");
+    std::u16string error;
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::ExchangePlanDraft plan;
+        plan.name = u"ПланОбмена1";
+        CHECK(v8::metadata::addExchangePlan(*editor, plan, nullptr, &error));
+        v8::metadata::ExchangePlanFormDraft first;
+        first.plan = u"ПланОбмена1";
+        first.name = u"ФормаОбмена";
+        first.synonym = u"Форма обмена";
+        CHECK(v8::metadata::addExchangePlanForm(*editor, first, nullptr, &error));
+        v8::metadata::ExchangePlanFormDraft second;
+        second.plan = u"ПланОбмена1";
+        second.name = u"ФормаВторая";
+        CHECK(v8::metadata::addExchangePlanForm(*editor, second, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::ExchangePlanFormUpdate update;
+        update.plan = u"ПланОбмена1";
+        update.name = u"ФормаОбмена";
+        update.newName = u"ФормаВторая";
+        update.updateSynonym = false;
+        CHECK(!v8::metadata::updateExchangePlanForm(*editor, update, &error));
+        CHECK(error.find(u"уже есть") != std::u16string::npos);
+        editor->discard();
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::ExchangePlanFormUpdate update;
+        update.plan = u"ПланОбмена1";
+        update.name = u"ФормаОбмена";
+        update.newName = u"ФормаОбмена2";
+        update.updateSynonym = false;
+        CHECK(v8::metadata::updateExchangePlanForm(*editor, update, &error));
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::ExchangePlanFormInfo> forms;
+    CHECK(v8::metadata::listExchangePlanForms(file.path(), u"ПланОбмена1", &forms, &error));
+    CHECK_EQ(forms.size(), 2u);
+    for (const v8::metadata::ExchangePlanFormInfo& form : forms) {
+        if (form.name == u"ФормаОбмена2") {
+            CHECK_EQ(form.synonym, u"Форма обмена");
+        }
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::ExchangePlanFormUpdate update;
+        update.plan = u"ПланОбмена1";
+        update.name = u"ФормаОбмена2";
+        update.newName = u"ФормаОбмена2";
+        update.synonym = u"Новое имя";
+        CHECK(v8::metadata::updateExchangePlanForm(*editor, update, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listExchangePlanForms(file.path(), u"ПланОбмена1", &forms, &error));
+    for (const v8::metadata::ExchangePlanFormInfo& form : forms) {
+        if (form.name == u"ФормаОбмена2") {
+            CHECK_EQ(form.synonym, u"Новое имя");
+        }
+    }
+}
+
+V8_TEST(metadata_exchange_plan_lengths_require_platform) {
+    TempFile file("exchange-plan-lengths");
+    std::u16string error;
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::ExchangePlanDraft plan;
+        plan.name = u"ПланОбмена1";
+        v8::metadata::ExchangePlanResult created;
+        CHECK(v8::metadata::addExchangePlan(*editor, plan, &created, &error));
+        v8::metadata::ExchangePlanUpdate update;
+        update.uuid = created.uuid;
+        update.codeLength = 5;
+        CHECK(!v8::metadata::updateExchangePlan(*editor, update, nullptr, &error));
+        CHECK(error.find(u"платформа") != std::u16string::npos);
+        // Синоним правится и без платформы: длины не меняются.
+        v8::metadata::ExchangePlanUpdate rename;
+        rename.uuid = created.uuid;
+        rename.synonym = u"Новый синоним";
+        CHECK(v8::metadata::updateExchangePlan(*editor, rename, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::ExchangePlanInfo> plans;
+    CHECK(v8::metadata::listExchangePlans(file.path(), &plans, &error));
+    CHECK_EQ(plans.size(), 1u);
+    if (!plans.empty()) {
+        CHECK_EQ(plans.front().synonym, u"Новый синоним");
+        CHECK_EQ(plans.front().codeLength, 9u);
+    }
+}
+
+V8_TEST(metadata_exchange_plan_reference_target_change_requires_platform) {
+    TempFile file("exchange-plan-reference-change");
+    std::u16string error;
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft first;
+        first.name = u"Справочник1";
+        CHECK(v8::metadata::applyEmptyCatalog(*editor, first, nullptr, &error));
+        v8::metadata::CatalogDraft second;
+        second.name = u"Второй";
+        CHECK(v8::metadata::applyEmptyCatalog(*editor, second, nullptr, &error));
+        v8::metadata::ExchangePlanDraft plan;
+        plan.name = u"ПланОбмена1";
+        CHECK(v8::metadata::addExchangePlan(*editor, plan, nullptr, &error));
+        v8::metadata::ExchangePlanAttributeDraft attribute;
+        attribute.plan = u"ПланОбмена1";
+        attribute.name = u"Ссылка1";
+        attribute.kind = v8::metadata::AttributeKind::Reference;
+        attribute.referenceName = u"Справочник1";
+        v8::metadata::AttributeResult result;
+        CHECK(v8::metadata::addExchangePlanAttribute(*editor, attribute, &result, &error));
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::AttributeResult> attributes;
+    CHECK(v8::metadata::listExchangePlanAttributes(file.path(), u"ПланОбмена1", &attributes,
+                                                   &error));
+    CHECK_EQ(attributes.size(), 1u);
+    if (!attributes.empty()) {
+        CHECK_EQ(attributes.front().typeText, u"СправочникСсылка.Справочник1");
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        // Переименование не меняет цель ссылки и проходит.
+        v8::metadata::ExchangePlanAttributeUpdate rename;
+        rename.plan = u"ПланОбмена1";
+        rename.name = u"Ссылка1";
+        rename.synonym = u"Ссылка один";
+        v8::metadata::AttributeResult renamed;
+        CHECK(v8::metadata::updateExchangePlanAttribute(*editor, rename, &renamed, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::ExchangePlanAttributeUpdate change;
+        change.plan = u"ПланОбмена1";
+        change.name = u"Ссылка1";
+        change.kind = v8::metadata::AttributeKind::Reference;
+        change.referenceName = u"Второй";
+        CHECK(!v8::metadata::updateExchangePlanAttribute(*editor, change, nullptr, &error));
+        CHECK(error.find(u"платформа") != std::u16string::npos);
+        editor->discard();
+    }
+}
+
+V8_TEST(metadata_remove_exchange_plan_removes_forms) {
+    TempFile file("exchange-plan-remove-forms");
+    std::u16string error;
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+    std::u16string planUuid;
+    std::u16string formUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::ExchangePlanDraft plan;
+        plan.name = u"ПланОбмена1";
+        v8::metadata::ExchangePlanResult created;
+        CHECK(v8::metadata::addExchangePlan(*editor, plan, &created, &error));
+        planUuid = created.uuid;
+        v8::metadata::ExchangePlanFormDraft form;
+        form.plan = u"ПланОбмена1";
+        form.name = u"ФормаОбмена";
+        CHECK(v8::metadata::addExchangePlanForm(*editor, form, &formUuid, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        CHECK(v8::metadata::removeExchangePlan(*editor, planUuid, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database == nullptr) {
+            return;
+        }
+        const v8::storage::Table* config = database->findTable(u"CONFIG");
+        CHECK(config != nullptr);
+        if (config != nullptr) {
+            std::vector<FileRecord> rows;
+            CHECK(readFiles(*config, rows, &error));
+            for (const FileRecord& row : rows) {
+                CHECK(row.name != formUuid);
+                CHECK(row.name != formUuid + u".0");
+                CHECK(row.name != planUuid);
+                if (row.name == u"versions") {
+                    const std::string versions = textOf(row);
+                    CHECK(versions.find(v8::base::toUtf8(formUuid)) == std::string::npos);
+                }
+            }
+        }
+    }
 }
 
 V8_TEST(metadata_exchange_plan_commands_round_trip) {

@@ -175,13 +175,14 @@ bool listExchangePlanForms(const std::filesystem::path& databasePath, std::u16st
         if (!text.has_value()) {
             return false;
         }
-        const std::optional<std::u16string> name = formDescriptorName(*text);
-        if (!name.has_value()) {
+        DescriptorSpans descriptor;
+        if (!locateDescriptor(*text, uuid, descriptor, nullptr)) {
             continue;
         }
         ExchangePlanFormInfo info;
         info.uuid = uuid;
-        info.name = *name;
+        info.name = descriptor.name;
+        info.synonym = descriptor.synonym;
         forms->push_back(std::move(info));
     }
     return true;
@@ -350,10 +351,37 @@ bool updateExchangePlanForm(DatabaseEditor& editor, const ExchangePlanFormUpdate
     if (!isValidCatalogName(name, error)) {
         return false;
     }
-    const std::u16string synonym = update.updateSynonym ? update.synonym
-                                                        : oldName.value_or(name);
-    const std::u16string descriptor = buildFormDescriptor(*target, name, synonym);
-    const std::vector<std::uint8_t> payload = encodePayload(descriptor);
+    // Имя формы плана обязано остаться уникальным: две формы с одним именем
+    // платформа выгружает как одну, и одна из них теряется (ревью v0.36.1).
+    if (!v8::base::equalsIgnoreCase(name, oldName.value_or(update.name))) {
+        for (const std::u16string& formUuid : formUuids) {
+            if (v8::base::equalsIgnoreCase(formUuid, *target)) {
+                continue;
+            }
+            const FileRow* other = findFile(rows, formUuid);
+            if (other == nullptr) {
+                continue;
+            }
+            const std::optional<std::u16string> otherText =
+                decodePayload(other->stored, nullptr);
+            if (!otherText.has_value()) {
+                continue;
+            }
+            const std::optional<std::u16string> otherName = formDescriptorName(*otherText);
+            if (otherName.has_value() && v8::base::equalsIgnoreCase(*otherName, name)) {
+                setError(error, u"Форма «" + name + u"» уже есть у плана обмена");
+                return false;
+            }
+        }
+    }
+    // Дескриптор правится на месте: остальные свойства и комментарий формы
+    // остаются прежними, а синоним без правки не трогается.
+    const std::optional<std::u16string> descriptor = updateFormDescriptor(
+        *text, name, update.updateSynonym ? &update.synonym : nullptr, error);
+    if (!descriptor.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> payload = encodePayload(*descriptor);
     if (!replaceFileRow(editor, kStagedTable, *formRow, v8::storage::deflateStored(payload),
                         payload.size(), error)) {
         return false;
