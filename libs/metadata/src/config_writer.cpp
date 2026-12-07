@@ -7874,6 +7874,16 @@ bool applyTabularChanges(DatabaseEditor& editor, const std::vector<FileRow>& sta
     return true;
 }
 
+/// Применение граф журнала документов (ADR-0117): объявлено здесь, потому что
+/// коллекция граф разбирается рядом с публичными функциями журнала.
+bool applyDocumentJournalColumnChanges(
+    DatabaseEditor& editor, const std::vector<FileRow>& stagedRows,
+    const std::vector<FileRow>& appliedRows,
+    const std::map<std::u16string, std::u16string>& referenceTables,
+    std::vector<DbNameEntry>& names, std::u16string& dbNamesText, std::uint32_t dbNamesRecord,
+    std::u16string& schemaText, std::uint32_t schemaRecord, std::uint32_t* maxField,
+    std::size_t* added, std::size_t* removed, std::u16string* error);
+
 }  // namespace
 
 bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::u16string* error) {
@@ -8481,6 +8491,20 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
     attributesAdded += documentAttributesAdded;
     attributesRemoved += documentAttributesRemoved;
 
+    // Графы журналов документов (ADR-0117): коллекция `5aee69df-…` ссылается на
+    // реквизиты зарегистрированных документов, а поле таблицы журнала
+    // `_DocumentJournal<NN>` строится по типу этих реквизитов.
+    std::size_t journalColumnsAdded = 0;
+    std::size_t journalColumnsRemoved = 0;
+    if (!applyDocumentJournalColumnChanges(editor, stagedRows, appliedRows, referenceTables, names,
+                                           dbNamesText, dbNamesRecord, schemaText, schemaRecord,
+                                           &maxField, &journalColumnsAdded,
+                                           &journalColumnsRemoved, error)) {
+        return false;
+    }
+    attributesAdded += journalColumnsAdded;
+    attributesRemoved += journalColumnsRemoved;
+
     // Табличные части (ADR-0044, ADR-0116): новые получают таблицу и записи
     // `VT`/`LineNo`, существующие — правку полей реквизитов.  Таблица ТЧ
     // состоит из владельца, ключа строки, номера строки и реквизитов; у
@@ -8505,7 +8529,8 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
     // записи схемы, как это делает создание справочника (ADR-0031).
     if (attributesAdded > 0 || attributesRemoved > 0 || catalogsAdded > 0 ||
         nodeAttributesAdded > 0 || nodeAttributesRemoved > 0 || tabularSectionsAdded > 0 ||
-        tabularAttributesAdded > 0 || tabularAttributesRemoved > 0) {
+        tabularAttributesAdded > 0 || tabularAttributesRemoved > 0 ||
+        journalColumnsAdded > 0 || journalColumnsRemoved > 0) {
         std::size_t reset = 0;
         if (!resetDerivedCaches(editor, &reset, error)) {
             return false;
@@ -12942,6 +12967,7 @@ bool removeExchangePlan(DatabaseEditor& editor, std::u16string_view uuid,
 
 #include "document_attributes.inc"
 #include "document_tabulars.inc"
+#include "document_journal_columns.inc"
 
 #include "filter_criteria.inc"
 #include "event_subscriptions.inc"

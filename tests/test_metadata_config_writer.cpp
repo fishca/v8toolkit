@@ -8319,3 +8319,260 @@ V8_TEST(metadata_document_tabulars_round_trip) {
         CHECK(problems.empty());
     }
 }
+
+V8_TEST(metadata_document_journal_columns_round_trip) {
+    TempFile file("document_journal_columns");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string orderUuid;
+    std::u16string paymentUuid;
+    std::u16string journalUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult created;
+        v8::metadata::ObjectDraft contractor;
+        contractor.kind = u"Document";
+        contractor.name = u"Контрагент";
+        CHECK(v8::metadata::addObject(*editor, contractor, &created, &error));
+        for (const auto& [name, target] :
+             {std::pair<std::u16string, std::u16string*>(u"Заказ", &orderUuid),
+              std::pair<std::u16string, std::u16string*>(u"Оплата", &paymentUuid)}) {
+            v8::metadata::ObjectDraft draft;
+            draft.kind = u"Document";
+            draft.name = name;
+            CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+            *target = created.uuid;
+        }
+        for (const std::u16string name : {u"Заказ", u"Оплата"}) {
+            v8::metadata::AttributeResult attribute;
+            v8::metadata::DocumentAttributeDraft draft;
+            draft.document = name;
+            draft.name = u"Покупатель";
+            draft.kind = v8::metadata::AttributeKind::Reference;
+            draft.referenceName = u"Document.Контрагент";
+            CHECK(v8::metadata::addDocumentAttribute(*editor, draft, &attribute, &error));
+        }
+        v8::metadata::AttributeResult attribute;
+        v8::metadata::DocumentAttributeDraft sum;
+        sum.document = u"Заказ";
+        sum.name = u"Сумма";
+        sum.kind = v8::metadata::AttributeKind::Number;
+        sum.digits = 10;
+        sum.fraction = 2;
+        CHECK(v8::metadata::addDocumentAttribute(*editor, sum, &attribute, &error));
+        v8::metadata::ObjectDraft journal;
+        journal.kind = u"DocumentJournal";
+        journal.name = u"ЖурналПродаж";
+        journal.properties.emplace_back(u"DOCUMENTS", u"Document.Заказ;Document.Оплата");
+        CHECK(v8::metadata::addObject(*editor, journal, &created, &error));
+        journalUuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    const auto readSchema = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* schema = database->findTable(u"DBSCHEMA");
+        if (schema == nullptr) {
+            return false;
+        }
+        std::vector<std::uint8_t> payload;
+        if (!readBlobPayload(*schema, 0, u"SERIALIZEDDATA", payload, &error)) {
+            return false;
+        }
+        *out = textOfPayload(payload);
+        return true;
+    };
+    const auto readDbNames = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* params = database->findTable(u"PARAMS");
+        if (params == nullptr) {
+            return false;
+        }
+        std::vector<FileRecord> rows;
+        if (!readFiles(*params, rows, &error)) {
+            return false;
+        }
+        for (const FileRecord& row : rows) {
+            if (row.name == u"DBNames") {
+                *out = v8::base::fromUtf8(textOf(row));
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto numberAfter = [](std::u16string_view text, std::u16string_view marker) {
+        std::u16string number;
+        const std::size_t at = text.find(marker);
+        if (at == std::u16string_view::npos) {
+            return number;
+        }
+        std::size_t pos = at + marker.size();
+        while (pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9') {
+            number.push_back(text[pos]);
+            ++pos;
+        }
+        return number;
+    };
+
+    std::u16string dbNames;
+    CHECK(readDbNames(&dbNames));
+    const std::u16string journalTable =
+        numberAfter(dbNames, u"{" + journalUuid + u",\"DocumentJournal\",");
+    CHECK(!journalTable.empty());
+
+    std::u16string columnUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        // Журнала нет — понятная ошибка.
+        v8::metadata::DocumentJournalColumnDraft missing;
+        missing.journal = u"НетТакого";
+        missing.name = u"Покупатель";
+        missing.references = {u"Document.Заказ.Attribute.Покупатель"};
+        v8::metadata::DocumentJournalColumnInfo result;
+        CHECK(!v8::metadata::addDocumentJournalColumn(*editor, missing, &result, &error));
+        CHECK(error.find(u"не найден") != std::u16string::npos);
+
+        // Документ не зарегистрирован в журнале — графа отклоняется.
+        v8::metadata::DocumentJournalColumnDraft foreign;
+        foreign.journal = u"ЖурналПродаж";
+        foreign.name = u"Склад";
+        foreign.references = {u"Document.НетТакого.Attribute.Склад"};
+        CHECK(!v8::metadata::addDocumentJournalColumn(*editor, foreign, &result, &error));
+        CHECK(error.find(u"не найден") != std::u16string::npos);
+
+        v8::metadata::DocumentJournalColumnDraft draft;
+        draft.journal = u"ЖурналПродаж";
+        draft.name = u"Покупатель";
+        draft.synonym = u"Покупатель документа";
+        draft.references = {u"Document.Заказ.Attribute.Покупатель",
+                            u"Document.Оплата.Attribute.Покупатель"};
+        CHECK(v8::metadata::addDocumentJournalColumn(*editor, draft, &result, &error));
+        columnUuid = result.uuid;
+        CHECK_EQ(result.name, u"Покупатель");
+        CHECK_EQ(result.references.size(), 2u);
+        if (result.references.size() == 2u) {
+            CHECK_EQ(result.references[0], u"Document.Заказ.Attribute.Покупатель");
+            CHECK_EQ(result.references[1], u"Document.Оплата.Attribute.Покупатель");
+        }
+        // Повтор имени и незарегистрированный документ отклоняются.
+        CHECK(!v8::metadata::addDocumentJournalColumn(*editor, draft, &result, &error));
+        CHECK(error.find(u"уже есть") != std::u16string::npos);
+        v8::metadata::DocumentJournalColumnDraft badPath;
+        badPath.journal = u"ЖурналПродаж";
+        badPath.name = u"ПлохаяСсылка";
+        badPath.references = {u"Заказ.Покупатель"};
+        CHECK(!v8::metadata::addDocumentJournalColumn(*editor, badPath, &result, &error));
+        CHECK(error.find(u"Document.<имя>.Attribute.<имя>") != std::u16string::npos);
+        CHECK(editor->save(&error));
+    }
+
+    std::vector<v8::metadata::DocumentJournalColumnInfo> columns;
+    CHECK(v8::metadata::listDocumentJournalColumns(file.path(), u"ЖурналПродаж", &columns, &error));
+    CHECK_EQ(columns.size(), 1u);
+    if (columns.size() == 1u) {
+        CHECK_EQ(columns[0].name, u"Покупатель");
+        CHECK_EQ(columns[0].synonym, u"Покупатель документа");
+        CHECK(!columns[0].indexed);
+        CHECK_EQ(columns[0].references.size(), 2u);
+    }
+    std::u16string descriptor;
+    CHECK(readConfigText(file.path(), journalUuid, &descriptor, &error));
+    CHECK(descriptor.find(u"{5aee69df-0513-4c6c-9815-103102471712,1,") != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,0," + columnUuid + u"},\"Покупатель\"") != std::u16string::npos);
+    CHECK(descriptor.find(u"{\"#\",157fa490-4ce9-11d4-9415-008048da11f9,") != std::u16string::npos);
+
+    std::u16string schema;
+    CHECK(readSchema(&schema));
+    CHECK(readDbNames(&dbNames));
+    const std::u16string columnField = numberAfter(dbNames, u"{" + columnUuid + u",\"Fld\",");
+    CHECK(!columnField.empty());
+    CHECK(schema.find(u"{\"Fld" + columnField + u"\",0,\r\n{1,\r\n{\"R\",0,0,\"Document") !=
+          std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* table =
+                database->findTable(u"_DocumentJournal" + journalTable);
+            CHECK(table != nullptr);
+            if (table != nullptr) {
+                CHECK(table->findField(u"_FLD" + columnField + u"RREF") != nullptr);
+            }
+        }
+    }
+
+    {
+        // Переименование и смена синонима — без перестройки поля.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::DocumentJournalColumnUpdate update;
+        update.journal = u"ЖурналПродаж";
+        update.name = u"Покупатель";
+        update.newName = u"Контрагент";
+        update.synonym = u"Контрагент";
+        v8::metadata::DocumentJournalColumnInfo result;
+        CHECK(v8::metadata::updateDocumentJournalColumn(*editor, update, &result, &error));
+        CHECK_EQ(result.name, u"Контрагент");
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listDocumentJournalColumns(file.path(), u"ЖурналПродаж", &columns, &error));
+    CHECK_EQ(columns.size(), 1u);
+    if (columns.size() == 1u) {
+        CHECK_EQ(columns[0].name, u"Контрагент");
+    }
+
+    {
+        // Удаление графы: поле уходит из таблицы и схемы, строка DBNames остаётся.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeDocumentJournalColumn(*editor, u"ЖурналПродаж", u"Контрагент",
+                                                        &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listDocumentJournalColumns(file.path(), u"ЖурналПродаж", &columns, &error));
+    CHECK(columns.empty());
+    CHECK(readSchema(&schema));
+    CHECK(schema.find(u"{\"Fld" + columnField + u"\",") == std::u16string::npos);
+    CHECK(readDbNames(&dbNames));
+    CHECK(dbNames.find(u"{" + columnUuid + u",\"Fld\"," + columnField + u"}") !=
+          std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* table =
+                database->findTable(u"_DocumentJournal" + journalTable);
+            CHECK(table != nullptr);
+            if (table != nullptr) {
+                CHECK(table->findField(u"_FLD" + columnField + u"RREF") == nullptr);
+            }
+        }
+    }
+    {
+        std::vector<std::u16string> problems;
+        CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+        CHECK(problems.empty());
+    }
+}

@@ -140,6 +140,20 @@ public:
     /// Smoke-путь: создать ТЧ документа (`--add-document-tabular`).
     bool addDocumentTabularByName(const QString& document, const QString& section);
 
+    /// Smoke-путь: создать графу журнала (`--add-journal-column`).
+    bool addDocumentJournalColumnByName(const QString& journal, const QString& name,
+                                        const QString& references);
+
+    /// Графы журнала документов (ADR-0117): диалог, запись и применение без
+    /// платформы.  Графа — элемент коллекции `5aee69df-…`, который ссылается на
+    /// реквизиты зарегистрированных документов; поле таблицы журнала
+    /// перестраивает то же применение.
+    bool addDocumentJournalColumn(int categoryIndex, int objectIndex, bool interactive);
+    bool editDocumentJournalColumn(int categoryIndex, int objectIndex, int entryIndex,
+                                   bool interactive);
+    bool removeDocumentJournalColumn(int categoryIndex, int objectIndex, int entryIndex,
+                                     bool interactive);
+
     /// Smoke-путь: добавить реквизит по имени справочника и типу
     /// (`string:20`, `number:10.2`, `date`, `bool`).
     bool addAttributeByName(const QString& catalog, const QString& name, const QString& typeText);

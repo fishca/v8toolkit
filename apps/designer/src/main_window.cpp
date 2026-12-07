@@ -63,6 +63,7 @@
 #include "exchange_plan_dialog.h"
 #include "filter_criterion_dialog.h"
 #include "event_subscription_dialog.h"
+#include "journal_column_dialog.h"
 #include "scheduled_job_dialog.h"
 #include "object_dialog.h"
 #include "session_parameter_dialog.h"
@@ -2529,6 +2530,40 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         }
     }
 
+    // Графы журнала документов: раздел «Графы» создаёт новую графу, как раздел
+    // «Реквизиты» у 1С (ADR-0117).
+    if (kind == static_cast<int>(TreeNodeKind::Section) && cfReader_ != nullptr) {
+        const QVariant categoryData = item->data(0, CategoryIndexRole);
+        const QVariant objectData = item->data(0, ObjectIndexRole);
+        const QVariant sectionData = item->data(0, SectionIndexRole);
+        if (categoryData.isValid() && objectData.isValid() && sectionData.isValid()) {
+            v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+            const int categoryIndex = categoryData.toInt();
+            const int objectIndex = objectData.toInt();
+            if (categoryIndex >= 0 &&
+                categoryIndex < static_cast<int>(configuration.categories.size()) &&
+                objectIndex >= 0 &&
+                objectIndex <
+                    static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+                const v8::metadata::cf::Object& object =
+                    configuration.categories[categoryIndex].objects[objectIndex];
+                const int sectionIndex = sectionData.toInt();
+                if (object.typeTitle == u"Журнал документов" && sectionIndex >= 0 &&
+                    sectionIndex < static_cast<int>(object.sections.size()) &&
+                    object.sections[sectionIndex].kind ==
+                        v8::metadata::cf::SectionKind::JournalColumns) {
+                    QMenu menu(this);
+                    QAction* add = menu.addAction(QStringLiteral("Добавить графу…"));
+                    connect(add, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+                        addDocumentJournalColumn(categoryIndex, objectIndex, true);
+                    });
+                    menu.exec(tree_->viewport()->mapToGlobal(anchor));
+                    return;
+                }
+            }
+        }
+    }
+
     if (kind != static_cast<int>(TreeNodeKind::Object) &&
         kind != static_cast<int>(TreeNodeKind::Attribute)) {
         return;
@@ -2727,6 +2762,51 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                                 [this, categoryIndex, objectIndex, documentEntry] {
                                     removeDocumentAttribute(categoryIndex, objectIndex,
                                                             documentEntry.toInt(), true);
+                                });
+                        menu.exec(tree_->viewport()->mapToGlobal(anchor));
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    // Графа журнала документов: свойства и удаление, как у реквизита документа
+    // (ADR-0117).  Журнал пишет графы сам, поэтому платформа не нужна.
+    if (kind == static_cast<int>(TreeNodeKind::Attribute)) {
+        const QVariant columnCategory = item->data(0, CategoryIndexRole);
+        const QVariant columnObject = item->data(0, ObjectIndexRole);
+        const QVariant columnSection = item->data(0, SectionIndexRole);
+        const QVariant columnEntry = item->data(0, EntryIndexRole);
+        if (columnCategory.isValid() && columnObject.isValid() && columnSection.isValid() &&
+            columnEntry.isValid() && cfReader_ != nullptr) {
+            v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+            const int categoryIndex = columnCategory.toInt();
+            if (categoryIndex >= 0 &&
+                categoryIndex < static_cast<int>(configuration.categories.size())) {
+                v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+                const int objectIndex = columnObject.toInt();
+                if (objectIndex >= 0 && objectIndex < static_cast<int>(category.objects.size()) &&
+                    category.objects[objectIndex].typeTitle == u"Журнал документов") {
+                    v8::metadata::cf::Object& object = category.objects[objectIndex];
+                    const int sectionIndex = columnSection.toInt();
+                    if (sectionIndex >= 0 &&
+                        sectionIndex < static_cast<int>(object.sections.size()) &&
+                        object.sections[sectionIndex].kind ==
+                            v8::metadata::cf::SectionKind::JournalColumns) {
+                        QMenu menu(this);
+                        QAction* properties =
+                            menu.addAction(QStringLiteral("Свойства графы…"));
+                        connect(properties, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex, columnEntry] {
+                                    editDocumentJournalColumn(categoryIndex, objectIndex,
+                                                              columnEntry.toInt(), true);
+                                });
+                        QAction* remove = menu.addAction(QStringLiteral("Удалить графу…"));
+                        connect(remove, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex, columnEntry] {
+                                    removeDocumentJournalColumn(categoryIndex, objectIndex,
+                                                                columnEntry.toInt(), true);
                                 });
                         menu.exec(tree_->viewport()->mapToGlobal(anchor));
                         return;
@@ -3159,6 +3239,14 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
             QAction* addTabular = menu.addAction(QStringLiteral("Добавить табличную часть…"));
             connect(addTabular, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
                 addDocumentTabularSection(categoryIndex, objectIndex, true);
+            });
+        }
+        // Журнал документов: графы — своя коллекция описателя, поле таблицы
+        // журнала перестраивает то же применение (ADR-0117).
+        if (genericKind->id == u"DocumentJournal") {
+            QAction* addColumn = menu.addAction(QStringLiteral("Добавить графу…"));
+            connect(addColumn, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+                addDocumentJournalColumn(categoryIndex, objectIndex, true);
             });
         }
         if (!modules.empty()) {
@@ -8951,6 +9039,253 @@ bool MainWindow::removeDocumentAttribute(int categoryIndex, int objectIndex, int
     return true;
 }
 
+bool MainWindow::addDocumentJournalColumn(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Журнал документов") {
+        return false;
+    }
+    JournalColumnDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::DocumentJournalColumnDraft draft;
+    draft.journal = object.name;
+    draft.name = dialog.name().toStdU16String();
+    draft.synonym = dialog.synonym().toStdU16String();
+    draft.comment = dialog.comment().toStdU16String();
+    for (const QString& reference : dialog.references()) {
+        draft.references.push_back(reference.toStdU16String());
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    // Reader держит файл базы открытым: запись заменяет его целиком (ADR-0024).
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Графа журнала"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::DocumentJournalColumnInfo result;
+    if (!v8::metadata::addDocumentJournalColumn(*editor, draft, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Графа журнала"), toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Графа журнала «%1» создана и применена без платформы 1С.")
+                     .arg(toQString(result.name)));
+    statusBar()->showMessage(QStringLiteral("Графа журнала записана и применена"));
+    return true;
+}
+
+bool MainWindow::editDocumentJournalColumn(int categoryIndex, int objectIndex, int entryIndex,
+                                           bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Журнал документов") {
+        return false;
+    }
+    const v8::metadata::cf::Section* columns =
+        object.section(v8::metadata::cf::SectionKind::JournalColumns);
+    if (columns == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(columns->entries.size())) {
+        return false;
+    }
+    const std::u16string journalName = object.name;
+    const std::u16string columnName = columns->entries[entryIndex].name;
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    // В дереве видны только имя, синоним и комментарий графы, а ссылки на
+    // реквизиты — нет: читаем графу тем же путём, что и движок записи, чтобы
+    // диалог показал пути `Document.<имя>.Attribute.<имя>` из файла.
+    std::vector<v8::metadata::DocumentJournalColumnInfo> listed;
+    std::u16string failure;
+    if (!v8::metadata::listDocumentJournalColumns(database, journalName, &listed, &failure)) {
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Графа журнала"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::DocumentJournalColumnInfo column;
+    bool found = false;
+    for (const v8::metadata::DocumentJournalColumnInfo& candidate : listed) {
+        if (toQString(candidate.name).compare(toQString(columnName), Qt::CaseInsensitive) == 0) {
+            column = candidate;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Графа журнала"),
+                                 QStringLiteral("Графа «%1» не найдена в журнале.")
+                                     .arg(toQString(columnName)));
+        }
+        return false;
+    }
+    QStringList references;
+    for (const std::u16string& reference : column.references) {
+        references << toQString(reference);
+    }
+    JournalColumnDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Свойства графы"));
+    dialog.setValues(toQString(column.name), toQString(column.synonym), toQString(column.comment),
+                     references);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::DocumentJournalColumnUpdate update;
+    update.journal = journalName;
+    update.name = column.name;
+    if (dialog.name().toStdU16String() != column.name) {
+        update.newName = dialog.name().toStdU16String();
+    }
+    if (dialog.synonym().toStdU16String() != column.synonym) {
+        update.synonym = dialog.synonym().toStdU16String();
+    }
+    if (dialog.comment().toStdU16String() != column.comment) {
+        update.comment = dialog.comment().toStdU16String();
+    }
+    if (dialog.references() != references) {
+        std::vector<std::u16string> wanted;
+        for (const QString& reference : dialog.references()) {
+            wanted.push_back(reference.toStdU16String());
+        }
+        update.references = std::move(wanted);
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Графа журнала"), toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::DocumentJournalColumnInfo result;
+    if (!v8::metadata::updateDocumentJournalColumn(*editor, update, &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Графа журнала"), toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Графа журнала «%1» сохранена и применена без платформы 1С.")
+                     .arg(toQString(result.name)));
+    statusBar()->showMessage(QStringLiteral("Графа журнала сохранена"));
+    return true;
+}
+
+bool MainWindow::removeDocumentJournalColumn(int categoryIndex, int objectIndex, int entryIndex,
+                                             bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Журнал документов") {
+        return false;
+    }
+    const v8::metadata::cf::Section* columns =
+        object.section(v8::metadata::cf::SectionKind::JournalColumns);
+    if (columns == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(columns->entries.size())) {
+        return false;
+    }
+    const std::u16string journalName = object.name;
+    const std::u16string columnName = columns->entries[entryIndex].name;
+    if (interactive) {
+        const QString question =
+            QStringLiteral("Удалить графу «%1» из журнала «%2»? Поле таблицы "
+                           "и запись схемы будут убраны.")
+                .arg(toQString(columnName), toQString(journalName));
+        if (QMessageBox::question(this, QStringLiteral("Удалить графу журнала"), question,
+                                  QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
+            return false;
+        }
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Графа журнала"), toQString(failure));
+        }
+        return false;
+    }
+    if (!v8::metadata::removeDocumentJournalColumn(*editor, journalName, columnName, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Графа журнала"), toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Графа журнала «%1» удалена и применена без платформы 1С.")
+                     .arg(toQString(columnName)));
+    statusBar()->showMessage(QStringLiteral("Графа журнала удалена"));
+    return true;
+}
+
 bool MainWindow::addDocumentTabularSection(int categoryIndex, int objectIndex, bool interactive) {
     if (cfReader_ == nullptr) {
         return false;
@@ -9378,6 +9713,44 @@ bool MainWindow::addDocumentTabularByName(const QString& document, const QString
     if (!result.tableName.empty()) {
         message += QStringLiteral(" Таблица: ") + toQString(result.tableName) + QLatin1Char('.');
     }
+    appendOutput(message);
+    return true;
+}
+
+bool MainWindow::addDocumentJournalColumnByName(const QString& journal, const QString& name,
+                                                const QString& references) {
+    v8::metadata::DocumentJournalColumnDraft draft;
+    draft.journal = journal.toStdU16String();
+    draft.name = name.toStdU16String();
+    draft.synonym = name.toStdU16String();
+    const QStringList paths =
+        references.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+    for (const QString& path : paths) {
+        draft.references.push_back(path.trimmed().toStdU16String());
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> database =
+        v8::storage::DatabaseEditor::open(
+            CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String())), options,
+            &failure);
+    if (database == nullptr) {
+        reloadConfigurationSilently();
+        appendOutput(toQString(failure));
+        return false;
+    }
+    v8::metadata::DocumentJournalColumnInfo result;
+    if (!v8::metadata::addDocumentJournalColumn(*database, draft, &result, &failure) ||
+        !database->save(&failure)) {
+        database->discard();
+        reloadConfigurationSilently();
+        appendOutput(toQString(failure));
+        return false;
+    }
+    reloadConfigurationSilently();
+    QString message = QStringLiteral("Графа «%1» журнала «%2» создана").arg(name, journal);
+    message += QStringLiteral(" и применена без платформы 1С.");
     appendOutput(message);
     return true;
 }

@@ -451,6 +451,67 @@ bool removeDocumentTabularAttribute(v8::storage::DatabaseEditor& editor,
                                     std::u16string_view document, std::u16string_view section,
                                     std::u16string_view attributeName, std::u16string* error);
 
+/// Графа журнала документов: элемент коллекции `5aee69df-…`, который ссылается
+/// на реквизиты зарегистрированных документов путями
+/// `Document.<имя>.Attribute.<имя>` (замер 8.3.27, ADR-0117).  Поле физической
+/// таблицы журнала строится по типу этих реквизитов, поэтому все цели одной
+/// графы обязаны иметь один и тот же тип.
+struct DocumentJournalColumnInfo {
+    std::u16string uuid;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    /// Признак `Indexing` платформы.  Чтение поддержано, запись — следующий шаг:
+    /// индексируемая графа добавляет в таблицу журнала индекс `ByField`.
+    bool indexed = false;
+    /// Пути целей в том виде, в каком их пишет пользователь.
+    std::vector<std::u16string> references;
+};
+
+/// Заготовка новой графы журнала: имя, синоним, комментарий и пути целей.
+struct DocumentJournalColumnDraft {
+    std::u16string journal;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    std::vector<std::u16string> references;
+};
+
+struct DocumentJournalColumnUpdate {
+    std::u16string journal;
+    std::u16string name;
+    std::optional<std::u16string> newName;
+    std::optional<std::u16string> synonym;
+    std::optional<std::u16string> comment;
+    /// Полная замена состава целей, если задано.
+    std::optional<std::vector<std::u16string>> references;
+};
+
+/// Графы журнала из текущей конфигурации (`CONFIGSAVE`, если он не пуст,
+/// иначе `CONFIG`) — как их видит конфигуратор.
+bool listDocumentJournalColumns(const std::filesystem::path& databasePath,
+                                std::u16string_view journal,
+                                std::vector<DocumentJournalColumnInfo>* columns,
+                                std::u16string* error);
+
+/// Добавляет графу и применяет конфигурацию сама: поле
+/// `_FLD<номер>`, запись `DBSCHEMA`, строка `DBNames` (ADR-0117).
+bool addDocumentJournalColumn(v8::storage::DatabaseEditor& editor,
+                              const DocumentJournalColumnDraft& draft,
+                              DocumentJournalColumnInfo* result, std::u16string* error);
+
+/// Меняет имя, синоним, комментарий или состав целей графы; поле таблицы
+/// перестраивается тем же применением.
+bool updateDocumentJournalColumn(v8::storage::DatabaseEditor& editor,
+                                 const DocumentJournalColumnUpdate& update,
+                                 DocumentJournalColumnInfo* result, std::u16string* error);
+
+/// Удаляет графу: поле таблицы и запись `DBSCHEMA`; строка `DBNames`
+/// остаётся, как и у остальных коллекций (ADR-0043).
+bool removeDocumentJournalColumn(v8::storage::DatabaseEditor& editor,
+                                 std::u16string_view journal,
+                                 std::u16string_view columnName, std::u16string* error);
+
 /// Записывает текст модуля объекта или менеджера справочника.
 ///
 /// Модуль хранится элементом `<uuid>.0` / `<uuid>.3`: вложенный контейнер

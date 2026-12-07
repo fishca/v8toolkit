@@ -215,8 +215,12 @@ void printUsage() {
     printLine(u"  v8tool 1cd adddocumenttabularattr <файл.1CD> <документ> <ТЧ> <имя> --type …");
     printLine(u"  v8tool 1cd setdocumenttabularattr|removedocumenttabularattr <база> <док> <ТЧ> "
               u"<имя>");
-    printLine(u"  v8tool 1cd planforms <файл.1CD> <план>  формы плана обмена");
-    printLine(u"  v8tool 1cd addplanform <файл.1CD> <план> <имя> [--synonym] [--from]");
+    printLine(u"  v8tool 1cd journalcolumns <файл.1CD> <журнал>  графы журнала документов");
+    printLine(u"  v8tool 1cd addjournalcolumn <файл.1CD> <журнал> <имя> --references "
+              u"Document.<имя>.Attribute.<имя>[;…]");
+    printLine(u"  v8tool 1cd setjournalcolumn|removejournalcolumn <база> <журнал> <имя> "
+              u"[--new-name|--references|--synonym|--comment]");
+    printLine(u"  v8tool 1cd planforms <файл.1CD> <план>  формы плана обмена");    printLine(u"  v8tool 1cd addplanform <файл.1CD> <план> <имя> [--synonym] [--from]");
     printLine(u"  v8tool 1cd setplanform <файл.1CD> <план> <имя> [--new-name|--synonym]");
     printLine(u"  v8tool 1cd removeplanform <файл.1CD> <план> <имя>  удалить форму плана");
     printLine(u"  v8tool 1cd plantabulars <файл.1CD> <план>  табличные части плана");
@@ -2779,8 +2783,29 @@ bool fillDocumentAttributeType(const std::string& text,
     return true;
 }
 
+/// Пути целей графы журнала: `Document.<имя>.Attribute.<имя>`, элементы
+/// разделяются `;` или `,`.
+std::vector<std::u16string> splitReferencePaths(const std::string& text) {
+    std::vector<std::u16string> paths;
+    const std::u16string value = v8::base::fromUtf8(text);
+    std::size_t start = 0;
+    while (start <= value.size()) {
+        std::size_t next = value.find_first_of(u";,", start);
+        if (next == std::u16string::npos) {
+            next = value.size();
+        }
+        const std::u16string part = v8::base::trim(value.substr(start, next - start));
+        if (!part.empty()) {
+            paths.push_back(part);
+        }
+        start = next + 1;
+    }
+    return paths;
+}
+
 /// «1cd getblob <база> <таблица> <имя> [файл]»: BLOB-значение по FILENAME,
 /// распакованное.  Нужен для служебных таблиц (DBNames, DBSCHEMA), у которых
+/// нет отдельной команды вроде `1cd config`.  Нужен для служебных таблиц (DBNames, DBSCHEMA), у которых
 /// нет отдельной команды вроде `1cd config`.
 int runOneCdGetBlob(const std::filesystem::path& path, const std::string& tableName,
                     const std::string& fileName, const std::string& outPath) {
@@ -4657,7 +4682,8 @@ int runOneCd(const std::vector<std::string>& args,
                    u"config, blobs, desc, verify, set, putblob, addrow, delrow, repack, addcatalog, "
                    u"objects, object, addobject, setobject, removeobject, values, addvalue, "
                    u"setvalue, removevalue, movevalue, payload, setpayload, documentattrs, "
-                   u"documenttabulars или initconfig");
+                   u"documenttabulars, journalcolumns, addjournalcolumn, setjournalcolumn, "
+                   u"removejournalcolumn или initconfig");
         return 2;
     }
     const std::string& subcommand = args[2];
@@ -6743,6 +6769,187 @@ int runOneCd(const std::vector<std::string>& args,
         return runOneCdDocumentTabularAttribute(paths[3], args[4], args[5], args[6], mode,
                                                 newName, type, synonym, comment, options);
     }
+
+    if (subcommand == "journalcolumns") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd journalcolumns <база> <журнал>");
+            return 2;
+        }
+        std::vector<v8::metadata::DocumentJournalColumnInfo> columns;
+        std::u16string error;
+        if (!v8::metadata::listDocumentJournalColumns(paths[3], v8::base::fromUtf8(args[4]),
+                                                      &columns, &error)) {
+            printError(error);
+            return 1;
+        }
+        for (const auto& column : columns) {
+            std::u16string references;
+            for (const std::u16string& reference : column.references) {
+                if (!references.empty()) {
+                    references += u";";
+                }
+                references += reference;
+            }
+            printLine(column.name + u"\t" + column.synonym + u"\t" +
+                      (column.indexed ? u"index" : u"dontindex") + u"\t" + references);
+        }
+        return 0;
+    }
+
+    if (subcommand == "addjournalcolumn") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd addjournalcolumn <база> <журнал> <имя> "
+                       u"--references <Document.<имя>.Attribute.<имя>>[;...] "
+                       u"[--synonym <текст>] [--comment <текст>] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::metadata::DocumentJournalColumnDraft draft;
+        draft.journal = v8::base::fromUtf8(args[4]);
+        draft.name = v8::base::fromUtf8(args[5]);
+        std::string synonym;
+        std::string comment;
+        std::string references;
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string key(flag);
+                if (args[i] == key && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (args[i].rfind(key + "=", 0) == 0) {
+                    value = args[i].substr(key.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            if (takeValue("--synonym", synonym)) {
+            } else if (takeValue("--comment", comment)) {
+            } else if (takeValue("--references", references)) {
+            } else if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        if (references.empty()) {
+            printError(u"Укажите реквизиты-цели: --references "
+                       u"Document.<имя>.Attribute.<имя>[;...]");
+            return 2;
+        }
+        draft.synonym = v8::base::fromUtf8(synonym);
+        draft.comment = v8::base::fromUtf8(comment);
+        draft.references = splitReferencePaths(references);
+        std::u16string error;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::DocumentJournalColumnInfo result;
+        if (!v8::metadata::addDocumentJournalColumn(*editor, draft, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Графа «" + result.name +
+                  u"» создана и применена без платформы: " + result.uuid);
+        return 0;
+    }
+
+    if (subcommand == "setjournalcolumn" || subcommand == "removejournalcolumn") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd "
+                       u"setjournalcolumn|removejournalcolumn <база> <журнал> <имя> "
+                       u"[--new-name <имя>] [--references <пути>] [--synonym <текст>] "
+                       u"[--comment <текст>] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        const std::u16string journal = v8::base::fromUtf8(args[4]);
+        const std::u16string name = v8::base::fromUtf8(args[5]);
+        std::string newName;
+        std::string synonym;
+        std::string comment;
+        std::string references;
+        bool synonymGiven = false;
+        bool commentGiven = false;
+        bool referencesGiven = false;
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string key(flag);
+                if (args[i] == key && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (args[i].rfind(key + "=", 0) == 0) {
+                    value = args[i].substr(key.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            if (takeValue("--new-name", newName)) {
+            } else if (takeValue("--synonym", synonym)) {
+                synonymGiven = true;
+            } else if (takeValue("--comment", comment)) {
+                commentGiven = true;
+            } else if (takeValue("--references", references)) {
+                referencesGiven = true;
+            } else if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        std::u16string error;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (subcommand == "removejournalcolumn") {
+            if (!v8::metadata::removeDocumentJournalColumn(*editor, journal, name, &error) ||
+                !editor->save(&error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"Графа «" + name + u"» журнала «" + journal +
+                      u"» удалена из описателя (применено)");
+            return 0;
+        }
+        v8::metadata::DocumentJournalColumnUpdate update;
+        update.journal = journal;
+        update.name = name;
+        if (!newName.empty()) {
+            update.newName = v8::base::fromUtf8(newName);
+        }
+        if (synonymGiven) {
+            update.synonym = v8::base::fromUtf8(synonym);
+        }
+        if (commentGiven) {
+            update.comment = v8::base::fromUtf8(comment);
+        }
+        if (referencesGiven) {
+            update.references = splitReferencePaths(references);
+        }
+        v8::metadata::DocumentJournalColumnInfo result;
+        if (!v8::metadata::updateDocumentJournalColumn(*editor, update, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Графа «" + result.name + u"» обновлена (применено)");
+        return 0;
+    }
+
 
     if (subcommand == "planforms") {
         if (args.size() < 5) {

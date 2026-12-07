@@ -194,6 +194,10 @@ int main(int argc, char** argv) {
             i += 2;
             continue;
         }
+        if (argument == QStringLiteral("--add-journal-column")) {
+            i += 3;
+            continue;
+        }
         if (argument == QStringLiteral("--add-tabsection")) {
             i += 2;
             continue;
@@ -292,6 +296,18 @@ int main(int argc, char** argv) {
     if (addDocumentTabularIndex >= 0 && addDocumentTabularIndex + 2 < arguments.size()) {
         if (!window.addDocumentTabularByName(arguments.at(addDocumentTabularIndex + 1),
                                              arguments.at(addDocumentTabularIndex + 2))) {
+            catalogFailed = true;
+        }
+    }
+
+    // `--add-journal-column <журнал> <имя> <ссылки>`: создание графы журнала
+    // тем же путём, что и пункт меню (ADR-0117).
+    const int addJournalColumnIndex =
+        arguments.indexOf(QStringLiteral("--add-journal-column"));
+    if (addJournalColumnIndex >= 0 && addJournalColumnIndex + 3 < arguments.size()) {
+        if (!window.addDocumentJournalColumnByName(arguments.at(addJournalColumnIndex + 1),
+                                                   arguments.at(addJournalColumnIndex + 2),
+                                                   arguments.at(addJournalColumnIndex + 3))) {
             catalogFailed = true;
         }
     }
