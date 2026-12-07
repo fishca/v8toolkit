@@ -9,7 +9,7 @@ on:
       tag:
         description: 'Тег релиза (например v0.24.0)'
         required: true
-        default: 'v0.28.0'
+        default: 'v0.29.0'
 
 permissions:
   contents: write
@@ -281,3 +281,4 @@ jobs:
               --target "$GITHUB_SHA" \
               release/*
           fi
+
