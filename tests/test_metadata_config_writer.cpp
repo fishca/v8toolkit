@@ -9716,6 +9716,385 @@ V8_TEST(metadata_chart_of_accounts_round_trip) {
     }
 }
 
+/// План видов характеристик: создание, чтение свойств, описатель, таблица
+/// `_Chrc<NN>` и удаление без платформы (ADR-0123).
+V8_TEST(metadata_chart_of_characteristic_types_round_trip) {
+    TempFile file("chart_of_characteristic_types");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string planUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"ChartOfCharacteristicTypes";
+        draft.name = u"ВидыСубконто";
+        draft.synonym = u"Виды субконто";
+        draft.comment = u"План для теста";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        planUuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    v8::metadata::ObjectInfo info;
+    std::u16string descriptor;
+    CHECK(v8::metadata::readObject(file.path(), u"ChartOfCharacteristicTypes", u"ВидыСубконто",
+                                   &info, &error, &descriptor));
+    CHECK_EQ(info.name, u"ВидыСубконто");
+    CHECK_EQ(info.synonym, u"Виды субконто");
+    CHECK_EQ(info.comment, u"План для теста");
+    const auto propertyOf = [](const v8::metadata::ObjectInfo& object,
+                               const std::u16string& key) -> std::u16string {
+        for (const auto& [propertyKey, propertyValue] : object.properties) {
+            if (propertyKey == key) {
+                return propertyValue;
+            }
+        }
+        return {};
+    };
+    CHECK_EQ(propertyOf(info, u"TYPE"), u"{\"Pattern\"}");
+    CHECK_EQ(propertyOf(info, u"HIERARCHICAL"), u"0");
+    CHECK_EQ(propertyOf(info, u"CODELENGTH"), u"9");
+    CHECK_EQ(propertyOf(info, u"DESCRIPTIONLENGTH"), u"25");
+    // Заголовок — шесть пар TypeId/ValueId; блок стандартных реквизитов собран.
+    CHECK(descriptor.rfind(u"{1,", 0) == 0);
+    CHECK(descriptor.find(u"{34,") != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,9,") != std::u16string::npos);
+    CHECK(descriptor.find(u"{\"Pattern\"}") != std::u16string::npos);
+    CHECK(descriptor.find(u"\"ВидыСубконто\"") != std::u16string::npos);
+    const std::u16string placeholders[] = {u"@UUID@", u"@NAME@", u"@SYNONYM@", u"@COMMENT@",
+                                           u"@TYPE@", u"@HIERARCHICAL@", u"@CODELENGTH@",
+                                           u"@DESCRIPTIONLENGTH@", u"@CHARACTERISTICEXTVALUES@",
+                                           u"@STANDARDATTRIBUTES@", u"@OBJECT_TYPEID@"};
+    for (const std::u16string& placeholder : placeholders) {
+        CHECK(descriptor.find(placeholder) == std::u16string::npos);
+    }
+    CHECK_EQ(planUuid.size(), 36u);
+
+    const auto readSchema = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* schema = database->findTable(u"DBSCHEMA");
+        if (schema == nullptr) {
+            return false;
+        }
+        std::vector<std::uint8_t> payload;
+        if (!readBlobPayload(*schema, 0, u"SERIALIZEDDATA", payload, &error)) {
+            return false;
+        }
+        *out = textOfPayload(payload);
+        return true;
+    };
+    const auto readDbNames = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* params = database->findTable(u"PARAMS");
+        if (params == nullptr) {
+            return false;
+        }
+        std::vector<FileRecord> rows;
+        if (!readFiles(*params, rows, &error)) {
+            return false;
+        }
+        for (const FileRecord& row : rows) {
+            if (row.name == u"DBNames") {
+                *out = v8::base::fromUtf8(textOf(row));
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto numberAfter = [](std::u16string_view text, std::u16string_view marker) {
+        std::u16string number;
+        const std::size_t at = text.find(marker);
+        if (at == std::u16string_view::npos) {
+            return number;
+        }
+        std::size_t pos = at + marker.size();
+        while (pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9') {
+            number.push_back(text[pos]);
+            ++pos;
+        }
+        return number;
+    };
+    std::u16string dbNames;
+    CHECK(readDbNames(&dbNames));
+    const std::u16string table = numberAfter(dbNames, u"{" + planUuid + u",\"Chrc\",");
+    CHECK(!table.empty());
+    std::u16string schema;
+    CHECK(readSchema(&schema));
+    CHECK(schema.find(u"{\"Chrc" + table + u"\",\"N\"," + table + u",\"\",") !=
+          std::u16string::npos);
+    CHECK(schema.find(u"{\"Type\",1,") != std::u16string::npos);
+    CHECK(schema.find(u"{\"ByPredefinedIDNotUniq\",0,") != std::u16string::npos);
+    CHECK(schema.find(u"{\"ByCode\",1,") != std::u16string::npos);
+    CHECK(schema.find(u"{\"ByDescr\",1,") != std::u16string::npos);
+    CHECK(schema.find(u"{\"ByParentCode\"") == std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* chart = database->findTable(u"_Chrc" + table);
+            CHECK(chart != nullptr);
+            if (chart != nullptr) {
+                CHECK(chart->findField(u"_IDRREF") != nullptr);
+                CHECK(chart->findField(u"_VERSION") != nullptr);
+                CHECK(chart->findField(u"_MARKED") != nullptr);
+                CHECK(chart->findField(u"_PREDEFINEDID") != nullptr);
+                CHECK(chart->findField(u"_CODE") != nullptr);
+                CHECK(chart->findField(u"_DESCRIPTION") != nullptr);
+                CHECK(chart->findField(u"_TYPE") != nullptr);
+                // У неиерархического плана нет полей родителя и папки.
+                CHECK(chart->findField(u"_PARENTIDRREF") == nullptr);
+                CHECK(chart->findField(u"_FOLDER") == nullptr);
+            }
+        }
+    }
+    {
+        std::vector<std::u16string> problems;
+        CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+        CHECK(problems.empty());
+    }
+    // Переименование и правка синонима идут общим движком.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"ChartOfCharacteristicTypes";
+        update.name = u"ВидыСубконто";
+        update.newName = u"Субконто2";
+        update.synonym = u"Виды субконто 2";
+        v8::metadata::ObjectResult result;
+        CHECK(v8::metadata::updateObject(*editor, update, &result, &error));
+        CHECK(editor->save(&error));
+    }
+    v8::metadata::ObjectInfo renamed;
+    CHECK(v8::metadata::readObject(file.path(), u"ChartOfCharacteristicTypes", u"Субконто2",
+                                   &renamed, &error, &descriptor));
+    CHECK_EQ(renamed.synonym, u"Виды субконто 2");
+    // Удаление убирает описатель, таблица остаётся, как у платформы.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"ChartOfCharacteristicTypes", u"Субконто2",
+                                         &error));
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::ObjectInfo> charts;
+    CHECK(v8::metadata::listObjects(file.path(), u"ChartOfCharacteristicTypes", &charts, &error));
+    CHECK(charts.empty());
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            CHECK(database->findTable(u"_Chrc" + table) != nullptr);
+        }
+    }
+    {
+        std::vector<std::u16string> problems;
+        CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+        CHECK(problems.empty());
+    }
+}
+
+/// План видов характеристик: иерархия и длины кода/наименования меняют
+/// раскладку таблицы, тип значения пишется путями объектов; смена раскладки
+/// после создания отклоняется (ADR-0123).
+V8_TEST(metadata_chart_of_characteristic_types_structure) {
+    TempFile file("chart_of_characteristic_types_structure");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string hierarchicalUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"НашСправочник";
+        catalog.uuid = v8::base::Guid::generate().toString();
+        v8::metadata::CatalogWriteResult catalogResult;
+        CHECK(v8::metadata::applyEmptyCatalog(*editor, catalog, &catalogResult, &error));
+
+        v8::metadata::ObjectDraft hierarchical;
+        hierarchical.kind = u"ChartOfCharacteristicTypes";
+        hierarchical.name = u"ИерархическийПлан";
+        hierarchical.properties.emplace_back(u"CODELENGTH", u"5");
+        hierarchical.properties.emplace_back(u"DESCRIPTIONLENGTH", u"50");
+        hierarchical.properties.emplace_back(u"HIERARCHICAL", u"true");
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, hierarchical, &created, &error));
+        hierarchicalUuid = created.uuid;
+
+        v8::metadata::ObjectDraft typed;
+        typed.kind = u"ChartOfCharacteristicTypes";
+        typed.name = u"ТипизированныйПлан";
+        typed.properties.emplace_back(u"TYPE", u"Catalog.НашСправочник");
+        CHECK(v8::metadata::addObject(*editor, typed, &created, &error));
+
+        // Длины и иерархия проверяются при создании: числа 1…255.
+        v8::metadata::ObjectDraft badLength;
+        badLength.kind = u"ChartOfCharacteristicTypes";
+        badLength.name = u"ПлохаяДлина";
+        badLength.properties.emplace_back(u"CODELENGTH", u"300");
+        v8::metadata::ObjectResult ignored;
+        CHECK(!v8::metadata::addObject(*editor, badLength, &ignored, &error));
+        CHECK(error.find(u"от 1 до 255") != std::u16string::npos);
+        v8::metadata::ObjectDraft badNumber;
+        badNumber.kind = u"ChartOfCharacteristicTypes";
+        badNumber.name = u"ПлохоеЧисло";
+        badNumber.properties.emplace_back(u"DESCRIPTIONLENGTH", u"много");
+        CHECK(!v8::metadata::addObject(*editor, badNumber, &ignored, &error));
+        CHECK(editor->save(&error));
+    }
+    const auto tableOf = [&](const std::u16string& uuid) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return std::u16string();
+        }
+        const v8::storage::Table* params = database->findTable(u"PARAMS");
+        if (params == nullptr) {
+            return std::u16string();
+        }
+        std::vector<FileRecord> rows;
+        if (!readFiles(*params, rows, &error)) {
+            return std::u16string();
+        }
+        for (const FileRecord& row : rows) {
+            if (row.name != u"DBNames") {
+                continue;
+            }
+            const std::u16string text = v8::base::fromUtf8(textOf(row));
+            const std::u16string marker = u"{" + uuid + u",\"Chrc\",";
+            const std::size_t at = text.find(marker);
+            if (at == std::u16string::npos) {
+                return std::u16string();
+            }
+            std::u16string number;
+            for (std::size_t pos = at + marker.size();
+                 pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9'; ++pos) {
+                number.push_back(text[pos]);
+            }
+            return number;
+        }
+        return std::u16string();
+    };
+    const std::u16string hierarchicalTable = tableOf(hierarchicalUuid);
+    CHECK(!hierarchicalTable.empty());
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* chart = database->findTable(u"_Chrc" + hierarchicalTable);
+            CHECK(chart != nullptr);
+            if (chart != nullptr) {
+                CHECK(chart->findField(u"_PARENTIDRREF") != nullptr);
+                CHECK(chart->findField(u"_FOLDER") != nullptr);
+                CHECK(chart->findField(u"_CODE") != nullptr);
+                CHECK(chart->findField(u"_TYPE") != nullptr);
+            }
+            const v8::storage::Table* schema = database->findTable(u"DBSCHEMA");
+            CHECK(schema != nullptr);
+            if (schema != nullptr) {
+                std::vector<std::uint8_t> payload;
+                CHECK(readBlobPayload(*schema, 0, u"SERIALIZEDDATA", payload, &error));
+                const std::u16string text = textOfPayload(payload);
+                CHECK(text.find(u"{\"ByParentCode\",1,") != std::u16string::npos);
+                CHECK(text.find(u"{\"ByParentDescr\",1,") != std::u16string::npos);
+            }
+        }
+    }
+    v8::metadata::ObjectInfo typedInfo;
+    std::u16string typedDescriptor;
+    CHECK(v8::metadata::readObject(file.path(), u"ChartOfCharacteristicTypes",
+                                   u"ТипизированныйПлан", &typedInfo, &error,
+                                   &typedDescriptor));
+    const auto propertyOf = [](const v8::metadata::ObjectInfo& object,
+                               const std::u16string& key) -> std::u16string {
+        for (const auto& [propertyKey, propertyValue] : object.properties) {
+            if (propertyKey == key) {
+                return propertyValue;
+            }
+        }
+        return {};
+    };
+    CHECK_EQ(propertyOf(typedInfo, u"TYPE"), u"Catalog.НашСправочник");
+    CHECK(typedDescriptor.find(u"{\"Pattern\",") != std::u16string::npos);
+    CHECK(typedDescriptor.find(u"{\"#\",") != std::u16string::npos);
+    // Смена типа и раскладки таблицы после создания — работа платформы.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"ChartOfCharacteristicTypes";
+        update.name = u"ИерархическийПлан";
+        update.newName = u"ИерархическийПлан";
+        update.synonym = u"Новый синоним";
+        update.properties.emplace_back(u"CODELENGTH", u"6");
+        v8::metadata::ObjectResult result;
+        CHECK(!v8::metadata::updateObject(*editor, update, &result, &error));
+        CHECK(error.find(u"перестраивает таблицу") != std::u16string::npos);
+    }
+    // Неизменённые настройки (их диалог присылает всегда) правку не ломают.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectInfo current;
+        CHECK(v8::metadata::readObject(file.path(), u"ChartOfCharacteristicTypes",
+                                       u"ИерархическийПлан", &current, &error, nullptr));
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"ChartOfCharacteristicTypes";
+        update.name = u"ИерархическийПлан";
+        update.newName = u"ИерархическийПлан";
+        update.synonym = u"Переименованный";
+        for (const auto& [key, value] : current.properties) {
+            update.properties.emplace_back(key, value);
+        }
+        v8::metadata::ObjectResult result;
+        CHECK(v8::metadata::updateObject(*editor, update, &result, &error));
+        CHECK(editor->save(&error));
+    }
+    v8::metadata::ObjectInfo renamed;
+    CHECK(v8::metadata::readObject(file.path(), u"ChartOfCharacteristicTypes",
+                                   u"ИерархическийПлан", &renamed, &error, nullptr));
+    CHECK_EQ(renamed.synonym, u"Переименованный");
+    CHECK_EQ(propertyOf(renamed, u"HIERARCHICAL"), u"1");
+    CHECK_EQ(propertyOf(renamed, u"CODELENGTH"), u"5");
+    {
+        std::vector<std::u16string> problems;
+        CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+        CHECK(problems.empty());
+    }
+}
+
 V8_TEST(metadata_accounting_register_round_trip) {
     TempFile file("accounting_register");
     std::u16string error;

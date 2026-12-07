@@ -134,9 +134,53 @@ AccountDt, …), `_3` (Period, неуникальный).
 `ChartOfCharacteristicTypes.ВидыХарактеристик`, `MaxExtDimensionCount=2`)
 прошёл импорт, но `config apply` упал: «Длина ключа индекса превышает
 максимально допустимую `_AccRgAT1<NN>_1 (… _Value1_TYPE, _Value1_L, _Value1_N,
-_Value1_T, _Value1_S, _Value1_RTRef, _Value1_RRRef)`».  Значит субконто
-требует отдельного замера (план видов характеристик и субконто-поля) и
-уточнения состава ключа итогов.
+_Value1_T, _Value1_S, _Value1_RTRef, _Value1_RRRef)`».  Ошибка объясняется
+типом значения плана: у демонстрационного `ВидыХарактеристик` в тип входит
+`xs:string(1000)`, а строка композитного поля занимает `1000·2+2` байта —
+ключ итогов не влезает.
+
+Повторный замер (2026-12-07, `C:\temp\subconto-measure`) снял ограничение:
+в выгрузку добавлены план видов характеристик `ВидыСубконто` (тип значения —
+только `CatalogRef.Организации` и `CatalogRef.Товары`), план счетов
+`ПланСуб` (`ExtDimensionTypes=ChartOfCharacteristicTypes.ВидыСубконто`,
+`MaxExtDimensionCount=2`) и регистр бухгалтерии `БухСуб` (одно измерение,
+один ресурс `Сумма N15,2`, без корреспонденции); `config apply` прошёл.
+Платформа завела, кроме движений `_AccRg228`, итогов `_AccRgAT0232` и опций
+`_AccRgOpt240`:
+
+- **итоги по счетам с субконто** `_AccRgAT1<NN>`, `_AccRgAT2<NN>` — по одной
+  таблице на число субконто плана (`MaxExtDimensionCount`).  Поля: `_AccountRRef`
+  B16, `_Period` DT, измерения, затем на каждое субконто
+  `_Value<n>_TYPE` B1 (NULL), `_Value<n>_RTREF` B4 (NULL),
+  `_Value<n>_RRREF` B16 (NULL, GUID), затем ресурсы и `TurnoverDt/Ct/Turnover`.
+  AT1 — с `_Value1_*`, AT2 — с `_Value1_*` и `_Value2_*`.  Уникальный индекс
+  `_AccRgAT<n><NN>_1` — (Account, Period, измерения, все `_Value1_*` … до
+  `_Value<n>_*`).
+- **таблица субконто** `_AccRgED<NN>` (ExtDimensions): `_PERIOD`,
+  `_PERIODADJUSTMENT`, `_RECORDERRREF`, `_LINENO`, `_KINDRREF` B16 (вид
+  субконто — ссылка на `Chrc<NN>`), `_VALUE_TYPE` B1, `_VALUE_RTREF` B4,
+  `_VALUE_RRREF` B16.  Индексы: `_1` уникальный (Period, PeriodAdjustment,
+  Recorder, LineNo, Kind), `_2` неуникальный (Recorder, LineNo), `_3`
+  неуникальный (Value, Period, PeriodAdjustment).
+- **таблица «видов субконто» плана счетов** `_Acc<NN>_ExtDim<NN>` (стандартная
+  ТЧ `ExtDimensionTypes`): `_ACC<NN>_IDRREF` B16, `_KEYFIELD` B4,
+  `_LINENO` N5, `_DIMKINDRREF` B16, `_DIMISMETADATA` L, `_TURNOVERONLY` L;
+  запись `DBSCHEMA` — `{"ExtDim<NN>","I",0,"Acc<NN>",{4,{"LineNo",…},
+  {"DimKind",…Chrc<NN>…},{"DimIsMetadata",…},{"TurnoverOnly",…}},{0},
+  {1,{"ByLineNo",1,{3,"ID","LineNo","DimKind"},…}},…}`, строка `DBNames` —
+  `{planUuid,"ExtDim",<NN>}`.
+- `DBNames` регистра: `{reg,"AccRg",…}`, поля, `ByDim`, `{reg,"AccRgAT0",…}`,
+  обороты, затем `{reg,"AccRgAT1",n}`, `{reg,"AccRgAT2",n}`,
+  `{reg,"AccRgED",n}`, `{reg,"AccRgOpt",n}` — без UUID полей.
+- движения при субконто **не меняются**: значения лежат в `_AccRgED`, а не в
+  `_AccRg`.
+
+Состав композитного поля `_Value<n>_*` выводится из типа значения плана
+видов характеристик: `TYPE` всегда, `RTREF`/`RRREF` — если в типе есть
+ссылки, `L`/`N`/`T`/`S` — по примитивам типа (в замере примитивов нет, и
+полей `_L/_N/_T/_S` нет).  Замер в `C:\temp\subconto-measure` (`dump-sub2`,
+`base-sub2`, `desc-sub2.txt`, `dbschema-sub2.txt`, `dbnames-sub2.txt`).
+Субконто реализуется следующей волной (issue #40, после ADR-0123).
 
 ## Итог волны
 
@@ -144,8 +188,8 @@ _Value1_T, _Value1_S, _Value1_RTRef, _Value1_RRRef)`».  Значит субко
 `AccountingRegister`, создание таблиц и `DBSCHEMA`/`DBNames`, чтение полей и
 настроек, правка блокировки/поиска и удаление со ссылкой в документе —
 ADR-0121.  Субконто, реквизиты и предопределённые счета остаются на
-следующую волну: для субконто нужен план видов характеристик (issue #35) и
-отдельный замер состава ключа итогов.
+следующую волну: план видов характеристик готов (ADR-0123), замер состава
+таблиц субконто сделан (см. выше).
 
 ## Файлы замера
 

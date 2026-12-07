@@ -231,6 +231,10 @@ void printUsage() {
     printLine(u"  v8tool 1cd chartsaccounts <файл.1CD>  планы счетов");
     printLine(u"  v8tool 1cd addchartofaccounts <файл.1CD> <имя> [--synonym <текст>] "
               u"[--comment <текст>]");
+    printLine(u"  v8tool 1cd chartsofcharacteristictypes <файл.1CD>  планы видов характеристик");
+    printLine(u"  v8tool 1cd addchartofcharacteristictypes <файл.1CD> <имя> [--code-length N] "
+              u"[--description-length N] [--hierarchical] [--type Catalog.<имя>;…] "
+              u"[--synonym <текст>] [--comment <текст>]");
     printLine(u"  v8tool 1cd accountingregisters <файл.1CD>  регистры бухгалтерии");
     printLine(u"  v8tool 1cd accountingregisterfields <файл.1CD> <имя>  измерения и ресурсы");
     printLine(u"  v8tool 1cd addaccountingregister <файл.1CD> <имя> --chart <План> "
@@ -4079,10 +4083,10 @@ int runObjectKindCommand(const std::string& subcommand,
             printLine(u"Объектов нет");
             return 0;
         }
-        printLine(padRight(u"Вид", 22) + padRight(u"Имя", 32) + padRight(u"Синоним", 28) +
+        printLine(padRight(u"Вид", 28) + padRight(u"Имя", 32) + padRight(u"Синоним", 28) +
                   u"UUID");
         for (const v8::metadata::ObjectInfo& object : objects) {
-            printLine(padRight(object.kind, 22) + padRight(object.name, 32) +
+            printLine(padRight(object.kind, 28) + padRight(object.name, 32) +
                       padRight(object.synonym, 28) + object.uuid);
         }
         return 0;
@@ -4681,6 +4685,75 @@ int runAccountingRegisterFields(const std::filesystem::path& basePath,
     return 0;
 }
 
+int runAddChartOfCharacteristicTypes(const std::filesystem::path& basePath,
+                                     const std::string& nameUtf8,
+                                     const std::vector<std::string>& args,
+                                     v8::storage::WriteOptions options) {
+    v8::metadata::ObjectDraft draft;
+    draft.kind = u"ChartOfCharacteristicTypes";
+    draft.name = v8::base::fromUtf8(nameUtf8);
+    std::u16string error;
+    std::u16string codeLength = u"9";
+    std::u16string descriptionLength = u"25";
+    bool hierarchical = false;
+    std::u16string typeValue;
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const auto takeValue = [&](const char* flag, std::string& value) {
+            const std::string key(flag);
+            if (args[i] == key && i + 1 < args.size()) {
+                value = args[++i];
+                return true;
+            }
+            if (args[i].rfind(key + "=", 0) == 0) {
+                value = args[i].substr(key.size() + 1);
+                return true;
+            }
+            return false;
+        };
+        std::string value;
+        if (takeValue("--code-length", value)) {
+            codeLength = v8::base::fromUtf8(value);
+        } else if (takeValue("--description-length", value)) {
+            descriptionLength = v8::base::fromUtf8(value);
+        } else if (takeValue("--type", value)) {
+            typeValue = v8::base::fromUtf8(value);
+        } else if (takeValue("--synonym", value)) {
+            draft.synonym = v8::base::fromUtf8(value);
+        } else if (takeValue("--comment", value)) {
+            draft.comment = v8::base::fromUtf8(value);
+        } else if (args[i] == "--hierarchical") {
+            hierarchical = true;
+        } else if (args[i] == "--dry-run") {
+            options.dryRun = true;
+        } else if (args[i] == "--no-backup") {
+            options.backup = false;
+        } else {
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+    }
+    draft.properties.emplace_back(u"CODELENGTH", codeLength);
+    draft.properties.emplace_back(u"DESCRIPTIONLENGTH", descriptionLength);
+    draft.properties.emplace_back(u"HIERARCHICAL", hierarchical ? u"1" : u"0");
+    if (!typeValue.empty()) {
+        draft.properties.emplace_back(u"TYPE", typeValue);
+    }
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(basePath, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::ObjectResult result;
+    if (!v8::metadata::addObject(*editor, draft, &result, &error) || !editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"План видов характеристик «" + result.name + u"» создан" +
+              (options.dryRun ? u" (проверка, файл не изменён)" : u""));
+    return 0;
+}
+
 int runAddAccountingRegister(const std::filesystem::path& basePath,
                              const std::string& nameUtf8,
                              const std::vector<std::string>& args,
@@ -5221,6 +5294,24 @@ int runOneCd(const std::vector<std::string>& args,
         std::vector<std::string> adjusted(args);
         adjusted.insert(adjusted.begin() + 4, "ChartOfAccounts");
         return runObjectKindCommand("addobject", adjusted, paths);
+    }
+    if (subcommand == "chartsofcharacteristictypes") {
+        std::vector<std::string> adjusted(args);
+        adjusted.emplace_back("--kind");
+        adjusted.emplace_back("ChartOfCharacteristicTypes");
+        return runObjectKindCommand("objects", adjusted, paths);
+    }
+    if (subcommand == "addchartofcharacteristictypes") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd addchartofcharacteristictypes <база> <имя> "
+                       u"[--code-length N] [--description-length N] [--hierarchical] "
+                       u"[--type Catalog.<имя>;…] [--synonym <текст>] [--comment <текст>] "
+                       u"[--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        std::vector<std::string> rest(args.begin() + 5, args.end());
+        return runAddChartOfCharacteristicTypes(paths[3], args[4], rest, options);
     }
     if (subcommand == "accountingregisters") {
         std::vector<std::string> adjusted(args);

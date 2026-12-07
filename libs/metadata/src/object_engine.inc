@@ -1067,10 +1067,17 @@ std::u16string renderTypeSet(const std::vector<std::u16string>& typeIds) {
 
 /// Значение свойства «Тип»: каждый путь переводится в TypeId ссылочного типа
 /// цели, повторные типы схлопываются.  Вид, у которого нет ссылочного типа,
-/// отклоняется с подсказкой, а не пишется наугад (ADR-0106).
+/// отклоняется с подсказкой, а не пишется наугад (ADR-0106).  Значение в форме
+/// описателя (`{"Pattern",…}`) принимается как есть: так диалог возвращает
+/// неизменённую настройку и работают скрипты, читающие описатель.
 bool resolveTypeSetValue(const detail::ObjectKindPropertyEntry& property,
                          const ObjectReferenceScope& scope, std::u16string_view rawValue,
                          std::u16string* value, std::u16string* error) {
+    const std::u16string trimmed = v8::base::trim(std::u16string(rawValue));
+    if (trimmed.rfind(u"{\"Pattern\"", 0) == 0) {
+        *value = trimmed;
+        return true;
+    }
     std::vector<std::u16string> typeIds;
     for (const std::u16string& item : splitReferenceList(rawValue)) {
         std::u16string uuid;
@@ -1365,6 +1372,12 @@ std::optional<std::u16string> renderObjectText(
     // он собирается из шаблона и карт типов при записи (ADR-0120).
     if (std::u16string_view(entry.id) == u"ChartOfAccounts") {
         values.emplace_back(u"STANDARDATTRIBUTES", chartOfAccountsStandardAttributes());
+    }
+    // Блок типов стандартных реквизитов плана видов характеристик один для всех
+    // планов: он собирается из частей при записи (ADR-0123).
+    if (std::u16string_view(entry.id) == u"ChartOfCharacteristicTypes") {
+        values.emplace_back(u"STANDARDATTRIBUTES",
+                            chartOfCharacteristicTypesStandardAttributes());
     }
     // Регистр бухгалтерии: версия заголовка зависит от длины корректировки
     // периода, а блок стандартных реквизитов — от корреспонденции (ADR-0121).
@@ -2268,6 +2281,75 @@ bool readObject(const std::filesystem::path& databasePath, std::u16string_view k
     return true;
 }
 
+/// Целое свойство вида в допустимых границах — длина кода или наименования
+/// плана видов характеристик (ADR-0123).  Платформа принимает и большие
+/// значения (замер: 60 и 200), движок ограничивает длину 1…255, чтобы запись
+/// таблицы не превысила возможности 1CD.
+bool parseChartOfCharacteristicTypesLength(const detail::ObjectKindPropertyEntry& property,
+                                           std::u16string_view raw, std::uint32_t* value,
+                                           std::u16string* error) {
+    const std::u16string trimmed = v8::base::trim(std::u16string(raw));
+    std::uint32_t parsed = 0;
+    bool digits = !trimmed.empty();
+    for (const char16_t ch : trimmed) {
+        if (!isDigit16(ch)) {
+            digits = false;
+            break;
+        }
+        parsed = parsed * 10 + static_cast<std::uint32_t>(ch - u'0');
+        if (parsed > 255) {
+            break;
+        }
+    }
+    if (!digits || parsed < 1 || parsed > 255) {
+        setError(error, u"Свойство «" + std::u16string(property.title) +
+                            u"» плана видов характеристик задаётся целым числом от 1 до 255");
+        return false;
+    }
+    *value = parsed;
+    return true;
+}
+
+/// Параметры таблицы плана видов характеристик из свойств черновика: длины
+/// кода и наименования (по умолчанию 9 и 25) и признак иерархии.
+bool chartOfCharacteristicTypesTableOptions(const detail::ObjectKindEntry& entry,
+                                            const ObjectDraft& draft,
+                                            std::uint32_t* codeLength,
+                                            std::uint32_t* descriptionLength, bool* hierarchical,
+                                            std::u16string* error) {
+    *codeLength = 9;
+    *descriptionLength = 25;
+    *hierarchical = false;
+    for (const auto& [rawKey, rawValue] : draft.properties) {
+        const detail::ObjectKindPropertyEntry* property = findKindProperty(entry, rawKey);
+        if (property == nullptr) {
+            continue;
+        }
+        if (v8::base::equalsIgnoreCase(property->key, u"CODELENGTH")) {
+            if (!parseChartOfCharacteristicTypesLength(*property, rawValue, codeLength, error)) {
+                return false;
+            }
+        } else if (v8::base::equalsIgnoreCase(property->key, u"DESCRIPTIONLENGTH")) {
+            if (!parseChartOfCharacteristicTypesLength(*property, rawValue, descriptionLength,
+                                                       error)) {
+                return false;
+            }
+        } else if (v8::base::equalsIgnoreCase(property->key, u"HIERARCHICAL")) {
+            const std::u16string value = v8::base::trim(rawValue);
+            bool chosen = !value.empty() && value != u"0";
+            for (const detail::ObjectKindPropertyValueEntry& candidate : property->values) {
+                if (v8::base::equalsIgnoreCase(candidate.name, value) ||
+                    v8::base::trim(candidate.number) == value) {
+                    chosen = v8::base::trim(candidate.number) == u"1";
+                    break;
+                }
+            }
+            *hierarchical = chosen;
+        }
+    }
+    return true;
+}
+
 /// Creates the physical table of a kind that needs one (ADR-0113).  The
 /// document, document journal, information register and accumulation register
 /// tables are created here; other `createsTables` kinds are not written by the
@@ -2309,6 +2391,20 @@ bool createObjectTable(DatabaseEditor& editor, const detail::ObjectKindEntry& en
     }
     if (std::u16string_view(entry.id) == u"ChartOfAccounts") {
         return createChartOfAccountsTable(editor, uuid, tableNumber, error);
+    }
+    if (std::u16string_view(entry.id) == u"ChartOfCharacteristicTypes") {
+        // Длины кода и наименования и признак иерархии задаются при создании:
+        // они определяют поля таблицы (ADR-0123).
+        std::uint32_t codeLength = 9;
+        std::uint32_t descriptionLength = 25;
+        bool hierarchical = false;
+        if (!chartOfCharacteristicTypesTableOptions(entry, draft, &codeLength,
+                                                    &descriptionLength, &hierarchical, error)) {
+            return false;
+        }
+        return createChartOfCharacteristicTypesTable(editor, uuid, codeLength,
+                                                     descriptionLength, hierarchical,
+                                                     tableNumber, error);
     }
     setError(error, u"Вид «" + std::u16string(entry.title) +
                         u"» создаёт таблицы, но движок пока не умеет их создавать");
@@ -2758,6 +2854,20 @@ bool updateObject(DatabaseEditor& editor, const ObjectUpdate& update, ObjectResu
         }
         if (v8::base::trim(found->value) == value) {
             continue;
+        }
+        // Тип значения и раскладка таблицы плана видов характеристик зависят от
+        // этих свойств: смена перестраивает таблицу и типы зависимых объектов,
+        // поэтому её пока выполняет платформа (ADR-0123).
+        if (std::u16string_view(entry->id) == u"ChartOfCharacteristicTypes" &&
+            (v8::base::equalsIgnoreCase(property->key, u"CODELENGTH") ||
+             v8::base::equalsIgnoreCase(property->key, u"DESCRIPTIONLENGTH") ||
+             v8::base::equalsIgnoreCase(property->key, u"HIERARCHICAL") ||
+             v8::base::equalsIgnoreCase(property->key, u"TYPE")) &&
+            withoutCarriageReturns(found->value) != withoutCarriageReturns(value)) {
+            setError(error, u"Смена свойства «" + std::u16string(property->title) +
+                                u"» плана видов характеристик перестраивает таблицу и типы "
+                                u"зависимых объектов: пока это делает платформа");
+            return false;
         }
         replacements.push_back({found->start, found->end, std::move(value)});
     }

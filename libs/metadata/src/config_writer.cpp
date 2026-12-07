@@ -13352,6 +13352,7 @@ bool removeExchangePlan(DatabaseEditor& editor, std::u16string_view uuid,
 #include "information_registers.inc"
 #include "accumulation_registers.inc"
 #include "charts_of_accounts.inc"
+#include "charts_of_characteristic_types.inc"
 #include "accounting_registers.inc"
 
 #include "filter_criteria.inc"
