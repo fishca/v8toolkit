@@ -16,6 +16,11 @@ QString buildStamp() {
     return QStringLiteral("сборка %1 · %2").arg(moment, commit);
 }
 
+QString buildTag() {
+    const QString commit = QString::fromLatin1(build::kCommit);
+    return commit.isEmpty() ? QString::fromLatin1(build::kMoment) : commit;
+}
+
 QString buildInfoLine() {
     const QString version =
         QString::fromLatin1(v8::base::kVersion.data(), static_cast<int>(v8::base::kVersion.size()));

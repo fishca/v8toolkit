@@ -491,7 +491,10 @@ ScheduledJobForm scheduledJobFormOf(const v8::metadata::ScheduledJobInfo& info) 
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     setObjectName(QStringLiteral("mainWindow"));
-    setWindowTitle(QStringLiteral("v8toolkit — Конфигуратор (M0)"));
+    // Метка сборки в заголовке окна: рамка окна попадает в каждый снимок
+    // экрана, поэтому по нему сразу видно, какая копия exe запущена — даже
+    // когда строка состояния обрезана (ADR-0128).
+    setWindowTitle(QStringLiteral("v8toolkit — Конфигуратор (M0) · %1").arg(v8::shell::buildTag()));
     resize(1280, 840);
 
     buildMenu();
@@ -1499,7 +1502,8 @@ bool MainWindow::openPath(const QString& path, FailureReport report) {
         appendOutput(toQString(warning));
     }
 
-    setWindowTitle(QStringLiteral("v8toolkit — Конфигуратор — %1").arg(QFileInfo(path).fileName()));
+    setWindowTitle(QStringLiteral("v8toolkit — Конфигуратор — %1 · %2")
+                       .arg(QFileInfo(path).fileName(), v8::shell::buildTag()));
     refreshUpdateAvailability();
     updateOpenStatus();
     return true;

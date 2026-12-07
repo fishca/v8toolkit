@@ -523,25 +523,32 @@
 Требования: Visual Studio 2022 (C++), CMake ≥ 3.25, Qt 6.5+ (MSVC x64).
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
-      -DV8_BUILD_UI=ON -DCMAKE_PREFIX_PATH=E:/qt
-cmake --build build --config Debug --parallel
+$env:QT_ROOT = 'E:/qt'
+cmake --preset windows-ui
+cmake --build --preset windows-ui-debug --parallel
 
 # CLI
-.\build\apps\cli\Debug\v8tool.exe version
-.\build\apps\cli\Debug\v8tool.exe run examples\hello.bsl
-.\build\apps\cli\Debug\v8tool.exe check examples\demo-module.bsl
-.\build\apps\cli\Debug\v8tool.exe lex examples\hello.bsl
+.\build\windows-ui\apps\cli\Debug\v8tool.exe version
+.\build\windows-ui\apps\cli\Debug\v8tool.exe run examples\hello.bsl
+.\build\windows-ui\apps\cli\Debug\v8tool.exe check examples\demo-module.bsl
+.\build\windows-ui\apps\cli\Debug\v8tool.exe lex examples\hello.bsl
 
 # Конфигуратор
-.\build\apps\designer\Debug\v8designer.exe
+.\build\windows-ui\apps\designer\Debug\v8designer.exe --version
+.\build\windows-ui\apps\designer\Debug\v8designer.exe
 # Конфигуратор с открытой базой 1CD
-.\build\apps\designer\Debug\v8designer.exe 8-3-8_4K.1CD
+.\build\windows-ui\apps\designer\Debug\v8designer.exe 8-3-8_4K.1CD
 
 # Конструктор форм с примером
-.\build\apps\designer\Debug\v8designer.exe examples\forms\product-card.v8form
+.\build\windows-ui\apps\designer\Debug\v8designer.exe examples\forms\product-card.v8form
 # Или пустая форма: --new-form
 ```
+
+`--version` печатает «0.37.0 · сборка 07.12.2026 23:57 · 378c7fe». Ту же метку
+носят заголовок окна и строка состояния: если она не совпадает с последним
+коммитом, запущена другая копия `v8designer.exe` — в рабочем дереве их обычно
+несколько (ADR-0128). Release собирается так же: `cmake --build build/windows-ui
+--config Release`, бинарник — `build\windows-ui\apps\designer\Release`.
 
 ### Linux / macOS (ядро без Qt)
 

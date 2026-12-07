@@ -40,3 +40,19 @@ V8_TEST(build_info_line_has_version_and_stamp) {
     CHECK(line.startsWith(versionText() + QStringLiteral(" · ")));
     CHECK(line.endsWith(v8::shell::buildStamp()));
 }
+
+V8_TEST(build_info_tag_fits_window_title) {
+    // Заголовок окна короткий: в нём только SHA (или время, если сборка без
+    // git).  Рамка окна есть на каждом снимке экрана, поэтому метка в заголовке
+    // отвечает «та ли это копия exe» раньше, чем пользователь откроет
+    // «О программе» (ADR-0128).
+    const QString tag = v8::shell::buildTag();
+    CHECK(!tag.isEmpty());
+    CHECK(!tag.contains(QLatin1Char('\n')));
+    const QString commit = QString::fromLatin1(v8::shell::build::kCommit);
+    if (commit.isEmpty()) {
+        CHECK(tag == QString::fromLatin1(v8::shell::build::kMoment));
+    } else {
+        CHECK(tag == commit);
+    }
+}
