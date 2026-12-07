@@ -23,7 +23,7 @@
 #include "formui/form_theme.h"
 #include "formui/gallery.h"
 #include "main_window.h"
-#include "shell/fluent.h"
+#include "shell/theme.h"
 #include "v8/base/version.h"
 
 int main(int argc, char** argv) {
@@ -72,31 +72,20 @@ int main(int argc, char** argv) {
         v8::formui::setAppearance(v8::formui::Appearance::Dark);
     }
 
-    // Стиль Qt выбирается после гаммы и светлой/тёмной половины: смена стиля
-    // пересобирает палитру, и ей нужна уже выбранная гамма.  Пункт «Системный»
-    // возвращает стиль, зафиксированный до первого переключения.
-    v8::shell::platformInterfaceStyle();
-    v8::shell::setNativeView(v8::shell::savedNativeView() ||
-                                 arguments.contains(QStringLiteral("--native-view")),
-                             false);
+    // Единственный стиль интерфейса — Qlementine (ADR-0116): он рисует и
+    // стандартные контролы, и оболочку.  Тема собирается после гаммы и
+    // светлой/тёмной половины: акцент берётся из гаммы формы.
     v8::shell::setTreeRowHeight(v8::shell::savedTreeRowHeight(), false);
     const int styleIndex = arguments.indexOf(QStringLiteral("--ui-style"));
-    const QString cliStyle = styleIndex >= 0 && styleIndex + 1 < arguments.size()
-                                 ? arguments.at(styleIndex + 1)
-                                 : QString();
-    // Новый профиль сразу получает оформление по умолчанию (Qlementine), а
-    // явно выбранный «системный» хранится пустой строкой и не перебивается.
-    QString styleToApply = cliStyle;
-    if (styleToApply.isEmpty()) {
-        styleToApply = v8::shell::hasSavedInterfaceStyle()
-                           ? v8::shell::savedInterfaceStyle()
-                           : v8::shell::defaultInterfaceStyle();
+    if (styleIndex >= 0 && styleIndex + 1 < arguments.size() &&
+        arguments.at(styleIndex + 1).compare(QStringLiteral("qlementine"),
+                                             Qt::CaseInsensitive) != 0) {
+        // Ключ оставлен ради прежних скриптов снимков: других стилей нет.
+        qWarning("v8designer: стили Qt больше не переключаются, интерфейс собран на Qlementine");
     }
-    if (!styleToApply.isEmpty()) {
-        v8::shell::applyInterfaceStyle(styleToApply, false);
-    }
+    v8::shell::apply();
     // Диагностика для smoke-прогонов: какой стиль реально создан.  Без этого
-    // проверить переключатель можно только глазами по скриншоту.
+    // проверить сборку можно только глазами по скриншоту.
     if (arguments.contains(QStringLiteral("--print-style"))) {
         const QString styleName = v8::shell::currentInterfaceStyle();
         // У GUI-приложения Windows нет наследуемого stdout при запуске из

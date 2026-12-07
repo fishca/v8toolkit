@@ -25,10 +25,14 @@ class QPoint;
 class QPushButton;
 class QStackedWidget;
 class QTabWidget;
-class QToolBar;
 class QTableWidget;
+class QToolBar;
 class QTreeWidget;
 class QTreeWidgetItem;
+
+namespace v8::shell {
+class HeaderBar;
+} // namespace v8::shell
 
 namespace v8::form {
 struct Item;
@@ -448,7 +452,9 @@ private:
     QTreeWidget* tree_ = nullptr;
     QLineEdit* treeFilter_ = nullptr;
     QLabel* treeHint_ = nullptr;
-    QLabel* commandHint_ = nullptr;
+    /// Контекст командной строки («BSL · модуль», «Форма · конструктор»…).
+    /// Живёт в подписи шапки: отдельная метка в панели не помещалась в 1280 px.
+    QString commandHintText_;
     QWidget* navPanel_ = nullptr;
     QDockWidget* metadataDock_ = nullptr;
     QDockWidget* objectInspectorDock_ = nullptr;
@@ -457,10 +463,11 @@ private:
     QAction* inspectorDockAction_ = nullptr;
     QAction* metadataDockAction_ = nullptr;
     QAction* outputDockAction_ = nullptr;
-    QToolBar* commandToolBar_ = nullptr;
-    QStackedWidget* commandStack_ = nullptr;
     QWidget* normalCommands_ = nullptr;
     QWidget* designerCommands_ = nullptr;
+    QStackedWidget* commandStack_ = nullptr;
+    QToolBar* commandToolBar_ = nullptr;
+    v8::shell::HeaderBar* header_ = nullptr;
     QLabel* designerHint_ = nullptr;
     QPushButton* designerSaveButton_ = nullptr;
     QPushButton* designerUndoButton_ = nullptr;

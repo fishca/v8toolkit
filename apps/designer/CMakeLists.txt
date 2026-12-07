@@ -100,8 +100,10 @@ qt_add_executable(v8designer
     src/object_palette.h
     src/object_inspector.cpp
     src/object_inspector.h
-    src/shell/fluent.cpp
-    src/shell/fluent.h
+    src/shell/theme.cpp
+    src/shell/theme.h
+    src/shell/chrome.cpp
+    src/shell/chrome.h
     src/shell/metadata_tree.cpp
     src/shell/metadata_tree.h
     src/formui/form_style.h

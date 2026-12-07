@@ -33,6 +33,10 @@ public:
 
     QMdiSubWindow* subWindowFor(QWidget* widget) const;
 
+    /// Перерисовывает полотно и заголовки подокон после смены гаммы или
+    /// светлой/тёмной половины темы.
+    void refreshAppearance();
+
 signals:
     /// Активное дочернее окно сменилось; аргумент — прежний индекс вкладки
     /// (для совместимости с QTabWidget::currentChanged).

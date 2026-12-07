@@ -8,18 +8,31 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QListWidget>
+#include <QPalette>
 #include <QStackedWidget>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
 #include "formui/form_style.h"
-#include "shell/fluent.h"
+#include "shell/theme.h"
 
 namespace {
 
+/// Цвет подписи без QSS: Qlementine рисует контролы сам, а палитра виджета
+/// остаётся за нами (ADR-0116).
+void setLabelColor(QLabel* label, const QColor& color) {
+    if (label == nullptr) {
+        return;
+    }
+    QPalette palette = label->palette();
+    palette.setColor(QPalette::WindowText, color);
+    palette.setColor(QPalette::Text, color);
+    label->setPalette(palette);
+}
+
 QLabel* mutedLabel(QWidget* parent, const QString& text = QString()) {
     auto* label = new QLabel(text, parent);
-    label->setStyleSheet(QStringLiteral("color: ") + v8::shell::tokens().secondary.name());
+    setLabelColor(label, v8::shell::tokens().secondary);
     return label;
 }
 
@@ -41,7 +54,7 @@ ObjectPalette::ObjectPalette(QWidget* parent) : QWidget(parent) {
     auto* header = new QHBoxLayout();
     title_ = new QLabel(this);
     title_->setFont(v8::formui::style::font(18, true));
-    title_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kHeading.name());
+    setLabelColor(title_, v8::formui::style::kHeading);
 
     // Виджет пока только читает: редактирование появится на следующем этапе,
     // и подпись честно говорит, что поля неактивны (ADR-0018).
@@ -197,14 +210,9 @@ void ObjectPalette::showSection(int index) {
 }
 
 void ObjectPalette::refreshAppearance() {
-    if (title_ != nullptr) {
-        title_->setStyleSheet(QStringLiteral("color: ") + v8::formui::style::kHeading.name());
-    }
-    const QString muted = QStringLiteral("color: ") + v8::shell::tokens().secondary.name();
+    setLabelColor(title_, v8::formui::style::kHeading);
     for (QLabel* label : {badge_, subtitle_, placeholder_}) {
-        if (label != nullptr) {
-            label->setStyleSheet(muted);
-        }
+        setLabelColor(label, v8::shell::tokens().secondary);
     }
     for (int index = 0; index < pages_->count(); ++index) {
         if (QWidget* page = pages_->widget(index)) {
