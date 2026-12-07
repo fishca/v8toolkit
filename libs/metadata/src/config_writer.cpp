@@ -1605,6 +1605,162 @@ bool createDocumentTable(DatabaseEditor& editor, const std::u16string& objectUui
     return true;
 }
 
+/// Длина стандартного `Номера` журнала: та же настройка нумерации, что у
+/// документа с нумерацией по умолчанию (замер ADR-0114).
+constexpr std::uint32_t kDocumentJournalNumberLength = 9;
+
+/// Физическая таблица журнала документов, e.g. `_DocumentJournal202`.
+std::u16string documentJournalTableName(std::uint32_t number) {
+    return u"_DocumentJournal" + numberText(number);
+}
+
+/// Имя, которым платформа называет ту же таблицу в `DBSCHEMA`: без
+/// подчёркивания, вид таблицы `DocumentJournal` (ADR-0114).
+std::u16string documentJournalSchemaTableName(std::uint32_t number) {
+    return u"DocumentJournal" + numberText(number);
+}
+
+/// Descriptor of a document journal table (ADR-0114): the journal row is a
+/// document reference plus the standard document fields, and the platform keys
+/// it by the document (`_DOCUMENTTREF`/`_DOCUMENTRREF`) and by the date with
+/// the marked flag.  Field types are the platform spellings: `DT` for `Дата`,
+/// `NVC` for the variable-length `Номер`.
+std::u16string buildDocumentJournalTableDescriptor(std::uint32_t number) {
+    const std::u16string table = documentJournalTableName(number);
+    // Имена индексов платформа сокращает до `_DOCUMENTJ<номер>`.
+    const std::u16string indexPrefix = u"_DOCUMENTJ" + numberText(number);
+    const std::u16string crlf = u"\n";
+    std::u16string text;
+    text += u"{\"" + table + u"\",0," + crlf;
+    text += u"{\"Fields\"," + crlf;
+    text += u"{\"_DOCUMENTTREF\",\"B\",0,4,0,\"CS\"}," + crlf;
+    text += u"{\"_DOCUMENTRREF\",\"B\",0,16,0,\"CS\"}," + crlf;
+    text += u"{\"_DATE_TIME\",\"DT\",0,0,0,\"CS\"}," + crlf;
+    text += u"{\"_MARKED\",\"L\",0,0,0,\"CS\"}," + crlf;
+    text += u"{\"_POSTED\",\"L\",0,0,0,\"CS\"}," + crlf;
+    text +=
+        u"{\"_NUMBER\",\"NVC\",0," + numberText(kDocumentJournalNumberLength) + u",0,\"CI\"}" +
+        crlf;
+    text += u"}," + crlf;
+    text += u"{\"Indexes\"," + crlf;
+    text += u"{\"" + indexPrefix + u"_BYDOC_R\",0," + crlf;
+    text += u"{\"_DOCUMENTTREF\",4}," + crlf;
+    text += u"{\"_DOCUMENTRREF\",16}" + crlf;
+    text += u"}," + crlf;
+    text += u"{\"" + indexPrefix + u"_BYDOCDATE_TRL\",0," + crlf;
+    text += u"{\"_DATE_TIME\",0}," + crlf;
+    text += u"{\"_DOCUMENTTREF\",4}," + crlf;
+    text += u"{\"_DOCUMENTRREF\",16}," + crlf;
+    text += u"{\"_MARKED\",0}" + crlf;
+    text += u"}" + crlf;
+    text += u"}," + crlf;
+    text += u"{\"Recordlock\",\"0\"}," + crlf;
+    text += u"{\"Files\",0,0,0}" + crlf;
+    text += u"}";
+    return text;
+}
+
+/// Key layout of the two indexes of a journal table: the document (a type
+/// number of 4 bytes and the reference) and the date, marked flag and
+/// document.  Neither index is unique: one document is listed in the journal
+/// once per its own row, but a journal row is keyed by the document pair.
+std::vector<v8::storage::NewTableIndex> documentJournalIndexes() {
+    return {
+        {4 + 16, false},
+        // Дата занимает 7 байт ключа, признак пометки удаления — 1.
+        {7 + 4 + 16 + 1, false},
+    };
+}
+
+/// One `DBSCHEMA` item for a journal table: the platform calls the table kind
+/// `DocumentJournal` and numbers the indexes `ByDoc`/`ByDocDate` (ADR-0114).
+/// Поле документа записано как `{"R",0,0,"",4}`: журнал ссылается на таблицы
+/// документов по номеру типа, а не на свою, поэтому имени таблицы у поля нет.
+std::u16string buildDocumentJournalSchemaEntry(std::uint32_t number) {
+    const std::u16string table = documentJournalSchemaTableName(number);
+    const std::u16string crlf = u"\r\n";
+    std::u16string text;
+    text += u"{\"" + table + u"\",\"N\"," + numberText(number) + u",\"\"," + crlf;
+    text += u"{5," + crlf;
+    text += u"{\"Document\",0," + crlf;
+    text += u"{1," + crlf;
+    text += u"{\"R\",0,0,\"\",4}" + crlf;
+    text += u"},\"\",0}," + crlf;
+    text += u"{\"Date_Time\",0," + crlf;
+    text += u"{1," + crlf;
+    text += u"{\"T\",0,0,\"\",0}" + crlf;
+    text += u"},\"\",0}," + crlf;
+    text += u"{\"Marked\",0," + crlf;
+    text += u"{1," + crlf;
+    text += u"{\"L\",0,0,\"\",0}" + crlf;
+    text += u"},\"\",0}," + crlf;
+    text += u"{\"Posted\",0," + crlf;
+    text += u"{1," + crlf;
+    text += u"{\"L\",0,0,\"\",0}" + crlf;
+    text += u"},\"\",0}," + crlf;
+    text += u"{\"Number\",0," + crlf;
+    text += u"{1," + crlf;
+    // "S" with the high bit set: a variable-length string, 9 characters.
+    text += u"{\"S\"," + numberText(0x80000000ull + kDocumentJournalNumberLength) +
+            u",0,\"\",0}" + crlf;
+    text += u"},\"\",0}" + crlf;
+    text += u"}," + crlf;
+    text += u"{0}," + crlf;
+    text += u"{2," + crlf;
+    text += u"{\"ByDoc\",1," + crlf;
+    text += u"{1,\"Document\"},1,0,0," + crlf;
+    text += u"{0},0,0}," + crlf;
+    text += u"{\"ByDocDate\",1," + crlf;
+    text += u"{3,\"Date_Time\",\"Document\",\"Marked\"},0,0,0," + crlf;
+    text += u"{0},0,0}" + crlf;
+    text += u"},1,\"R\"," + crlf;
+    text += u"{0}," + crlf;
+    text += u"{0},\"\",0,0}";
+    return text;
+}
+
+/// Создаёт физическую таблицу журнала документов вместе с записями `DBSCHEMA`
+/// и `DBNames` (ADR-0114).  Номер таблицы — следующий после счётчика
+/// `DBNames`, счётчик растёт на единицу: замер 8.3.27 показал, что платформа
+/// занимает под журнал ровно один номер, а под каждую его графу — ещё один.
+bool createDocumentJournalTable(DatabaseEditor& editor, const std::u16string& objectUuid,
+                                std::uint32_t* tableNumber, std::u16string* error) {
+    std::u16string dbNamesText;
+    std::uint32_t dbNamesRecord = 0;
+    if (!readDbNames(editor, dbNamesText, dbNamesRecord, error)) {
+        return false;
+    }
+    ListBounds bounds;
+    if (!findTwoLevelList(dbNamesText, bounds, error)) {
+        return false;
+    }
+    const std::uint64_t number = counterAt(dbNamesText, bounds.outerStart) + 1;
+    const auto table = static_cast<std::uint32_t>(number);
+    const std::u16string tableName = documentJournalTableName(table);
+    if (editor.findTable(tableName) != nullptr) {
+        setError(error, u"Таблица " + tableName + u" уже есть в базе");
+        return false;
+    }
+    v8::storage::NewTableSpec spec;
+    spec.descriptor = buildDocumentJournalTableDescriptor(table);
+    spec.indexes = documentJournalIndexes();
+    v8::storage::TableLocations locations;
+    if (!editor.createTable(spec, &locations, error)) {
+        return false;
+    }
+    if (!addSchemaEntryText(editor, buildDocumentJournalSchemaEntry(table), error)) {
+        return false;
+    }
+    if (!addTableToDbNames(editor, dbNamesText, dbNamesRecord, objectUuid, u"DocumentJournal",
+                           table, 1, error)) {
+        return false;
+    }
+    if (tableNumber != nullptr) {
+        *tableNumber = table;
+    }
+    return true;
+}
+
 /// Derived metadata caches of `PARAMS`.  The platform rebuilds them from the
 /// configuration and `DBNames` whenever the database structure changes, and
 /// only then: a cache that still describes the old structure makes the next

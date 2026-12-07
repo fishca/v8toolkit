@@ -1,3 +1,4 @@
+#include <QLineEdit>
 #include <QPushButton>
 #include <QTableWidget>
 
@@ -448,5 +449,57 @@ V8_TEST(object_dialog_document) {
     if (kind != nullptr) {
         CHECK_EQ(kind->id, u"Document");
         CHECK(kind->createsTables);
+    }
+}
+
+/// Журнал документов: два настраиваемых свойства — стандартные команды (список
+/// имён) и регистрируемые документы (список путей), поэтому диалог строится по
+/// реестру без отдельного кода (ADR-0114).
+V8_TEST(object_dialog_document_journal) {
+    ObjectDialog dialog(QStringLiteral("DocumentJournal"));
+    CHECK_EQ(dialog.windowTitle().toStdString(), "Журнал документов");
+    const ObjectForm defaults = dialog.form();
+    CHECK_EQ(defaults.properties.size(), 2);
+    CHECK_EQ(defaults.properties.at(0).first.toStdString(), "STANDARDCOMMANDS");
+    CHECK_EQ(defaults.properties.at(0).second.toStdString(), "true");
+    CHECK_EQ(defaults.properties.at(1).first.toStdString(), "DOCUMENTS");
+    // Подсказка поля документов предлагает путь документа.
+    bool hinted = false;
+    for (const QLineEdit* edit : dialog.findChildren<QLineEdit*>()) {
+        if (edit->placeholderText().contains(QStringLiteral("Document"))) {
+            hinted = true;
+        }
+    }
+    CHECK(hinted);
+    CHECK(dialog.findChild<QTableWidget*>(QStringLiteral("valuesTable")) == nullptr);
+
+    ObjectForm form;
+    form.name = QStringLiteral("ЖурналПродаж");
+    form.synonym = QStringLiteral("Журнал продаж");
+    form.comment = QStringLiteral("комментарий");
+    form.properties.append({QStringLiteral("STANDARDCOMMANDS"), QStringLiteral("false")});
+    form.properties.append(
+        {QStringLiteral("DOCUMENTS"), QStringLiteral("Document.Заказ; Document.Оплата")});
+    dialog.setValues(form);
+    const ObjectForm result = dialog.form();
+    CHECK_EQ(result.name.toStdString(), "ЖурналПродаж");
+    CHECK_EQ(result.properties.size(), 2);
+    CHECK_EQ(result.properties.at(0).second.toStdString(), "false");
+    CHECK_EQ(result.properties.at(1).second.toStdString(), "Document.Заказ; Document.Оплата");
+
+    const v8::metadata::ObjectKindInfo* kind =
+        v8::metadata::findObjectKind(u"Журналы документов");
+    CHECK(kind != nullptr);
+    if (kind != nullptr) {
+        CHECK_EQ(kind->id, u"DocumentJournal");
+        CHECK(kind->createsTables);
+    }
+    const auto properties = v8::metadata::objectKindProperties(u"DocumentJournal");
+    CHECK_EQ(properties.size(), 2u);
+    for (const v8::metadata::ObjectPropertyInfo& property : properties) {
+        if (property.key == u"DOCUMENTS") {
+            CHECK(property.required);
+            CHECK(property.kind == v8::metadata::ObjectPropertyKind::ReferenceList);
+        }
     }
 }

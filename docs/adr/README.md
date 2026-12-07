@@ -112,6 +112,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0111](0111-ws-reference-websocket-integration-style.md) | WS-ссылки, WebSocket-клиенты, сервисы интеграции и стили | implemented |
 | [0112](0112-enumerations.md) | Перечисления и их значения | implemented |
 | [0113](0113-documents.md) | Документы: описатель и физическая таблица | implemented |
+| [0114](0114-document-journals.md) | Журналы документов: описатель и физическая таблица | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
