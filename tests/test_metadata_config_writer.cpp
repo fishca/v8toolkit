@@ -7922,3 +7922,400 @@ V8_TEST(metadata_document_attributes_round_trip) {
         CHECK(problems.empty());
     }
 }
+
+V8_TEST(metadata_document_tabulars_round_trip) {
+    TempFile file("document_tabulars");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string orderUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        for (const std::u16string name : {u"Заказ", u"Оплата"}) {
+            v8::metadata::ObjectDraft draft;
+            draft.kind = u"Document";
+            draft.name = name;
+            v8::metadata::ObjectResult created;
+            CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+            if (name == u"Заказ") {
+                orderUuid = created.uuid;
+            }
+        }
+        CHECK(editor->save(&error));
+    }
+    const auto readSchema = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* schema = database->findTable(u"DBSCHEMA");
+        if (schema == nullptr) {
+            return false;
+        }
+        std::vector<std::uint8_t> payload;
+        if (!readBlobPayload(*schema, 0, u"SERIALIZEDDATA", payload, &error)) {
+            return false;
+        }
+        *out = textOfPayload(payload);
+        return true;
+    };
+    const auto readDbNames = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* params = database->findTable(u"PARAMS");
+        if (params == nullptr) {
+            return false;
+        }
+        std::vector<FileRecord> rows;
+        if (!readFiles(*params, rows, &error)) {
+            return false;
+        }
+        for (const FileRecord& row : rows) {
+            if (row.name == u"DBNames") {
+                *out = v8::base::fromUtf8(textOf(row));
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto numberAfter = [](std::u16string_view text, std::u16string_view marker) {
+        std::u16string number;
+        const std::size_t at = text.find(marker);
+        if (at == std::u16string_view::npos) {
+            return number;
+        }
+        std::size_t pos = at + marker.size();
+        while (pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9') {
+            number.push_back(text[pos]);
+            ++pos;
+        }
+        return number;
+    };
+    const auto counters = [](std::u16string_view text, std::uint64_t* outer,
+                             std::uint64_t* inner) {
+        *outer = 0;
+        *inner = 0;
+        const std::size_t first = text.find(u'{');
+        if (first == std::u16string_view::npos) {
+            return;
+        }
+        std::size_t pos = first + 1;
+        while (pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9') {
+            *outer = *outer * 10 + static_cast<std::uint64_t>(text[pos] - u'0');
+            ++pos;
+        }
+        const std::size_t second = text.find(u'{', pos);
+        if (second == std::u16string_view::npos) {
+            return;
+        }
+        pos = second + 1;
+        while (pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9') {
+            *inner = *inner * 10 + static_cast<std::uint64_t>(text[pos] - u'0');
+            ++pos;
+        }
+    };
+
+    std::u16string dbNames;
+    CHECK(readDbNames(&dbNames));
+    const std::u16string orderTable = numberAfter(dbNames, u"{" + orderUuid + u",\"Document\",");
+    CHECK(!orderTable.empty());
+    std::uint64_t outerBefore = 0;
+    std::uint64_t innerBefore = 0;
+    counters(dbNames, &outerBefore, &innerBefore);
+
+    {
+        // Документа нет — понятная ошибка, ничего не пишется.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::DocumentTabularSectionDraft draft;
+        draft.document = u"НетТакого";
+        draft.name = u"Товары";
+        v8::metadata::DocumentTabularSectionInfo result;
+        CHECK(!v8::metadata::addDocumentTabularSection(*editor, draft, &result, &error));
+        CHECK(error.find(u"не найден") != std::u16string::npos);
+        editor->discard();
+    }
+
+    std::u16string sectionUuid;
+    std::u16string referenceUuid;
+    std::u16string numberUuid;
+    std::u16string textUuid;
+    std::u16string sectionTableNumber;
+    std::u16string lineNumber;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::DocumentTabularSectionDraft draft;
+        draft.document = u"Заказ";
+        draft.name = u"Товары";
+        draft.synonym = u"Товары заказа";
+        v8::metadata::DocumentAttributeDraft reference;
+        reference.name = u"СсылкаНаОплату";
+        reference.kind = v8::metadata::AttributeKind::Reference;
+        reference.referenceName = u"Document.Оплата";
+        draft.attributes.push_back(reference);
+        v8::metadata::DocumentAttributeDraft price;
+        price.name = u"Цена";
+        price.kind = v8::metadata::AttributeKind::Number;
+        price.digits = 12;
+        price.fraction = 2;
+        draft.attributes.push_back(price);
+        v8::metadata::DocumentAttributeDraft text;
+        text.name = u"Наименование";
+        text.kind = v8::metadata::AttributeKind::String;
+        text.length = 30;
+        draft.attributes.push_back(text);
+        v8::metadata::DocumentTabularSectionInfo result;
+        CHECK(v8::metadata::addDocumentTabularSection(*editor, draft, &result, &error));
+        sectionUuid = result.uuid;
+        CHECK_EQ(result.name, u"Товары");
+        CHECK(result.tableNumber != 0);
+        CHECK(result.lineNumber != 0);
+        CHECK_EQ(result.tableName,
+                 u"_Document" + orderTable + u"_VT" +
+                     v8::base::fromUtf8(std::to_string(result.tableNumber)));
+        CHECK_EQ(result.attributes.size(), 3u);
+        if (result.attributes.size() == 3u) {
+            referenceUuid = result.attributes[0].uuid;
+            numberUuid = result.attributes[1].uuid;
+            textUuid = result.attributes[2].uuid;
+            CHECK_EQ(result.attributes[0].typeText, u"ДокументСсылка.Оплата");
+            CHECK_EQ(result.attributes[1].digits, 12u);
+            CHECK_EQ(result.attributes[2].length, 30u);
+        }
+        sectionTableNumber = v8::base::fromUtf8(std::to_string(result.tableNumber));
+        lineNumber = v8::base::fromUtf8(std::to_string(result.lineNumber));
+
+        // Имя ТЧ и имена реквизитов уникальны, стандартные имена строки ТЧ
+        // («Ссылка», «НомерСтроки») зарезервированы, остальные обычные:
+        // «Наименование» в ТЧ документа допустимо (замер 8.3.27).
+        v8::metadata::DocumentTabularSectionDraft duplicate = draft;
+        duplicate.attributes.clear();
+        CHECK(!v8::metadata::addDocumentTabularSection(*editor, duplicate, &result, &error));
+        CHECK(error.find(u"уже есть") != std::u16string::npos);
+        v8::metadata::DocumentAttributeDraft reserved;
+        reserved.name = u"Ссылка";
+        v8::metadata::AttributeResult attributeResult;
+        CHECK(!v8::metadata::addDocumentTabularAttribute(*editor, u"Заказ", u"Товары", reserved,
+                                                         &attributeResult, &error));
+        CHECK(error.find(u"зарезервировано") != std::u16string::npos);
+        v8::metadata::DocumentAttributeDraft again;
+        again.name = u"Цена";
+        again.kind = v8::metadata::AttributeKind::Number;
+        CHECK(!v8::metadata::addDocumentTabularAttribute(*editor, u"Заказ", u"Товары", again,
+                                                         &attributeResult, &error));
+        CHECK(error.find(u"уже есть") != std::u16string::npos);
+        v8::metadata::DocumentAttributeDraft badReference;
+        badReference.name = u"Плохая";
+        badReference.kind = v8::metadata::AttributeKind::Reference;
+        badReference.referenceName = u"Document.НетТакого";
+        CHECK(!v8::metadata::addDocumentTabularAttribute(*editor, u"Заказ", u"Товары",
+                                                         badReference, &attributeResult, &error));
+        CHECK(!error.empty());
+        CHECK(editor->save(&error));
+    }
+
+    std::vector<v8::metadata::DocumentTabularSectionInfo> sections;
+    CHECK(v8::metadata::listDocumentTabularSections(file.path(), u"Заказ", &sections, &error));
+    CHECK_EQ(sections.size(), 1u);
+    if (sections.size() == 1u) {
+        CHECK_EQ(sections[0].name, u"Товары");
+        CHECK_EQ(sections[0].tableNumber, static_cast<std::uint32_t>(std::stoul(
+                                              v8::base::toUtf8(sectionTableNumber))));
+        CHECK_EQ(sections[0].attributes.size(), 3u);
+        if (sections[0].attributes.size() == 3u) {
+            CHECK_EQ(sections[0].attributes[1].kind, v8::metadata::AttributeKind::Number);
+            CHECK_EQ(sections[0].attributes[1].digits, 12u);
+            CHECK_EQ(sections[0].attributes[1].fraction, 2u);
+            CHECK_EQ(sections[0].attributes[2].kind, v8::metadata::AttributeKind::String);
+            CHECK_EQ(sections[0].attributes[2].length, 30u);
+        }
+    }
+
+    // Описатель: своя коллекция `21c53e09`, элемент `{2,{11,…},5}`, реквизиты
+    // строки `888744e1` с шаблонами типов.
+    std::u16string descriptor;
+    CHECK(readConfigText(file.path(), orderUuid, &descriptor, &error));
+    CHECK(descriptor.find(u"{21c53e09-8950-4b5e-a6a0-1054f1bbc274,1,") != std::u16string::npos);
+    CHECK(descriptor.find(u"{\r\n{2,\r\n{11,") != std::u16string::npos);
+    CHECK(descriptor.find(u"{888744e1-b616-11d4-9436-004095e12fc7,3,") != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,0," + sectionUuid + u"},\"Товары\"") != std::u16string::npos);
+    CHECK(descriptor.find(u"{\"Pattern\",\r\n{\"N\",12,2,0}\r\n}") != std::u16string::npos);
+    CHECK(descriptor.find(u"{\"Pattern\",\r\n{\"S\",30,1}\r\n}") != std::u16string::npos);
+    CHECK(descriptor.find(u"{\"Pattern\",\r\n{\"#\",") != std::u16string::npos);
+    CHECK_EQ(descriptor.find(u"@"), std::u16string::npos);
+
+    std::u16string schema;
+    CHECK(readSchema(&schema));
+    std::u16string referenceField;
+    std::u16string numberField;
+    std::u16string textField;
+    CHECK(readDbNames(&dbNames));
+    CHECK_EQ(numberAfter(dbNames, u"{" + sectionUuid + u",\"VT\","), sectionTableNumber);
+    CHECK_EQ(numberAfter(dbNames, u"{" + sectionUuid + u",\"LineNo\","), lineNumber);
+    referenceField = numberAfter(dbNames, u"{" + referenceUuid + u",\"Fld\",");
+    numberField = numberAfter(dbNames, u"{" + numberUuid + u",\"Fld\",");
+    textField = numberAfter(dbNames, u"{" + textUuid + u",\"Fld\",");
+    CHECK(!referenceField.empty());
+    CHECK(!numberField.empty());
+    CHECK(!textField.empty());
+    {
+        std::uint64_t outerAfter = 0;
+        std::uint64_t innerAfter = 0;
+        counters(dbNames, &outerAfter, &innerAfter);
+        // `VT`, `LineNo` и три поля реквизитов: счётчики растут на пять.
+        CHECK_EQ(outerAfter, outerBefore + 5);
+        CHECK_EQ(innerAfter, innerBefore + 5);
+    }
+    // Схема: таблица ТЧ с владельцем-документом и полями реквизитов.
+    CHECK(schema.find(u"{\"VT" + sectionTableNumber + u"\",\"I\",0,\"Document" + orderTable +
+                      u"\",") != std::u16string::npos);
+    CHECK(schema.find(u"{\"LineNo" + lineNumber + u"\",0,") != std::u16string::npos);
+    CHECK(schema.find(u"{\"Fld" + referenceField + u"\",0,\r\n{1,\r\n{\"R\",0,0,\"Document") !=
+          std::u16string::npos);
+    CHECK(schema.find(u"{\"Fld" + numberField + u"\",0,\r\n{1,\r\n{\"N\",12,2,\"\",0}") !=
+          std::u16string::npos);
+    CHECK(schema.find(u"{\"Fld" + textField + u"\",0,\r\n{1,\r\n{\"S\",2147483678,0,\"\",0}") !=
+          std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* table =
+                database->findTable(u"_Document" + orderTable + u"_VT" + sectionTableNumber);
+            CHECK(table != nullptr);
+            if (table != nullptr) {
+                CHECK_EQ(table->fields().size(), 6u);
+                CHECK_EQ(table->indexes().size(), 1u);
+                CHECK(table->findField(u"_DOCUMENT" + orderTable + u"_IDRREF") != nullptr);
+                CHECK(table->findField(u"_KEYFIELD") != nullptr);
+                CHECK(table->findField(u"_LINENO" + lineNumber) != nullptr);
+                CHECK(table->findField(u"_FLD" + referenceField + u"RREF") != nullptr);
+                const v8::storage::Field* number = table->findField(u"_FLD" + numberField);
+                CHECK(number != nullptr);
+                if (number != nullptr) {
+                    CHECK_EQ(number->length, 12u);
+                    CHECK_EQ(number->precision, 2u);
+                }
+                const v8::storage::Field* text = table->findField(u"_FLD" + textField);
+                CHECK(text != nullptr);
+                if (text != nullptr) {
+                    CHECK_EQ(text->length, 30u);
+                }
+            }
+        }
+    }
+
+    std::u16string commentUuid;
+    {
+        // Реквизиты строки: добавление, переименование, смена типа и удаление.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::DocumentAttributeDraft draft;
+        draft.name = u"Комментарий";
+        draft.kind = v8::metadata::AttributeKind::String;
+        draft.length = 20;
+        v8::metadata::AttributeResult result;
+        CHECK(v8::metadata::addDocumentTabularAttribute(*editor, u"Заказ", u"Товары", draft,
+                                                        &result, &error));
+        commentUuid = result.uuid;
+        v8::metadata::DocumentAttributeUpdate rename;
+        rename.name = u"Цена";
+        rename.newName = u"Стоимость";
+        CHECK(v8::metadata::updateDocumentTabularAttribute(*editor, u"Заказ", u"Товары", rename,
+                                                           &result, &error));
+        CHECK_EQ(result.name, u"Стоимость");
+        v8::metadata::DocumentAttributeUpdate retype;
+        retype.name = u"Наименование";
+        retype.length = 40;
+        CHECK(v8::metadata::updateDocumentTabularAttribute(*editor, u"Заказ", u"Товары", retype,
+                                                           &result, &error));
+        CHECK_EQ(result.length, 40u);
+        CHECK(v8::metadata::removeDocumentTabularAttribute(*editor, u"Заказ", u"Товары",
+                                                           u"СсылкаНаОплату", &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listDocumentTabularSections(file.path(), u"Заказ", &sections, &error));
+    CHECK_EQ(sections.size(), 1u);
+    if (sections.size() == 1u) {
+        CHECK_EQ(sections[0].attributes.size(), 3u);
+        if (sections[0].attributes.size() == 3u) {
+            CHECK_EQ(sections[0].attributes[0].name, u"Стоимость");
+            CHECK_EQ(sections[0].attributes[1].kind, v8::metadata::AttributeKind::String);
+            CHECK_EQ(sections[0].attributes[1].length, 40u);
+            CHECK_EQ(sections[0].attributes[2].name, u"Комментарий");
+        }
+    }
+    CHECK(readSchema(&schema));
+    CHECK(schema.find(u"{\"Fld" + referenceField + u"\",0,") == std::u16string::npos);
+    CHECK(schema.find(u"{\"Fld" + textField + u"\",0,\r\n{1,\r\n{\"S\",2147483688,0,\"\",0}") !=
+          std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* table =
+                database->findTable(u"_Document" + orderTable + u"_VT" + sectionTableNumber);
+            CHECK(table != nullptr);
+            if (table != nullptr) {
+                CHECK(table->findField(u"_FLD" + referenceField + u"RREF") == nullptr);
+                const v8::storage::Field* text = table->findField(u"_FLD" + textField);
+                CHECK(text != nullptr);
+                if (text != nullptr) {
+                    CHECK_EQ(text->length, 40u);
+                }
+                CHECK(table->findField(u"_FLD" + numberField) != nullptr);
+            }
+        }
+    }
+    CHECK(readDbNames(&dbNames));
+    const std::u16string commentField = numberAfter(dbNames, u"{" + commentUuid + u",\"Fld\",");
+    CHECK(!commentField.empty());
+    // Строка `DBNames` удалённого реквизита остаётся — как у справочника.
+    CHECK(dbNames.find(u"{" + referenceUuid + u",\"Fld\"," + referenceField + u"}") !=
+          std::u16string::npos);
+
+    {
+        // Удаление ТЧ: элемент уходит из описателя, таблица остаётся в базе.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeDocumentTabularSection(*editor, u"Заказ", u"Товары", &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listDocumentTabularSections(file.path(), u"Заказ", &sections, &error));
+    CHECK(sections.empty());
+    CHECK(readConfigText(file.path(), orderUuid, &descriptor, &error));
+    CHECK(descriptor.find(u"{21c53e09-8950-4b5e-a6a0-1054f1bbc274,0") != std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            CHECK(database->findTable(u"_Document" + orderTable + u"_VT" + sectionTableNumber) !=
+                  nullptr);
+        }
+    }
+    {
+        std::vector<std::u16string> problems;
+        CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+        CHECK(problems.empty());
+    }
+}

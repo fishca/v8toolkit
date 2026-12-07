@@ -208,6 +208,13 @@ void printUsage() {
     printLine(u"  v8tool 1cd adddocumentattr <файл.1CD> <документ> <имя> [--type …] [--synonym]");
     printLine(u"  v8tool 1cd setdocumentattr <файл.1CD> <документ> <имя> [--new-name|--type|…]");
     printLine(u"  v8tool 1cd removedocumentattr <файл.1CD> <документ> <имя>  удалить реквизит");
+    printLine(u"  v8tool 1cd documenttabulars <файл.1CD> <документ>  табличные части документа");
+    printLine(u"  v8tool 1cd adddocumenttabular <файл.1CD> <документ> <имя> [--attribute <имя:"
+              u"тип>]");
+    printLine(u"  v8tool 1cd removedocumenttabular <файл.1CD> <документ> <ТЧ>  удалить ТЧ");
+    printLine(u"  v8tool 1cd adddocumenttabularattr <файл.1CD> <документ> <ТЧ> <имя> --type …");
+    printLine(u"  v8tool 1cd setdocumenttabularattr|removedocumenttabularattr <база> <док> <ТЧ> "
+              u"<имя>");
     printLine(u"  v8tool 1cd planforms <файл.1CD> <план>  формы плана обмена");
     printLine(u"  v8tool 1cd addplanform <файл.1CD> <план> <имя> [--synonym] [--from]");
     printLine(u"  v8tool 1cd setplanform <файл.1CD> <план> <имя> [--new-name|--synonym]");
@@ -2754,6 +2761,24 @@ bool parseAttributeType(const std::string& text, v8::metadata::CatalogAttributeD
     return false;
 }
 
+/// Разбирает тип реквизита документа: тот же синтаксис, что у справочника,
+/// но заготовка другая — цель ссылки может быть и документом.
+bool fillDocumentAttributeType(const std::string& text,
+                               v8::metadata::DocumentAttributeDraft* draft,
+                               std::u16string* error) {
+    v8::metadata::CatalogAttributeDraft parsed;
+    if (!parseAttributeType(text, &parsed, error)) {
+        return false;
+    }
+    draft->kind = parsed.kind;
+    draft->length = parsed.length;
+    draft->digits = parsed.digits;
+    draft->fraction = parsed.fraction;
+    draft->referenceName = parsed.referenceName;
+    draft->referenceNames = parsed.referenceNames;
+    return true;
+}
+
 /// «1cd getblob <база> <таблица> <имя> [файл]»: BLOB-значение по FILENAME,
 /// распакованное.  Нужен для служебных таблиц (DBNames, DBSCHEMA), у которых
 /// нет отдельной команды вроде `1cd config`.
@@ -3463,6 +3488,169 @@ int runOneCdTabulars(const std::filesystem::path& path, const std::string& objec
             printLine(line);
         }
     }
+    return 0;
+}
+
+int runOneCdDocumentTabulars(const std::filesystem::path& path,
+                             const std::string& documentUtf8) {
+    std::u16string error;
+    std::vector<v8::metadata::DocumentTabularSectionInfo> sections;
+    if (!v8::metadata::listDocumentTabularSections(path, v8::base::fromUtf8(documentUtf8),
+                                                   &sections, &error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Табличные части документа «" + v8::base::fromUtf8(documentUtf8) + u"»: " +
+              u16Number(static_cast<std::uint32_t>(sections.size())));
+    for (const v8::metadata::DocumentTabularSectionInfo& section : sections) {
+        std::u16string header = u"  " + section.name;
+        if (section.tableNumber != 0) {
+            header += u" [VT" + u16Number(section.tableNumber) + u", " + section.tableName + u"]";
+        }
+        header +=
+            u", реквизитов: " + u16Number(static_cast<std::uint32_t>(section.attributes.size()));
+        printLine(header);
+        for (const v8::metadata::AttributeResult& attribute : section.attributes) {
+            std::u16string line = u"    " + attribute.name;
+            while (line.size() < 30) {
+                line += u' ';
+            }
+            line += attribute.typeText;
+            if (!attribute.synonym.empty() && attribute.synonym != attribute.name) {
+                line += u", синоним «" + attribute.synonym + u"»";
+            }
+            printLine(line);
+        }
+    }
+    return 0;
+}
+
+int runOneCdAddDocumentTabularSection(const std::filesystem::path& path,
+                                      const v8::metadata::DocumentTabularSectionDraft& draft,
+                                      const v8::storage::WriteOptions& options) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::DocumentTabularSectionInfo result;
+    if (!v8::metadata::addDocumentTabularSection(*editor, draft, &result, &error)) {
+        printError(error);
+        return 1;
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    std::u16string line = u"Табличная часть «" + result.name + u"» документа «" +
+                          draft.document + u"» создана";
+    if (!result.tableName.empty()) {
+        line += u", таблица " + result.tableName;
+    }
+    if (!result.attributes.empty()) {
+        line += u", реквизитов: " +
+                u16Number(static_cast<std::uint32_t>(result.attributes.size()));
+    }
+    printLine(line + u" (применено без платформы)");
+    return 0;
+}
+
+int runOneCdDocumentTabularAttribute(const std::filesystem::path& path,
+                                     const std::string& document, const std::string& section,
+                                     const std::string& attribute, const std::string& mode,
+                                     const std::string& newName, const std::string& type,
+                                     const std::string& synonym, const std::string& comment,
+                                     const v8::storage::WriteOptions& options) {
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(path, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    const std::u16string document16 = v8::base::fromUtf8(document);
+    const std::u16string section16 = v8::base::fromUtf8(section);
+    const std::u16string attribute16 = v8::base::fromUtf8(attribute);
+    if (mode == "remove") {
+        if (!v8::metadata::removeDocumentTabularAttribute(*editor, document16, section16,
+                                                          attribute16, &error)) {
+            printError(error);
+            return 1;
+        }
+        if (!editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Реквизит «" + attribute16 + u"» удалён из табличной части «" + section16 +
+                  u"» (применено без платформы)");
+        return 0;
+    }
+    if (mode == "add") {
+        v8::metadata::DocumentAttributeDraft draft;
+        std::u16string typeError;
+        if (!fillDocumentAttributeType(type, &draft, &typeError)) {
+            printError(typeError);
+            return 2;
+        }
+        draft.document = document16;
+        draft.name = attribute16;
+        draft.synonym = v8::base::fromUtf8(synonym);
+        draft.comment = v8::base::fromUtf8(comment);
+        v8::metadata::AttributeResult result;
+        if (!v8::metadata::addDocumentTabularAttribute(*editor, document16, section16, draft,
+                                                       &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        if (!editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Реквизит «" + result.name + u"» (" + result.typeText +
+                  u") добавлен в табличную часть «" + section16 + u"» (применено без платформы)");
+        return 0;
+    }
+    v8::metadata::DocumentAttributeUpdate update;
+    update.document = document16;
+    update.name = attribute16;
+    if (!newName.empty()) {
+        update.newName = v8::base::fromUtf8(newName);
+    }
+    if (!type.empty()) {
+        v8::metadata::DocumentAttributeDraft draft;
+        std::u16string typeError;
+        if (!fillDocumentAttributeType(type, &draft, &typeError)) {
+            printError(typeError);
+            return 2;
+        }
+        update.kind = draft.kind;
+        update.length = draft.length;
+        update.digits = draft.digits;
+        update.fraction = draft.fraction;
+        if (!draft.referenceName.empty()) {
+            update.referenceName = draft.referenceName;
+        }
+    }
+    if (!synonym.empty()) {
+        update.synonym = v8::base::fromUtf8(synonym);
+    }
+    if (!comment.empty()) {
+        update.comment = v8::base::fromUtf8(comment);
+    }
+    v8::metadata::AttributeResult result;
+    if (!v8::metadata::updateDocumentTabularAttribute(*editor, document16, section16, update,
+                                                      &result, &error)) {
+        printError(error);
+        return 1;
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Реквизит «" + result.name + u"» (" + result.typeText +
+              u") обновлён в табличной части «" + section16 + u"» (применено без платформы)");
     return 0;
 }
 
@@ -4468,7 +4656,8 @@ int runOneCd(const std::vector<std::string>& args,
         printError(u"Укажите подкоманду: info, tables, fields, index, record, dump, "
                    u"config, blobs, desc, verify, set, putblob, addrow, delrow, repack, addcatalog, "
                    u"objects, object, addobject, setobject, removeobject, values, addvalue, "
-                   u"setvalue, removevalue, movevalue, payload, setpayload или initconfig");
+                   u"setvalue, removevalue, movevalue, payload, setpayload, documentattrs, "
+                   u"documenttabulars или initconfig");
         return 2;
     }
     const std::string& subcommand = args[2];
@@ -6391,6 +6580,168 @@ int runOneCd(const std::vector<std::string>& args,
         printLine(u"Реквизит документа «" + v8::base::fromUtf8(args[5]) +
                   u"» удалён (применено без платформы)");
         return 0;
+    }
+
+    if (subcommand == "documenttabulars") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd documenttabulars <база> <документ>");
+            return 2;
+        }
+        return runOneCdDocumentTabulars(paths[3], args[4]);
+    }
+
+    if (subcommand == "adddocumenttabular") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd adddocumenttabular <база> <документ> <имя> "
+                       u"[--synonym <текст>] [--comment <текст>] "
+                       u"[--attribute <имя:string[:N]|number[:D.F]|date|bool|ref:<Catalog|"
+                       u"Document>.<имя>>]... [--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        v8::metadata::DocumentTabularSectionDraft draft;
+        draft.document = v8::base::fromUtf8(args[4]);
+        draft.name = v8::base::fromUtf8(args[5]);
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--dry-run") {
+                options.dryRun = true;
+                continue;
+            }
+            if (arg == "--no-backup") {
+                options.backup = false;
+                continue;
+            }
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string name(flag);
+                if (arg == name && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (arg.rfind(name + "=", 0) == 0) {
+                    value = arg.substr(name.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            std::string value;
+            if (takeValue("--synonym", value)) {
+                draft.synonym = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (takeValue("--comment", value)) {
+                draft.comment = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (takeValue("--attribute", value)) {
+                const std::size_t colon = value.find(':');
+                if (colon == std::string::npos || colon == 0) {
+                    printError(u"Реквизит ТЧ задаётся как <имя:тип>, например "
+                               u"Количество:number:10.3");
+                    return 2;
+                }
+                v8::metadata::DocumentAttributeDraft attribute;
+                attribute.name = v8::base::fromUtf8(value.substr(0, colon));
+                std::u16string typeError;
+                if (!fillDocumentAttributeType(value.substr(colon + 1), &attribute, &typeError)) {
+                    printError(typeError);
+                    return 2;
+                }
+                draft.attributes.push_back(std::move(attribute));
+                continue;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+            return 2;
+        }
+        return runOneCdAddDocumentTabularSection(paths[3], draft, options);
+    }
+
+    if (subcommand == "removedocumenttabular") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool 1cd removedocumenttabular <база> <документ> <ТЧ>");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        std::u16string error;
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(paths[3], options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        if (!v8::metadata::removeDocumentTabularSection(*editor, v8::base::fromUtf8(args[4]),
+                                                        v8::base::fromUtf8(args[5]), &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Табличная часть «" + v8::base::fromUtf8(args[5]) + u"» документа «" +
+                  v8::base::fromUtf8(args[4]) + u"» удалена из описателя (применено)");
+        return 0;
+    }
+
+    if (subcommand == "adddocumenttabularattr" || subcommand == "setdocumenttabularattr" ||
+        subcommand == "removedocumenttabularattr") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool 1cd "
+                       u"adddocumenttabularattr|setdocumenttabularattr|removedocumenttabularattr "
+                       u"<база> <документ> <ТЧ> <имя> [--type <тип>] [--new-name <имя>] "
+                       u"[--synonym <текст>] [--comment <текст>] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        std::string type;
+        std::string newName;
+        std::string synonym;
+        std::string comment;
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            const std::string& arg = args[i];
+            if (arg == "--dry-run") {
+                options.dryRun = true;
+                continue;
+            }
+            if (arg == "--no-backup") {
+                options.backup = false;
+                continue;
+            }
+            const auto takeValue = [&](const char* flag, std::string& value) {
+                const std::string name(flag);
+                if (arg == name && i + 1 < args.size()) {
+                    value = args[++i];
+                    return true;
+                }
+                if (arg.rfind(name + "=", 0) == 0) {
+                    value = arg.substr(name.size() + 1);
+                    return true;
+                }
+                return false;
+            };
+            if (takeValue("--type", type)) {
+                continue;
+            }
+            if (takeValue("--new-name", newName)) {
+                continue;
+            }
+            if (takeValue("--synonym", synonym)) {
+                continue;
+            }
+            if (takeValue("--comment", comment)) {
+                continue;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
+            return 2;
+        }
+        const std::string mode =
+            subcommand == "adddocumenttabularattr"
+                ? "add"
+                : (subcommand == "removedocumenttabularattr" ? "remove" : "set");
+        if (mode == "add" && type.empty()) {
+            printError(u"Укажите тип реквизита: --type <string[:N]|number[:D.F]|date|bool|"
+                       u"ref:<Catalog|Document>.<имя>>");
+            return 2;
+        }
+        return runOneCdDocumentTabularAttribute(paths[3], args[4], args[5], args[6], mode,
+                                                newName, type, synonym, comment, options);
     }
 
     if (subcommand == "planforms") {

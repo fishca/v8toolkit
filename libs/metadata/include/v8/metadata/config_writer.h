@@ -385,6 +385,72 @@ bool removeDocumentAttribute(v8::storage::DatabaseEditor& editor,
                              std::u16string_view document,
                              std::u16string_view attributeName, std::u16string* error);
 
+/// Табличная часть документа: элемент коллекции `21c53e09-…` (у справочника
+/// коллекция другая — `932159f9-…`, ADR-0044) и своя физическая таблица
+/// `_Document<номер>_VT<VT>` (замер 8.3.27, ADR-0116).
+struct DocumentTabularSectionInfo {
+    std::u16string uuid;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    /// Номера из `DBNames`: `{uuid,"VT",N}` и `{uuid,"LineNo",N}`.
+    std::uint32_t tableNumber = 0;
+    std::uint32_t lineNumber = 0;
+    std::u16string tableName;  ///< «_Document75_VT180»
+    std::vector<AttributeResult> attributes;
+};
+
+/// Заготовка новой табличной части документа: имя, синоним, комментарий и
+/// реквизиты строки (поле `document` не используется — его задаёт вызов).
+struct DocumentTabularSectionDraft {
+    std::u16string document;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string comment;
+    std::vector<DocumentAttributeDraft> attributes;
+};
+
+/// Табличные части документа из текущей конфигурации: `CONFIGSAVE`, если он
+/// не пуст, иначе `CONFIG` — как их видит конфигуратор.
+bool listDocumentTabularSections(const std::filesystem::path& databasePath,
+                                 std::u16string_view document,
+                                 std::vector<DocumentTabularSectionInfo>* sections,
+                                 std::u16string* error);
+
+/// Разбор табличных частей документа по готовым текстам — для тестов и для
+/// применения, где тексты уже прочитаны.
+bool parseDocumentTabularSectionsText(std::u16string_view documentText,
+                                      std::u16string_view documentUuid,
+                                      std::u16string_view dbNamesText,
+                                      std::vector<DocumentTabularSectionInfo>* sections,
+                                      std::u16string* error);
+
+/// Создаёт табличную часть документа и применяет конфигурацию сама: таблица
+/// `_Document<номер>_VT<VT>`, запись `DBSCHEMA`, строки `DBNames` (ADR-0116).
+bool addDocumentTabularSection(v8::storage::DatabaseEditor& editor,
+                               const DocumentTabularSectionDraft& draft,
+                               DocumentTabularSectionInfo* result, std::u16string* error);
+
+/// Удаляет табличную часть из описателя.  Физическую таблицу платформа не
+/// удаляет (замер ADR-0044), поэтому своё применение её тоже не трогает.
+bool removeDocumentTabularSection(v8::storage::DatabaseEditor& editor,
+                                  std::u16string_view document,
+                                  std::u16string_view section, std::u16string* error);
+
+/// Добавляет, меняет и удаляет реквизит табличной части документа; поле
+/// таблицы перестраивает то же применение (ADR-0116).
+bool addDocumentTabularAttribute(v8::storage::DatabaseEditor& editor,
+                                 std::u16string_view document, std::u16string_view section,
+                                 const DocumentAttributeDraft& draft, AttributeResult* result,
+                                 std::u16string* error);
+bool updateDocumentTabularAttribute(v8::storage::DatabaseEditor& editor,
+                                    std::u16string_view document, std::u16string_view section,
+                                    const DocumentAttributeUpdate& update,
+                                    AttributeResult* result, std::u16string* error);
+bool removeDocumentTabularAttribute(v8::storage::DatabaseEditor& editor,
+                                    std::u16string_view document, std::u16string_view section,
+                                    std::u16string_view attributeName, std::u16string* error);
+
 /// Записывает текст модуля объекта или менеджера справочника.
 ///
 /// Модуль хранится элементом `<uuid>.0` / `<uuid>.3`: вложенный контейнер

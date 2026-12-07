@@ -125,6 +125,21 @@ public:
                                       const v8::metadata::DocumentAttributeUpdate& update,
                                       QString* message, QString* error);
 
+    /// Табличные части документа (ADR-0116): создание части, добавление,
+    /// правка и удаление реквизита строки.  Каждая операция пишет описатель и
+    /// применяет конфигурацию сама — платформа не нужна.
+    bool addDocumentTabularSection(int categoryIndex, int objectIndex, bool interactive);
+    bool removeDocumentTabularSection(int categoryIndex, int objectIndex, int entryIndex,
+                                      bool interactive);
+    bool addDocumentTabularAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                     bool interactive);
+    bool editDocumentTabularAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                      int childIndex, bool interactive);
+    bool removeDocumentTabularAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                        int childIndex, bool interactive);
+    /// Smoke-путь: создать ТЧ документа (`--add-document-tabular`).
+    bool addDocumentTabularByName(const QString& document, const QString& section);
+
     /// Smoke-путь: добавить реквизит по имени справочника и типу
     /// (`string:20`, `number:10.2`, `date`, `bool`).
     bool addAttributeByName(const QString& catalog, const QString& name, const QString& typeText);

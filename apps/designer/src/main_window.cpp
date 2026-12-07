@@ -2894,6 +2894,51 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                     if (sectionIndex >= 0 &&
                         sectionIndex < static_cast<int>(object.sections.size()) &&
                         object.sections[sectionIndex].kind ==
+                            v8::metadata::cf::SectionKind::TabularSections &&
+                        object.typeTitle == u"Документ") {
+                        // ТЧ документа: элемент коллекции `21c53e09-…` и
+                        // реквизиты строки — коллекция `888744e1-…` (ADR-0116).
+                        QMenu tabularMenu(this);
+                        if (childData.isValid()) {
+                            QAction* properties = tabularMenu.addAction(
+                                QStringLiteral("Свойства реквизита ТЧ…"));
+                            connect(properties, &QAction::triggered, this,
+                                    [this, categoryIndex, objectIndex, entryData, childData] {
+                                        editDocumentTabularAttribute(
+                                            categoryIndex, objectIndex, entryData.toInt(),
+                                            childData.toInt(), true);
+                                    });
+                            QAction* removeAttribute =
+                                tabularMenu.addAction(QStringLiteral("Удалить реквизит ТЧ…"));
+                            connect(removeAttribute, &QAction::triggered, this,
+                                    [this, categoryIndex, objectIndex, entryData, childData] {
+                                        removeDocumentTabularAttribute(
+                                            categoryIndex, objectIndex, entryData.toInt(),
+                                            childData.toInt(), true);
+                                    });
+                        } else {
+                            QAction* addAttribute = tabularMenu.addAction(
+                                QStringLiteral("Добавить реквизит ТЧ…"));
+                            connect(addAttribute, &QAction::triggered, this,
+                                    [this, categoryIndex, objectIndex, entryData] {
+                                        addDocumentTabularAttribute(
+                                            categoryIndex, objectIndex, entryData.toInt(), true);
+                                    });
+                            tabularMenu.addSeparator();
+                            QAction* removeSection = tabularMenu.addAction(
+                                QStringLiteral("Удалить табличную часть…"));
+                            connect(removeSection, &QAction::triggered, this,
+                                    [this, categoryIndex, objectIndex, entryData] {
+                                        removeDocumentTabularSection(
+                                            categoryIndex, objectIndex, entryData.toInt(), true);
+                                    });
+                        }
+                        tabularMenu.exec(tree_->viewport()->mapToGlobal(anchor));
+                        return;
+                    }
+                    if (sectionIndex >= 0 &&
+                        sectionIndex < static_cast<int>(object.sections.size()) &&
+                        object.sections[sectionIndex].kind ==
                             v8::metadata::cf::SectionKind::TabularSections) {
                         QMenu tabularMenu(this);
                         if (childData.isValid()) {
@@ -3109,6 +3154,12 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                     [this, categoryIndex, objectIndex] {
                         addDocumentAttribute(categoryIndex, objectIndex, true);
                     });
+            // Табличная часть документа — своя коллекция описателя и своя
+            // таблица `_Document<NN>_VT<M>` (ADR-0116).
+            QAction* addTabular = menu.addAction(QStringLiteral("Добавить табличную часть…"));
+            connect(addTabular, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+                addDocumentTabularSection(categoryIndex, objectIndex, true);
+            });
         }
         if (!modules.empty()) {
             menu.addSeparator();
@@ -8897,6 +8948,437 @@ bool MainWindow::removeDocumentAttribute(int categoryIndex, int objectIndex, int
     reloadConfigurationSilently();
     appendOutput(QStringLiteral("Реквизит документа «%1» удалён и применён без платформы 1С.")
                      .arg(toQString(entry.name)));
+    return true;
+}
+
+bool MainWindow::addDocumentTabularSection(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Документ") {
+        return false;
+    }
+    bool accepted = false;
+    const QString name = QInputDialog::getText(
+        this, QStringLiteral("Новая табличная часть документа"), QStringLiteral("Имя:"),
+        QLineEdit::Normal, QString(), &accepted)
+                             .trimmed();
+    if (!accepted || name.isEmpty()) {
+        return false;
+    }
+    // configuration живёт в cfReader_: после сброса имя документа нужно копией.
+    const std::u16string documentName = object.name;
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> database =
+        v8::storage::DatabaseEditor::open(
+            CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String())), options,
+            &failure);
+    if (database == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Табличная часть документа"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::DocumentTabularSectionDraft draft;
+    draft.document = documentName;
+    draft.name = name.toStdU16String();
+    draft.synonym = draft.name;
+    v8::metadata::DocumentTabularSectionInfo result;
+    if (!v8::metadata::addDocumentTabularSection(*database, draft, &result, &failure) ||
+        !database->save(&failure)) {
+        database->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Табличная часть документа"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    QString message =
+        QStringLiteral("Табличная часть «%1» документа «%2» создана и применена без платформы "
+                       "1С.")
+            .arg(name, toQString(documentName));
+    if (!result.tableName.empty()) {
+        message += QStringLiteral(" Таблица: ") + toQString(result.tableName) + QLatin1Char('.');
+    }
+    appendOutput(message);
+    statusBar()->showMessage(QStringLiteral("Табличная часть документа записана и применена"));
+    return true;
+}
+
+bool MainWindow::removeDocumentTabularSection(int categoryIndex, int objectIndex, int entryIndex,
+                                              bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Документ") {
+        return false;
+    }
+    const v8::metadata::cf::Section* sections =
+        object.section(v8::metadata::cf::SectionKind::TabularSections);
+    if (sections == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(sections->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& entry = sections->entries[entryIndex];
+    if (interactive) {
+        const QString question =
+            QStringLiteral("Удалить табличную часть «%1»?\n\n"
+                           "Из конфигурации она исчезнет; физическая таблица останется в базе, "
+                           "как и у платформы.")
+                .arg(toQString(entry.name));
+        if (QMessageBox::question(this, QStringLiteral("Удалить табличную часть"), question,
+                                  QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
+            return false;
+        }
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    const std::u16string documentName = object.name;
+    const std::u16string sectionName = entry.name;
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Табличная часть документа"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    if (!v8::metadata::removeDocumentTabularSection(*editor, documentName, sectionName,
+                                                    &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Табличная часть документа"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Табличная часть «%1» удалена из описателя документа «%2».")
+                     .arg(toQString(sectionName), toQString(documentName)));
+    return true;
+}
+
+bool MainWindow::addDocumentTabularAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                             bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Документ") {
+        return false;
+    }
+    const v8::metadata::cf::Section* sections =
+        object.section(v8::metadata::cf::SectionKind::TabularSections);
+    if (sections == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(sections->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& entry = sections->entries[entryIndex];
+    CatalogAttributeDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Реквизит табличной части"));
+    dialog.setReferenceTargets(documentAttributeTargets(configuration));
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::DocumentAttributeDraft draft;
+    draft.document = object.name;
+    draft.name = dialog.name().toStdU16String();
+    draft.synonym = dialog.synonym().toStdU16String();
+    draft.comment = dialog.comment().toStdU16String();
+    draft.kind = dialog.kind();
+    draft.length = static_cast<std::uint32_t>(dialog.length());
+    draft.digits = static_cast<std::uint32_t>(dialog.digits());
+    draft.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    if (dialog.kind() == v8::metadata::AttributeKind::Reference) {
+        draft.referenceName = dialog.referenceName().toStdU16String();
+    }
+    const std::u16string documentName = object.name;
+    const std::u16string sectionName = entry.name;
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> database =
+        v8::storage::DatabaseEditor::open(
+            CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String())), options,
+            &failure);
+    if (database == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит ТЧ документа"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::AttributeResult result;
+    if (!v8::metadata::addDocumentTabularAttribute(*database, documentName, sectionName, draft,
+                                                   &result, &failure) ||
+        !database->save(&failure)) {
+        database->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит ТЧ документа"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Реквизит «%1» (%2) добавлен в ТЧ «%3» и применён без платформы.")
+                     .arg(toQString(result.name), toQString(result.typeText),
+                          toQString(sectionName)));
+    return true;
+}
+
+bool MainWindow::editDocumentTabularAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                              int childIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Документ") {
+        return false;
+    }
+    const v8::metadata::cf::Section* sections =
+        object.section(v8::metadata::cf::SectionKind::TabularSections);
+    if (sections == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(sections->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& entry = sections->entries[entryIndex];
+    if (childIndex < 0 || childIndex >= static_cast<int>(entry.children.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& child = entry.children[childIndex];
+    v8::metadata::AttributeKind kind = v8::metadata::AttributeKind::String;
+    int length = 20;
+    int digits = 10;
+    int fraction = 2;
+    if (!parseTypeText(toQString(child.typeText), &kind, &length, &digits, &fraction)) {
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит ТЧ"),
+                                 QStringLiteral("Тип реквизита «%1» не поддерживается правкой.")
+                                     .arg(toQString(child.typeText)));
+        }
+        return false;
+    }
+    CatalogAttributeDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("Реквизит табличной части"));
+    dialog.setReferenceTargets(documentAttributeTargets(configuration));
+    const QString existingReference =
+        kind == v8::metadata::AttributeKind::Reference
+            ? toQString(child.typeText).section(QLatin1Char('.'), 1, 1)
+            : QString();
+    dialog.setExisting(toQString(child.name), kind, length, digits, fraction,
+                       toQString(child.synonym), toQString(child.comment), existingReference);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::DocumentAttributeUpdate update;
+    update.document = object.name;
+    update.name = child.name;
+    update.newName = dialog.name().toStdU16String();
+    update.synonym = dialog.synonym().toStdU16String();
+    update.comment = dialog.comment().toStdU16String();
+    update.kind = dialog.kind();
+    update.length = static_cast<std::uint32_t>(dialog.length());
+    update.digits = static_cast<std::uint32_t>(dialog.digits());
+    update.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    if (dialog.kind() == v8::metadata::AttributeKind::Reference) {
+        update.referenceName = dialog.referenceName().toStdU16String();
+    }
+    const std::u16string documentName = object.name;
+    const std::u16string sectionName = entry.name;
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> database =
+        v8::storage::DatabaseEditor::open(
+            CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String())), options,
+            &failure);
+    if (database == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит ТЧ документа"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::AttributeResult result;
+    if (!v8::metadata::updateDocumentTabularAttribute(*database, documentName, sectionName,
+                                                      update, &result, &failure) ||
+        !database->save(&failure)) {
+        database->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит ТЧ документа"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Реквизит «%1» (%2) ТЧ «%3» сохранён и применён без платформы.")
+                     .arg(toQString(result.name), toQString(result.typeText),
+                          toQString(sectionName)));
+    return true;
+}
+
+bool MainWindow::removeDocumentTabularAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                                int childIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (object.typeTitle != u"Документ") {
+        return false;
+    }
+    const v8::metadata::cf::Section* sections =
+        object.section(v8::metadata::cf::SectionKind::TabularSections);
+    if (sections == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(sections->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& entry = sections->entries[entryIndex];
+    if (childIndex < 0 || childIndex >= static_cast<int>(entry.children.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& child = entry.children[childIndex];
+    if (interactive) {
+        const QString question =
+            QStringLiteral("Удалить реквизит «%1» из ТЧ «%2»? Поле таблицы и запись схемы будут "
+                           "убраны.")
+                .arg(toQString(child.name), toQString(entry.name));
+        if (QMessageBox::question(this, QStringLiteral("Удалить реквизит ТЧ"), question,
+                                  QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
+            return false;
+        }
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        return false;
+    }
+    const std::u16string documentName = object.name;
+    const std::u16string sectionName = entry.name;
+    const std::u16string attributeName = child.name;
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит ТЧ документа"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    if (!v8::metadata::removeDocumentTabularAttribute(*editor, documentName, sectionName,
+                                                      attributeName, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит ТЧ документа"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Реквизит «%1» удалён из ТЧ «%2» и применён без платформы.")
+                     .arg(toQString(attributeName), toQString(sectionName)));
+    return true;
+}
+
+bool MainWindow::addDocumentTabularByName(const QString& document, const QString& section) {
+    v8::metadata::DocumentTabularSectionDraft draft;
+    draft.document = document.toStdU16String();
+    draft.name = section.toStdU16String();
+    draft.synonym = draft.name;
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> database =
+        v8::storage::DatabaseEditor::open(
+            CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String())), options,
+            &failure);
+    if (database == nullptr) {
+        reloadConfigurationSilently();
+        appendOutput(toQString(failure));
+        return false;
+    }
+    v8::metadata::DocumentTabularSectionInfo result;
+    if (!v8::metadata::addDocumentTabularSection(*database, draft, &result, &failure) ||
+        !database->save(&failure)) {
+        database->discard();
+        reloadConfigurationSilently();
+        appendOutput(toQString(failure));
+        return false;
+    }
+    reloadConfigurationSilently();
+    QString message = QStringLiteral("Табличная часть «%1» документа «%2» создана").arg(section);
+    message += QStringLiteral(" и применена без платформы 1С.");
+    if (!result.tableName.empty()) {
+        message += QStringLiteral(" Таблица: ") + toQString(result.tableName) + QLatin1Char('.');
+    }
+    appendOutput(message);
     return true;
 }
 

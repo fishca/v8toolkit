@@ -190,6 +190,10 @@ int main(int argc, char** argv) {
             i += 3;
             continue;
         }
+        if (argument == QStringLiteral("--add-document-tabular")) {
+            i += 2;
+            continue;
+        }
         if (argument == QStringLiteral("--add-tabsection")) {
             i += 2;
             continue;
@@ -277,6 +281,17 @@ int main(int argc, char** argv) {
                 arguments.at(addDocumentAttributeIndex + 1),
                 arguments.at(addDocumentAttributeIndex + 2),
                 arguments.at(addDocumentAttributeIndex + 3))) {
+            catalogFailed = true;
+        }
+    }
+
+    // `--add-document-tabular <документ> <ТЧ>`: создание табличной части
+    // документа тем же путём, что и пункт меню (ADR-0116).
+    const int addDocumentTabularIndex =
+        arguments.indexOf(QStringLiteral("--add-document-tabular"));
+    if (addDocumentTabularIndex >= 0 && addDocumentTabularIndex + 2 < arguments.size()) {
+        if (!window.addDocumentTabularByName(arguments.at(addDocumentTabularIndex + 1),
+                                             arguments.at(addDocumentTabularIndex + 2))) {
             catalogFailed = true;
         }
     }
