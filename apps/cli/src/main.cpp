@@ -224,6 +224,10 @@ void printUsage() {
     printLine(u"  v8tool 1cd inforegisterfields <файл.1CD> <имя>  измерения и ресурсы");
     printLine(u"  v8tool 1cd addinforegister <файл.1CD> <имя> --dimension <имя:тип> "
               u"[--resource <имя:тип>]… [--periodicity …]");
+    printLine(u"  v8tool 1cd accumregisters <файл.1CD>  регистры накопления");
+    printLine(u"  v8tool 1cd accumregisterfields <файл.1CD> <имя>  измерения и ресурсы");
+    printLine(u"  v8tool 1cd addaccumregister <файл.1CD> <имя> --recorder <Документ> "
+              u"--resource <имя:тип> [--dimension <имя:тип>]… [--kind …]");
     printLine(u"  v8tool 1cd planforms <файл.1CD> <план>  формы плана обмена");    printLine(u"  v8tool 1cd addplanform <файл.1CD> <план> <имя> [--synonym] [--from]");
     printLine(u"  v8tool 1cd setplanform <файл.1CD> <план> <имя> [--new-name|--synonym]");
     printLine(u"  v8tool 1cd removeplanform <файл.1CD> <план> <имя>  удалить форму плана");
@@ -4483,6 +4487,157 @@ int runAddInformationRegister(const std::filesystem::path& basePath, const std::
     return 0;
 }
 
+/// Регистры накопления (ADR-0119): список, поля и создание с измерениями,
+/// ресурсами и документом-регистратором.  Вид задаётся именем платформы
+/// (`Balance`, `Turnovers`) или числом 0/1.
+int runAccumulationRegisterFields(const std::filesystem::path& basePath,
+                                  const std::string& nameUtf8) {
+    v8::metadata::ObjectInfo info;
+    std::u16string error;
+    if (!v8::metadata::readObject(basePath, u"AccumulationRegister",
+                                  v8::base::fromUtf8(nameUtf8), &info, &error)) {
+        printError(error);
+        return 1;
+    }
+    if (info.fields.empty()) {
+        printLine(u"Полей нет");
+        return 0;
+    }
+    printLine(padRight(u"Вид", 14) + padRight(u"Имя", 24) + padRight(u"Тип", 20) +
+              padRight(u"Синоним", 24) + u"UUID");
+    for (const v8::metadata::AccumulationRegisterFieldInfo& field : info.fields) {
+        const std::u16string kind =
+            field.kind == v8::metadata::InformationRegisterFieldKind::Dimension ? u"Измерение"
+                                                                               : u"Ресурс";
+        printLine(padRight(kind, 14) + padRight(field.name, 24) + padRight(field.typeText, 20) +
+                  padRight(field.synonym, 24) + field.uuid);
+    }
+    return 0;
+}
+
+int runAddAccumulationRegister(const std::filesystem::path& basePath,
+                               const std::string& nameUtf8,
+                               const std::vector<std::string>& args,
+                               v8::storage::WriteOptions options) {
+    v8::metadata::ObjectDraft draft;
+    draft.kind = u"AccumulationRegister";
+    draft.name = v8::base::fromUtf8(nameUtf8);
+    std::u16string registerKind = u"0";
+    std::u16string error;
+    const auto addField = [&](const std::string& spec, bool resource) {
+        const std::size_t colon = spec.find(':');
+        if (colon == std::string::npos) {
+            error = u"Поле задаётся как <имя:тип>, например Номенклатура:ref:Catalog.Товары";
+            return false;
+        }
+        v8::metadata::AccumulationRegisterFieldDraft field;
+        field.kind = resource ? v8::metadata::InformationRegisterFieldKind::Resource
+                              : v8::metadata::InformationRegisterFieldKind::Dimension;
+        field.name = v8::base::fromUtf8(spec.substr(0, colon));
+        v8::metadata::CatalogAttributeDraft parsed;
+        if (!parseAttributeType(spec.substr(colon + 1), &parsed, &error)) {
+            return false;
+        }
+        field.attributeKind = parsed.kind;
+        field.length = parsed.length;
+        field.digits = parsed.digits;
+        field.fraction = parsed.fraction;
+        field.referenceName = parsed.referenceName;
+        draft.fields.push_back(std::move(field));
+        return true;
+    };
+    const auto kindNumber = [](const std::u16string& value) -> std::optional<std::uint32_t> {
+        const std::u16string trimmed = v8::base::trim(value);
+        if (trimmed.size() == 1 && trimmed[0] >= u'0' && trimmed[0] <= u'1') {
+            return static_cast<std::uint32_t>(trimmed[0] - u'0');
+        }
+        if (v8::base::equalsIgnoreCase(trimmed, u"Balance")) {
+            return 0;
+        }
+        if (v8::base::equalsIgnoreCase(trimmed, u"Turnovers") ||
+            v8::base::equalsIgnoreCase(trimmed, u"Обороты")) {
+            return 1;
+        }
+        return std::nullopt;
+    };
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const auto takeValue = [&](const char* flag, std::string& value) {
+            const std::string key(flag);
+            if (args[i] == key && i + 1 < args.size()) {
+                value = args[++i];
+                return true;
+            }
+            if (args[i].rfind(key + "=", 0) == 0) {
+                value = args[i].substr(key.size() + 1);
+                return true;
+            }
+            return false;
+        };
+        std::string value;
+        if (takeValue("--dimension", value)) {
+            if (!addField(value, false)) {
+                printError(error);
+                return 2;
+            }
+        } else if (takeValue("--resource", value)) {
+            if (!addField(value, true)) {
+                printError(error);
+                return 2;
+            }
+        } else if (takeValue("--recorder", value)) {
+            draft.recorder = v8::base::fromUtf8(value);
+        } else if (takeValue("--kind", value)) {
+            const std::optional<std::uint32_t> number = kindNumber(v8::base::fromUtf8(value));
+            if (!number.has_value()) {
+                printError(u"Неизвестный вид регистра: " + v8::base::fromUtf8(value));
+                return 2;
+            }
+            registerKind = *number == 1 ? u"1" : u"0";
+        } else if (takeValue("--synonym", value)) {
+            draft.synonym = v8::base::fromUtf8(value);
+        } else if (takeValue("--comment", value)) {
+            draft.comment = v8::base::fromUtf8(value);
+        } else if (args[i] == "--dry-run") {
+            options.dryRun = true;
+        } else if (args[i] == "--no-backup") {
+            options.backup = false;
+        } else {
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+    }
+    if (std::none_of(draft.fields.begin(), draft.fields.end(),
+                     [](const v8::metadata::AccumulationRegisterFieldDraft& field) {
+                         return field.kind ==
+                                v8::metadata::InformationRegisterFieldKind::Resource;
+                     })) {
+        printError(u"Регистр накопления без ресурсов платформа не принимает: укажите "
+                   u"--resource <имя:тип>");
+        return 2;
+    }
+    if (draft.recorder.empty()) {
+        printError(u"Укажите документ-регистратор: --recorder <Документ>");
+        return 2;
+    }
+    draft.properties.emplace_back(u"REGISTERTYPE", registerKind);
+    draft.properties.emplace_back(u"STANDARDCOMMANDS", u"1");
+    draft.properties.emplace_back(u"HELP", u"1");
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(basePath, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::ObjectResult result;
+    if (!v8::metadata::addObject(*editor, draft, &result, &error) || !editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Регистр накопления «" + result.name + u"» создан" +
+              (options.dryRun ? u" (проверка, файл не изменён)" : u""));
+    return 0;
+}
+
 } // namespace
 
 /// Значения вида, у которого коллекция значений лежит в описателе
@@ -4871,6 +5026,31 @@ int runOneCd(const std::vector<std::string>& args,
         v8::storage::WriteOptions options;
         std::vector<std::string> rest(args.begin() + 5, args.end());
         return runAddInformationRegister(paths[3], args[4], rest, options);
+    }
+    if (subcommand == "accumregisters") {
+        std::vector<std::string> adjusted(args);
+        adjusted.emplace_back("--kind");
+        adjusted.emplace_back("AccumulationRegister");
+        return runObjectKindCommand("objects", adjusted, paths);
+    }
+    if (subcommand == "accumregisterfields") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd accumregisterfields <база> <имя>");
+            return 2;
+        }
+        return runAccumulationRegisterFields(paths[3], args[4]);
+    }
+    if (subcommand == "addaccumregister") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd addaccumregister <база> <имя> "
+                       u"--recorder <Документ> --resource <имя:тип> "
+                       u"[--dimension <имя:тип>]… [--kind Balance|Turnovers] "
+                       u"[--synonym <текст>] [--comment <текст>] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        std::vector<std::string> rest(args.begin() + 5, args.end());
+        return runAddAccumulationRegister(paths[3], args[4], rest, options);
     }
     if (subcommand == "values" || subcommand == "addvalue" || subcommand == "setvalue" ||
         subcommand == "removevalue" || subcommand == "movevalue") {

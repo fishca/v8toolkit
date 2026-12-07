@@ -8577,6 +8577,306 @@ V8_TEST(metadata_document_journal_columns_round_trip) {
     }
 }
 
+V8_TEST(metadata_accumulation_register_round_trip) {
+    TempFile file("accumulation_register");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string registerUuid;
+    std::u16string documentUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult created;
+        v8::metadata::ObjectDraft document;
+        document.kind = u"Document";
+        document.name = u"Регистратор";
+        CHECK(v8::metadata::addObject(*editor, document, &created, &error));
+        documentUuid = created.uuid;
+
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"AccumulationRegister";
+        draft.name = u"НашНакопитель";
+        draft.synonym = u"Наш накопитель";
+        draft.recorder = u"Регистратор";
+        v8::metadata::AccumulationRegisterFieldDraft dimension;
+        dimension.kind = v8::metadata::InformationRegisterFieldKind::Dimension;
+        dimension.name = u"Регистратор";
+        dimension.attributeKind = v8::metadata::AttributeKind::Reference;
+        dimension.referenceName = u"Document.Регистратор";
+        v8::metadata::AccumulationRegisterFieldDraft resource;
+        resource.kind = v8::metadata::InformationRegisterFieldKind::Resource;
+        resource.name = u"Сумма";
+        resource.attributeKind = v8::metadata::AttributeKind::Number;
+        resource.digits = 10;
+        resource.fraction = 2;
+        draft.fields = {dimension, resource};
+        draft.properties.emplace_back(u"REGISTERTYPE", u"0");
+        draft.properties.emplace_back(u"STANDARDCOMMANDS", u"1");
+        draft.properties.emplace_back(u"HELP", u"1");
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        registerUuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    // Без ресурса и без документа-регистратора платформа регистр не принимает.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft empty;
+        empty.kind = u"AccumulationRegister";
+        empty.name = u"Пустой";
+        empty.recorder = u"Регистратор";
+        v8::metadata::ObjectResult result;
+        CHECK(!v8::metadata::addObject(*editor, empty, &result, &error));
+        CHECK(error.find(u"без ресурсов") != std::u16string::npos);
+
+        v8::metadata::ObjectDraft noRecorder;
+        noRecorder.kind = u"AccumulationRegister";
+        noRecorder.name = u"БезРегистратора";
+        v8::metadata::AccumulationRegisterFieldDraft resource;
+        resource.kind = v8::metadata::InformationRegisterFieldKind::Resource;
+        resource.name = u"Сумма";
+        resource.attributeKind = v8::metadata::AttributeKind::Number;
+        noRecorder.fields = {resource};
+        CHECK(!v8::metadata::addObject(*editor, noRecorder, &result, &error));
+        CHECK(error.find(u"регистратор") != std::u16string::npos);
+
+        v8::metadata::ObjectDraft onlyDimensions;
+        onlyDimensions.kind = u"AccumulationRegister";
+        onlyDimensions.name = u"ТолькоИзмерения";
+        onlyDimensions.recorder = u"Регистратор";
+        v8::metadata::AccumulationRegisterFieldDraft dimension;
+        dimension.kind = v8::metadata::InformationRegisterFieldKind::Dimension;
+        dimension.name = u"Регистратор";
+        dimension.attributeKind = v8::metadata::AttributeKind::Reference;
+        dimension.referenceName = u"Document.Регистратор";
+        onlyDimensions.fields = {dimension};
+        CHECK(!v8::metadata::addObject(*editor, onlyDimensions, &result, &error));
+        CHECK(error.find(u"без ресурсов") != std::u16string::npos);
+    }
+
+    v8::metadata::ObjectInfo info;
+    std::u16string descriptor;
+    CHECK(v8::metadata::readObject(file.path(), u"AccumulationRegister", u"НашНакопитель",
+                                   &info, &error, &descriptor));
+    CHECK_EQ(info.fields.size(), 2u);
+    if (info.fields.size() == 2u) {
+        CHECK(info.fields[0].kind ==
+              v8::metadata::InformationRegisterFieldKind::Dimension);
+        CHECK_EQ(info.fields[0].name, u"Регистратор");
+        CHECK(info.fields[1].kind ==
+              v8::metadata::InformationRegisterFieldKind::Resource);
+        CHECK_EQ(info.fields[1].name, u"Сумма");
+        CHECK_EQ(info.fields[1].typeText, u"Число(10,2)");
+    }
+    CHECK(descriptor.find(u"{b64d9a41-1642-11d6-a3c7-0050bae0a776,1,{{5,") !=
+          std::u16string::npos);
+    CHECK(descriptor.find(u"{b64d9a43-1642-11d6-a3c7-0050bae0a776,1,{{8,") !=
+          std::u16string::npos);
+    // Остатки: пять стандартных реквизитов, включая вид движения.
+    CHECK(descriptor.find(u"{1,{1,5,{-9},") != std::u16string::npos);
+    CHECK_EQ(info.properties.size(), 3u);
+    // Документ получил ссылку на регистр в RegisterRecords.
+    v8::metadata::ObjectInfo documentInfo;
+    std::u16string documentText;
+    CHECK(v8::metadata::readObject(file.path(), u"Document", u"Регистратор", &documentInfo,
+                                   &error, &documentText));
+    CHECK(documentText.find(u"{1," + registerUuid + u"}") != std::u16string::npos);
+
+    const auto readSchema = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* schema = database->findTable(u"DBSCHEMA");
+        if (schema == nullptr) {
+            return false;
+        }
+        std::vector<std::uint8_t> payload;
+        if (!readBlobPayload(*schema, 0, u"SERIALIZEDDATA", payload, &error)) {
+            return false;
+        }
+        *out = textOfPayload(payload);
+        return true;
+    };
+    const auto readDbNames = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* params = database->findTable(u"PARAMS");
+        if (params == nullptr) {
+            return false;
+        }
+        std::vector<FileRecord> rows;
+        if (!readFiles(*params, rows, &error)) {
+            return false;
+        }
+        for (const FileRecord& row : rows) {
+            if (row.name == u"DBNames") {
+                *out = v8::base::fromUtf8(textOf(row));
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto numberAfter = [](std::u16string_view text, std::u16string_view marker) {
+        std::u16string number;
+        const std::size_t at = text.find(marker);
+        if (at == std::u16string_view::npos) {
+            return number;
+        }
+        std::size_t pos = at + marker.size();
+        while (pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9') {
+            number.push_back(text[pos]);
+            ++pos;
+        }
+        return number;
+    };
+
+    std::u16string dbNames;
+    CHECK(readDbNames(&dbNames));
+    const std::u16string table = numberAfter(dbNames, u"{" + registerUuid + u",\"AccumRg\",");
+    const std::u16string totals =
+        numberAfter(dbNames, u"{" + registerUuid + u",\"AccumRgT\",");
+    CHECK(!table.empty());
+    CHECK(!totals.empty());
+    std::u16string dimensionField;
+    std::u16string resourceField;
+    if (info.fields.size() == 2u) {
+        dimensionField = numberAfter(dbNames, u"{" + info.fields[0].uuid + u",\"Fld\",");
+        resourceField = numberAfter(dbNames, u"{" + info.fields[1].uuid + u",\"Fld\",");
+        CHECK(!dimensionField.empty());
+        CHECK(!resourceField.empty());
+    }
+    std::u16string schema;
+    CHECK(readSchema(&schema));
+    CHECK(schema.find(u"{\"AccumRg" + table + u"\",\"N\"," + table + u",\"\",") !=
+          std::u16string::npos);
+    CHECK(schema.find(u"{\"ByPeriod\",1,") != std::u16string::npos);
+    CHECK(schema.find(u"{\"ByRecorder\",1,") != std::u16string::npos);
+    CHECK(schema.find(u"{\"RecordKind\",0,") != std::u16string::npos);
+    CHECK(schema.find(u"{\"AccumRgT" + totals + u"\",\"N\"," + totals + u",\"\",") !=
+          std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* records = database->findTable(u"_AccumRg" + table);
+            CHECK(records != nullptr);
+            if (records != nullptr) {
+                CHECK(records->findField(u"_PERIOD") != nullptr);
+                CHECK(records->findField(u"_RECORDERRREF") != nullptr);
+                CHECK(records->findField(u"_RECORDERTREF") == nullptr);
+                CHECK(records->findField(u"_LINENO") != nullptr);
+                CHECK(records->findField(u"_ACTIVE") != nullptr);
+                CHECK(records->findField(u"_RECORDKIND") != nullptr);
+                CHECK(records->findField(u"_FLD" + dimensionField + u"RREF") != nullptr);
+                CHECK(records->findField(u"_FLD" + resourceField) != nullptr);
+            }
+            const v8::storage::Table* totalsTable =
+                database->findTable(u"_AccumRgT" + totals);
+            CHECK(totalsTable != nullptr);
+            if (totalsTable != nullptr) {
+                CHECK(totalsTable->findField(u"_SPLITTER") != nullptr);
+            }
+        }
+    }
+    {
+        std::vector<std::u16string> problems;
+        CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+        CHECK(problems.empty());
+    }
+    // Оборотный регистр: четыре стандартных реквизита и таблица `_AccumRgTn`.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft turnover;
+        turnover.kind = u"AccumulationRegister";
+        turnover.name = u"Обороты";
+        turnover.recorder = u"Регистратор";
+        v8::metadata::AccumulationRegisterFieldDraft resource;
+        resource.kind = v8::metadata::InformationRegisterFieldKind::Resource;
+        resource.name = u"Сумма";
+        resource.attributeKind = v8::metadata::AttributeKind::Number;
+        resource.digits = 15;
+        resource.fraction = 2;
+        turnover.fields = {resource};
+        turnover.properties.emplace_back(u"REGISTERTYPE", u"1");
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, turnover, &created, &error));
+        CHECK(editor->save(&error));
+    }
+    v8::metadata::ObjectInfo turnoverInfo;
+    std::u16string turnoverText;
+    CHECK(v8::metadata::readObject(file.path(), u"AccumulationRegister", u"Обороты",
+                                   &turnoverInfo, &error, &turnoverText));
+    CHECK(turnoverText.find(u"{1,{1,4,{-5},") != std::u16string::npos);
+    {
+        std::u16string dbNamesAfter;
+        CHECK(readDbNames(&dbNamesAfter));
+        CHECK(dbNamesAfter.find(u",\"AccumRgTn\",") != std::u16string::npos);
+    }
+    // Правка свойств и переименование идут общим движком.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"AccumulationRegister";
+        update.name = u"НашНакопитель";
+        update.newName = u"Накопитель2";
+        update.synonym = u"Новый накопитель";
+        update.properties.emplace_back(u"STANDARDCOMMANDS", u"0");
+        v8::metadata::ObjectResult result;
+        CHECK(v8::metadata::updateObject(*editor, update, &result, &error));
+        CHECK(editor->save(&error));
+        // Смена вида регистра перестраивает таблицы — отклоняется.
+        v8::metadata::ObjectUpdate kindUpdate;
+        kindUpdate.kind = u"AccumulationRegister";
+        kindUpdate.name = u"Накопитель2";
+        kindUpdate.properties.emplace_back(u"REGISTERTYPE", u"1");
+        CHECK(!v8::metadata::updateObject(*editor, kindUpdate, &result, &error));
+        CHECK(error.find(u"вида регистра") != std::u16string::npos);
+    }
+    v8::metadata::ObjectInfo renamed;
+    CHECK(v8::metadata::readObject(file.path(), u"AccumulationRegister", u"Накопитель2",
+                                   &renamed, &error, &descriptor));
+    CHECK(renamed.properties.size() == 3u);
+    // Удаление убирает и ссылку из документа-регистратора.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"AccumulationRegister", u"Накопитель2",
+                                         &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::readObject(file.path(), u"Document", u"Регистратор", &documentInfo,
+                                   &error, &documentText));
+    CHECK(documentText.find(u"{1," + registerUuid + u"}") == std::u16string::npos);
+    {
+        std::vector<std::u16string> problems;
+        CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+        CHECK(problems.empty());
+    }
+    std::vector<v8::metadata::ObjectInfo> registers;
+    CHECK(v8::metadata::listObjects(file.path(), u"AccumulationRegister", &registers, &error));
+    CHECK_EQ(registers.size(), 1u);  // остался только оборотный регистр
+}
+
 V8_TEST(metadata_information_register_round_trip) {
     TempFile file("information_register");
     std::u16string error;

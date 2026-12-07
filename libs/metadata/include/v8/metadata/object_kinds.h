@@ -216,6 +216,11 @@ struct ObjectDraft {
     /// Required for `InformationRegister`: the platform refuses a register
     /// with no fields at all.
     std::vector<InformationRegisterFieldDraft> fields;
+    /// Document that records the movements of a new accumulation register
+    /// (`Document.<имя>` or the bare name).  Required for
+    /// `AccumulationRegister`: the platform refuses a register no document
+    /// records (ADR-0119).
+    std::u16string recorder;
 };
 
 /// Changes of an existing object; empty optionals mean "leave as is".

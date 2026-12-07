@@ -294,6 +294,61 @@ bool parseInformationRegisterFields(std::u16string_view descriptorText,
                                     std::vector<InformationRegisterFieldInfo>* fields,
                                     std::u16string* error);
 
+/// Вид регистра накопления (свойство `REGISTERTYPE` описателя): остатки или
+/// обороты.  У остатков есть `_RECORDKIND` и таблица итогов `_AccumRgT`, у
+/// оборотов — `_AccumRgTn` (ADR-0119).
+enum class AccumulationRegisterKind {
+    Balance,
+    Turnovers,
+};
+
+/// Поле регистра накопления: измерение или ресурс (коллекции `b64d9a43` и
+/// `b64d9a41` описателя).  Структура поля и черновика та же, что у регистра
+/// сведений; реквизиты регистра (`b64d9a42`) пока не пишутся.
+using AccumulationRegisterFieldKind = InformationRegisterFieldKind;
+using AccumulationRegisterFieldDraft = InformationRegisterFieldDraft;
+using AccumulationRegisterFieldInfo = InformationRegisterFieldInfo;
+
+/// Заменяет заготовки коллекций измерениями и ресурсами в описателе.
+bool replaceAccumulationRegisterFields(
+    std::u16string* descriptorText,
+    const std::vector<AccumulationRegisterFieldDraft>& fields, std::u16string* error);
+
+/// Читает измерения и ресурсы из описателя регистра накопления.
+bool parseAccumulationRegisterFields(std::u16string_view descriptorText,
+                                     std::vector<AccumulationRegisterFieldInfo>* fields,
+                                     std::u16string* error);
+
+/// Создаёт `_AccumRg<номер>` и таблицу итогов (`_AccumRgT`/`_AccumRgTn`) с
+/// полями, индексами, записями `DBSCHEMA` и `DBNames` (ADR-0119).  Номер
+/// таблицы движений — следующий после внешнего счётчика `DBNames`; номера
+/// полей и таблицы итогов идут подряд за ним.  `recorderUuid` — документ-
+/// регистратор: платформа не принимает регистр без регистратора, поэтому
+/// таблица движений типизирована его таблицей (`Document<номер>`) и не имеет
+/// `_RECORDERTREF`.
+bool createAccumulationRegisterTables(
+    v8::storage::DatabaseEditor& editor, const std::u16string& objectUuid,
+    const std::vector<AccumulationRegisterFieldDraft>& fields, AccumulationRegisterKind kind,
+    const std::u16string& recorderUuid, std::uint32_t* tableNumber, std::u16string* error);
+
+/// Добавляет ссылку `AccumulationRegister.<имя>` в список `RegisterRecords`
+/// документа-регистратора: список — 25-й элемент заголовка описателя.
+bool appendAccumulationRegisterRecorder(std::u16string_view documentText,
+                                        const std::u16string& registerUuid,
+                                        std::u16string* updatedText, std::u16string* error);
+
+/// Убирает ссылку на регистр из списка `RegisterRecords` документа; `changed`
+/// — была ли ссылка.
+bool removeAccumulationRegisterRecorder(std::u16string_view documentText,
+                                        const std::u16string& registerUuid,
+                                        std::u16string* updatedText, bool* changed,
+                                        std::u16string* error);
+
+/// Вид регистра по тексту описателя (нужен, чтобы выбрать шаблон при правке
+/// свойств: блок стандартных реквизитов у остатков и оборотов разный).
+bool accumulationRegisterKindFromText(std::u16string_view descriptorText,
+                                      AccumulationRegisterKind* kind);
+
 /// Реквизиты справочника из текущей конфигурации (применённой или
 /// неприменённой — как их видит конфигуратор, ADR-0030).
 bool readCatalogAttributes(const std::filesystem::path& databasePath, std::u16string_view catalog,

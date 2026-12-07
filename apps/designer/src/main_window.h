@@ -149,6 +149,11 @@ public:
     bool addInformationRegisterByName(const QString& name, const QString& dimension,
                                       const QString& resource);
 
+    /// Smoke-путь: создать регистр накопления с документом-регистратором и
+    /// ресурсом (`--add-accumregister`); тип — как у поля регистра сведений.
+    bool addAccumulationRegisterByName(const QString& name, const QString& recorder,
+                                       const QString& resource);
+
     /// Графы журнала документов (ADR-0117): диалог, запись и применение без
     /// платформы.  Графа — элемент коллекции `5aee69df-…`, который ссылается на
     /// реквизиты зарегистрированных документов; поле таблицы журнала

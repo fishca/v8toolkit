@@ -1,6 +1,7 @@
 #include "main_window.h"
 
 #include "information_register_dialog.h"
+#include "accumulation_register_dialog.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -4223,6 +4224,80 @@ bool MainWindow::addObjectKindFromTree(const std::u16string& kindId) {
         }
         return createObjectKind(draft);
     }
+    if (kind->id == u"AccumulationRegister") {
+        // Документы конфигурации — кандидаты в регистраторы: платформа не
+        // принимает регистр накопления, который не записывает ни один документ.
+        QStringList documents;
+        for (const v8::metadata::cf::Category& category :
+             cfReader_->configuration().categories) {
+            if (category.guid != u"061d872a-5787-460e-95ac-ed74ea3a3e84") {
+                continue;
+            }
+            for (const v8::metadata::cf::Object& document : category.objects) {
+                documents << toQString(document.name);
+            }
+        }
+        AccumulationRegisterDialog dialog(this);
+        dialog.setDocuments(documents);
+        if (dialog.exec() != QDialog::Accepted) {
+            return false;
+        }
+        const AccumulationRegisterForm form = dialog.form();
+        if (form.name.trimmed().isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("Регистр накопления"),
+                                 QStringLiteral("Укажите имя регистра"));
+            return false;
+        }
+        if (form.recorder.trimmed().isEmpty()) {
+            QMessageBox::warning(
+                this, QStringLiteral("Регистр накопления"),
+                QStringLiteral("Укажите документ-регистратор: платформа не принимает "
+                               "регистр, движения которого не записывает ни один документ"));
+            return false;
+        }
+        v8::metadata::ObjectDraft draft;
+        draft.kind = kind->id;
+        draft.name = form.name.toStdU16String();
+        draft.synonym = form.synonym.toStdU16String();
+        draft.comment = form.comment.toStdU16String();
+        draft.recorder = form.recorder.toStdU16String();
+        draft.properties.emplace_back(u"REGISTERTYPE",
+                                      form.kind == QStringLiteral("Turnovers") ? u"1" : u"0");
+        draft.properties.emplace_back(u"STANDARDCOMMANDS", u"1");
+        draft.properties.emplace_back(u"HELP", u"1");
+        bool hasResource = false;
+        for (const AccumulationRegisterFieldForm& item : form.fields) {
+            if (item.name.trimmed().isEmpty()) {
+                QMessageBox::warning(this, QStringLiteral("Регистр накопления"),
+                                     QStringLiteral("У каждого поля должно быть имя"));
+                return false;
+            }
+            v8::metadata::AccumulationRegisterFieldDraft field;
+            field.kind = item.kind == QStringLiteral("Resource")
+                             ? v8::metadata::InformationRegisterFieldKind::Resource
+                             : v8::metadata::InformationRegisterFieldKind::Dimension;
+            if (field.kind == v8::metadata::InformationRegisterFieldKind::Resource) {
+                hasResource = true;
+            }
+            field.name = item.name.toStdU16String();
+            if (!parseInformationRegisterFieldType(item.type, &field)) {
+                QMessageBox::warning(
+                    this, QStringLiteral("Регистр накопления"),
+                    QStringLiteral("Неизвестный тип поля «%1»: Строка(20), Число(10,2), Дата, "
+                                   "Булево или Catalog.Имя / Document.Имя")
+                        .arg(item.type));
+                return false;
+            }
+            draft.fields.push_back(std::move(field));
+        }
+        if (!hasResource) {
+            QMessageBox::warning(this, QStringLiteral("Регистр накопления"),
+                                 QStringLiteral("Платформа не принимает регистр без ресурсов: "
+                                                "добавьте хотя бы один ресурс"));
+            return false;
+        }
+        return createObjectKind(draft);
+    }
     ObjectDialog dialog(toQString(kind->id), this);
     if (dialog.exec() != QDialog::Accepted) {
         return false;
@@ -4329,6 +4404,31 @@ bool MainWindow::addInformationRegisterByName(const QString& name, const QString
         }
         draft.fields.push_back(std::move(field));
     }
+    return createObjectKind(draft);
+}
+
+bool MainWindow::addAccumulationRegisterByName(const QString& name, const QString& recorder,
+                                               const QString& resource) {
+    v8::metadata::ObjectDraft draft;
+    draft.kind = u"AccumulationRegister";
+    draft.name = name.toStdU16String();
+    draft.recorder = recorder.toStdU16String();
+    draft.properties.emplace_back(u"REGISTERTYPE", u"0");
+    draft.properties.emplace_back(u"STANDARDCOMMANDS", u"1");
+    draft.properties.emplace_back(u"HELP", u"1");
+    const int colon = resource.indexOf(QLatin1Char(':'));
+    if (colon <= 0) {
+        appendOutput(QStringLiteral("Поле задаётся как имя:тип"));
+        return false;
+    }
+    v8::metadata::AccumulationRegisterFieldDraft field;
+    field.kind = v8::metadata::InformationRegisterFieldKind::Resource;
+    field.name = resource.left(colon).toStdU16String();
+    if (!parseInformationRegisterFieldType(resource.mid(colon + 1), &field)) {
+        appendOutput(QStringLiteral("Неизвестный тип поля: ") + resource.mid(colon + 1));
+        return false;
+    }
+    draft.fields.push_back(std::move(field));
     return createObjectKind(draft);
 }
 

@@ -14,6 +14,8 @@ add_executable(v8_designer_tests
     ../src/scheduled_job_dialog.h
     ../src/object_dialog.cpp
     ../src/object_dialog.h
+    ../src/accumulation_register_dialog.cpp
+    ../src/accumulation_register_dialog.h
     ../src/formdesign/form_document_json.cpp
     test_scheduled_job_dialog.cpp
     test_object_dialog.cpp)

@@ -117,6 +117,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0116](0116-document-tabular-sections.md) | Табличные части документа | implemented |
 | [0117](0117-document-journal-columns.md) | Графы журналов документов | implemented |
 | [0118](0118-information-registers.md) | Регистры сведений без платформы | implemented |
+| [0119](0119-accumulation-registers.md) | Регистры накопления без платформы | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

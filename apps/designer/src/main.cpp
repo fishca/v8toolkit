@@ -173,6 +173,10 @@ int main(int argc, char** argv) {
             i += 3;
             continue;
         }
+        if (argument == QStringLiteral("--add-accumregister")) {
+            i += 3;
+            continue;
+        }
         if (argument == QStringLiteral("--open-form-xml")) {
             ++i;
             continue;
@@ -266,6 +270,18 @@ int main(int argc, char** argv) {
         if (!window.addInformationRegisterByName(arguments.at(addInfoRegisterIndex + 1),
                                                  arguments.at(addInfoRegisterIndex + 2),
                                                  arguments.at(addInfoRegisterIndex + 3))) {
+            catalogFailed = true;
+        }
+    }
+
+    // `--add-accumregister <имя> <документ> <ресурс:тип>`: тот же путь, что у
+    // диалога создания регистра накопления (ADR-0119).
+    const int addAccumRegisterIndex =
+        arguments.indexOf(QStringLiteral("--add-accumregister"));
+    if (addAccumRegisterIndex >= 0 && addAccumRegisterIndex + 3 < arguments.size()) {
+        if (!window.addAccumulationRegisterByName(arguments.at(addAccumRegisterIndex + 1),
+                                                  arguments.at(addAccumRegisterIndex + 2),
+                                                  arguments.at(addAccumRegisterIndex + 3))) {
             catalogFailed = true;
         }
     }

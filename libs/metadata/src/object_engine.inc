@@ -1104,6 +1104,30 @@ bool resolveTypeSetValue(const detail::ObjectKindPropertyEntry& property,
     return true;
 }
 
+/// Шаблон, по которому читаются настраиваемые свойства.  У видов с полями и
+/// большими блоками хвост описателя при создании заменяется, поэтому свойства
+/// читаются по префиксу шаблона до первого изменяемого блока (ADR-0118,
+/// ADR-0119).
+std::u16string_view propertyCaptureTemplate(const detail::ObjectKindEntry& entry) {
+    std::u16string_view templateText = entry.templateText;
+    if (std::u16string_view(entry.id) == u"InformationRegister") {
+        // Поля регистра заменяют пустые коллекции шаблона, поэтому хвост
+        // описателя не совпадает с шаблоном; свойства лежат до `},6,`.
+        const std::size_t end = templateText.find(u"},6,");
+        if (end != std::u16string_view::npos) {
+            templateText = templateText.substr(0, end + 4);
+        }
+    } else if (std::u16string_view(entry.id) == u"AccumulationRegister") {
+        // Блок стандартных реквизитов собирается при записи и у остатков и
+        // оборотов разный; свойства лежат до него.
+        const std::size_t end = templateText.find(u"@STANDARDATTRIBUTES@");
+        if (end != std::u16string_view::npos) {
+            templateText = templateText.substr(0, end);
+        }
+    }
+    return templateText;
+}
+
 /// Значения настраиваемых свойств из текста описателя; служебные заполнители
 /// шаблона (UUID, имя, синоним, комментарий) в результат не попадают.  Ссылки
 /// показываются путями объектов, а не UUID (ADR-0105).
@@ -1111,18 +1135,7 @@ void fillObjectProperties(const detail::ObjectKindEntry& entry, std::u16string_v
                           const ObjectReferenceScope& scope,
                           std::vector<std::pair<std::u16string, std::u16string>>* properties) {
     std::vector<CapturedObjectProperty> captured;
-    std::u16string_view templateText = entry.templateText;
-    std::u16string truncated;
-    if (std::u16string_view(entry.id) == u"InformationRegister") {
-        // Поля регистра заменяют пустые коллекции шаблона, поэтому хвост
-        // описателя не совпадает с шаблоном; свойства лежат до `},6,`.
-        const std::size_t end = templateText.find(u"},6,");
-        if (end != std::u16string_view::npos) {
-            truncated.assign(templateText.substr(0, end + 4));
-            templateText = truncated;
-        }
-    }
-    if (!captureObjectProperties(text, templateText, &captured, nullptr)) {
+    if (!captureObjectProperties(text, propertyCaptureTemplate(entry), &captured, nullptr)) {
         return;
     }
     for (CapturedObjectProperty& item : captured) {
@@ -1324,6 +1337,19 @@ std::optional<std::u16string> renderObjectText(
                                 u"»: " + hint);
         }
         return std::nullopt;
+    }
+    // Блок типов стандартных реквизитов регистра накопления зависит от вида
+    // регистра (у остатков пять реквизитов, у оборотов четыре), поэтому он
+    // собирается при записи, а не хранится в шаблоне (ADR-0119).
+    if (std::u16string_view(entry.id) == u"AccumulationRegister") {
+        bool turnovers = false;
+        for (const auto& [key, value] : values) {
+            if (v8::base::equalsIgnoreCase(key, u"REGISTERTYPE")) {
+                turnovers = v8::base::trim(value) == u"1";
+                break;
+            }
+        }
+        values.emplace_back(u"STANDARDATTRIBUTES", accumulationStandardAttributes(turnovers));
     }
     std::u16string text;
     if (!applyObjectPlaceholders(entry.templateText, values, &text, error)) {
@@ -2180,6 +2206,8 @@ bool readObject(const std::filesystem::path& databasePath, std::u16string_view k
     fillObjectProperties(*entry, text, scope, &info->properties);
     if (std::u16string_view(entry->id) == u"InformationRegister") {
         parseInformationRegisterFields(text, &info->fields, nullptr);
+    } else if (std::u16string_view(entry->id) == u"AccumulationRegister") {
+        parseAccumulationRegisterFields(text, &info->fields, nullptr);
     }
     if (rawText != nullptr) {
         *rawText = std::move(text);
@@ -2188,11 +2216,13 @@ bool readObject(const std::filesystem::path& databasePath, std::u16string_view k
 }
 
 /// Creates the physical table of a kind that needs one (ADR-0113).  The
-/// document, document journal and information register tables are created
-/// here; other `createsTables` kinds are not written by the engine yet.
+/// document, document journal, information register and accumulation register
+/// tables are created here; other `createsTables` kinds are not written by the
+/// engine yet.
 bool createObjectTable(DatabaseEditor& editor, const detail::ObjectKindEntry& entry,
-                       const ObjectDraft& draft, const std::u16string& uuid,
-                       std::uint32_t* tableNumber, std::u16string* error) {
+                       const ObjectDraft& draft, const std::u16string& recorderUuid,
+                       const std::u16string& uuid, std::uint32_t* tableNumber,
+                       std::u16string* error) {
     if (std::u16string_view(entry.id) == u"Document") {
         return createDocumentTable(editor, uuid, tableNumber, error);
     }
@@ -2210,6 +2240,19 @@ bool createObjectTable(DatabaseEditor& editor, const detail::ObjectKindEntry& en
         }
         return createInformationRegisterTable(editor, uuid, draft.fields, periodic, tableNumber,
                                               error);
+    }
+    if (std::u16string_view(entry.id) == u"AccumulationRegister") {
+        AccumulationRegisterKind kind = AccumulationRegisterKind::Balance;
+        for (const auto& [property, value] : draft.properties) {
+            if (v8::base::equalsIgnoreCase(property, u"REGISTERTYPE")) {
+                const std::u16string number = v8::base::trim(value);
+                kind = (number == u"1" || v8::base::equalsIgnoreCase(number, u"Turnovers"))
+                           ? AccumulationRegisterKind::Turnovers
+                           : AccumulationRegisterKind::Balance;
+            }
+        }
+        return createAccumulationRegisterTables(editor, uuid, draft.fields, kind, recorderUuid,
+                                                tableNumber, error);
     }
     setError(error, u"Вид «" + std::u16string(entry.title) +
                         u"» создаёт таблицы, но движок пока не умеет их создавать");
@@ -2255,20 +2298,21 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
         setError(error, u"Некорректный UUID объекта: «" + uuid + u"»");
         return false;
     }
-    // Поля регистра сведений разрешаются до записи описателя: ссылка цели
-    // ищется в той же конфигурации, что и объект (ADR-0118).
+    // Поля регистров разрешаются до записи описателя: ссылка цели ищется в
+    // той же конфигурации, что и объект (ADR-0118, ADR-0119).
     ObjectDraft prepared = draft;
     const bool informationRegister = std::u16string_view(entry->id) == u"InformationRegister";
-    if (informationRegister) {
-        if (prepared.fields.empty()) {
-            setError(error, u"Регистр сведений без измерений и ресурсов платформа не "
-                            u"принимает: укажите хотя бы одно поле");
-            return false;
-        }
-        bool hasDimension = false;
-        for (InformationRegisterFieldDraft& field : prepared.fields) {
+    const bool accumulationRegister =
+        std::u16string_view(entry->id) == u"AccumulationRegister";
+    const auto prepareRegisterFields = [&](std::vector<InformationRegisterFieldDraft>& fields,
+                                           bool* hasDimension, bool* hasResource) {
+        *hasDimension = false;
+        *hasResource = false;
+        for (InformationRegisterFieldDraft& field : fields) {
             if (field.kind == InformationRegisterFieldKind::Dimension) {
-                hasDimension = true;
+                *hasDimension = true;
+            } else {
+                *hasResource = true;
             }
             field.name = v8::base::trim(field.name);
             if (!isValidObjectName(field.name)) {
@@ -2290,13 +2334,67 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
             field.referenceUuid = resolved.referenceUuid;
             field.referenceTypeUuid = resolved.referenceTypeUuid;
         }
+        return true;
+    };
+    std::u16string recorderUuid;
+    std::u16string recorderText;
+    if (informationRegister) {
+        if (prepared.fields.empty()) {
+            setError(error, u"Регистр сведений без измерений и ресурсов платформа не "
+                            u"принимает: укажите хотя бы одно поле");
+            return false;
+        }
+        bool hasDimension = false;
+        bool hasResource = false;
+        if (!prepareRegisterFields(prepared.fields, &hasDimension, &hasResource)) {
+            return false;
+        }
         if (!hasDimension) {
             setError(error, u"Регистр сведений без измерений платформа не принимает: "
                             u"добавьте хотя бы одно измерение");
             return false;
         }
+    } else if (accumulationRegister) {
+        if (prepared.fields.empty()) {
+            setError(error, u"Регистр накопления без ресурсов платформа не принимает: "
+                            u"добавьте хотя бы один ресурс");
+            return false;
+        }
+        bool hasDimension = false;
+        bool hasResource = false;
+        if (!prepareRegisterFields(prepared.fields, &hasDimension, &hasResource)) {
+            return false;
+        }
+        if (!hasResource) {
+            setError(error, u"Регистр накопления без ресурсов платформа не принимает: "
+                            u"добавьте хотя бы один ресурс");
+            return false;
+        }
+        // Платформа не принимает регистр без документа-регистратора, поэтому
+        // документ ищется и его описатель правится тем же применением.
+        std::u16string recorderName = v8::base::trim(prepared.recorder);
+        if (recorderName.rfind(u"Document.", 0) == 0) {
+            recorderName.erase(0, 9);
+            recorderName = v8::base::trim(recorderName);
+        }
+        if (recorderName.empty()) {
+            setError(error, u"Укажите документ-регистратор: платформа не принимает регистр "
+                            u"накопления, который не записывает ни один документ");
+            return false;
+        }
+        const detail::ObjectKindEntry* documentEntry = findObjectKindEntry(u"Document");
+        if (documentEntry == nullptr) {
+            setError(error, u"В конфигурации нет вида «Документ»: регистр накопления не "
+                            u"может получить регистратора");
+            return false;
+        }
+        ObjectHeader recorderHeader;
+        if (!findObjectByName(rows, configText, *documentEntry, recorderName, &recorderUuid,
+                              &recorderHeader, &recorderText, error)) {
+            return false;
+        }
     } else if (!prepared.fields.empty()) {
-        setError(error, u"Поля задаются только у регистра сведений");
+        setError(error, u"Поля задаются только у регистров");
         return false;
     }
     const std::optional<std::u16string> descriptor = renderObjectText(
@@ -2308,6 +2406,15 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
     std::u16string descriptorText = *descriptor;
     if (informationRegister &&
         !replaceInformationRegisterFields(&descriptorText, prepared.fields, error)) {
+        return false;
+    }
+    if (accumulationRegister &&
+        !replaceAccumulationRegisterFields(&descriptorText, prepared.fields, error)) {
+        return false;
+    }
+    std::u16string updatedRecorderText;
+    if (accumulationRegister &&
+        !appendAccumulationRegisterRecorder(recorderText, uuid, &updatedRecorderText, error)) {
         return false;
     }
     if (!draft.values.empty()) {
@@ -2357,13 +2464,27 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
         }
         payloadWrites.push_back(std::move(write));
     }
+    // Документ-регистратор получает ссылку на регистр тем же применением:
+    // описатель документа и его версия готовятся до записи.
+    const FileRow* recorderRow = nullptr;
+    if (accumulationRegister) {
+        recorderRow = findFile(rows, recorderUuid);
+        if (recorderRow == nullptr) {
+            setError(error, u"В конфигурации нет файла документа-регистратора");
+            return false;
+        }
+        updatedVersions = upsertVersion(*updatedVersions, recorderUuid, error);
+        if (!updatedVersions.has_value()) {
+            return false;
+        }
+    }
     // Таблица вида создаётся до записи описателя: описатель в применённой
     // конфигурации без таблицы не дал бы платформе открыть базу, а лишняя
     // таблица без описателя — тот же безвредный «хвост», что оставляет
     // платформа при удалении объекта (ADR-0044, ADR-0113).
     std::uint32_t tableNumber = 0;
     if (entry->createsTables &&
-        !createObjectTable(editor, *entry, prepared, uuid, &tableNumber, error)) {
+        !createObjectTable(editor, *entry, prepared, recorderUuid, uuid, &tableNumber, error)) {
         return false;
     }
     // Первым пишется описатель: если позже что-то сорвётся, в конфигурации
@@ -2372,6 +2493,14 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
     if (!appendFileRow(editor, kConfigTable, uuid, u"0", numberText(descriptorPayload.size()),
                        u"0", v8::storage::deflateStored(descriptorPayload), error)) {
         return false;
+    }
+    if (accumulationRegister) {
+        const std::vector<std::uint8_t> recorderPayload = encodePayload(updatedRecorderText);
+        if (!replaceFileRow(editor, kConfigTable, *recorderRow,
+                            v8::storage::deflateStored(recorderPayload), recorderPayload.size(),
+                            error)) {
+            return false;
+        }
     }
     for (const PayloadWrite& write : payloadWrites) {
         if (!appendFileRow(editor, kConfigTable, write.name, u"0",
@@ -2416,6 +2545,15 @@ bool updateObject(DatabaseEditor& editor, const ObjectUpdate& update, ObjectResu
             if (v8::base::equalsIgnoreCase(key, u"PERIODICITY")) {
                 setError(error, u"Смена периодичности регистра сведений перестраивает "
                                 u"таблицу: пока это делает платформа");
+                return false;
+            }
+        }
+    }
+    if (std::u16string_view(entry->id) == u"AccumulationRegister") {
+        for (const auto& [key, value] : update.properties) {
+            if (v8::base::equalsIgnoreCase(key, u"REGISTERTYPE")) {
+                setError(error, u"Смена вида регистра накопления перестраивает таблицы "
+                                u"движений и итогов: пока это делает платформа");
                 return false;
             }
         }
@@ -2470,7 +2608,8 @@ bool updateObject(DatabaseEditor& editor, const ObjectUpdate& update, ObjectResu
     std::vector<CapturedObjectProperty> captured;
     const ObjectReferenceScope scope{&rows, &configText};
     if (!update.properties.empty()) {
-        if (!captureObjectProperties(objectText, entry->templateText, &captured, error)) {
+        if (!captureObjectProperties(objectText, propertyCaptureTemplate(*entry), &captured,
+                                     error)) {
             return false;
         }
     }
@@ -2624,10 +2763,39 @@ bool removeObject(DatabaseEditor& editor, std::u16string_view kind, std::u16stri
         return false;
     }
     const std::vector<std::u16string> names = objectFileNames(rows, uuid);
-    const std::optional<std::u16string> updatedVersions =
+    std::optional<std::u16string> updatedVersions =
         removeVersionEntries(versionsText, names, error);
     if (!updatedVersions.has_value()) {
         return false;
+    }
+    // Регистр накопления удаляется вместе со ссылкой в документе-регистраторе:
+    // иначе документ ссылался бы на несуществующий объект (ADR-0119).
+    std::vector<std::pair<const FileRow*, std::u16string>> documentUpdates;
+    if (std::u16string_view(entry->id) == u"AccumulationRegister") {
+        for (const FileRow& row : rows) {
+            if (row.name.find(u'.') != std::u16string::npos) {
+                continue;
+            }
+            const std::optional<std::u16string> documentText =
+                decodePayload(row.stored, nullptr);
+            if (!documentText.has_value() || !isDocumentDescriptorText(*documentText)) {
+                continue;
+            }
+            std::u16string updatedDocument;
+            bool changed = false;
+            if (!removeAccumulationRegisterRecorder(*documentText, uuid, &updatedDocument,
+                                                    &changed, error)) {
+                return false;
+            }
+            if (!changed) {
+                continue;
+            }
+            updatedVersions = upsertVersion(*updatedVersions, row.name, error);
+            if (!updatedVersions.has_value()) {
+                return false;
+            }
+            documentUpdates.emplace_back(&row, std::move(updatedDocument));
+        }
     }
     const std::vector<std::uint8_t> configPayload = encodePayload(*updatedConfig);
     if (!replaceFileRow(editor, kConfigTable, *configRow,
@@ -2639,6 +2807,14 @@ bool removeObject(DatabaseEditor& editor, std::u16string_view kind, std::u16stri
                         v8::storage::deflateStored(versionsPayload), versionsPayload.size(),
                         error)) {
         return false;
+    }
+    for (const auto& [row, documentText] : documentUpdates) {
+        const std::vector<std::uint8_t> documentPayload = encodePayload(documentText);
+        if (!replaceFileRow(editor, kConfigTable, *row,
+                            v8::storage::deflateStored(documentPayload),
+                            documentPayload.size(), error)) {
+            return false;
+        }
     }
     for (const std::u16string& fileName : names) {
         const FileRow* row = findRowData(rows, fileName);

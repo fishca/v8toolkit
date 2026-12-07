@@ -3,6 +3,7 @@
 #include <QTableWidget>
 
 #include "object_dialog.h"
+#include "accumulation_register_dialog.h"
 #include "test_framework.h"
 #include "v8/metadata/object_kinds.h"
 
@@ -501,5 +502,41 @@ V8_TEST(object_dialog_document_journal) {
             CHECK(property.required);
             CHECK(property.kind == v8::metadata::ObjectPropertyKind::ReferenceList);
         }
+    }
+}
+
+/// Диалог регистра накопления: список документов-регистраторов и поля
+/// переживают заполнение и чтение (ADR-0119).
+V8_TEST(accumulation_register_dialog_fields) {
+    AccumulationRegisterDialog dialog;
+    dialog.setDocuments(
+        {QStringLiteral("Регистратор"), QStringLiteral("Другой")});
+    AccumulationRegisterForm form;
+    form.name = QStringLiteral("Накопитель");
+    form.kind = QStringLiteral("Turnovers");
+    form.recorder = QStringLiteral("Другой");
+    form.fields = {{QStringLiteral("Dimension"), QStringLiteral("Товар"),
+                    QStringLiteral("Catalog.Товары")},
+                   {QStringLiteral("Resource"), QStringLiteral("Сумма"),
+                    QStringLiteral("Число(15,2)")}};
+    dialog.setValues(form);
+    const AccumulationRegisterForm result = dialog.form();
+    CHECK_EQ(result.name.toStdString(), "Накопитель");
+    CHECK_EQ(result.kind.toStdString(), "Turnovers");
+    CHECK_EQ(result.recorder.toStdString(), "Другой");
+    CHECK_EQ(result.fields.size(), 2);
+    if (result.fields.size() == 2) {
+        CHECK_EQ(result.fields.at(0).name.toStdString(), "Товар");
+        CHECK_EQ(result.fields.at(0).type.toStdString(), "Catalog.Товары");
+        CHECK_EQ(result.fields.at(1).name.toStdString(), "Сумма");
+        CHECK_EQ(result.fields.at(1).type.toStdString(), "Число(15,2)");
+    }
+    // По умолчанию диалог предлагает ресурс: без него платформа регистр не
+    // принимает.
+    AccumulationRegisterDialog fresh;
+    const AccumulationRegisterForm defaults = fresh.form();
+    CHECK_EQ(defaults.fields.size(), 1);
+    if (!defaults.fields.isEmpty()) {
+        CHECK_EQ(defaults.fields.at(0).kind.toStdString(), "Resource");
     }
 }

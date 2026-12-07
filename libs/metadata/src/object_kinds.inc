@@ -188,6 +188,7 @@ constexpr ReferenceTypeIdPositionEntry kReferenceTypeIdPositions[] = {
 #include "kinds/document.inc"
 #include "kinds/document_journal.inc"
 #include "kinds/information_register.inc"
+#include "kinds/accumulation_register.inc"
 
 /// Виды, которые умеет писать общий движок.  Порядок — порядок коллекций в
 /// корне конфигурации.
@@ -195,6 +196,7 @@ constexpr const detail::ObjectKindEntry* kObjectKindEntries[] = {
     &kDocumentKind,
     &kDocumentJournalKind,
     &kInformationRegisterKind,
+    &kAccumulationRegisterKind,
     &kCommonFormKind,
     &kCommonTemplateKind,
     &kCommonPictureKind,
