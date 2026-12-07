@@ -593,7 +593,8 @@ void MainWindow::buildMenu() {
     styleGroup->setExclusive(true);
     const QString platformStyle = v8::shell::platformInterfaceStyle();
     const QString activeStyle = v8::shell::currentInterfaceStyle();
-    QAction* systemStyle = styleMenu->addAction(QStringLiteral("Системный (по умолчанию)"));
+    QAction* systemStyle =
+        styleMenu->addAction(QStringLiteral("Системный (стиль платформы)"));
     systemStyle->setCheckable(true);
     systemStyle->setChecked(activeStyle == platformStyle);
     connect(systemStyle, &QAction::triggered, this, [this] {

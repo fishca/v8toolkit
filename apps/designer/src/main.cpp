@@ -84,8 +84,14 @@ int main(int argc, char** argv) {
     const QString cliStyle = styleIndex >= 0 && styleIndex + 1 < arguments.size()
                                  ? arguments.at(styleIndex + 1)
                                  : QString();
-    const QString styleToApply =
-        cliStyle.isEmpty() ? v8::shell::savedInterfaceStyle() : cliStyle;
+    // Новый профиль сразу получает оформление по умолчанию (Qlementine), а
+    // явно выбранный «системный» хранится пустой строкой и не перебивается.
+    QString styleToApply = cliStyle;
+    if (styleToApply.isEmpty()) {
+        styleToApply = v8::shell::hasSavedInterfaceStyle()
+                           ? v8::shell::savedInterfaceStyle()
+                           : v8::shell::defaultInterfaceStyle();
+    }
     if (!styleToApply.isEmpty()) {
         v8::shell::applyInterfaceStyle(styleToApply, false);
     }

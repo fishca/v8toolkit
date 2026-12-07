@@ -11,6 +11,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(V8_BUILD_UI "Build Qt-based applications" ON)
+option(V8_USE_QLEMENTINE "Build the Qt configurator with the Qlementine style" ON)
 option(V8_BUILD_TESTS "Build tests" ON)
 option(V8_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 

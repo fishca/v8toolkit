@@ -10,12 +10,19 @@
 #include <QStyleFactory>
 #include <QWidget>
 
+#ifdef V8_WITH_QLEMENTINE
+#include <oclero/qlementine/style/QlementineStyle.hpp>
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 
 #ifdef Q_OS_WIN
+// NOMINMAX уже определено заголовками MinGW/Qt: повторное #define — предупреждение.
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <dwmapi.h>
 #include <windows.h>
 #endif
@@ -56,7 +63,51 @@ QColor bestTextOn(const QColor& background) {
     return contrast(background, white) >= contrast(background, black) ? white : black;
 }
 
+#ifdef V8_WITH_QLEMENTINE
+// Определены ниже, после activeStyleName(): токены собираются раньше, а
+// активная тема Qlementine зависит от гаммы формы.
+oclero::qlementine::Theme qlementineTheme();
+bool qlementineStyleActive();
+#endif
+
 Tokens buildTokens() {
+#ifdef V8_WITH_QLEMENTINE
+    // В режиме Qlementine оболочка берёт цвета его темы: собственные панели
+    // и стандартные контролы (диалоги, списки, чекбоксы) выглядят одним
+    // продуктом, а не двумя разными стилями.
+    if (qlementineStyleActive()) {
+        const oclero::qlementine::Theme theme = qlementineTheme();
+        const bool dark = v8::formui::appearance() == v8::formui::Appearance::Dark;
+        const QColor base1 = theme.backgroundColorMain1;
+        const QColor base2 = theme.backgroundColorMain2;
+        // Светлая тема Qlementine: Main1 — белые панели, Main2 — серый фон.
+        // Тёмная — наоборот: Main1 темнее, Main2 светлее.
+        const QColor window = dark ? base1 : base2;
+        const QColor layer = dark ? base2 : base1;
+        const QColor text = theme.secondaryColor;
+        const QColor accent = theme.primaryColor;
+        return {
+            .window = window,
+            .layer = layer,
+            .layerAlt = mix(layer, window, 0.55),
+            .text = text,
+            .secondary = mix(text, window, 0.22),
+            .tertiary = mix(text, window, 0.45),
+            .stroke = theme.borderColor,
+            .controlStroke = theme.borderColor,
+            .controlFill = layer,
+            .controlHover = mix(layer, text, 0.06),
+            .accent = accent,
+            .accentHover = theme.primaryColorHovered,
+            .accentPressed = theme.primaryColorPressed,
+            .onAccent = theme.primaryColorForeground,
+            .selection = mix(accent, layer, 0.86),
+            .menuActive = mix(accent, layer, 0.72),
+            .danger = theme.statusColorError,
+            .success = theme.statusColorSuccess,
+        };
+    }
+#endif
     const v8::formui::Palette& palette = v8::formui::activePalette();
     const QColor accent = palette.focus;
     const QColor white(0xFF, 0xFF, 0xFF);
@@ -515,13 +566,61 @@ int& treeRowHeightValue() {
     return height;
 }
 
+#ifdef V8_WITH_QLEMENTINE
+/// Тема Qlementine повторяет текущую палитру формы: гамма, светлая/тёмная
+/// половина и акцент.  Так стандартные контролы и собственные контролы
+/// конфигуратора выглядят одним продуктом.
+oclero::qlementine::Theme qlementineTheme() {
+    auto theme = v8::formui::appearance() == v8::formui::Appearance::Dark
+                     ? oclero::qlementine::Theme::makeDark()
+                     : oclero::qlementine::Theme::makeLight();
+    return theme.withAccentColor(v8::formui::activePalette().focus);
+}
+
+/// Выбран ли Qlementine (не через QStyleFactory, поэтому отдельный ключ).
+bool qlementineStyleActive() {
+    return activeStyleName() == QStringLiteral("qlementine");
+}
+
+/// Созданный экземпляр стиля.  Держим указатель отдельно: после установки
+/// глобальной QSS QApplication::style() возвращает QStyleSheetStyle, и
+/// qobject_cast до Qlementine уже не достаёт, а тему обновлять нужно.
+oclero::qlementine::QlementineStyle*& qlementineStylePtr() {
+    static oclero::qlementine::QlementineStyle* style = nullptr;
+    return style;
+}
+#endif
+
+/// Сохранение выбранного стиля: пусто — системный, остальное — ключ стиля.
+void storeInterfaceStyle(const QString& target) {
+    const bool system = target.compare(platformStyleName(), Qt::CaseInsensitive) == 0;
+    QSettings stored(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("v8toolkit"),
+                     QStringLiteral("v8designer"));
+    stored.setValue(QStringLiteral("ui/style"), system ? QString() : target);
+    stored.sync();
+    if (stored.status() != QSettings::NoError) {
+        QSettings portable(QCoreApplication::applicationDirPath() +
+                               QStringLiteral("/v8designer.ini"),
+                           QSettings::IniFormat);
+        portable.setValue(QStringLiteral("ui/style"), target);
+        portable.sync();
+    }
+}
+
 }  // namespace
 
 QStringList interfaceStyles() {
-    return QStyleFactory::keys();
+    QStringList styles = QStyleFactory::keys();
+#ifdef V8_WITH_QLEMENTINE
+    styles.append(QStringLiteral("qlementine"));
+#endif
+    return styles;
 }
 
 QString interfaceStyleLabel(const QString& id) {
+    if (id == QStringLiteral("qlementine")) {
+        return QStringLiteral("Qlementine");
+    }
     if (id == QStringLiteral("windows11")) {
         return QStringLiteral("Windows 11");
     }
@@ -630,6 +729,11 @@ QString savedInterfaceStyle() {
         id = portable.value(QStringLiteral("ui/style")).toString();
     }
     // Стиль мог исчезнуть из сборки (другая платформа Qt) — не ломаем запуск.
+#ifdef V8_WITH_QLEMENTINE
+    if (id.compare(QStringLiteral("qlementine"), Qt::CaseInsensitive) == 0) {
+        return QStringLiteral("qlementine");
+    }
+#endif
     for (const QString& known : QStyleFactory::keys()) {
         if (known.compare(id, Qt::CaseInsensitive) == 0) {
             return known;
@@ -638,8 +742,44 @@ QString savedInterfaceStyle() {
     return QString();
 }
 
+bool hasSavedInterfaceStyle() {
+    QSettings stored(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("v8toolkit"),
+                     QStringLiteral("v8designer"));
+    if (stored.contains(QStringLiteral("ui/style"))) {
+        return true;
+    }
+    QSettings portable(QCoreApplication::applicationDirPath() +
+                           QStringLiteral("/v8designer.ini"),
+                       QSettings::IniFormat);
+    return portable.contains(QStringLiteral("ui/style"));
+}
+
+QString defaultInterfaceStyle() {
+#ifdef V8_WITH_QLEMENTINE
+    return QStringLiteral("qlementine");
+#else
+    return QString();
+#endif
+}
+
 void applyInterfaceStyle(const QString& id, bool persist) {
     QString target = id.isEmpty() ? platformStyleName() : id;
+#ifdef V8_WITH_QLEMENTINE
+    // Qlementine — единственный стиль, который создаёт не QStyleFactory:
+    // плагин в поставку не входит, библиотека слинкована с конфигуратором.
+    if (target.compare(QStringLiteral("qlementine"), Qt::CaseInsensitive) == 0) {
+        auto* qlementine = new oclero::qlementine::QlementineStyle;
+        qlementine->setTheme(qlementineTheme());
+        QApplication::setStyle(qlementine);
+        qlementineStylePtr() = qlementine;
+        activeStyleName() = QStringLiteral("qlementine");
+        apply();
+        if (persist) {
+            storeInterfaceStyle(QStringLiteral("qlementine"));
+        }
+        return;
+    }
+#endif
     // Ключи QStyleFactory регистрозависимы («Fusion», «windows11»), а CLI и
     // настройки хранят их в нижнем регистре: приводим к каноническому виду.
     for (const QString& known : QStyleFactory::keys()) {
@@ -653,38 +793,51 @@ void applyInterfaceStyle(const QString& id, bool persist) {
         return;
     }
     QApplication::setStyle(created);
+#ifdef V8_WITH_QLEMENTINE
+    // Предыдущий Qlementine мог быть удалён QApplication::setStyle.
+    qlementineStylePtr() = nullptr;
+#endif
     activeStyleName() = target.toLower();
     // Смена стиля сбрасывает палитру и часть QSS-состояний: накладываем
     // оформление оболочки заново, иначе тёмная тема теряет цвета.
     apply();
     if (persist) {
-        QSettings stored(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("v8toolkit"),
-                         QStringLiteral("v8designer"));
-        stored.setValue(QStringLiteral("ui/style"),
-                        target.compare(platformStyleName(), Qt::CaseInsensitive) == 0
-                            ? QString()
-                            : target);
-        stored.sync();
-        if (stored.status() != QSettings::NoError) {
-            QSettings portable(QCoreApplication::applicationDirPath() +
-                                   QStringLiteral("/v8designer.ini"),
-                               QSettings::IniFormat);
-            portable.setValue(QStringLiteral("ui/style"), target);
-            portable.sync();
-        }
+        storeInterfaceStyle(target);
     }
 }
 
 void apply() {
-    refresh();
     if (auto* app = qobject_cast<QApplication*>(QCoreApplication::instance())) {
+#ifdef V8_WITH_QLEMENTINE
+        // Тема Qlementine следует за гаммой и светлой/тёмной половиной формы:
+        // переключение оформления обновляет и её, а не только палитру.
+        if (qlementineStylePtr() != nullptr) {
+            qlementineStylePtr()->setTheme(qlementineTheme());
+        }
+#endif
+        refresh();
         // Шрифт ставится приложению, а не через QSS: иначе таблица стилей
         // перебила бы моноширинный шрифт редактора.
         app->setFont(font(14));
         app->setPalette(buildPalette(tokens()));
         // «Нативный вид»: QSS не ставим вовсе (пустая строка очищает прежнюю),
         // палитра остаётся, чтобы тёмная половина не превращалась в светлую.
-        app->setStyleSheet(nativeView() ? popupStyleSheet() : styleSheet());
+        // Qlementine работает без глобальной QSS: QStyleSheetStyle оборачивает
+        // его, а перерисовка через него при смене QSS/темы стабильно валит
+        // приложение (реестр стиля в QMap, см. apps/designer/cmake).
+        QString sheet;
+#ifdef V8_WITH_QLEMENTINE
+        if (qlementineStyleActive()) {
+            sheet = QString();
+        } else if (nativeView()) {
+            sheet = popupStyleSheet();
+        } else {
+            sheet = styleSheet();
+        }
+#else
+        sheet = nativeView() ? popupStyleSheet() : styleSheet();
+#endif
+        app->setStyleSheet(sheet);
     }
 }
 
