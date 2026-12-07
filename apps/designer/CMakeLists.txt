@@ -10,6 +10,12 @@ if(V8_USE_QLEMENTINE)
     if(NOT TARGET Qt6::Svg)
         message(STATUS "Qt6 Svg not found: Qlementine disabled")
         set(V8_USE_QLEMENTINE OFF)
+    elseif(Qt6_VERSION VERSION_LESS 6.9)
+        # Qlementine 1.6.0 в README обещает Qt 6.8+, но Delegates.cpp включает
+        # QPainterStateGuard, появившийся только в Qt 6.9. Без проверки сборка
+        # на Qt 6.8 падает в чужом коде; оставляем запасной вид оболочки.
+        message(STATUS "Qt ${Qt6_VERSION}: Qlementine needs Qt 6.9+; style disabled")
+        set(V8_USE_QLEMENTINE OFF)
     endif()
 endif()
 
