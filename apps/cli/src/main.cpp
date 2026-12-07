@@ -231,6 +231,11 @@ void printUsage() {
     printLine(u"  v8tool 1cd chartsaccounts <файл.1CD>  планы счетов");
     printLine(u"  v8tool 1cd addchartofaccounts <файл.1CD> <имя> [--synonym <текст>] "
               u"[--comment <текст>]");
+    printLine(u"  v8tool 1cd accountingregisters <файл.1CD>  регистры бухгалтерии");
+    printLine(u"  v8tool 1cd accountingregisterfields <файл.1CD> <имя>  измерения и ресурсы");
+    printLine(u"  v8tool 1cd addaccountingregister <файл.1CD> <имя> --chart <План> "
+              u"--recorder <Документ> --resource <имя:тип> [--dimension <имя:тип>]… "
+              u"[--correspondence] [--totals-splitting] [--period-adjustment N]");
     printLine(u"  v8tool 1cd planforms <файл.1CD> <план>  формы плана обмена");    printLine(u"  v8tool 1cd addplanform <файл.1CD> <план> <имя> [--synonym] [--from]");
     printLine(u"  v8tool 1cd setplanform <файл.1CD> <план> <имя> [--new-name|--synonym]");
     printLine(u"  v8tool 1cd removeplanform <файл.1CD> <план> <имя>  удалить форму плана");
@@ -4641,6 +4646,171 @@ int runAddAccumulationRegister(const std::filesystem::path& basePath,
     return 0;
 }
 
+/// Регистры бухгалтерии (ADR-0121): список, поля и создание с планом счетов,
+/// документом-регистратором, измерениями, ресурсами и настройками.
+int runAccountingRegisterFields(const std::filesystem::path& basePath,
+                                const std::string& nameUtf8) {
+    v8::metadata::ObjectInfo info;
+    std::u16string error;
+    if (!v8::metadata::readObject(basePath, u"AccountingRegister",
+                                  v8::base::fromUtf8(nameUtf8), &info, &error)) {
+        printError(error);
+        return 1;
+    }
+    if (info.properties.empty()) {
+        printLine(u"Настроек нет");
+    } else {
+        printLine(u"Настройки:");
+        for (const auto& [key, value] : info.properties) {
+            printLine(u"  " + key + u": " + value);
+        }
+    }
+    if (info.fields.empty()) {
+        printLine(u"Полей нет");
+        return 0;
+    }
+    printLine(padRight(u"Вид", 14) + padRight(u"Имя", 24) + padRight(u"Тип", 20) +
+              padRight(u"Синоним", 24) + u"UUID");
+    for (const v8::metadata::AccountingRegisterFieldInfo& field : info.fields) {
+        const std::u16string kind =
+            field.kind == v8::metadata::InformationRegisterFieldKind::Dimension ? u"Измерение"
+                                                                               : u"Ресурс";
+        printLine(padRight(kind, 14) + padRight(field.name, 24) + padRight(field.typeText, 20) +
+                  padRight(field.synonym, 24) + field.uuid);
+    }
+    return 0;
+}
+
+int runAddAccountingRegister(const std::filesystem::path& basePath,
+                             const std::string& nameUtf8,
+                             const std::vector<std::string>& args,
+                             v8::storage::WriteOptions options) {
+    v8::metadata::ObjectDraft draft;
+    draft.kind = u"AccountingRegister";
+    draft.name = v8::base::fromUtf8(nameUtf8);
+    std::u16string error;
+    std::u16string chart;
+    bool correspondence = false;
+    bool totalsSplitting = false;
+    std::u16string periodAdjustment = u"1";
+    std::u16string dataLock = u"Automatic";
+    std::u16string fullTextSearch = u"Use";
+    const auto addField = [&](const std::string& spec, bool resource) {
+        const std::size_t colon = spec.find(':');
+        if (colon == std::string::npos) {
+            error = u"Поле задаётся как <имя:тип>, например Сумма:number:15:2";
+            return false;
+        }
+        v8::metadata::AccountingRegisterFieldDraft field;
+        field.kind = resource ? v8::metadata::InformationRegisterFieldKind::Resource
+                              : v8::metadata::InformationRegisterFieldKind::Dimension;
+        field.name = v8::base::fromUtf8(spec.substr(0, colon));
+        v8::metadata::CatalogAttributeDraft parsed;
+        if (!parseAttributeType(spec.substr(colon + 1), &parsed, &error)) {
+            return false;
+        }
+        field.attributeKind = parsed.kind;
+        field.length = parsed.length;
+        field.digits = parsed.digits;
+        field.fraction = parsed.fraction;
+        field.referenceName = parsed.referenceName;
+        draft.fields.push_back(std::move(field));
+        return true;
+    };
+    for (std::size_t i = 0; i < args.size(); ++i) {
+        const auto takeValue = [&](const char* flag, std::string& value) {
+            const std::string key(flag);
+            if (args[i] == key && i + 1 < args.size()) {
+                value = args[++i];
+                return true;
+            }
+            if (args[i].rfind(key + "=", 0) == 0) {
+                value = args[i].substr(key.size() + 1);
+                return true;
+            }
+            return false;
+        };
+        std::string value;
+        if (takeValue("--dimension", value)) {
+            if (!addField(value, false)) {
+                printError(error);
+                return 2;
+            }
+        } else if (takeValue("--resource", value)) {
+            if (!addField(value, true)) {
+                printError(error);
+                return 2;
+            }
+        } else if (takeValue("--chart", value)) {
+            chart = v8::base::fromUtf8(value);
+        } else if (takeValue("--recorder", value)) {
+            draft.recorder = v8::base::fromUtf8(value);
+        } else if (takeValue("--period-adjustment", value)) {
+            periodAdjustment = v8::base::fromUtf8(value);
+        } else if (takeValue("--lock", value)) {
+            dataLock = v8::base::fromUtf8(value);
+        } else if (takeValue("--full-text-search", value)) {
+            fullTextSearch = v8::base::fromUtf8(value);
+        } else if (args[i] == "--correspondence") {
+            correspondence = true;
+        } else if (args[i] == "--totals-splitting") {
+            totalsSplitting = true;
+        } else if (takeValue("--synonym", value)) {
+            draft.synonym = v8::base::fromUtf8(value);
+        } else if (takeValue("--comment", value)) {
+            draft.comment = v8::base::fromUtf8(value);
+        } else if (args[i] == "--dry-run") {
+            options.dryRun = true;
+        } else if (args[i] == "--no-backup") {
+            options.backup = false;
+        } else {
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+    }
+    if (chart.empty()) {
+        printError(u"Укажите план счетов: --chart <План счетов>");
+        return 2;
+    }
+    if (draft.recorder.empty()) {
+        printError(u"Укажите документ-регистратор: --recorder <Документ>");
+        return 2;
+    }
+    if (std::none_of(draft.fields.begin(), draft.fields.end(),
+                     [](const v8::metadata::AccountingRegisterFieldDraft& field) {
+                         return field.kind ==
+                                v8::metadata::InformationRegisterFieldKind::Resource;
+                     })) {
+        printError(u"Регистр бухгалтерии без ресурсов платформа не принимает: укажите "
+                   u"--resource <имя:тип>");
+        return 2;
+    }
+    std::u16string chartPath = chart;
+    if (chartPath.find(u'.') == std::u16string::npos) {
+        chartPath = u"ChartOfAccounts." + chartPath;
+    }
+    draft.properties.emplace_back(u"CHARTOFACCOUNTS", chartPath);
+    draft.properties.emplace_back(u"CORRESPONDENCE", correspondence ? u"1" : u"0");
+    draft.properties.emplace_back(u"TOTALSSPLITTING", totalsSplitting ? u"1" : u"0");
+    draft.properties.emplace_back(u"DATALOCK", dataLock);
+    draft.properties.emplace_back(u"FULLTEXTSEARCH", fullTextSearch);
+    draft.properties.emplace_back(u"PERIODADJUSTMENT", periodAdjustment);
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(basePath, options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::ObjectResult result;
+    if (!v8::metadata::addObject(*editor, draft, &result, &error) || !editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Регистр бухгалтерии «" + result.name + u"» создан" +
+              (options.dryRun ? u" (проверка, файл не изменён)" : u""));
+    return 0;
+}
+
 } // namespace
 
 /// Значения вида, у которого коллекция значений лежит в описателе
@@ -5051,6 +5221,33 @@ int runOneCd(const std::vector<std::string>& args,
         std::vector<std::string> adjusted(args);
         adjusted.insert(adjusted.begin() + 4, "ChartOfAccounts");
         return runObjectKindCommand("addobject", adjusted, paths);
+    }
+    if (subcommand == "accountingregisters") {
+        std::vector<std::string> adjusted(args);
+        adjusted.emplace_back("--kind");
+        adjusted.emplace_back("AccountingRegister");
+        return runObjectKindCommand("objects", adjusted, paths);
+    }
+    if (subcommand == "accountingregisterfields") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd accountingregisterfields <база> <имя>");
+            return 2;
+        }
+        return runAccountingRegisterFields(paths[3], args[4]);
+    }
+    if (subcommand == "addaccountingregister") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd addaccountingregister <база> <имя> "
+                       u"--chart <План> --recorder <Документ> --resource <имя:тип> "
+                       u"[--dimension <имя:тип>]… [--correspondence] [--totals-splitting] "
+                       u"[--period-adjustment N] [--lock Automatic|Managed] "
+                       u"[--full-text-search Use|DontUse] [--synonym <текст>] "
+                       u"[--comment <текст>] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        std::vector<std::string> rest(args.begin() + 5, args.end());
+        return runAddAccountingRegister(paths[3], args[4], rest, options);
     }
     if (subcommand == "accumregisterfields") {
         if (args.size() < 5) {

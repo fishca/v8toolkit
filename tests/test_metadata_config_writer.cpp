@@ -9264,3 +9264,376 @@ V8_TEST(metadata_chart_of_accounts_round_trip) {
         CHECK(problems.empty());
     }
 }
+
+V8_TEST(metadata_accounting_register_round_trip) {
+    TempFile file("accounting_register");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string registerUuid;
+    std::u16string correspondenceUuid;
+    std::u16string zeroAdjustmentUuid;
+    std::u16string documentUuid;
+    std::u16string planUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult created;
+        v8::metadata::ObjectDraft document;
+        document.kind = u"Document";
+        document.name = u"Регистратор";
+        CHECK(v8::metadata::addObject(*editor, document, &created, &error));
+        documentUuid = created.uuid;
+
+        v8::metadata::ObjectDraft plan;
+        plan.kind = u"ChartOfAccounts";
+        plan.name = u"НашПлан";
+        CHECK(v8::metadata::addObject(*editor, plan, &created, &error));
+        planUuid = created.uuid;
+
+        const auto buildRegister = [&](const std::u16string& name, bool correspondence,
+                                       std::uint32_t periodAdjustment) {
+            v8::metadata::ObjectDraft draft;
+            draft.kind = u"AccountingRegister";
+            draft.name = name;
+            draft.synonym = u"Наш регистр бухгалтерии";
+            draft.recorder = u"Регистратор";
+            v8::metadata::AccountingRegisterFieldDraft dimension;
+            dimension.kind = v8::metadata::InformationRegisterFieldKind::Dimension;
+            dimension.name = u"Регистратор";
+            dimension.attributeKind = v8::metadata::AttributeKind::Reference;
+            dimension.referenceName = u"Document.Регистратор";
+            v8::metadata::AccountingRegisterFieldDraft resource;
+            resource.kind = v8::metadata::InformationRegisterFieldKind::Resource;
+            resource.name = u"Сумма";
+            resource.attributeKind = v8::metadata::AttributeKind::Number;
+            resource.digits = 15;
+            resource.fraction = 2;
+            draft.fields = {dimension, resource};
+            draft.properties.emplace_back(u"CHARTOFACCOUNTS", u"ChartOfAccounts.НашПлан");
+            draft.properties.emplace_back(u"CORRESPONDENCE", correspondence ? u"1" : u"0");
+            draft.properties.emplace_back(u"TOTALSSPLITTING", u"0");
+            draft.properties.emplace_back(u"DATALOCK", u"0");
+            draft.properties.emplace_back(u"FULLTEXTSEARCH", u"1");
+            draft.properties.emplace_back(u"PERIODADJUSTMENT",
+                                          v8::base::fromUtf8(std::to_string(periodAdjustment)));
+            return draft;
+        };
+        CHECK(v8::metadata::addObject(*editor, buildRegister(u"НашБух", false, 1), &created,
+                                      &error));
+        registerUuid = created.uuid;
+        CHECK(v8::metadata::addObject(*editor, buildRegister(u"НашБухКорр", true, 1), &created,
+                                      &error));
+        correspondenceUuid = created.uuid;
+        CHECK(v8::metadata::addObject(*editor, buildRegister(u"НашБухПА0", false, 0), &created,
+                                      &error));
+        zeroAdjustmentUuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    // Платформа не принимает регистр без ресурсов, без регистратора и с
+    // нечисловым ресурсом; план счетов обязателен.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult result;
+        v8::metadata::ObjectDraft empty;
+        empty.kind = u"AccountingRegister";
+        empty.name = u"Пустой";
+        empty.recorder = u"Регистратор";
+        CHECK(!v8::metadata::addObject(*editor, empty, &result, &error));
+        CHECK(error.find(u"без ресурсов") != std::u16string::npos);
+
+        v8::metadata::ObjectDraft noRecorder;
+        noRecorder.kind = u"AccountingRegister";
+        noRecorder.name = u"БезРегистратора";
+        v8::metadata::AccountingRegisterFieldDraft resource;
+        resource.kind = v8::metadata::InformationRegisterFieldKind::Resource;
+        resource.name = u"Сумма";
+        resource.attributeKind = v8::metadata::AttributeKind::Number;
+        resource.digits = 15;
+        resource.fraction = 2;
+        noRecorder.fields = {resource};
+        noRecorder.properties.emplace_back(u"CHARTOFACCOUNTS", u"ChartOfAccounts.НашПлан");
+        CHECK(!v8::metadata::addObject(*editor, noRecorder, &result, &error));
+        CHECK(error.find(u"регистратор") != std::u16string::npos);
+
+        v8::metadata::ObjectDraft noPlan;
+        noPlan.kind = u"AccountingRegister";
+        noPlan.name = u"БезПлана";
+        noPlan.recorder = u"Регистратор";
+        noPlan.fields = {resource};
+        CHECK(!v8::metadata::addObject(*editor, noPlan, &result, &error));
+        CHECK(error.find(u"План счетов") != std::u16string::npos);
+
+        v8::metadata::ObjectDraft textResource;
+        textResource.kind = u"AccountingRegister";
+        textResource.name = u"ТекстовыйРесурс";
+        textResource.recorder = u"Регистратор";
+        v8::metadata::AccountingRegisterFieldDraft text;
+        text.kind = v8::metadata::InformationRegisterFieldKind::Resource;
+        text.name = u"Строка";
+        text.attributeKind = v8::metadata::AttributeKind::String;
+        text.length = 10;
+        textResource.fields = {text};
+        textResource.properties.emplace_back(u"CHARTOFACCOUNTS", u"ChartOfAccounts.НашПлан");
+        CHECK(!v8::metadata::addObject(*editor, textResource, &result, &error));
+        CHECK(error.find(u"числовые") != std::u16string::npos);
+
+        v8::metadata::ObjectUpdate changeCorrespondence;
+        changeCorrespondence.kind = u"AccountingRegister";
+        changeCorrespondence.name = u"НашБух";
+        changeCorrespondence.properties.emplace_back(u"CORRESPONDENCE", u"1");
+        CHECK(!v8::metadata::updateObject(*editor, changeCorrespondence, &result, &error));
+        CHECK(error.find(u"перестраивает") != std::u16string::npos);
+    }
+
+    v8::metadata::ObjectInfo info;
+    std::u16string descriptor;
+    CHECK(v8::metadata::readObject(file.path(), u"AccountingRegister", u"НашБух", &info, &error,
+                                   &descriptor));
+    CHECK_EQ(info.fields.size(), 2u);
+    if (info.fields.size() == 2u) {
+        CHECK(info.fields[0].kind == v8::metadata::InformationRegisterFieldKind::Dimension);
+        CHECK_EQ(info.fields[0].name, u"Регистратор");
+        CHECK(info.fields[1].kind == v8::metadata::InformationRegisterFieldKind::Resource);
+        CHECK_EQ(info.fields[1].name, u"Сумма");
+        CHECK_EQ(info.fields[1].typeText, u"Число(15,2)");
+    }
+    // Настройки: план счетов, корреспонденция, блокировка, поиск, разделитель
+    // и длина корректировки периода.
+    CHECK_EQ(info.properties.size(), 6u);
+    CHECK_EQ(planUuid.size(), 36u);
+    CHECK_EQ(documentUuid.size(), 36u);
+    CHECK(descriptor.find(planUuid) != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,\n{22,22,") != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,7,") != std::u16string::npos);
+    CHECK(descriptor.find(u"@STANDARDATTRIBUTES@") == std::u16string::npos);
+    CHECK(descriptor.find(u"@VERSIONPREFIX@") == std::u16string::npos);
+    CHECK(descriptor.find(u"{35b63b9d-0adf-4625-a047-10ae874c19a3,1,{{6,") !=
+          std::u16string::npos);
+    CHECK(descriptor.find(u"{63405499-7491-4ce3-ac72-43433cbe4112,1,{{2,") !=
+          std::u16string::npos);
+    // Документ получил ссылку на регистр в RegisterRecords.
+    v8::metadata::ObjectInfo documentInfo;
+    std::u16string documentText;
+    CHECK(v8::metadata::readObject(file.path(), u"Document", u"Регистратор", &documentInfo,
+                                   &error, &documentText));
+    CHECK(documentText.find(u"{1," + registerUuid + u"}") != std::u16string::npos);
+    CHECK(documentText.find(u"{1," + correspondenceUuid + u"}") != std::u16string::npos);
+
+    const auto readSchema = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* schema = database->findTable(u"DBSCHEMA");
+        if (schema == nullptr) {
+            return false;
+        }
+        std::vector<std::uint8_t> payload;
+        if (!readBlobPayload(*schema, 0, u"SERIALIZEDDATA", payload, &error)) {
+            return false;
+        }
+        *out = textOfPayload(payload);
+        return true;
+    };
+    const auto readDbNames = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* params = database->findTable(u"PARAMS");
+        if (params == nullptr) {
+            return false;
+        }
+        std::vector<FileRecord> rows;
+        if (!readFiles(*params, rows, &error)) {
+            return false;
+        }
+        for (const FileRecord& row : rows) {
+            if (row.name == u"DBNames") {
+                *out = v8::base::fromUtf8(textOf(row));
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto numberAfter = [](std::u16string_view text, std::u16string_view marker) {
+        std::u16string number;
+        const std::size_t at = text.find(marker);
+        if (at == std::u16string_view::npos) {
+            return number;
+        }
+        std::size_t pos = at + marker.size();
+        while (pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9') {
+            number.push_back(text[pos]);
+            ++pos;
+        }
+        return number;
+    };
+    std::u16string dbNames;
+    CHECK(readDbNames(&dbNames));
+    const std::u16string table = numberAfter(dbNames, u"{" + registerUuid + u",\"AccRg\",");
+    const std::u16string totals =
+        numberAfter(dbNames, u"{" + registerUuid + u",\"AccRgAT0\",");
+    const std::u16string options =
+        numberAfter(dbNames, u"{" + registerUuid + u",\"AccRgOpt\",");
+    const std::u16string corrTable =
+        numberAfter(dbNames, u"{" + correspondenceUuid + u",\"AccRgCT\",");
+    CHECK(!table.empty());
+    CHECK(!totals.empty());
+    CHECK(!options.empty());
+    CHECK(!corrTable.empty());
+    CHECK(dbNames.find(u"{" + registerUuid + u",\"AccRgCT\",") == std::u16string::npos);
+    CHECK(!info.fields.empty());
+    if (!info.fields.empty()) {
+        CHECK(!numberAfter(dbNames, u"{" + info.fields[0].uuid + u",\"ByDim\",").empty());
+        CHECK(!numberAfter(dbNames, u"{" + info.fields[0].uuid + u",\"Fld\",").empty());
+    }
+    CHECK(dbNames.find(u"\"TurnoverDt\"") != std::u16string::npos);
+    std::u16string schema;
+    CHECK(readSchema(&schema));
+    CHECK(schema.find(u"{\"AccRg" + table + u"\",\"N\"," + table + u",\"\",") !=
+          std::u16string::npos);
+    CHECK(schema.find(u"{\"AccRgAT0" + totals + u"\",\"N\"," + totals + u",\"\",") !=
+          std::u16string::npos);
+    CHECK(schema.find(u"{\"AccRgOpt" + options + u"\",\"N\"," + options + u",\"\",") !=
+          std::u16string::npos);
+    CHECK(schema.find(u"{\"AccRgCT" + corrTable + u"\",\"N\"," + corrTable + u",\"\",") !=
+          std::u16string::npos);
+    CHECK(schema.find(u"{\"ByAccount\",1,") != std::u16string::npos);
+    CHECK(schema.find(u"{\"ByAccountDt\",1,") != std::u16string::npos);
+    CHECK(schema.find(u"{\"ByAccountCt\",1,") != std::u16string::npos);
+    CHECK(schema.find(u"{\"ByRegID\",1,") != std::u16string::npos);
+    CHECK(schema.find(u"{\"TurnoverDt") != std::u16string::npos);
+    CHECK(schema.find(u"{\"Splitter\",0,") == std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* records = database->findTable(u"_AccRg" + table);
+            CHECK(records != nullptr);
+            if (records != nullptr) {
+                CHECK(records->findField(u"_PERIOD") != nullptr);
+                CHECK(records->findField(u"_PERIODADJUSTMENT") != nullptr);
+                CHECK(records->findField(u"_RECORDERRREF") != nullptr);
+                CHECK(records->findField(u"_LINENO") != nullptr);
+                CHECK(records->findField(u"_ACTIVE") != nullptr);
+                CHECK(records->findField(u"_CORRESPOND") != nullptr);
+                CHECK(records->findField(u"_ACCOUNTRREF") != nullptr);
+                CHECK(records->findField(u"_ACCOUNTDTRREF") == nullptr);
+            }
+            const v8::storage::Table* totalsTable =
+                database->findTable(u"_AccRgAT0" + totals);
+            CHECK(totalsTable != nullptr);
+            if (totalsTable != nullptr) {
+                CHECK(totalsTable->findField(u"_ACCOUNTRREF") != nullptr);
+                CHECK(totalsTable->findField(u"_SPLITTER") == nullptr);
+            }
+            const v8::storage::Table* corrTableData =
+                database->findTable(u"_AccRgCT" + corrTable);
+            CHECK(corrTableData != nullptr);
+            if (corrTableData != nullptr) {
+                CHECK(corrTableData->findField(u"_ACCOUNTDTRREF") != nullptr);
+                CHECK(corrTableData->findField(u"_ACCOUNTCTRREF") != nullptr);
+            }
+            const v8::storage::Table* optionsTable =
+                database->findTable(u"_AccRgOpt" + options);
+            CHECK(optionsTable != nullptr);
+        }
+    }
+    // Корреспондирующий регистр: шесть стандартных реквизитов, таблица
+    // итогов по корреспонденциям, счёт дебета и кредита в движениях.
+    v8::metadata::ObjectInfo corrInfo;
+    std::u16string corrDescriptor;
+    CHECK(v8::metadata::readObject(file.path(), u"AccountingRegister", u"НашБухКорр",
+                                   &corrInfo, &error, &corrDescriptor));
+    CHECK(corrDescriptor.find(u"{1,6,") != std::u16string::npos);
+    CHECK(corrInfo.properties.size() == 6u);
+    CHECK(corrInfo.properties.size() > 1u);
+    if (corrInfo.properties.size() > 1u) {
+        CHECK_EQ(corrInfo.properties[1].first, u"CORRESPONDENCE");
+        CHECK_EQ(corrInfo.properties[1].second, u"1");
+    }
+    // Нулевая корректировка периода: заголовок короче, поля нет.
+    v8::metadata::ObjectInfo zeroInfo;
+    std::u16string zeroDescriptor;
+    CHECK(v8::metadata::readObject(file.path(), u"AccountingRegister", u"НашБухПА0", &zeroInfo,
+                                   &error, &zeroDescriptor));
+    CHECK(zeroDescriptor.find(u"{1,\n{21,") != std::u16string::npos);
+    {
+        const std::u16string zeroTable =
+            numberAfter(dbNames, u"{" + zeroAdjustmentUuid + u",\"AccRg\",");
+        CHECK(!zeroTable.empty());
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* records = database->findTable(u"_AccRg" + zeroTable);
+            CHECK(records != nullptr);
+            if (records != nullptr) {
+                CHECK(records->findField(u"_PERIOD") != nullptr);
+                CHECK(records->findField(u"_PERIODADJUSTMENT") == nullptr);
+            }
+        }
+    }
+    // Правка блокировки идёт общим движком, смена корреспонденции — нет.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"AccountingRegister";
+        update.name = u"НашБух";
+        update.properties.emplace_back(u"DATALOCK", u"Managed");
+        v8::metadata::ObjectResult result;
+        CHECK(v8::metadata::updateObject(*editor, update, &result, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        v8::metadata::ObjectInfo updated;
+        CHECK(v8::metadata::readObject(file.path(), u"AccountingRegister", u"НашБух", &updated,
+                                       &error));
+        bool found = false;
+        for (const auto& [key, value] : updated.properties) {
+            if (key == u"DATALOCK") {
+                found = value == u"1";
+            }
+        }
+        CHECK(found);
+    }
+    // Удаление убирает ссылку из документа-регистратора, таблицы остаются.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"AccountingRegister", u"НашБух", &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        v8::metadata::ObjectInfo afterInfo;
+        std::u16string afterText;
+        CHECK(v8::metadata::readObject(file.path(), u"Document", u"Регистратор", &afterInfo,
+                                       &error, &afterText));
+        CHECK(afterText.find(u"{1," + registerUuid + u"}") == std::u16string::npos);
+        CHECK(afterText.find(u"{1," + correspondenceUuid + u"}") != std::u16string::npos);
+    }
+    {
+        std::vector<std::u16string> problems;
+        CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+        CHECK(problems.empty());
+    }
+}
+
+

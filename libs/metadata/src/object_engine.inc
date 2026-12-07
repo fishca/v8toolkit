@@ -1124,6 +1124,16 @@ std::u16string_view propertyCaptureTemplate(const detail::ObjectKindEntry& entry
         if (end != std::u16string_view::npos) {
             templateText = templateText.substr(0, end);
         }
+    } else if (std::u16string_view(entry.id) == u"AccountingRegister") {
+        // Заголовок регистра бухгалтерии короче на один элемент при нулевой
+        // длине корректировки периода, поэтому версия заголовка и порождаемые
+        // типы в захват не входят: свойства лежат в блоке `{0,{3,…}}`.
+        const std::size_t start = templateText.find(u"{0,\n{3,");
+        const std::size_t end = templateText.find(u"@STANDARDATTRIBUTES@");
+        if (start != std::u16string_view::npos && end != std::u16string_view::npos &&
+            start < end) {
+            templateText = templateText.substr(start, end - start);
+        }
     }
     return templateText;
 }
@@ -1355,6 +1365,35 @@ std::optional<std::u16string> renderObjectText(
     // он собирается из шаблона и карт типов при записи (ADR-0120).
     if (std::u16string_view(entry.id) == u"ChartOfAccounts") {
         values.emplace_back(u"STANDARDATTRIBUTES", chartOfAccountsStandardAttributes());
+    }
+    // Регистр бухгалтерии: версия заголовка зависит от длины корректировки
+    // периода, а блок стандартных реквизитов — от корреспонденции (ADR-0121).
+    if (std::u16string_view(entry.id) == u"AccountingRegister") {
+        std::u16string adjustment = u"1";
+        std::u16string correspondence = u"0";
+        for (const auto& [key, value] : values) {
+            if (v8::base::equalsIgnoreCase(key, u"PERIODADJUSTMENT")) {
+                adjustment = v8::base::trim(value);
+            } else if (v8::base::equalsIgnoreCase(key, u"CORRESPONDENCE")) {
+                correspondence = v8::base::trim(value);
+            }
+        }
+        bool digitsOnly = !adjustment.empty();
+        for (const char16_t ch : adjustment) {
+            if (!isDigit16(ch)) {
+                digitsOnly = false;
+                break;
+            }
+        }
+        if (!digitsOnly) {
+            setError(error, u"Длина корректировки периода регистра бухгалтерии задаётся "
+                            u"неотрицательным числом");
+            return std::nullopt;
+        }
+        const bool zeroAdjustment = adjustment == u"0";
+        values.emplace_back(u"VERSIONPREFIX", zeroAdjustment ? u"{21," : u"{22,22,");
+        values.emplace_back(u"STANDARDATTRIBUTES",
+                            accountingStandardAttributes(correspondence == u"1"));
     }
     std::u16string text;
     if (!applyObjectPlaceholders(entry.templateText, values, &text, error)) {
@@ -2213,6 +2252,15 @@ bool readObject(const std::filesystem::path& databasePath, std::u16string_view k
         parseInformationRegisterFields(text, &info->fields, nullptr);
     } else if (std::u16string_view(entry->id) == u"AccumulationRegister") {
         parseAccumulationRegisterFields(text, &info->fields, nullptr);
+    } else if (std::u16string_view(entry->id) == u"AccountingRegister") {
+        parseAccountingRegisterFields(text, &info->fields, nullptr);
+        // Длина корректировки периода лежит в конце заголовка, за блоком
+        // стандартных реквизитов, поэтому в захват свойств не попадает.
+        AccountingRegisterSettings settings;
+        if (parseAccountingRegisterSettings(text, &settings, nullptr)) {
+            info->properties.emplace_back(u"PERIODADJUSTMENT",
+                                          numberText(settings.periodAdjustmentLength));
+        }
     }
     if (rawText != nullptr) {
         *rawText = std::move(text);
@@ -2312,6 +2360,8 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
     const bool informationRegister = std::u16string_view(entry->id) == u"InformationRegister";
     const bool accumulationRegister =
         std::u16string_view(entry->id) == u"AccumulationRegister";
+    const bool accountingRegister =
+        std::u16string_view(entry->id) == u"AccountingRegister";
     const auto prepareRegisterFields = [&](std::vector<InformationRegisterFieldDraft>& fields,
                                            bool* hasDimension, bool* hasResource) {
         *hasDimension = false;
@@ -2362,10 +2412,12 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
                             u"добавьте хотя бы одно измерение");
             return false;
         }
-    } else if (accumulationRegister) {
+    } else if (accumulationRegister || accountingRegister) {
+        const std::u16string registerTitle = accountingRegister ? u"Регистр бухгалтерии"
+                                                                : u"Регистр накопления";
         if (prepared.fields.empty()) {
-            setError(error, u"Регистр накопления без ресурсов платформа не принимает: "
-                            u"добавьте хотя бы один ресурс");
+            setError(error, registerTitle + u" без ресурсов платформа не принимает: "
+                              u"добавьте хотя бы один ресурс");
             return false;
         }
         bool hasDimension = false;
@@ -2374,9 +2426,21 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
             return false;
         }
         if (!hasResource) {
-            setError(error, u"Регистр накопления без ресурсов платформа не принимает: "
-                            u"добавьте хотя бы один ресурс");
+            setError(error, registerTitle + u" без ресурсов платформа не принимает: "
+                              u"добавьте хотя бы один ресурс");
             return false;
+        }
+        if (accountingRegister) {
+            // Ресурсы регистра бухгалтерии — числа: другого типа платформа в
+            // этом виде не принимает.
+            for (const InformationRegisterFieldDraft& field : prepared.fields) {
+                if (field.kind == InformationRegisterFieldKind::Resource &&
+                    field.attributeKind != AttributeKind::Number) {
+                    setError(error, u"Ресурсы регистра бухгалтерии числовые: поле «" +
+                                        field.name + u"» имеет другой тип");
+                    return false;
+                }
+            }
         }
         // Платформа не принимает регистр без документа-регистратора, поэтому
         // документ ищется и его описатель правится тем же применением.
@@ -2386,14 +2450,14 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
             recorderName = v8::base::trim(recorderName);
         }
         if (recorderName.empty()) {
-            setError(error, u"Укажите документ-регистратор: платформа не принимает регистр "
-                            u"накопления, который не записывает ни один документ");
+            setError(error, u"Укажите документ-регистратор: платформа не принимает регистр, "
+                            u"движения которого не записывает ни один документ");
             return false;
         }
         const detail::ObjectKindEntry* documentEntry = findObjectKindEntry(u"Document");
         if (documentEntry == nullptr) {
-            setError(error, u"В конфигурации нет вида «Документ»: регистр накопления не "
-                            u"может получить регистратора");
+            setError(error, u"В конфигурации нет вида «Документ»: регистр не может получить "
+                            u"регистратора");
             return false;
         }
         ObjectHeader recorderHeader;
@@ -2420,8 +2484,12 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
         !replaceAccumulationRegisterFields(&descriptorText, prepared.fields, error)) {
         return false;
     }
+    if (accountingRegister &&
+        !replaceAccountingRegisterFields(&descriptorText, prepared.fields, error)) {
+        return false;
+    }
     std::u16string updatedRecorderText;
-    if (accumulationRegister &&
+    if ((accumulationRegister || accountingRegister) &&
         !appendAccumulationRegisterRecorder(recorderText, uuid, &updatedRecorderText, error)) {
         return false;
     }
@@ -2475,7 +2543,7 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
     // Документ-регистратор получает ссылку на регистр тем же применением:
     // описатель документа и его версия готовятся до записи.
     const FileRow* recorderRow = nullptr;
-    if (accumulationRegister) {
+    if (accumulationRegister || accountingRegister) {
         recorderRow = findFile(rows, recorderUuid);
         if (recorderRow == nullptr) {
             setError(error, u"В конфигурации нет файла документа-регистратора");
@@ -2491,8 +2559,21 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
     // таблица без описателя — тот же безвредный «хвост», что оставляет
     // платформа при удалении объекта (ADR-0044, ADR-0113).
     std::uint32_t tableNumber = 0;
-    if (entry->createsTables &&
-        !createObjectTable(editor, *entry, prepared, recorderUuid, uuid, &tableNumber, error)) {
+    if (accountingRegister) {
+        // Таблиц у регистра бухгалтерии до четырёх, и их состав зависит от
+        // настроек описателя, поэтому они создаются после сборки описателя.
+        AccountingRegisterSettings settings;
+        if (!parseAccountingRegisterSettings(descriptorText, &settings, error)) {
+            return false;
+        }
+        if (!createAccountingRegisterTables(editor, uuid, prepared.fields, settings,
+                                            settings.chartUuid, recorderUuid, &tableNumber,
+                                            error)) {
+            return false;
+        }
+    } else if (entry->createsTables &&
+               !createObjectTable(editor, *entry, prepared, recorderUuid, uuid, &tableNumber,
+                                  error)) {
         return false;
     }
     // Первым пишется описатель: если позже что-то сорвётся, в конфигурации
@@ -2502,7 +2583,7 @@ bool addObject(DatabaseEditor& editor, const ObjectDraft& draft, ObjectResult* r
                        u"0", v8::storage::deflateStored(descriptorPayload), error)) {
         return false;
     }
-    if (accumulationRegister) {
+    if (accumulationRegister || accountingRegister) {
         const std::vector<std::uint8_t> recorderPayload = encodePayload(updatedRecorderText);
         if (!replaceFileRow(editor, kConfigTable, *recorderRow,
                             v8::storage::deflateStored(recorderPayload), recorderPayload.size(),
@@ -2562,6 +2643,21 @@ bool updateObject(DatabaseEditor& editor, const ObjectUpdate& update, ObjectResu
             if (v8::base::equalsIgnoreCase(key, u"REGISTERTYPE")) {
                 setError(error, u"Смена вида регистра накопления перестраивает таблицы "
                                 u"движений и итогов: пока это делает платформа");
+                return false;
+            }
+        }
+    }
+    if (std::u16string_view(entry->id) == u"AccountingRegister") {
+        for (const auto& [key, value] : update.properties) {
+            if (v8::base::equalsIgnoreCase(key, u"CORRESPONDENCE") ||
+                v8::base::equalsIgnoreCase(key, u"TOTALSSPLITTING") ||
+                v8::base::equalsIgnoreCase(key, u"PERIODADJUSTMENT") ||
+                v8::base::equalsIgnoreCase(key, u"CHARTOFACCOUNTS")) {
+                // Состав таблиц и блок стандартных реквизитов зависят от этих
+                // настроек: перестроение пока делает платформа.
+                setError(error, u"Смена настройки «" + std::u16string(key) +
+                                    u"» перестраивает таблицы регистра бухгалтерии: пока это "
+                                    u"делает платформа");
                 return false;
             }
         }
@@ -2776,10 +2872,12 @@ bool removeObject(DatabaseEditor& editor, std::u16string_view kind, std::u16stri
     if (!updatedVersions.has_value()) {
         return false;
     }
-    // Регистр накопления удаляется вместе со ссылкой в документе-регистраторе:
-    // иначе документ ссылался бы на несуществующий объект (ADR-0119).
+    // Регистр накопления и бухгалтерии удаляется вместе со ссылкой в
+    // документе-регистраторе: иначе документ ссылался бы на несуществующий
+    // объект (ADR-0119, ADR-0121).
     std::vector<std::pair<const FileRow*, std::u16string>> documentUpdates;
-    if (std::u16string_view(entry->id) == u"AccumulationRegister") {
+    if (std::u16string_view(entry->id) == u"AccumulationRegister" ||
+        std::u16string_view(entry->id) == u"AccountingRegister") {
         for (const FileRow& row : rows) {
             if (row.name.find(u'.') != std::u16string::npos) {
                 continue;

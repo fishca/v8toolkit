@@ -154,6 +154,12 @@ public:
     bool addAccumulationRegisterByName(const QString& name, const QString& recorder,
                                        const QString& resource);
 
+    /// Smoke-путь: создать регистр бухгалтерии с планом счетов, документом-
+    /// регистратором, измерением и ресурсом (`--add-accountingregister`).
+    bool addAccountingRegisterByName(const QString& name, const QString& chart,
+                                     const QString& recorder, const QString& dimension,
+                                     const QString& resource);
+
     /// Графы журнала документов (ADR-0117): диалог, запись и применение без
     /// платформы.  Графа — элемент коллекции `5aee69df-…`, который ссылается на
     /// реквизиты зарегистрированных документов; поле таблицы журнала

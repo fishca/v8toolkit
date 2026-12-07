@@ -177,6 +177,10 @@ int main(int argc, char** argv) {
             i += 3;
             continue;
         }
+        if (argument == QStringLiteral("--add-accountingregister")) {
+            i += 5;
+            continue;
+        }
         if (argument == QStringLiteral("--open-form-xml")) {
             ++i;
             continue;
@@ -282,6 +286,22 @@ int main(int argc, char** argv) {
         if (!window.addAccumulationRegisterByName(arguments.at(addAccumRegisterIndex + 1),
                                                   arguments.at(addAccumRegisterIndex + 2),
                                                   arguments.at(addAccumRegisterIndex + 3))) {
+            catalogFailed = true;
+        }
+    }
+
+    // `--add-accountingregister <имя> <план> <документ> <измерение:тип>
+    // <ресурс:тип>`: тот же путь, что у диалога создания регистра
+    // бухгалтерии (ADR-0121).
+    const int addAccountingRegisterIndex =
+        arguments.indexOf(QStringLiteral("--add-accountingregister"));
+    if (addAccountingRegisterIndex >= 0 && addAccountingRegisterIndex + 5 < arguments.size()) {
+        if (!window.addAccountingRegisterByName(
+                arguments.at(addAccountingRegisterIndex + 1),
+                arguments.at(addAccountingRegisterIndex + 2),
+                arguments.at(addAccountingRegisterIndex + 3),
+                arguments.at(addAccountingRegisterIndex + 4),
+                arguments.at(addAccountingRegisterIndex + 5))) {
             catalogFailed = true;
         }
     }

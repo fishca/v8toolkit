@@ -2,6 +2,7 @@
 
 #include "information_register_dialog.h"
 #include "accumulation_register_dialog.h"
+#include "accounting_register_dialog.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -4298,6 +4299,109 @@ bool MainWindow::addObjectKindFromTree(const std::u16string& kindId) {
         }
         return createObjectKind(draft);
     }
+    if (kind->id == u"AccountingRegister") {
+        // Планы счетов — ссылка описателя, документы — кандидаты в
+        // регистраторы; без них платформа регистр не принимает (ADR-0121).
+        QStringList charts;
+        QStringList documents;
+        for (const v8::metadata::cf::Category& category :
+             cfReader_->configuration().categories) {
+            if (category.guid == u"238e7e88-3c5f-48b2-8a3b-81ebbecb20ed") {
+                for (const v8::metadata::cf::Object& plan : category.objects) {
+                    charts << toQString(plan.name);
+                }
+            }
+            if (category.guid == u"061d872a-5787-460e-95ac-ed74ea3a3e84") {
+                for (const v8::metadata::cf::Object& document : category.objects) {
+                    documents << toQString(document.name);
+                }
+            }
+        }
+        AccountingRegisterDialog dialog(this);
+        dialog.setCharts(charts);
+        dialog.setDocuments(documents);
+        if (dialog.exec() != QDialog::Accepted) {
+            return false;
+        }
+        const AccountingRegisterForm form = dialog.form();
+        if (form.name.trimmed().isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("Регистр бухгалтерии"),
+                                 QStringLiteral("Укажите имя регистра"));
+            return false;
+        }
+        if (form.chart.trimmed().isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("Регистр бухгалтерии"),
+                                 QStringLiteral("Укажите план счетов: платформа не принимает "
+                                                "регистр бухгалтерии без плана"));
+            return false;
+        }
+        if (form.recorder.trimmed().isEmpty()) {
+            QMessageBox::warning(
+                this, QStringLiteral("Регистр бухгалтерии"),
+                QStringLiteral("Укажите документ-регистратор: платформа не принимает "
+                               "регистр, движения которого не записывает ни один документ"));
+            return false;
+        }
+        v8::metadata::ObjectDraft draft;
+        draft.kind = kind->id;
+        draft.name = form.name.toStdU16String();
+        draft.synonym = form.synonym.toStdU16String();
+        draft.comment = form.comment.toStdU16String();
+        draft.recorder = form.recorder.toStdU16String();
+        draft.properties.emplace_back(
+            u"CHARTOFACCOUNTS", u"ChartOfAccounts." + form.chart.toStdU16String());
+        draft.properties.emplace_back(u"CORRESPONDENCE",
+                                      form.correspondence ? u"1" : u"0");
+        draft.properties.emplace_back(u"TOTALSSPLITTING",
+                                      form.totalsSplitting ? u"1" : u"0");
+        draft.properties.emplace_back(
+            u"DATALOCK", form.dataLock == QStringLiteral("Managed") ? u"1" : u"0");
+        draft.properties.emplace_back(
+            u"FULLTEXTSEARCH",
+            form.fullTextSearch == QStringLiteral("DontUse") ? u"0" : u"1");
+        draft.properties.emplace_back(
+            u"PERIODADJUSTMENT",
+            v8::base::fromUtf8(std::to_string(form.periodAdjustment)));
+        bool hasResource = false;
+        for (const AccountingRegisterFieldForm& item : form.fields) {
+            if (item.name.trimmed().isEmpty()) {
+                QMessageBox::warning(this, QStringLiteral("Регистр бухгалтерии"),
+                                     QStringLiteral("У каждого поля должно быть имя"));
+                return false;
+            }
+            v8::metadata::AccountingRegisterFieldDraft field;
+            field.kind = item.kind == QStringLiteral("Resource")
+                             ? v8::metadata::InformationRegisterFieldKind::Resource
+                             : v8::metadata::InformationRegisterFieldKind::Dimension;
+            field.name = item.name.toStdU16String();
+            if (!parseInformationRegisterFieldType(item.type, &field)) {
+                QMessageBox::warning(
+                    this, QStringLiteral("Регистр бухгалтерии"),
+                    QStringLiteral("Неизвестный тип поля «%1»: Строка(20), Число(10,2), Дата, "
+                                   "Булево или Catalog.Имя / Document.Имя")
+                        .arg(item.type));
+                return false;
+            }
+            if (field.kind == v8::metadata::InformationRegisterFieldKind::Resource) {
+                if (field.attributeKind != v8::metadata::AttributeKind::Number) {
+                    QMessageBox::warning(this, QStringLiteral("Регистр бухгалтерии"),
+                                         QStringLiteral("Ресурсы регистра бухгалтерии "
+                                                        "числовые: поле «%1» имеет другой тип")
+                                             .arg(item.name));
+                    return false;
+                }
+                hasResource = true;
+            }
+            draft.fields.push_back(std::move(field));
+        }
+        if (!hasResource) {
+            QMessageBox::warning(this, QStringLiteral("Регистр бухгалтерии"),
+                                 QStringLiteral("Платформа не принимает регистр без ресурсов: "
+                                                "добавьте хотя бы один ресурс"));
+            return false;
+        }
+        return createObjectKind(draft);
+    }
     ObjectDialog dialog(toQString(kind->id), this);
     if (dialog.exec() != QDialog::Accepted) {
         return false;
@@ -4429,6 +4533,47 @@ bool MainWindow::addAccumulationRegisterByName(const QString& name, const QStrin
         return false;
     }
     draft.fields.push_back(std::move(field));
+    return createObjectKind(draft);
+}
+
+bool MainWindow::addAccountingRegisterByName(const QString& name, const QString& chart,
+                                             const QString& recorder, const QString& dimension,
+                                             const QString& resource) {
+    v8::metadata::ObjectDraft draft;
+    draft.kind = u"AccountingRegister";
+    draft.name = name.toStdU16String();
+    draft.recorder = recorder.toStdU16String();
+    draft.properties.emplace_back(u"CHARTOFACCOUNTS",
+                                  u"ChartOfAccounts." + chart.toStdU16String());
+    draft.properties.emplace_back(u"CORRESPONDENCE", u"0");
+    draft.properties.emplace_back(u"TOTALSSPLITTING", u"0");
+    draft.properties.emplace_back(u"DATALOCK", u"0");
+    draft.properties.emplace_back(u"FULLTEXTSEARCH", u"1");
+    draft.properties.emplace_back(u"PERIODADJUSTMENT", u"1");
+    const auto addField = [&](const QString& spec, bool resourceField) {
+        const int colon = spec.indexOf(QLatin1Char(':'));
+        if (colon <= 0) {
+            appendOutput(QStringLiteral("Поле задаётся как имя:тип"));
+            return false;
+        }
+        v8::metadata::AccountingRegisterFieldDraft field;
+        field.kind = resourceField ? v8::metadata::InformationRegisterFieldKind::Resource
+                                   : v8::metadata::InformationRegisterFieldKind::Dimension;
+        field.name = spec.left(colon).toStdU16String();
+        if (!parseInformationRegisterFieldType(spec.mid(colon + 1), &field)) {
+            appendOutput(QStringLiteral("Неизвестный тип поля: ") + spec.mid(colon + 1));
+            return false;
+        }
+        if (resourceField && field.attributeKind != v8::metadata::AttributeKind::Number) {
+            appendOutput(QStringLiteral("Ресурсы регистра бухгалтерии числовые"));
+            return false;
+        }
+        draft.fields.push_back(std::move(field));
+        return true;
+    };
+    if (!addField(dimension, false) || !addField(resource, true)) {
+        return false;
+    }
     return createObjectKind(draft);
 }
 

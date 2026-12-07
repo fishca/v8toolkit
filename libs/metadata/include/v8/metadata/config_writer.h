@@ -349,6 +349,57 @@ bool removeAccumulationRegisterRecorder(std::u16string_view documentText,
 bool accumulationRegisterKindFromText(std::u16string_view descriptorText,
                                       AccumulationRegisterKind* kind);
 
+/// Поле регистра бухгалтерии: измерение или ресурс (коллекции `35b63b9d` и
+/// `63405499` описателя).  Структура поля и черновика та же, что у регистра
+/// сведений; реквизиты, субконто и предопределённые счета пока не пишутся.
+using AccountingRegisterFieldKind = InformationRegisterFieldKind;
+using AccountingRegisterFieldDraft = InformationRegisterFieldDraft;
+using AccountingRegisterFieldInfo = InformationRegisterFieldInfo;
+
+/// Настройки регистра бухгалтерии из заголовка описателя (ADR-0121).
+struct AccountingRegisterSettings {
+    /// `Correspondence`: пара счетов дебета и кредита вместо одного счёта.
+    bool correspondence = false;
+    /// `EnableTotalsSplitting`: разделитель итогов `_SPLITTER`.
+    bool totalsSplitting = false;
+    /// `FullTextSearch` (`Use` по умолчанию).
+    bool fullTextSearch = true;
+    /// `DataLockControlMode`: `Managed` (1) или `Automatic` (0).
+    bool managedLocks = false;
+    /// `PeriodAdjustmentLength`; при нуле поля `_PERIODADJUSTMENT` нет, а
+    /// заголовок описателя на один элемент короче.
+    std::uint32_t periodAdjustmentLength = 1;
+    /// UUID плана счетов из заголовка (`19`-й элемент).
+    std::u16string chartUuid;
+};
+
+/// Заменяет пустые коллекции измерениями и ресурсами в описателе.
+bool replaceAccountingRegisterFields(
+    std::u16string* descriptorText,
+    const std::vector<AccountingRegisterFieldDraft>& fields, std::u16string* error);
+
+/// Читает измерения и ресурсы из описателя регистра бухгалтерии.
+bool parseAccountingRegisterFields(std::u16string_view descriptorText,
+                                   std::vector<AccountingRegisterFieldInfo>* fields,
+                                   std::u16string* error);
+
+/// Читает настройки из заголовка описателя (корреспонденция, блокировка,
+/// полнотекстовый поиск, разделитель итогов, длина корректировки периода и
+/// план счетов).
+bool parseAccountingRegisterSettings(std::u16string_view descriptorText,
+                                     AccountingRegisterSettings* settings,
+                                     std::u16string* error);
+
+/// Создаёт таблицы регистра: `_AccRg<номер>`, `_AccRgAT0<номер>`, при
+/// корреспонденции ещё `_AccRgCT<номер>`, и `_AccRgOpt<номер>`, вместе с
+/// `DBSCHEMA` и `DBNames` (ADR-0121).  Номера таблиц, полей, индексов
+/// измерений и оборотов идут подряд, как у платформы.
+bool createAccountingRegisterTables(
+    v8::storage::DatabaseEditor& editor, const std::u16string& objectUuid,
+    const std::vector<AccountingRegisterFieldDraft>& fields,
+    const AccountingRegisterSettings& settings, const std::u16string& chartUuid,
+    const std::u16string& recorderUuid, std::uint32_t* tableNumber, std::u16string* error);
+
 /// Реквизиты справочника из текущей конфигурации (применённой или
 /// неприменённой — как их видит конфигуратор, ADR-0030).
 bool readCatalogAttributes(const std::filesystem::path& databasePath, std::u16string_view catalog,
