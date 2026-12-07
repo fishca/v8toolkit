@@ -1351,6 +1351,11 @@ std::optional<std::u16string> renderObjectText(
         }
         values.emplace_back(u"STANDARDATTRIBUTES", accumulationStandardAttributes(turnovers));
     }
+    // Блок типов стандартных реквизитов плана счетов одинаков для всех планов:
+    // он собирается из шаблона и карт типов при записи (ADR-0120).
+    if (std::u16string_view(entry.id) == u"ChartOfAccounts") {
+        values.emplace_back(u"STANDARDATTRIBUTES", chartOfAccountsStandardAttributes());
+    }
     std::u16string text;
     if (!applyObjectPlaceholders(entry.templateText, values, &text, error)) {
         return std::nullopt;
@@ -2253,6 +2258,9 @@ bool createObjectTable(DatabaseEditor& editor, const detail::ObjectKindEntry& en
         }
         return createAccumulationRegisterTables(editor, uuid, draft.fields, kind, recorderUuid,
                                                 tableNumber, error);
+    }
+    if (std::u16string_view(entry.id) == u"ChartOfAccounts") {
+        return createChartOfAccountsTable(editor, uuid, tableNumber, error);
     }
     setError(error, u"Вид «" + std::u16string(entry.title) +
                         u"» создаёт таблицы, но движок пока не умеет их создавать");

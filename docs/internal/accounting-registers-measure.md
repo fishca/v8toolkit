@@ -1,0 +1,140 @@
+# Замер регистров бухгалтерии (8.3.27)
+
+Подготовка волны issue #40.  Замер сделан на пустой файловой базе 8.3.27:
+XML-выгрузка демонстрационной конфигурации (`ДемонстрационнаяКонфигурацияУ
+правляемоеПриложение`) загружена `ibcmd config import`, затем в выгрузку
+добавлены план счетов `ТестовыйПлан` и регистр бухгалтерии `ТестовыйБух`,
+применено `ibcmd config apply`.  Варианты: без корреспонденции, с
+корреспонденцией, без измерений, без ресурсов, без документа-регистратора,
+с настройками (`PeriodAdjustmentLength`, `EnableTotalsSplitting`,
+`DataLockControlMode`, `FullTextSearch`), для строковых измерений и
+двух ресурсов.  Сняты описатель `CONFIG`, `DBNames`, `DBSCHEMA`, поля и
+индексы таблиц.
+
+## Что движок уже умеет и чего требует платформа
+
+- Регистр **без ресурсов** платформа не принимает: «У регистра не определено
+  ни одного ресурса».
+- Регистр **без документа-регистратора** не принимает: «Ни один из документов
+  не является регистратором для регистра».
+- Без измерений регистр принимается (таблица без полей измерений).
+- Смена `Correspondence` меняет стандартные реквизиты (см. ниже) и набор
+  таблиц; вызов `config apply` после импорта — код 0.
+
+## Описатель
+
+Вид `AccountingRegister` — коллекция
+`2deed9b8-0056-4ffe-a473-c20a6c32a0bc`.  Корень: `{1,<заголовок>,6,<6
+коллекций>}`.  Заголовок — 31 элемент:
+
+```
+0,1   : 22,22 — при PeriodAdjustmentLength=0 первое число 21 и второй элемент
+        отсутствует (проверено: s-pa0 даёт 30 элементов);
+2..15 : 14 UUID — семь пар: запись, ExtDimensions, набор записей, ключ записи,
+        выборка, список, менеджер;
+16    : {0,{3,{1,0,uuid},имя,синоним,комментарий,0,0,000…,0}};
+17,18 : 1,1 (стандартные команды, справка);
+19    : UUID плана счетов;
+20    : 00000000-… (основная форма списка);
+21    : корреспонденция: 0 или 1;
+22    : DataLockControlMode (0 — Automatic, 1 — Managed);
+23    : EnableTotalsSplitting (0/1);
+24    : FullTextSearch (1 — Use, 0 — DontUse);
+25    : блок стандартных реквизитов {1,{1,N,…}};
+26    : 00000000-…;
+27,28 : представление списка и расширенное представление;
+29    : {0};
+30    : PeriodAdjustmentLength (число; при 0 элемент отсутствует).
+```
+
+Коллекции в корне (порядок как в тексте): измерения
+`35b63b9d-0adf-4625-a047-10ae874c19a3`, макеты
+`3daea016-69b7-4ed4-9453-127911372fe6`, ресурсы
+`63405499-7491-4ce3-ac72-43433cbe4112`, затем три пустые коллекции:
+`7162da60-f7fe-4d78-ad5d-e31700f9af18`, `9d28ee33-9c7e-4a1b-8f13-50aa9b36607b`
+и `d3b5d6eb-4ea2-4610-a3e2-624d4e815934` (реквизиты, формы и команды —
+заполняются платформой при их наличии).
+
+Блок стандартных реквизитов:
+- без корреспонденции — 7 реквизитов: коды `-30, -10, -9, -5, -4, -3, -2`;
+- с корреспонденцией — 6: `-30, -10, -5, -4, -3, -2` (код `-9` — «Correspond»,
+  поле `_CORRESPOND` есть только у некорреспондирующего регистра).
+- Карта типа одна и та же у всех, кроме `-3` (регистратор) и `-2` (период):
+  у них включено «выдавать ошибку» при проверке заполнения (плюс синонимы).
+- UUID типа стандартного реквизита — `510405d3-2a0c-4fea-960a-7fee59b32f9b`.
+
+## Физические таблицы
+
+Имена: движения `_AccRg<NN>`, итоги по счетам `_AccRgAT0<NN>`, итоги по
+корреспонденциям `_AccRgCT<NN>` (только при `Correspondence=true`), опции
+`_AccRgOpt<NN>`.  Номера берутся подряд из внешнего счётчика `DBNames`
+(на замере: `AccRg` 217, поля 218/219, `ByDim` 220, `AccRgAT0` 221,
+`TurnoverDt`/`TurnoverCt`/`Turnover` 222–224, `AccRgCT` 225, `AccRgOpt` 226).
+
+Движения, без корреспонденции: `_PERIOD` DT, `_PERIODADJUSTMENT` N1,
+`_RECORDERRREF` B16, `_LINENO` N9, `_ACTIVE` L, `_CORRESPOND` N1,
+`_ACCOUNTRREF` B16, затем измерения и ресурсы (`_FLD<n>`, у ссылки `RREF`).
+С корреспонденцией вместо `_CORRESPOND`/`_ACCOUNTRREF` — `_ACCOUNTDTRREF` B16
+и `_ACCOUNTCTRREF` B16.
+
+Индексы движений:
+- без корреспонденции: `_ACCRG<NN>_1` уникальный (Period, PeriodAdjustment,
+  Recorder, LineNo), `_2` уникальный (Recorder, LineNo), `_3` (Account, все
+  измерения, Period, PeriodAdjustment, Recorder, LineNo), далее по индексу на
+  измерение `_ACCRG<NN>_<4+i>` (измерение, Period, PeriodAdjustment, Recorder,
+  LineNo);
+- с корреспонденцией: `_1`, `_2`, затем `_3` (AccountDt, …, …) и `_4`
+  (AccountCt, …), затем индексы измерений.
+
+Итоги `_AccRgAT0<NN>`: `_ACCOUNTRREF`, `_PERIOD`, измерения, а на каждый
+ресурс — четыре числовых поля: `<Fld>` (остаток; числовое расширяется на 6
+разрядов: N15,2 → N21,2), `_TURNOVERDT<f>`, `_TURNOVERCT<f>`, `_TURNOVER<f>`;
+`_SPLITTER` N10 **не появляется**, если у ресурса корректные квалификаторы
+(в первом замере ресурс получился `N0` — тогда платформа добавила `_SPLITTER`;
+это артефакт, а не правило).  Индекс — уникальный `_ACCRGAT0<NN>_1`
+(Account, Period, все измерения).
+
+Итоги по корреспонденциям `_AccRgCT<NN>`: `_PERIOD`, `_ACCOUNTDTRREF`,
+`_ACCOUNTCTRREF`, измерения, ресурсы (числа расширены), `_SPLITTER` N10;
+индексы `_ACCRGCT<NN>_1` (Period, AccountDt, AccountCt, измерения, Splitter),
+`_2` (Period, AccountCt, AccountDt, …), `_3` (Period).
+
+Опции `_AccRgOpt<NN>`: `_REGID` B16, `_PERIOD` DT, `_ACTUALPERIOD` L,
+`_PERIODICITY` N2, `_REPETITIONFACTOR` N2, `_USETOTALS` N1, `_MINPERIOD` DT,
+`_USESPLITTER` L, `_MINCALCULATEDPERIOD` DT; индекс `_ACCRGOPT<NN>_1`
+уникальный по `_REGID`.  Платформа создаёт таблицу сама при применении
+структуры; в замере после `config apply` в ней 0 или 2 записи.
+
+`DBSCHEMA`:
+- `{"AccRg<NN>","N",<NN>,"",…}` — поля Period/PeriodAdjustment/Recorder
+  (`{"R",0,0,"Document<NN>",3}`)/LineNo/Active/(Correspond|AccountDt+AccountCt)/
+  Fld<n>, индексы ByPeriod/ByRecorder/ByAccount (или ByAccountDt/ByAccountCt)/
+  ByDim<fieldNumber>;
+- `{"AccRgAT0<NN>","N",…}` — Account, Period, измерения, ресурсы,
+  TurnoverDt/TurnoverCt/Turnover, индекс ByPeriod (Account, Period, измерения);
+- `{"AccRgCT<NN>","N",…}` — Period, AccountDt, AccountCt, измерения, ресурсы,
+  Splitter, индексы ByDt/ByCt/ByPeriod;
+- `{"AccRgOpt<NN>","N",…}` — девять полей, индекс ByRegID.
+
+`DBNames` получает строки: `{uuid,"AccRg",NN}`, на каждое измерение/ресурс —
+`{fieldUuid,"Fld",n}`, на каждое измерение — `{dimUuid,"ByDim",n}`,
+`{uuid,"AccRgAT0",n}`, на каждый ресурс — `{resUuid,"TurnoverDt",n}`,
+`{resUuid,"TurnoverCt",n}`, `{resUuid,"Turnover",n}`, при корреспонденции
+`{uuid,"AccRgCT",n}` и `{uuid,"AccRgOpt",n}`.
+
+## Субконто
+
+Вариант с `ExtDimensionTypes` (план видов характеристик
+`ChartOfCharacteristicTypes.ВидыХарактеристик`, `MaxExtDimensionCount=2`)
+прошёл импорт, но `config apply` упал: «Длина ключа индекса превышает
+максимально допустимую `_AccRgAT1<NN>_1 (… _Value1_TYPE, _Value1_L, _Value1_N,
+_Value1_T, _Value1_S, _Value1_RTRef, _Value1_RRRef)`».  Значит субконто
+требует отдельного замера (план видов характеристик и субконто-поля) и
+уточнения состава ключа итогов.
+
+## Файлы замера
+
+`C:\temp\accreg-measure`: `dump-*` (выгрузки вариантов), `base-*` (базы после
+`config apply`), `config-*` (извлечённые описатели), `schema-*` (записи
+`DBSCHEMA`), `dbnames*.txt`, `plan_maps.json`/`plan_template.txt` (шаблон
+плана счетов, из которого собран `chart_of_accounts_template.h`).

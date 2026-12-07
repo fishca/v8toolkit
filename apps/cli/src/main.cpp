@@ -228,6 +228,9 @@ void printUsage() {
     printLine(u"  v8tool 1cd accumregisterfields <файл.1CD> <имя>  измерения и ресурсы");
     printLine(u"  v8tool 1cd addaccumregister <файл.1CD> <имя> --recorder <Документ> "
               u"--resource <имя:тип> [--dimension <имя:тип>]… [--kind …]");
+    printLine(u"  v8tool 1cd chartsaccounts <файл.1CD>  планы счетов");
+    printLine(u"  v8tool 1cd addchartofaccounts <файл.1CD> <имя> [--synonym <текст>] "
+              u"[--comment <текст>]");
     printLine(u"  v8tool 1cd planforms <файл.1CD> <план>  формы плана обмена");    printLine(u"  v8tool 1cd addplanform <файл.1CD> <план> <имя> [--synonym] [--from]");
     printLine(u"  v8tool 1cd setplanform <файл.1CD> <план> <имя> [--new-name|--synonym]");
     printLine(u"  v8tool 1cd removeplanform <файл.1CD> <план> <имя>  удалить форму плана");
@@ -5032,6 +5035,22 @@ int runOneCd(const std::vector<std::string>& args,
         adjusted.emplace_back("--kind");
         adjusted.emplace_back("AccumulationRegister");
         return runObjectKindCommand("objects", adjusted, paths);
+    }
+    if (subcommand == "chartsaccounts") {
+        std::vector<std::string> adjusted(args);
+        adjusted.emplace_back("--kind");
+        adjusted.emplace_back("ChartOfAccounts");
+        return runObjectKindCommand("objects", adjusted, paths);
+    }
+    if (subcommand == "addchartofaccounts") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool 1cd addchartofaccounts <база> <имя> "
+                       u"[--synonym <текст>] [--comment <текст>] [--dry-run] [--no-backup]");
+            return 2;
+        }
+        std::vector<std::string> adjusted(args);
+        adjusted.insert(adjusted.begin() + 4, "ChartOfAccounts");
+        return runObjectKindCommand("addobject", adjusted, paths);
     }
     if (subcommand == "accumregisterfields") {
         if (args.size() < 5) {

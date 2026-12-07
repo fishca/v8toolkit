@@ -9082,3 +9082,185 @@ V8_TEST(metadata_information_register_round_trip) {
         }
     }
 }
+
+V8_TEST(metadata_chart_of_accounts_round_trip) {
+    TempFile file("chart_of_accounts");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string planUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"ChartOfAccounts";
+        draft.name = u"НашПлан";
+        draft.synonym = u"Наш план счетов";
+        draft.comment = u"План для теста";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        planUuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    v8::metadata::ObjectInfo info;
+    std::u16string descriptor;
+    CHECK(v8::metadata::readObject(file.path(), u"ChartOfAccounts", u"НашПлан", &info, &error,
+                                   &descriptor));
+    CHECK_EQ(info.name, u"НашПлан");
+    CHECK_EQ(info.synonym, u"Наш план счетов");
+    CHECK_EQ(info.comment, u"План для теста");
+    CHECK(info.properties.empty());
+    // Заголовок плана — семь пар TypeId/ValueId, заполнители подставлены.
+    // Переводы строк в шаблоне зависят от компилятора (MSVC сводит CRLF к LF),
+    // поэтому проверяется структура, а не конкретный перевод строки.
+    CHECK(descriptor.rfind(u"{1,", 0) == 0);
+    CHECK(descriptor.find(u"{32,") != std::u16string::npos);
+    CHECK(descriptor.find(u"@UUID@") == std::u16string::npos);
+    CHECK(descriptor.find(u"@NAME@") == std::u16string::npos);
+    CHECK(descriptor.find(u"@ATTRMAP") == std::u16string::npos);
+    CHECK(descriptor.find(u"\"НашПлан\"") != std::u16string::npos);
+    // Блок стандартных реквизитов: десять реквизитов, начинается с «Порядка».
+    CHECK(descriptor.find(u"{1,10,") != std::u16string::npos);
+    CHECK(descriptor.find(u"{-28},") != std::u16string::npos);
+    CHECK_EQ(planUuid.size(), 36u);
+
+    const auto readSchema = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* schema = database->findTable(u"DBSCHEMA");
+        if (schema == nullptr) {
+            return false;
+        }
+        std::vector<std::uint8_t> payload;
+        if (!readBlobPayload(*schema, 0, u"SERIALIZEDDATA", payload, &error)) {
+            return false;
+        }
+        *out = textOfPayload(payload);
+        return true;
+    };
+    const auto readDbNames = [&](std::u16string* out) {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        if (database == nullptr) {
+            return false;
+        }
+        const v8::storage::Table* params = database->findTable(u"PARAMS");
+        if (params == nullptr) {
+            return false;
+        }
+        std::vector<FileRecord> rows;
+        if (!readFiles(*params, rows, &error)) {
+            return false;
+        }
+        for (const FileRecord& row : rows) {
+            if (row.name == u"DBNames") {
+                *out = v8::base::fromUtf8(textOf(row));
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto numberAfter = [](std::u16string_view text, std::u16string_view marker) {
+        std::u16string number;
+        const std::size_t at = text.find(marker);
+        if (at == std::u16string_view::npos) {
+            return number;
+        }
+        std::size_t pos = at + marker.size();
+        while (pos < text.size() && text[pos] >= u'0' && text[pos] <= u'9') {
+            number.push_back(text[pos]);
+            ++pos;
+        }
+        return number;
+    };
+
+    std::u16string dbNames;
+    CHECK(readDbNames(&dbNames));
+    const std::u16string table = numberAfter(dbNames, u"{" + planUuid + u",\"Acc\",");
+    CHECK(!table.empty());
+    std::u16string schema;
+    CHECK(readSchema(&schema));
+    CHECK(schema.find(u"{\"Acc" + table + u"\",\"N\"," + table + u",\"\",") !=
+          std::u16string::npos);
+    CHECK(schema.find(u"{\"ByPredefinedIDNotUniq\",0,") != std::u16string::npos);
+    CHECK(schema.find(u"{\"ByCode\",1,") != std::u16string::npos);
+    CHECK(schema.find(u"{\"ByParentOrder\",1,") != std::u16string::npos);
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            const v8::storage::Table* accounts = database->findTable(u"_Acc" + table);
+            CHECK(accounts != nullptr);
+            if (accounts != nullptr) {
+                CHECK(accounts->findField(u"_IDRREF") != nullptr);
+                CHECK(accounts->findField(u"_VERSION") != nullptr);
+                CHECK(accounts->findField(u"_MARKED") != nullptr);
+                CHECK(accounts->findField(u"_PREDEFINEDID") != nullptr);
+                CHECK(accounts->findField(u"_PARENTIDRREF") != nullptr);
+                CHECK(accounts->findField(u"_CODE") != nullptr);
+                CHECK(accounts->findField(u"_DESCRIPTION") != nullptr);
+                CHECK(accounts->findField(u"_ORDERFIELD") != nullptr);
+                CHECK(accounts->findField(u"_KIND") != nullptr);
+                CHECK(accounts->findField(u"_OFFBALANCE") != nullptr);
+            }
+        }
+    }
+    {
+        std::vector<std::u16string> problems;
+        CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+        CHECK(problems.empty());
+    }
+    // Переименование и правка синонима идут общим движком.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectUpdate update;
+        update.kind = u"ChartOfAccounts";
+        update.name = u"НашПлан";
+        update.newName = u"План2";
+        update.synonym = u"План счетов 2";
+        v8::metadata::ObjectResult result;
+        CHECK(v8::metadata::updateObject(*editor, update, &result, &error));
+        CHECK(editor->save(&error));
+    }
+    v8::metadata::ObjectInfo renamed;
+    CHECK(v8::metadata::readObject(file.path(), u"ChartOfAccounts", u"План2", &renamed, &error,
+                                   &descriptor));
+    CHECK_EQ(renamed.synonym, u"План счетов 2");
+    // Удаление убирает описатель, таблица остаётся, как у платформы.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeObject(*editor, u"ChartOfAccounts", u"План2", &error));
+        CHECK(editor->save(&error));
+    }
+    std::vector<v8::metadata::ObjectInfo> plans;
+    CHECK(v8::metadata::listObjects(file.path(), u"ChartOfAccounts", &plans, &error));
+    CHECK(plans.empty());
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database != nullptr) {
+            CHECK(database->findTable(u"_Acc" + table) != nullptr);
+        }
+    }
+    {
+        std::vector<std::u16string> problems;
+        CHECK(v8::storage::verifyDatabase(file.path(), true, problems, &error));
+        CHECK(problems.empty());
+    }
+}
