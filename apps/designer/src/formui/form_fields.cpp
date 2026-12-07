@@ -244,15 +244,29 @@ LineEdit::LineEdit(QWidget* parent) : QLineEdit(parent) {
     updatePalette();
     // Fluent-рамка: 4 px радиуса и одна обводка.  Высота остаётся 25 px,
     // поэтому поле не съезжает относительно сетки формы 1С.
+    applyFieldStyle();
+}
+
+void LineEdit::applyFieldStyle() {
+    // Рамку и скругление рисует QSS: своя квадратная обводка поверх неё
+    // давала двойной контур и срезала углы.
+    const QColor textColor =
+        valueColor_.isValid() ? valueColor_ : style::kText;
     setStyleSheet(QStringLiteral("QLineEdit { background: %1; border: 1px solid %2;"
                                  " border-radius: %3px; color: %4; }"
                                  "QLineEdit:focus { border-color: %5; }"
                                  "QLineEdit:read-only { background: %6; }"
                                  "QLineEdit:disabled { background: %6; color: %7; }")
                       .arg(style::kFieldBackground.name(), style::kFieldBorder.name(),
-                           QString::number(style::kFieldRadius), style::kText.name(),
+                           QString::number(style::kFieldRadius), textColor.name(),
                            style::kFocus.name(), style::kReadonlyBackground.name(),
                            style::kDisabledText.name()));
+}
+
+void LineEdit::setValueColor(const QColor& color) {
+    valueColor_ = color;
+    applyFieldStyle();
+    updatePalette();
 }
 
 void LineEdit::setFieldButton(FieldButton button) {
@@ -578,13 +592,13 @@ void RadioButton::paintEvent(QPaintEvent*) {
     painter.setRenderHint(QPainter::Antialiasing, true);
     const int top = (height() - style::kCheckSize) / 2;
     const QRectF circle(0.5, top + 0.5, style::kCheckSize - 1, style::kCheckSize - 1);
-    painter.setPen(isEnabled() ? (isChecked() ? style::kFocus : style::kFieldBorder)
+    painter.setPen(isEnabled() ? (isChecked() ? style::kGreen : style::kFieldBorder)
                                : style::kButtonDisabledBorder);
     painter.setBrush(isEnabled() ? style::kFieldBackground : style::kReadonlyBackground);
     painter.drawEllipse(circle);
     if (isChecked()) {
         painter.setPen(Qt::NoPen);
-        painter.setBrush(isEnabled() ? style::kFocus : style::kDisabledText);
+        painter.setBrush(isEnabled() ? style::kGreen : style::kDisabledText);
         painter.drawEllipse(circle.center(), 3.0, 3.0);
     }
     painter.setRenderHint(QPainter::Antialiasing, false);

@@ -10,6 +10,25 @@ int unitsToPx(int units, int minimum, int maximum) {
     return std::clamp(units * kUnitPx, minimum, maximum);
 }
 
+/// Есть ли в контейнере таблица, заполняющая высоту.  Вложенная всплывающая
+/// группа не считается: её таблица живёт в отдельном окне и не растягивает
+/// подвал формы.
+bool hasGrowingTable(const v8::form::Item& item) {
+    if (item.type == v8::form::ItemType::Table) {
+        return stretchesVertically(item);
+    }
+    if (item.type == v8::form::ItemType::Group && item.hasBehavior &&
+        item.behavior == v8::form::GroupBehavior::PopUp) {
+        return false;
+    }
+    for (const v8::form::Item& child : item.children) {
+        if (hasGrowingTable(child)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 bool stretchesHorizontally(const v8::form::Item& item) {
@@ -27,15 +46,47 @@ bool stretchesVertically(const v8::form::Item& item) {
 }
 
 bool growsVertically(const v8::form::Item& item) {
+    // Страницы забирают свободную высоту формы: белая область закладок в 1С
+    // всегда тянется до подвала, даже если на странице нет таблицы.
+    if (item.type == v8::form::ItemType::Group && item.groupKind == 3) {
+        return true;
+    }
+    // Растяжение считаем по самому элементу.  Иначе VerticalStretch
+    // одного поля («Отклонено») растягивал бы весь подвал формы на половину
+    // окна: в 1С оно выравнивает поле внутри панели итогов, а не панель.
     if (verticalWeight(item) > 0) {
         return true;
     }
+    // Контейнер с таблицей заполняет высоту страницы, как таблица в 1С.
+    return hasGrowingTable(item);
+}
+
+bool isHorizontal(const v8::form::Item& item) {
+    if (item.orientation == 1) {
+        return true;
+    }
+    if (item.orientation == 0) {
+        return false;
+    }
+    // Ориентация не задана: `<Group>` в XML нет.  У группы из полей 1С
+    // ставит их в строку (преамбула документа), а группу из вложенных
+    // групп — в столбец (подвал «Итоги / Состояние ЭДО»).
+    bool hasField = false;
     for (const v8::form::Item& child : item.children) {
-        if (growsVertically(child)) {
-            return true;
+        if (!child.visible) {
+            continue;
+        }
+        if (child.type == v8::form::ItemType::Group ||
+            child.type == v8::form::ItemType::Table) {
+            return false;
+        }
+        if (child.type == v8::form::ItemType::Field ||
+            child.type == v8::form::ItemType::Decoration ||
+            child.type == v8::form::ItemType::Button) {
+            hasField = true;
         }
     }
-    return false;
+    return hasField;
 }
 
 int horizontalWeight(const v8::form::Item& item) {

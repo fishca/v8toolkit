@@ -23,6 +23,21 @@ enum class ItemType {
     AutoCommandBar,
 };
 
+/// Kind of the value of an object metadata attribute.  `Form.xml` stores only
+/// the layout: whether an input field is a date editor, a drop-down of enum
+/// values or a multiline text is decided by the type of the attribute the
+/// field points to (see parseObjectInfoXml / applyObjectInfo).
+enum class ValueKind {
+    Unknown,
+    String,
+    UnlimitedString,
+    Date,
+    Boolean,
+    Number,
+    Reference,
+    Enum,
+};
+
 /// Kind of a field, from the integer immediately before the element name.
 /// The values are the platform class numbers, confirmed against Form.xml on
 /// 583 fields of 26 forms in qtv8reader.
@@ -126,6 +141,48 @@ struct Item {
     /// Число колонок горизонтальной группы (`ColumnsCount` в XML); 0 — не
     /// задано, элементы идут одной строкой.
     int columnsCount = 0;
+    /// Горизонтальное выравнивание содержимого группы в родителе
+    /// (`GroupHorizontalAlign`): -1 — не задано, 0 — левое, 1 — по центру,
+    /// 2 — правое.  Ссылка «Итого» подвала прижата к правому краю.
+    int groupHorizontalAlign = -1;
+    /// Вертикальное выравнивание элемента в горизонтальном ряду
+    /// (`VerticalAlign`): -1 — не задано, 0 — верх, 1 — центр, 2 — низ.
+    /// Так «Отклонено» стоит в нижней строке панели итогов.
+    int verticalAlign = -1;
+    /// Выравнивание значения поля (`HorizontalAlign`): -1 — не задано,
+    /// 0 — левое, 1 — центр, 2 — правое.  Суммы в 1С выровнены вправо.
+    int horizontalAlign = -1;
+    /// Имена `style:…` из формы: фон панели итогов и цвет отклонённой суммы.
+    /// Рендерер переводит их в цвета палитры, а не в конкретные значения 1С.
+    std::u16string backColor;
+    std::u16string textColor;
+    /// `<Hiperlink>true</Hiperlink>`: поле-надпись рисует значение ссылкой.
+    bool hyperlink = false;
+    /// `<ChoiceButton>`/`<ChoiceButtonRepresentation>`: у поля есть кнопка
+    /// «…» выбора; `ShowInInputField` рисует её внутри поля ввода.
+    bool choiceButton = false;
+    bool choiceButtonInField = false;
+    /// `<DropListButton>` и `<OpenButton>`: умолчания платформы зависят от
+    /// типа значения, поэтому отсутствие тега остаётся -1, и вид поля решает
+    /// `valueKind`.
+    std::int8_t dropListButton = -1;
+    std::int8_t openButton = -1;
+    /// `<ListChoiceMode>true</ListChoiceMode>`/`<TextEdit>false</TextEdit>`:
+    /// поле — список без ввода текста.
+    bool listChoiceMode = false;
+    bool textEdit = true;
+    /// `<TitleDataPath>` всплывающей группы: заголовок берётся из реквизита
+    /// формы («Итого» панели сумм).
+    std::u16string titleDataPath;
+    /// `<LocationInCommandBar>`: `InAdditionalSubmenu` — команда спрятана в
+    /// «Еще», а не стоит на панели.
+    std::u16string locationInCommandBar;
+    /// Синоним реквизита объекта метаданных: в форме хранятся только
+    /// заголовки, а «Отклонено» и «Цена включает НДС» — синонимы реквизитов
+    /// документа (см. applyObjectInfo).
+    std::u16string synonym;
+    /// Тип значения, выведенный из метаданных объекта.
+    ValueKind valueKind = ValueKind::Unknown;
     /// Страницы с `PagesRepresentation=None` показываются содержимым без
     /// полосы закладок — так 1С прячет служебные страницы совместимости.
     bool pagesAsTabs = true;
@@ -164,14 +221,49 @@ struct Attribute {
     /// Type hint from the attribute record, e.g. "Строка(40)"; empty when the
     /// record does not carry it.
     std::u16string typeHint;
+    /// Вид значения из записи `<Type>` формы: по нему поля-итоги (реквизиты
+    /// формы без «Объект.») получают числовой вид и показывают «0».
+    ValueKind kind = ValueKind::Unknown;
+    bool multiLine = false;
     /// Для реквизита-таблицы значений — колонки из XML-выгрузки.
     std::vector<Attribute> columns;
 };
+
+/// Вид значения по записи типа 1С (`xs:dateTime`, `cfg:CatalogRef.…`,
+/// `cfg:DefinedType.ДенежнаяСумма…`) и длине строки: 0 — строка
+/// неограниченной длины.  Общий для реквизитов формы и объекта.
+ValueKind valueKindFromTypeName(std::u16string_view typeName, int stringLength = -1);
 
 /// Form command (команда формы).
 struct Command {
     std::u16string name;
     std::u16string synonym;
+};
+
+/// One attribute of the metadata object the form belongs to.  `Form.xml`
+/// carries titles and layout only; the type of `Объект.Комментарий` — строка
+/// неограниченной длины — lives in `Documents/АвансовыйОтчет.xml`, and that
+/// type decides whether the field is a multiline editor, a date picker or a
+/// drop-down list (ADR-0127).
+struct ObjectAttribute {
+    std::u16string name;
+    std::u16string synonym;
+    ValueKind kind = ValueKind::Unknown;
+    /// First type record as written by the platform, e.g. "xs:dateTime" or
+    /// "cfg:CatalogRef.Организации"; kept for the inspector and diagnostics.
+    std::u16string typeName;
+    bool multiLine = false;
+    std::vector<ObjectAttribute> columns;
+};
+
+/// Metadata object of a form: a document, catalog, data processor, …
+struct ObjectInfo {
+    /// Collection element name from the dump, e.g. "Document".
+    std::u16string kind;
+    std::u16string name;
+    std::u16string synonym;
+    std::vector<ObjectAttribute> attributes;
+    std::vector<ObjectAttribute> tabularSections;
 };
 
 /// Вертикальная прокрутка формы (`<VerticalScroll>`).  Значения повторяют
@@ -200,6 +292,9 @@ struct Form {
     std::vector<Item> items;
     std::vector<Attribute> attributes;
     std::vector<Command> commands;
+    /// Описание объекта метаданных, если оно было подставлено
+    /// (`applyObjectInfo`); пустое имя — метаданные не загружены.
+    ObjectInfo object;
 };
 
 /// True when the payload starts with a managed-form root list (`{3,` or
@@ -217,6 +312,16 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
 /// одним деревом элементов: XML даёт заголовки, DataPath, страницы, команды и
 /// колонки таблиц, которых в двоичном потоке нет.
 bool parseFormXml(std::u16string_view xml, Form* form, std::u16string* error = nullptr);
+
+/// Разбирает XML-описание объекта конфигурации (`Documents/АвансовыйОтчет.xml`
+/// выгрузки): синонимы, типы и признак многострочности реквизитов.
+bool parseObjectInfoXml(std::u16string_view xml, ObjectInfo* info,
+                        std::u16string* error = nullptr);
+
+/// Подставляет в форму синонимы и типы реквизитов объекта: поля получают
+/// подпись «Отклонено»/«Цена включает НДС», тип даты и многострочный
+/// комментарий.  Повторный вызов с другим объектом не накапливает данные.
+void applyObjectInfo(const ObjectInfo& info, Form* form);
 
 /// Human-readable Russian names for the viewer tree.
 std::u16string itemTypeTitle(ItemType type);

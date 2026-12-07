@@ -124,7 +124,8 @@ ADR фиксирует **почему** решение принято, каки�
 | [0123](0123-chart-of-characteristic-types.md) | Планы видов характеристик без платформы | implemented |
 | [0124](0124-qlementine-style.md) | Qlementine — оболочка и диалоги конфигуратора целиком | implemented |
 | [0125](0125-form-grid-layout.md) | Полная сетка управляемой формы: растяжения, колонки и прокрутка | implemented |
-| [0126](0126-field-widths-and-captions.md) | Ширины полей, колонка подписей и пустая таблица как в 1С | implemented |
+| [0126](0126-field-widths-and-captions.md) | Ширины полей, колонка подписей и пустая таблица как в 1С | implemented, дополнен [0127](0127-form-metadata-and-footer.md) |
+| [0127](0127-form-metadata-and-footer.md) | Синонимы реквизитов, подвал и командная панель формы как в 1С | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

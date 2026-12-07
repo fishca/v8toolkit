@@ -71,6 +71,9 @@ public:
         return buttonKind_;
     }
     void setFieldButtonHandler(std::function<void()> handler);
+    /// Цвет значения (`TextColor` формы): отклонённая сумма в 1С красная.
+    /// Невалидный цвет возвращает обычный цвет текста гаммы.
+    void setValueColor(const QColor& color);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -87,10 +90,12 @@ private:
     void activateFieldButton();
     void positionFieldButton();
     void updatePalette();
+    void applyFieldStyle();
 
     FieldButton buttonKind_ = FieldButton::None;
     QWidget* button_ = nullptr;
     std::function<void()> buttonHandler_;
+    QColor valueColor_;
 };
 
 /// Многострочное поле ввода: та же рамка, что у однострочного, но с

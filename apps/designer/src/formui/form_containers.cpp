@@ -75,6 +75,16 @@ void Group::setCollapsed(bool collapsed) {
     updateMargins();
 }
 
+void Group::setBackground(const QColor& color) {
+    background_ = color;
+    if (color.isValid()) {
+        // Панель с фоном в 1С занимает ширину содержимого, а не всю форму:
+        // «Состояние ЭДО» шире своих полей не растягивается.
+        setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+    }
+    update();
+}
+
 void Group::updateMargins() {
     const bool title = hasTitle();
     if (collapsed_) {
@@ -97,6 +107,12 @@ void Group::updateMargins() {
 void Group::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.setFont(font());
+
+    // Фон панели итогов 1С: сплошная заливка без рамки, поля внутри остаются
+    // белыми.  Цвет берётся из палитры формы, а не из выгрузки 1С.
+    if (background_.isValid() && !collapsed_) {
+        painter.fillRect(rect(), background_);
+    }
 
     if (frameVisible_ && !collapsed_) {
         painter.setPen(style::kBorderStrong);

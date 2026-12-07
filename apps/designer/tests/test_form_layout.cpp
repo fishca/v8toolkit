@@ -122,3 +122,47 @@ V8_TEST(form_layout_fixed_max_width_is_a_size) {
     CHECK_EQ(v8::formui::layout::widthUnits(group), -1);
     CHECK_EQ(v8::formui::layout::fixedWidth(group), -1);
 }
+
+V8_TEST(form_layout_group_without_orientation_follows_1c) {
+    // Без <Group> платформа не пишет ориентацию.  1С ставит группу из полей
+    // в строку («Статус», «от», «Основание»), а группу из вложенных групп —
+    // в столбец (подвал «Итоги / Состояние ЭДО»).
+    v8::form::Item fields = item(v8::form::ItemType::Group);
+    fields.groupKind = 5;
+    fields.orientation = -1;
+    fields.children.push_back(item(v8::form::ItemType::Field));
+    CHECK(v8::formui::layout::isHorizontal(fields));
+
+    v8::form::Item nested = item(v8::form::ItemType::Group);
+    nested.groupKind = 5;
+    nested.orientation = -1;
+    nested.children.push_back(item(v8::form::ItemType::Group));
+    CHECK(!v8::formui::layout::isHorizontal(nested));
+
+    // Явная ориентация главнее: Vertical остаётся столбцом даже из полей.
+    v8::form::Item vertical = fields;
+    vertical.orientation = 0;
+    CHECK(!v8::formui::layout::isHorizontal(vertical));
+    vertical.orientation = 1;
+    CHECK(v8::formui::layout::isHorizontal(vertical));
+}
+
+V8_TEST(form_layout_pages_fill_free_height) {
+    // Белая область закладок в 1С тянется до подвала, даже если на странице
+    // нет таблицы.
+    v8::form::Item pages = item(v8::form::ItemType::Group);
+    pages.groupKind = 3;
+    pages.children.push_back(item(v8::form::ItemType::Field));
+    CHECK(v8::formui::layout::growsVertically(pages));
+
+    // VerticalStretch одного поля не растягивает весь подвал формы: поле
+    // выравнивается внутри панели итогов, а не панель — на пол-окна.
+    v8::form::Item sums = item(v8::form::ItemType::Group);
+    sums.groupKind = 5;
+    v8::form::Item field = item(v8::form::ItemType::Field);
+    field.hasVerticalStretch = true;
+    field.verticalStretch = true;
+    sums.children.push_back(field);
+    CHECK(!v8::formui::layout::growsVertically(sums));
+    CHECK(v8::formui::layout::growsVertically(field));
+}

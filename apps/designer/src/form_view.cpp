@@ -92,6 +92,12 @@ v8::formui::Glyph buttonGlyph(const v8::form::Item& item) {
     if (has("запис") || has("save")) {
         return v8::formui::Glyph::Save;
     }
+    if (has("провести") || has("провед") || has("post")) {
+        return v8::formui::Glyph::Post;
+    }
+    if (has("открыть") || has("opengo") || has("open")) {
+        return v8::formui::Glyph::Open;
+    }
     if (has("печат") || has("print")) {
         return v8::formui::Glyph::Print;
     }
@@ -139,6 +145,25 @@ QString humanizeName(const std::u16string& name) {
     return result;
 }
 
+/// Цвет панели итогов и служебных значений из `<BackColor>`/`<TextColor>`
+/// формы.  1С хранит ссылку на элемент стиля (`style:ИтогиФон`), а не цвет:
+/// просмотрщик берёт соответствующий цвет своей гаммы.
+QColor styleTokenColor(const std::u16string& token) {
+    if (token.empty()) {
+        return {};
+    }
+    if (token == u"style:ИтогиФон") {
+        return v8::formui::style::kHover;
+    }
+    if (token == u"style:SpecialTextColor") {
+        return v8::formui::style::kDanger;
+    }
+    if (token == u"style:ГиперссылкаЦвет") {
+        return v8::formui::style::kLink;
+    }
+    return {};
+}
+
 QString fieldCaption(const v8::form::Form& form, const v8::form::Item& item) {
     if (!item.title.empty()) {
         return toQString(item.title);
@@ -155,6 +180,12 @@ QString fieldCaption(const v8::form::Form& form, const v8::form::Item& item) {
             }
             return toQString(attribute.name);
         }
+    }
+    // Синоним реквизита объекта метаданных: в форме хранятся только заголовки,
+    // а «Отклонено», «Получен аванс» и «Цена включает НДС» живут в описании
+    // документа (applyObjectInfo).
+    if (!item.synonym.empty()) {
+        return toQString(item.synonym);
     }
     if (key == u"Description") {
         return QStringLiteral("Наименование");
@@ -183,6 +214,40 @@ QString fieldCaption(const v8::form::Form& form, const v8::form::Item& item) {
         return QStringLiteral("Ссылка");
     }
     return key.empty() ? QStringLiteral("Поле") : humanizeName(key);
+}
+
+/// Кнопка «перейти» справа от ссылочного поля.  В XML она включается
+/// `<OpenButton>`, а при отсутствии тега платформа показывает её для ссылок:
+/// у «Организации» и «Подразделения» кнопка есть, у «Валюты» выключена явно,
+/// у списка выбора (`ListChoiceMode`) её нет.
+bool wantsOpenButton(const v8::form::Item& item, v8::form::ValueKind kind) {
+    if (item.fieldKind != v8::form::FieldKind::Input &&
+        item.fieldKind != v8::form::FieldKind::Unknown) {
+        return false;
+    }
+    if (item.listChoiceMode) {
+        return false;
+    }
+    if (item.openButton >= 0) {
+        return item.openButton == 1;
+    }
+    return kind == v8::form::ValueKind::Reference;
+}
+
+/// Поле выпадающего списка: явный `<ListChoiceMode>`, включённый
+/// `<DropListButton>` или перечисление.  Строки и даты остаются полями ввода.
+bool wantsDropDown(const v8::form::Item& item, v8::form::ValueKind kind) {
+    if (item.listChoiceMode) {
+        return true;
+    }
+    if (item.dropListButton == 0) {
+        return false;
+    }
+    if (kind == v8::form::ValueKind::Enum ||
+        kind == v8::form::ValueKind::Reference) {
+        return true;
+    }
+    return item.dropListButton == 1;
 }
 
 QString itemKindLabel(const v8::form::Item& item) {
@@ -1446,11 +1511,15 @@ void FormView::fillPreview() {
     // Ширина поверхности — как у окна 1С: сложная форма открывается в
     // естественной ширине содержимого, а не сжимается до 900 px и не режет
     // командную панель и правую колонку шапки.  Простой форме по-прежнему
-    // хватает ширины панели.
-    previewContent_->setMinimumWidth(
-        hasComplexLayout(hasComplexLayout, form_.items)
-            ? std::max(900, previewContent_->minimumSizeHint().width())
-            : 600);
+    // хватает ширины панели.  Высота — как у окна формы 1С: белая область
+    // закладок занимает свободное место, а не обрывается под последним полем.
+    if (hasComplexLayout(hasComplexLayout, form_.items)) {
+        const QSize natural = previewContent_->minimumSizeHint();
+        previewContent_->setMinimumWidth(std::max(980, natural.width()));
+        previewContent_->setMinimumHeight(std::max(620, natural.height()));
+    } else {
+        previewContent_->setMinimumWidth(600);
+    }
 
     // `<VerticalScroll>` — свойство формы 1С.  У групп своей прокрутки в
     // формате нет; группу с явной высотой прокручивает QScrollArea, которую
@@ -1518,7 +1587,7 @@ int FormView::captionColumnWidth(const std::vector<v8::form::Item>& items) const
             if (ownContainer) {
                 continue;
             }
-            if (item.orientation == 1) {
+            if (v8::formui::layout::isHorizontal(item)) {
                 width = std::max(width, captionColumnWidth(item.children));
             }
         }
@@ -1541,6 +1610,25 @@ void FormView::addItemsToLayout(QVBoxLayout* layout,
         }
         registerWidget(item, widget);
         applyItemGeometry(widget, item);
+        // Всплывающая группа с выравниванием вправо (ссылка «Итого» подвала):
+        // её ширина — явный Width, поэтому ссылка стоит там же, где её рисует
+        // 1С, а не растягивается на всю форму.
+        if (item.behavior == v8::form::GroupBehavior::PopUp &&
+            item.groupHorizontalAlign >= 0) {
+            auto* row = new QWidget(previewContent_);
+            auto* rowLayout = new QHBoxLayout(row);
+            rowLayout->setContentsMargins(0, 0, 0, 0);
+            rowLayout->setSpacing(0);
+            if (item.groupHorizontalAlign == 2 || item.groupHorizontalAlign == 1) {
+                rowLayout->addStretch(1);
+            }
+            rowLayout->addWidget(widget);
+            if (item.groupHorizontalAlign == 1) {
+                rowLayout->addStretch(1);
+            }
+            layout->addWidget(row);
+            continue;
+        }
         // Вертикальное место получают элементы, которые в 1С заполняют
         // свободную высоту: поля с VerticalStretch=true, таблицы (у них это
         // умолчание) и контейнеры, внутри которых такая таблица есть.
@@ -1589,7 +1677,7 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
     using namespace v8::formui::layout;
     bool hasChildren = false;
 
-    if (item.orientation == 1) {
+    if (isHorizontal(item)) {
         if (item.columnsCount > 1) {
             // Группа с ColumnsCount: элементы идут построчно по N колонок;
             // колонки делят ширину поровну, как сетка 1С.
@@ -1634,6 +1722,10 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
         auto* rowLayout = new QHBoxLayout(row);
         rowLayout->setContentsMargins(0, 0, 0, 0);
         rowLayout->setSpacing(8);
+        // В горизонтальном ряду у каждого поля своя подпись: в 1С «Номер»
+        // и «от:» стоят вплотную к своим полям, а не по общей колонке формы.
+        const int savedRowCaption = captionWidth_;
+        captionWidth_ = 0;
         bool anyStretch = false;
         for (const v8::form::Item& child : item.children) {
             if (!child.visible) {
@@ -1649,12 +1741,22 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
             // выключенном растяжении Width фиксирует ширину.
             const int weight = horizontalWeight(child);
             rowLayout->addWidget(widget, weight);
+            // VerticalAlignBottom ставит «Отклонено» в нижнюю строку панели
+            // итогов, где соседние колонки занимают две строки.
+            if (child.verticalAlign == 2) {
+                rowLayout->setAlignment(widget, Qt::AlignBottom);
+            } else if (child.verticalAlign == 1) {
+                rowLayout->setAlignment(widget, Qt::AlignVCenter);
+            } else if (child.verticalAlign == 0) {
+                rowLayout->setAlignment(widget, Qt::AlignTop);
+            }
             anyStretch = anyStretch || weight > 0;
             hasChildren = true;
         }
         if (!anyStretch) {
             rowLayout->addStretch(1);
         }
+        captionWidth_ = savedRowCaption;
         if (hasChildren) {
             body->addWidget(row);
         } else {
@@ -1681,7 +1783,20 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
             weight = 1;
         }
         anyStretch = anyStretch || weight > 0;
-        body->addWidget(widget, weight);
+        // Выравнивание по горизонтали внутри вертикального контейнера:
+        // ссылка «Итого» прижата вправо, серая панель итогов занимает ширину
+        // содержимого, а не всей формы.
+        Qt::Alignment alignment;
+        if (child.behavior == v8::form::GroupBehavior::PopUp) {
+            if (child.groupHorizontalAlign == 2) {
+                alignment = Qt::AlignRight;
+            } else if (child.groupHorizontalAlign == 1) {
+                alignment = Qt::AlignHCenter;
+            }
+        } else if (!child.backColor.empty()) {
+            alignment = Qt::AlignLeft;
+        }
+        body->addWidget(widget, weight, alignment);
         hasChildren = true;
     }
     captionWidth_ = savedCaptionWidth;
@@ -1723,61 +1838,102 @@ QWidget* FormView::buildItemWidget(const v8::form::Item& item) {
 
 QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
     auto* bar = new v8::formui::CommandBar(previewContent_);
+    const bool nestedBar = item.type != v8::form::ItemType::AutoCommandBar;
     int buttons = 0;
-    bool popupAligned = false;
+    bool hasMore = false;
+    bool hasHelp = false;
     for (const v8::form::Item& child : item.children) {
         if (!child.visible || child.type != v8::form::ItemType::Button ||
             child.title.empty()) {
             continue;
         }
+        if (child.popup && child.title == u"Еще") {
+            hasMore = true;
+            // «Справка» живёт внутри «Еще» — тогда отдельная кнопка «?»
+            // не нужна, как в форме элемента справочника 1С.
+            for (const v8::form::Item& submenu : child.children) {
+                if (submenu.title == u"Справка" ||
+                    submenu.commandName.find(u"Help") != std::u16string::npos) {
+                    hasHelp = true;
+                }
+            }
+        }
+        if (child.title == u"?" || child.title == u"Справка" ||
+            child.commandName.find(u"Help") != std::u16string::npos) {
+            hasHelp = true;
+        }
+        // Команда с `<LocationInCommandBar>InAdditionalSubmenu</...>` в 1С
+        // не стоит на панели, а прячется в «Еще»: «Проверить контрагентов»
+        // в форме авансового отчёта.
+        if (child.locationInCommandBar == u"InAdditionalSubmenu") {
+            continue;
+        }
         auto* button = new v8::formui::Button(toQString(child.title), bar);
-        button->setKind(child.defaultButton
-                            ? v8::formui::Button::Kind::Primary
-                            : (item.type == v8::form::ItemType::AutoCommandBar
-                                   ? v8::formui::Button::Kind::Normal
-                                   : v8::formui::Button::Kind::Flat));
+        button->setKind(child.defaultButton ? v8::formui::Button::Kind::Primary
+                         : nestedBar      ? v8::formui::Button::Kind::Flat
+                                          : v8::formui::Button::Kind::Normal);
         button->setToolTip(toQString(child.title));
-        // Верхнюю панель 1С рисует текстом, включая «Еще»; во вложенных
-        // командных панелях кнопки-иконки компактнее и не распирают форму.
-        const bool nestedBar = item.type != v8::form::ItemType::AutoCommandBar;
-        const bool iconOnly =
-            (nestedBar && (child.popup || child.commandBarButton)) ||
-            (nestedBar && child.buttonRepresentation == u"Picture" &&
-             !child.picture.empty());
+        // `Representation=Picture` — кнопка-пиктограмма («Записать»,
+        // «Провести»).  Подменю с картинкой 1С тоже рисует пиктограммой
+        // («Печать», «Отчеты», «Заполнение»), но «Создать на основании»
+        // оставляет подписью: это главное действие шапки.
+        const bool popupIcon = child.popup && !child.picture.empty() &&
+                               child.title != u"Создать на основании";
+        const bool iconOnly = (child.buttonRepresentation == u"Picture" &&
+                               !child.popup && !child.defaultButton) ||
+                              popupIcon;
+        const bool pictureAndText = child.buttonRepresentation == u"PictureAndText" &&
+                                    !child.popup;
         if (iconOnly) {
             button->setGlyph(buttonGlyph(child));
             button->setIconOnly(true);
             button->setDropDown(child.popup);
             button->setMinimumWidth(child.popup ? 38 : 30);
+            button->setMaximumWidth(child.popup ? 40 : 32);
         } else {
             button->setDropDown(child.popup);
-            button->setMinimumWidth(button->fontMetrics().horizontalAdvance(
-                                        toQString(child.title)) +
-                                    24 + (child.popup ? 12 : 0));
+            if (pictureAndText) {
+                button->setGlyph(buttonGlyph(child));
+            }
+            button->setMinimumWidth(
+                button->fontMetrics().horizontalAdvance(toQString(child.title)) + 24 +
+                (child.popup ? 12 : 0) + (pictureAndText ? 20 : 0));
         }
         registerWidget(child, button);
-        if (item.type == v8::form::ItemType::AutoCommandBar && child.popup &&
-            !popupAligned) {
-            // «Еще» в форме 1С прижато к правому краю командной панели.
-            bar->addStretch();
-            popupAligned = true;
-        }
-        // Вложенные панели внутри групп рисуем обычными кнопками:
-        // плоские подписи без рамок сливаются в нечитаемую строку.
         bar->addButton(button, false);
         ++buttons;
-    }
-    if (!popupAligned) {
-        bar->addStretch();
     }
     if (buttons == 0) {
         delete bar;
         return nullptr;
     }
+    // Правая часть панели 1С: «Еще» и «?».  Стандартные команды платформы
+    // (обновить, справка) в XML не перечислены — их добавляет платформа.
+    // Если форма уже описала «Еще»/«Справку», второй раз не добавляем.
+    bar->addStretch();
+    if (!hasMore) {
+        auto* more = new v8::formui::Button(QStringLiteral("Еще"), bar);
+        more->setKind(v8::formui::Button::Kind::Normal);
+        more->setDropDown(true);
+        more->setMinimumWidth(58);
+        more->setToolTip(QStringLiteral("Дополнительные команды"));
+        bar->addButton(more, false);
+    }
+    if (!hasHelp) {
+        auto* help = new v8::formui::Button(QStringLiteral("?"), bar);
+        help->setKind(v8::formui::Button::Kind::Normal);
+        help->setMinimumWidth(28);
+        help->setMaximumWidth(28);
+        help->setToolTip(QStringLiteral("Справка"));
+        bar->addButton(help, false);
+    }
     return bar;
 }
 
 QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
+    if (item.behavior == v8::form::GroupBehavior::PopUp) {
+        return buildPopupGroupWidget(item);
+    }
     if (isPages(item)) {
         if (!item.pagesAsTabs) {
             auto* container = new QWidget(previewContent_);
@@ -1793,15 +1949,15 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
             return container;
         }
         auto* tabs = new v8::formui::TabWidget(previewContent_);
-        tabs->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
-        tabs->setMinimumWidth(0);
+        // Закладки не сжимаются ниже минимума своей страницы: иначе шапка
+        // формы сжимается, и правая колонка наезжает на левую.
+        tabs->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
         for (const v8::form::Item& page : item.children) {
             if (!page.visible) {
                 continue;
             }
             auto* pageWidget = new QWidget(tabs);
-            pageWidget->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
-            pageWidget->setMinimumWidth(0);
+            pageWidget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
             auto* pageLayout = new QVBoxLayout(pageWidget);
             pageLayout->setContentsMargins(10, 10, 10, 10);
             addItemsToLayout(pageLayout, page.children);
@@ -1841,6 +1997,7 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
     // Обычная группа: рамка 1С, заголовок на линии рамки и содержимое.
     const QString groupTitle = item.showTitle ? toQString(item.title) : QString();
     auto* group = new v8::formui::Group(groupTitle, previewContent_);
+    group->setBackground(styleTokenColor(item.backColor));
     group->setFrameVisible(item.representation != v8::form::GroupRepresentation::None);
     group->setTitleVisible(item.showTitle && !item.title.empty());
     group->setCollapsible(item.hasBehavior && item.behavior == v8::form::GroupBehavior::Collapsible);
@@ -1879,22 +2036,120 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
     return group;
 }
 
+QWidget* FormView::buildPopupGroupWidget(const v8::form::Item& item) {
+    QString title = itemLabel(item);
+    if (item.title.empty() && !item.titleDataPath.empty()) {
+        // `<TitleDataPath>` — заголовок из реквизита формы (в подвале 1С это
+        // «Мультивалютные суммы», подпись «Итого» остаётся статической).
+        for (const v8::form::Attribute& attribute : form_.attributes) {
+            if (v8::base::equalsIgnoreCase(attribute.name, item.titleDataPath) &&
+                !attribute.synonym.empty()) {
+                title = toQString(attribute.synonym);
+                break;
+            }
+        }
+    }
+    auto* wrapper = new QWidget(previewContent_);
+    auto* layout = new QHBoxLayout(wrapper);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    auto* link = new v8::formui::Button(title, wrapper);
+    link->setKind(v8::formui::Button::Kind::Hyperlink);
+    link->setToolTip(QStringLiteral("Открыть «%1»").arg(title));
+    layout->addWidget(link);
+    layout->addStretch(1);
+
+    const v8::form::Item* popupItem = &item;
+    QObject::connect(link, &QAbstractButton::clicked, wrapper,
+                     [this, popupItem, link, wrapper] {
+        auto* popup = new QFrame(wrapper, Qt::Popup);
+        popup->setObjectName(QStringLiteral("formPopupGroup"));
+        popup->setFrameShape(QFrame::NoFrame);
+        popup->setAttribute(Qt::WA_DeleteOnClose);
+        popup->setStyleSheet(
+            QStringLiteral("QFrame#formPopupGroup { background: %1; border: 1px solid %2; }")
+                .arg(v8::formui::style::kFieldBackground.name(),
+                     v8::formui::style::kBorder.name()));
+        auto* body = new QVBoxLayout(popup);
+        body->setContentsMargins(8, 8, 8, 8);
+        body->setSpacing(6);
+        auto* content = new QWidget(popup);
+        auto* contentLayout = new QVBoxLayout(content);
+        contentLayout->setContentsMargins(0, 0, 0, 0);
+        contentLayout->setSpacing(6);
+        layoutGroupChildren(*popupItem, contentLayout);
+        body->addWidget(content);
+        popup->setFixedSize(std::min(popup->sizeHint().width(), 900),
+                            std::min(popup->sizeHint().height(), 600));
+        popup->move(link->mapToGlobal(QPoint(0, link->height() + 2)));
+        popup->show();
+    });
+    return wrapper;
+}
+
 QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     const QString caption = fieldCaption(form_, item);
-    QWidget* editor = nullptr;
-    switch (item.fieldKind) {
-    case v8::form::FieldKind::Label: {
-        // У LabelField с TitleLocation=None подписи нет: элемент показывает
-        // значение реквизита.  Имя из DataPath — не текст надписи, иначе
-        // служебные поля («ТипИтогаОстаткаАвансов») превращались в текст.
-        auto* label = new v8::formui::Label(
-            item.titleLocation == v8::form::TitleLocation::None ? QString() : caption,
-            previewContent_);
+    const bool captionVisible = item.showTitle &&
+                                item.titleLocation != v8::form::TitleLocation::None &&
+                                !caption.isEmpty();
+
+    // Вид значения может прийти из описания объекта (`applyObjectInfo`), а у
+    // реквизитов самой формы («НачальныйОстатокПерерасход», «Получен аванс»)
+    // тип записан в `<Attributes>` формы: без него поля-итоги не получают
+    // числовой вид и не показывают «0», как в 1С.
+    v8::form::ValueKind valueKind = item.valueKind;
+    bool attributeMultiLine = item.multiLine;
+    if ((valueKind == v8::form::ValueKind::Unknown || !attributeMultiLine) &&
+        !item.dataPath.empty()) {
+        std::u16string key = item.dataPath;
+        const std::size_t dot = key.find_last_of(u'.');
+        if (dot != std::u16string::npos) {
+            key = key.substr(dot + 1);
+        }
+        for (const v8::form::Attribute& attribute : form_.attributes) {
+            if (!v8::base::equalsIgnoreCase(attribute.name, key)) {
+                continue;
+            }
+            if (valueKind == v8::form::ValueKind::Unknown) {
+                valueKind = attribute.kind;
+            }
+            attributeMultiLine = attributeMultiLine || attribute.multiLine;
+            break;
+        }
+    }
+
+    // Поле-надпись: «Основание:», ссылка «Состояние ЭДО:».  Подпись-ссылка
+    // рисуется цветом ссылки, значение — отдельный элемент формы.
+    if (item.fieldKind == v8::form::FieldKind::Label) {
+        if (!captionVisible || (item.title.empty() && item.synonym.empty())) {
+            return nullptr;
+        }
+        auto* label = new v8::formui::Label(caption + QStringLiteral(":"), previewContent_);
         label->setWordWrap(true);
+        // Ссылкой 1С рисует значение поля-надписи.  У «Состояния ЭДО» это
+        // реквизит формы (DataPath без «Объект.»), у «Основания» — реквизит
+        // документа, и его подпись остаётся обычным текстом.
+        if (item.hyperlink && item.dataPath.find(u'.') == std::u16string::npos) {
+            label->setLink(true);
+        }
         return label;
     }
+
+    QWidget* editor = nullptr;
+    switch (item.fieldKind) {
     case v8::form::FieldKind::CheckBox: {
-        return new v8::formui::CheckBox(caption, previewContent_);
+        // 1С: подпись «Цена включает НДС:» в колонке подписей, флажок — справа
+        // от неё, в колонке значений.
+        auto* box = new v8::formui::CheckBox(QString(), previewContent_);
+        if (!captionVisible) {
+            return box;
+        }
+        auto* row = new v8::formui::FieldRow(caption, box, previewContent_);
+        const int columnWidth = captionWidth_ > 0 ? captionWidth_
+                                                  : std::max(80, row->captionNaturalWidth());
+        row->setCaptionWidth(columnWidth);
+        row->setMinimumWidth(columnWidth + box->minimumSizeHint().width() + 8);
+        return row;
     }
     case v8::form::FieldKind::RadioButton: {
         auto* group = new QWidget(previewContent_);
@@ -1916,7 +2171,7 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     }
     case v8::form::FieldKind::Calendar: {
         auto* date = new v8::formui::DateField(previewContent_);
-        date->setMinimumWidth(180);
+        date->setMinimumWidth(140);
         // `MaxWidth` с выключенной автомаксимальной шириной — фактическая
         // ширина поля даты; у «Даты» документа она равна 14 единицам.
         if (const int width = v8::formui::layout::fixedWidth(item); width > 0) {
@@ -1944,36 +2199,70 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     case v8::form::FieldKind::Input:
     case v8::form::FieldKind::Unknown:
     default: {
-        if (item.multiLine) {
-            auto* text = new v8::formui::TextEdit(previewContent_);
+        const int fixedWidth = v8::formui::layout::fixedWidth(item);
+        const bool text = attributeMultiLine ||
+                          valueKind == v8::form::ValueKind::UnlimitedString;
+        if (text) {
+            auto* edit = new v8::formui::TextEdit(previewContent_);
             const int height = item.heightUnits > 0
                                    ? std::clamp(item.heightUnits * 10, 56, 360)
-                                   : 64;
-            text->setMinimumHeight(height);
-            if (const int width = v8::formui::layout::fixedWidth(item); width > 0) {
-                text->setFixedWidth(width);
+                                   : 88;
+            edit->setMinimumHeight(height);
+            edit->setFixedHeight(height);
+            if (fixedWidth > 0) {
+                edit->setFixedWidth(fixedWidth);
             } else {
-                text->setMinimumWidth(240);
+                edit->setMinimumWidth(240);
             }
-            editor = text;
-            break;
-        }
-        auto* input = new v8::formui::LineEdit(previewContent_);
-        if (item.fieldKind != v8::form::FieldKind::Input &&
-            item.fieldKind != v8::form::FieldKind::Unknown) {
-            input->setPlaceholderText(toQString(v8::form::fieldKindTitle(item.fieldKind)));
-        }
-        if (const int width = v8::formui::layout::fixedWidth(item); width > 0) {
-            input->setFixedWidth(width);
+            edit->setReadOnly(item.readOnly);
+            editor = edit;
+        } else if (valueKind == v8::form::ValueKind::Date) {
+            auto* date = new v8::formui::DateField(previewContent_);
+            if (fixedWidth > 0) {
+                date->setFixedWidth(fixedWidth);
+            } else {
+                date->setMinimumWidth(140);
+            }
+            editor = date;
+        } else if (wantsDropDown(item, valueKind)) {
+            // «Статус», «Валюта», «Закупка под деятельность»: поле со
+            // стрелкой списка, текст не редактируется.
+            auto* combo = new v8::formui::ComboField(previewContent_);
+            if (fixedWidth > 0) {
+                combo->setFixedWidth(fixedWidth);
+            } else {
+                combo->setMinimumWidth(valueKind == v8::form::ValueKind::Reference
+                                           ? 280
+                                           : 150);
+            }
+            combo->setReadOnly(item.readOnly);
+            editor = combo;
         } else {
-            // Автоширина поля в 1С зависит от типа данных.  Тип реквизита в
-            // Form.xml не хранится, поэтому берём типовую ширину поля ввода:
-            // 210 px — это и есть «полоска ввода» 1С для ссылочных полей.
-            // При HorizontalStretch=true Width — вес, а не размер, и ширина
-            // поля должна расти вместе с колонкой.
-            input->setMinimumWidth(210);
+            v8::formui::LineEdit* input = nullptr;
+            if (item.choiceButton && !item.listChoiceMode) {
+                input = new v8::formui::ChoiceField(previewContent_);
+            } else {
+                input = new v8::formui::LineEdit(previewContent_);
+            }
+            if (fixedWidth > 0) {
+                input->setFixedWidth(fixedWidth);
+            } else {
+                // Автоширина поля в 1С зависит от типа данных.  При известном
+                // типе берём типовую ширину 1С: ссылочное поле — 280 px,
+                // строка — 210; при HorizontalStretch Width — вес, и поле
+                // растягивается вместе с колонкой.
+                input->setMinimumWidth(valueKind == v8::form::ValueKind::Reference
+                                           ? 280
+                                           : 210);
+            }
+            input->setReadOnly(item.readOnly);
+            if (item.readOnly && (item.horizontalAlign == 2 ||
+                                  valueKind == v8::form::ValueKind::Number)) {
+                // Пустая числовая сумма в 1С показывает 0, а не пустую строку.
+                input->setText(QStringLiteral("0"));
+            }
+            editor = input;
         }
-        editor = input;
         break;
     }
     }
@@ -1981,9 +2270,46 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     if (editor == nullptr) {
         return nullptr;
     }
-    if (!item.showTitle ||
-        item.titleLocation == v8::form::TitleLocation::None ||
-        caption.isEmpty()) {
+
+    // Выравнивание значения (суммы — вправо) и цвет служебных значений
+    // (`TextColor` формы, у отклонённой суммы — красный).
+    if (auto* line = qobject_cast<QLineEdit*>(editor)) {
+        if (item.horizontalAlign >= 0) {
+            line->setAlignment(item.horizontalAlign == 2 ? Qt::AlignRight
+                               : item.horizontalAlign == 1 ? Qt::AlignHCenter
+                                                           : Qt::AlignLeft);
+        }
+        if (const QColor color = styleTokenColor(item.textColor); color.isValid()) {
+            if (auto* field = dynamic_cast<v8::formui::LineEdit*>(editor)) {
+                field->setValueColor(color);
+            } else {
+                QPalette colors = line->palette();
+                colors.setColor(QPalette::Text, color);
+                line->setPalette(colors);
+            }
+        }
+    }
+
+    // Кнопка «перейти» справа от ссылочного поля: у «Организации» — после
+    // выпадающего списка, у «Подотчётного лица» — после кнопки «…».
+    if (wantsOpenButton(item, valueKind)) {
+        auto* box = new QWidget(previewContent_);
+        auto* layout = new QHBoxLayout(box);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(2);
+        editor->setParent(box);
+        layout->addWidget(editor);
+        auto* open = new v8::formui::Button(QString(), box);
+        open->setGlyph(v8::formui::Glyph::Open);
+        open->setIconOnly(true);
+        open->setMinimumWidth(24);
+        open->setMaximumWidth(24);
+        open->setToolTip(QStringLiteral("Открыть"));
+        layout->addWidget(open);
+        editor = box;
+    }
+
+    if (!captionVisible) {
         return editor;
     }
 
@@ -2062,6 +2388,10 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
     const auto columnLabel = [this](const v8::form::Item& column) {
         if (!column.title.empty()) {
             return toQString(column.title);
+        }
+        // Синоним колонки из метаданных табличной части (applyObjectInfo).
+        if (!column.synonym.empty()) {
+            return toQString(column.synonym);
         }
         const std::u16string key =
             column.dataPath.empty() ? column.name : column.dataPath;

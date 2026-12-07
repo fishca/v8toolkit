@@ -8323,6 +8323,40 @@ bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
         appendOutput(QStringLiteral("Форма %1 не разобрана: %2").arg(path, toQString(error)));
         return false;
     }
+    // Рядом с формой в выгрузке лежит описание объекта конфигурации
+    // (`Documents/АвансовыйОтчет.xml`): оттуда приходят синонимы реквизитов
+    // («Отклонено», «Цена включает НДС»), тип даты и многострочность
+    // комментария (ADR-0127).  Для формы без описания объекта шаг пропускается.
+    {
+        QDir formDir = QFileInfo(path).absoluteDir(); // …/<Форма>/Ext
+        bool located = formDir.dirName() == QStringLiteral("Ext") && formDir.cdUp();
+        QDir parent = formDir;
+        located = located && parent.cdUp();
+        if (located) {
+            QDir collection = parent;
+            QString objectName;
+            if (parent.dirName() == QStringLiteral("Forms")) {
+                // Documents/<Объект>/Forms/<Форма>/Ext: имя объекта — каталог
+                // над Forms, описание лежит в коллекции над ним.
+                located = collection.cdUp();   // Documents/<Объект>
+                objectName = collection.dirName();
+                located = located && collection.cdUp(); // Documents
+            } else {
+                // Общие формы: CommonForms/<Имя>/Ext, описание рядом с формой.
+                objectName = formDir.dirName();
+            }
+            QFile metaFile(collection.filePath(objectName + QStringLiteral(".xml")));
+            if (located && metaFile.open(QIODevice::ReadOnly)) {
+                v8::form::ObjectInfo object;
+                std::u16string objectError;
+                if (v8::form::parseObjectInfoXml(
+                        QString::fromUtf8(metaFile.readAll()).toStdU16String(), &object,
+                        &objectError)) {
+                    v8::form::applyObjectInfo(object, &form);
+                }
+            }
+        }
+    }
     QDir directory = QFileInfo(path).dir();
     if (directory.dirName() == QStringLiteral("Ext")) {
         directory.cdUp();

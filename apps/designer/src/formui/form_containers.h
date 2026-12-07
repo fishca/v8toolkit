@@ -29,6 +29,9 @@ public:
     bool isCollapsed() const {
         return collapsed_;
     }
+    /// Фон группы (`BackColor` формы): в 1С так выделена серая панель итогов
+    /// «Состояние ЭДО».  Невалидный цвет — фон формы, без заливки.
+    void setBackground(const QColor& color);
 
     /// Сюда добавляются строки и другие элементы группы.
     QVBoxLayout* contentLayout() const {
@@ -48,6 +51,7 @@ private:
     bool titleVisible_ = true;
     bool collapsible_ = false;
     bool collapsed_ = false;
+    QColor background_;
     QWidget* content_ = nullptr;
     QVBoxLayout* body_ = nullptr;
     QVBoxLayout* outer_ = nullptr;

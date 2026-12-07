@@ -117,6 +117,9 @@ private:
     void applyItemGeometry(QWidget* widget, const v8::form::Item& item);
     QWidget* buildItemWidget(const v8::form::Item& item);
     QWidget* buildGroupWidget(const v8::form::Item& item);
+    /// Группа с `Behavior=PopUp`: подпись-ссылка («Итого»), по нажатию
+    /// раскрывающая содержимое во всплывающей панели, как таблица итогов 1С.
+    QWidget* buildPopupGroupWidget(const v8::form::Item& item);
     QWidget* buildCommandBarWidget(const v8::form::Item& item);
     QWidget* buildFieldWidget(const v8::form::Item& item);
     QWidget* buildButtonWidget(const v8::form::Item& item);

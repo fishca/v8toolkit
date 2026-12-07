@@ -1335,3 +1335,189 @@ V8_TEST(form_xml_parses_choice_list_values) {
         CHECK_EQ(form.items[0].choiceItems[1], u"Мультивалютный");
     }
 }
+
+V8_TEST(form_xml_parses_group_and_field_layout_properties) {
+    // Свойства раскладки, без которых подвал формы не совпадает с 1С:
+    // группа без <Group> (ориентацию выводит просмотрщик), всплывающая
+    // группа с ссылкой «Итого», выравнивания и кнопки поля.
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+    <ChildItems>
+        <UsualGroup name="Преамбула" id="1">
+            <Behavior>Usual</Behavior>
+            <ChildItems>
+                <InputField name="Статус" id="2">
+                    <ChoiceButton>true</ChoiceButton>
+                    <ChoiceButtonRepresentation>ShowInInputField</ChoiceButtonRepresentation>
+                    <DropListButton>false</DropListButton>
+                    <OpenButton>false</OpenButton>
+                    <HorizontalAlign>Right</HorizontalAlign>
+                    <TextColor>style:SpecialTextColor</TextColor>
+                </InputField>
+            </ChildItems>
+        </UsualGroup>
+        <UsualGroup name="Итоги" id="3">
+            <GroupHorizontalAlign>Right</GroupHorizontalAlign>
+            <Width>40</Width>
+            <Behavior>PopUp</Behavior>
+            <TitleDataPath>МультивалютныеСуммы</TitleDataPath>
+            <BackColor>style:ИтогиФон</BackColor>
+        </UsualGroup>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 2u);
+    if (form.items.size() != 2u) {
+        return;
+    }
+    const v8::form::Item& preamble = form.items[0];
+    // <Group> нет — платформа ориентацию не пишет, её выводит просмотрщик.
+    CHECK_EQ(preamble.orientation, -1);
+    CHECK_EQ(preamble.children.size(), 1u);
+    if (preamble.children.size() == 1u) {
+        const v8::form::Item& status = preamble.children[0];
+        CHECK(status.choiceButton);
+        CHECK(status.choiceButtonInField);
+        CHECK_EQ(static_cast<int>(status.dropListButton), 0);
+        CHECK_EQ(static_cast<int>(status.openButton), 0);
+        CHECK_EQ(status.horizontalAlign, 2);
+        CHECK_EQ(status.textColor, u"style:SpecialTextColor");
+    }
+    const v8::form::Item& totals = form.items[1];
+    CHECK(totals.hasBehavior);
+    CHECK(totals.behavior == v8::form::GroupBehavior::PopUp);
+    CHECK_EQ(totals.groupHorizontalAlign, 2);
+    CHECK_EQ(totals.titleDataPath, u"МультивалютныеСуммы");
+    CHECK_EQ(totals.backColor, u"style:ИтогиФон");
+    CHECK_EQ(totals.widthUnits, 40);
+}
+
+V8_TEST(form_xml_parses_attribute_value_kinds) {
+    // Реквизиты формы хранят свой тип: «НачальныйОстатокПерерасход» — это
+    // денежная сумма, и поле-итог должно показывать «0», как в 1С.
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+    <Attributes>
+        <Attribute name="Сумма">
+            <Type>
+                <TypeSet>cfg:DefinedType.ДенежнаяСуммаЛюбогоЗнака</TypeSet>
+            </Type>
+        </Attribute>
+        <Attribute name="Текст">
+            <Type>
+                <v8:Type>xs:string</v8:Type>
+                <v8:StringQualifiers>
+                    <v8:Length>0</v8:Length>
+                </v8:StringQualifiers>
+            </Type>
+            <MultiLine>true</MultiLine>
+        </Attribute>
+    </Attributes>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK_EQ(form.attributes.size(), 2u);
+    if (form.attributes.size() != 2u) {
+        return;
+    }
+    CHECK(form.attributes[0].kind == v8::form::ValueKind::Number);
+    CHECK(form.attributes[1].kind == v8::form::ValueKind::UnlimitedString);
+    CHECK(form.attributes[1].multiLine);
+}
+
+V8_TEST(object_xml_applies_synonyms_types_and_tabular_columns) {
+    const std::u16string metadata = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <Document>
+        <Properties>
+            <Name>АвансовыйОтчет</Name>
+            <Synonym>
+                <v8:item><v8:lang>ru</v8:lang><v8:content>Авансовый отчет</v8:content></v8:item>
+            </Synonym>
+        </Properties>
+        <ChildObjects>
+            <Attribute>
+                <Properties>
+                    <Name>Комментарий</Name>
+                    <Synonym>
+                        <v8:item><v8:lang>ru</v8:lang><v8:content>Комментарий</v8:content></v8:item>
+                    </Synonym>
+                    <Type>
+                        <v8:Type>xs:string</v8:Type>
+                        <v8:StringQualifiers><v8:Length>0</v8:Length></v8:StringQualifiers>
+                    </Type>
+                    <MultiLine>true</MultiLine>
+                </Properties>
+            </Attribute>
+            <Attribute>
+                <Properties>
+                    <Name>СуммаОтклонено</Name>
+                    <Synonym>
+                        <v8:item><v8:lang>ru</v8:lang><v8:content>Отклонено</v8:content></v8:item>
+                    </Synonym>
+                    <Type>
+                        <v8:TypeSet>cfg:DefinedType.ДенежнаяСуммаЛюбогоЗнака</v8:TypeSet>
+                    </Type>
+                </Properties>
+            </Attribute>
+            <TabularSection>
+                <Properties><Name>ПрочиеРасходы</Name></Properties>
+                <ChildObjects>
+                    <Attribute>
+                        <Properties>
+                            <Name>Сумма</Name>
+                            <Synonym>
+                                <v8:item><v8:lang>ru</v8:lang><v8:content>Сумма расхода</v8:content></v8:item>
+                            </Synonym>
+                            <Type><v8:Type>xs:decimal</v8:Type></Type>
+                        </Properties>
+                    </Attribute>
+                </ChildObjects>
+            </TabularSection>
+        </ChildObjects>
+    </Document>
+</MetaDataObject>)";
+    v8::form::ObjectInfo object;
+    std::u16string error;
+    CHECK(v8::form::parseObjectInfoXml(metadata, &object, &error));
+    CHECK(error.empty());
+    CHECK_EQ(object.name, u"АвансовыйОтчет");
+    CHECK_EQ(object.attributes.size(), 2u);
+
+    v8::form::Form form;
+    v8::form::Item comment;
+    comment.type = v8::form::ItemType::Field;
+    comment.fieldKind = v8::form::FieldKind::Input;
+    comment.dataPath = u"Объект.Комментарий";
+    v8::form::Item rejected;
+    rejected.type = v8::form::ItemType::Field;
+    rejected.fieldKind = v8::form::FieldKind::Input;
+    rejected.dataPath = u"Объект.СуммаОтклонено";
+    v8::form::Item table;
+    table.type = v8::form::ItemType::Table;
+    table.dataPath = u"Объект.ПрочиеРасходы";
+    v8::form::Item column;
+    column.type = v8::form::ItemType::Column;
+    column.dataPath = u"Объект.ПрочиеРасходы.Сумма";
+    table.children.push_back(column);
+    v8::form::Item standardDate;
+    standardDate.type = v8::form::ItemType::Field;
+    standardDate.fieldKind = v8::form::FieldKind::Input;
+    standardDate.dataPath = u"Объект.Date";
+    form.items = {comment, rejected, table, standardDate};
+
+    v8::form::applyObjectInfo(object, &form);
+    CHECK_EQ(form.items[0].synonym, u"Комментарий");
+    CHECK(form.items[0].multiLine);
+    CHECK(form.items[0].valueKind == v8::form::ValueKind::UnlimitedString);
+    CHECK_EQ(form.items[1].synonym, u"Отклонено");
+    CHECK(form.items[1].valueKind == v8::form::ValueKind::Number);
+    CHECK_EQ(form.items[2].children[0].synonym, u"Сумма расхода");
+    // Стандартный реквизит документа «Объект.Date» рисуется полем даты,
+    // хотя в списке реквизитов его нет.
+    CHECK(form.items[3].valueKind == v8::form::ValueKind::Date);
+}

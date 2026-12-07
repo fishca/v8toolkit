@@ -234,6 +234,36 @@ void paintGlyph(QPainter& painter, Glyph glyph, const QRectF& rect) {
                          QPointF(c.x() + s * 0.14, head + direction * s * 0.16));
         break;
     }
+    case Glyph::Post: {
+        // «Провести» — зелёная галочка в круге.
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(style::kGreen);
+        painter.drawEllipse(rect.adjusted(s * 0.06, s * 0.06, -s * 0.06, -s * 0.06));
+        QPen checkPen(Qt::white, std::max(1.4, stroke), Qt::SolidLine, Qt::RoundCap);
+        painter.setPen(checkPen);
+        QPainterPath check;
+        check.moveTo(rect.left() + s * 0.28, rect.center().y() + s * 0.02);
+        check.lineTo(rect.left() + s * 0.44, rect.center().y() + s * 0.18);
+        check.lineTo(rect.right() - s * 0.24, rect.top() + s * 0.28);
+        painter.drawPath(check);
+        break;
+    }
+    case Glyph::Open: {
+        // «Перейти»: стрелка вправо в скобке, как у поля-ссылки 1С.
+        painter.setPen(QPen(style::kMuted, std::max(1.0, stroke * 0.9),
+                            Qt::SolidLine, Qt::RoundCap));
+        painter.setBrush(Qt::NoBrush);
+        const QRectF box(rect.left() + s * 0.12, rect.top() + s * 0.18, s * 0.34, s * 0.28);
+        painter.drawLine(box.topLeft(), box.topRight());
+        painter.drawLine(box.topLeft(), box.bottomLeft());
+        painter.drawLine(box.topLeft(), QPointF(box.left(), box.top() + s * 0.02));
+        const QPointF start(rect.left() + s * 0.16, rect.bottom() - s * 0.22);
+        const QPointF end(rect.right() - s * 0.18, rect.top() + s * 0.32);
+        painter.drawLine(start, end);
+        painter.drawLine(end, QPointF(end.x() - s * 0.22, end.y()));
+        painter.drawLine(end, QPointF(end.x(), end.y() + s * 0.22));
+        break;
+    }
     case Glyph::None:
         break;
     }

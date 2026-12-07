@@ -64,6 +64,35 @@ bool boolOf(const Node* node, std::u16string_view name, bool fallback) {
     return text == u"true" || text == u"1";
 }
 
+/// Флаг, у которого отсутствие тега значимо: -1 — тега нет, 0 — false,
+/// 1 — true.  Так отличаются умолчания платформы (`DropListButton`,
+/// `OpenButton`) от явно выключенных.
+std::int8_t flagOf(const Node* node, std::u16string_view name) {
+    const Node* child = elementChild(node, name);
+    if (child == nullptr) {
+        return -1;
+    }
+    const std::u16string text = child->textContent();
+    return text == u"true" || text == u"1" ? 1 : 0;
+}
+
+/// Выравнивание из Form.xml: -1 — тега нет, 0 — левое, 1 — центр,
+/// 2 — правое.  `GroupHorizontalAlign`, `HorizontalAlign` и `VerticalAlign`
+/// используют одни и те же имена значений.
+int alignmentOf(const Node* node, std::u16string_view name) {
+    const std::u16string value = elementText(node, name);
+    if (value == u"Left" || value == u"Top") {
+        return 0;
+    }
+    if (value == u"Center") {
+        return 1;
+    }
+    if (value == u"Right" || value == u"Bottom") {
+        return 2;
+    }
+    return -1;
+}
+
 int intOf(const Node* node, std::u16string_view name, int fallback) {
     const Node* child = elementChild(node, name);
     if (child == nullptr) {
@@ -261,6 +290,24 @@ Item parseItem(const Node* node) {
                                stretch->textContent() == u"1";
     }
     item.columnsCount = intOf(node, u"ColumnsCount", intOf(node, u"ColumnCount", 0));
+    // Свойства раскладки, которые 1С хранит только в выгрузке: без них
+    // подвал формы (серая панель итогов, ссылка «Итого») и поля с кнопками
+    // выбора выглядят иначе, чем в платформе.
+    item.groupHorizontalAlign = alignmentOf(node, u"GroupHorizontalAlign");
+    item.verticalAlign = alignmentOf(node, u"VerticalAlign");
+    item.horizontalAlign = alignmentOf(node, u"HorizontalAlign");
+    item.backColor = elementText(node, u"BackColor");
+    item.textColor = elementText(node, u"TextColor");
+    item.titleDataPath = elementText(node, u"TitleDataPath");
+    item.locationInCommandBar = elementText(node, u"LocationInCommandBar");
+    item.hyperlink = boolOf(node, u"Hiperlink", boolOf(node, u"Hyperlink", false));
+    item.choiceButton = boolOf(node, u"ChoiceButton", false);
+    item.choiceButtonInField =
+        elementText(node, u"ChoiceButtonRepresentation") == u"ShowInInputField";
+    item.dropListButton = flagOf(node, u"DropListButton");
+    item.openButton = flagOf(node, u"OpenButton");
+    item.listChoiceMode = boolOf(node, u"ListChoiceMode", false);
+    item.textEdit = boolOf(node, u"TextEdit", true);
     if (const Node* picture = elementChild(node, u"Picture")) {
         item.picture = picture->textContent();
         if (const Node* ref = elementChild(picture, u"Ref")) {
@@ -276,13 +323,28 @@ Item parseItem(const Node* node) {
     if (local == u"UsualGroup") {
         item.type = ItemType::Group;
         item.groupKind = 5;
+        // `<Group>` платформа опускает, когда группа оставлена «как
+        // получится»: так «ГруппаПреамбула» (только поля) встаёт в строку, а
+        // «ГруппаИтогИЭДО» (вложенные группы) — в столбец.  Ориентацию
+        // решает formui::layout::isHorizontal().
         const std::u16string group = elementText(node, u"Group");
-        item.orientation = group == u"Horizontal" ? 1 : 0;
+        if (group.empty()) {
+            item.orientation = -1;
+        } else {
+            // Horizontal, AlwaysHorizontal, HorizontalIfPossible, InCell —
+            // всё это раскладка в строку; Vertical — в столбец.
+            item.orientation = group.find(u"Horizontal") != std::u16string::npos ||
+                                       group == u"InCell"
+                                   ? 1
+                                   : 0;
+        }
+        const std::u16string behavior = elementText(node, u"Behavior");
         item.groupMode = item.orientation;
-        item.representation = representationOf(node);
-        item.behavior = elementText(node, u"Behavior") == u"Collapsible" ? GroupBehavior::Collapsible
-                                                                        : GroupBehavior::Usual;
+        item.behavior = behavior == u"Collapsible" ? GroupBehavior::Collapsible
+                         : behavior == u"PopUp"     ? GroupBehavior::PopUp
+                                                    : GroupBehavior::Usual;
         item.hasBehavior = true;
+        item.representation = representationOf(node);
         parseChildItems(node, &item.children);
         return item;
     }
@@ -331,6 +393,9 @@ Item parseItem(const Node* node) {
         if (item.title.empty()) {
             item.title = item.name;
         }
+        // Вложенные команды подменю: в них живёт «Справка» пункта «Еще»,
+        // по которой просмотрщик решает, нужна ли отдельная кнопка «?».
+        parseChildItems(node, &item.children);
         return item;
     }
     if (local == u"Table") {
@@ -431,12 +496,30 @@ Attribute parseXmlAttribute(const Node* node) {
     Attribute attribute;
     attribute.name = node->attributeValue(u"name");
     attribute.synonym = titleOf(node);
+    attribute.multiLine = boolOf(node, u"MultiLine", false);
     const Node* type = elementChild(node, u"Type");
     if (type != nullptr) {
+        int length = -1;
+        if (const Node* qualifiers = elementChild(type, u"StringQualifiers")) {
+            if (const Node* lengthNode = elementChild(qualifiers, u"Length")) {
+                length = 0;
+                for (const char16_t ch : lengthNode->textContent()) {
+                    if (ch < u'0' || ch > u'9') {
+                        break;
+                    }
+                    length = length * 10 + static_cast<int>(ch - u'0');
+                }
+            }
+        }
         for (const std::unique_ptr<Node>& typeChild : type->children()) {
-            if (typeChild->kind() == xml::NodeKind::Element &&
-                typeChild->localName() == u"Type") {
+            if (typeChild->kind() != xml::NodeKind::Element) {
+                continue;
+            }
+            // Тип реквизита формы: `<Type>` или `<TypeSet>` у определяемого.
+            if (typeChild->localName() == u"Type" ||
+                typeChild->localName() == u"TypeSet") {
                 attribute.typeHint = typeChild->textContent();
+                attribute.kind = valueKindFromTypeName(attribute.typeHint, length);
                 break;
             }
         }
