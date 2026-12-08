@@ -26,6 +26,7 @@
 #include "v8/form/form_xml_writer.h"
 #include "v8/metadata/cf_catalog.h"
 #include "v8/metadata/cf_configuration.h"
+#include "v8/metadata/cf_text.h"
 #include "v8/metadata/edt_project.h"
 #include "v8/metadata/config_writer.h"
 #include "v8/metadata/object_kinds.h"
@@ -364,7 +365,11 @@ void printUsage() {
     printLine(u"  v8tool cf object <файл.cf|.1CD> <имя|GUID>  состав объекта метаданных");
     printLine(u"  v8tool cf form <файл.cf|.1CD> <объект>      формы объекта или разбор одной");
     printLine(u"                                                (--form <имя|GUID>): элементы, "
-              u"реквизиты, команды");
+              u"реквизиты, команды;");
+    printLine(u"                                                (--form <имя> --node <элемент>): "
+              u"узел сериализации;");
+    printLine(u"                                                (--attribute <реквизит>): узел "
+              u"реквизита формы");
     printLine(u"  v8tool cf mxl <файл.cf|.1CD> <объект>       макеты объекта или сводка MXL");
     printLine(u"                                                (--template <имя|GUID>)");
     printLine(u"");
@@ -1478,8 +1483,27 @@ void printFormItems(const std::vector<v8::form::Item>& items, int depth) {
         if (!item.title.empty() && item.title != item.name) {
             line += u" \"" + item.title + u"\"";
         }
+        if (!item.synonym.empty() && item.synonym != item.title) {
+            line += u" · синоним \"" + item.synonym + u"\"";
+        }
+        // Путь к данным: у двоичной формы это номера реквизита формы/колонки.
+        if (!item.dataPath.empty()) {
+            line += u" → " + item.dataPath;
+        } else if (item.attributeId >= 0) {
+            line += u" → #" + u16Number(static_cast<std::uint32_t>(item.attributeId));
+            if (item.columnId >= 0) {
+                line += u"." + u16Number(static_cast<std::uint32_t>(item.columnId));
+            }
+        }
         if (item.groupKind >= 0) {
             line += u" · вид группы " + u16Number(static_cast<std::uint64_t>(item.groupKind));
+        }
+        if (item.hasBehavior) {
+            if (item.behavior == v8::form::GroupBehavior::PopUp) {
+                line += u" · всплывающая";
+            } else if (item.behavior == v8::form::GroupBehavior::Collapsible) {
+                line += u" · раскрываемая";
+            }
         }
         if (!item.visible) {
             line += u" · скрыт";
@@ -1489,8 +1513,76 @@ void printFormItems(const std::vector<v8::form::Item>& items, int depth) {
     }
 }
 
+/// Ищет узел двоичной сериализации элемента формы по его имени.  Узел
+/// элемента — список, начинающийся с целого кода класса и содержащий имя
+/// отдельным скаляром; так же устроены и вложенные колонки таблицы.
+const v8::metadata::cf::TextNode* findRawItemNode(const v8::metadata::cf::TextNode& node,
+                                                  std::u16string_view name) {
+    if (node.isList() && !node.children.empty()) {
+        const v8::metadata::cf::TextNode* code = node.child(0);
+        if (code != nullptr && code->isInteger()) {
+            for (const v8::metadata::cf::TextNode& child : node.children) {
+                if (!child.isList() && child.value == name) {
+                    return &node;
+                }
+            }
+        }
+        for (const v8::metadata::cf::TextNode& child : node.children) {
+            if (const v8::metadata::cf::TextNode* found = findRawItemNode(child, name);
+                found != nullptr) {
+                return found;
+            }
+        }
+    }
+    return nullptr;
+}
+
+/// Любой узел, где имя встречается скаляром: реквизиты формы и колонки
+/// таблиц значений записаны не как элементы (без кода класса в первом поле).
+const v8::metadata::cf::TextNode* findRawNodeByName(const v8::metadata::cf::TextNode& node,
+                                                    std::u16string_view name) {
+    if (!node.isList()) {
+        return nullptr;
+    }
+    for (const v8::metadata::cf::TextNode& child : node.children) {
+        if (!child.isList() && child.value == name) {
+            return &node;
+        }
+    }
+    for (const v8::metadata::cf::TextNode& child : node.children) {
+        if (const v8::metadata::cf::TextNode* found = findRawNodeByName(child, name);
+            found != nullptr) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+/// Печатает узел с индексами полей: `{20}.27` — двадцать первое поле узла
+/// макета.  Понадобится, пока не все свойства двоичной формы прочитаны
+/// (поведение группы, ширина и подпись колонки таблицы).
+void printRawNodes(const v8::metadata::cf::TextNode& node, const std::u16string& prefix,
+                   int depth) {
+    if (depth > 40) {
+        return;
+    }
+    if (!node.isList()) {
+        std::u16string line = prefix + u" = ";
+        line += node.isString() ? u"\"" + node.value + u"\"" : node.value;
+        printLine(line);
+        return;
+    }
+    printLine(prefix + u" {" + u16Number(static_cast<std::uint32_t>(node.children.size())) +
+              u"}");
+    for (std::size_t i = 0; i < node.children.size(); ++i) {
+        printRawNodes(node.children[i], prefix + u"." + u16Number(static_cast<std::uint32_t>(i)),
+                      depth + 1);
+    }
+}
+
 int runCfForm(const std::filesystem::path& path, const std::string& objectQuery,
-              const std::string& formQuery) {
+              const std::string& formQuery, const std::string& rawQuery,
+              const std::string& attrQuery) {
     std::u16string error;
     const std::unique_ptr<v8::metadata::cf::Reader> reader =
         v8::metadata::cf::Reader::open(path, &error);
@@ -1546,6 +1638,37 @@ int runCfForm(const std::filesystem::path& path, const std::string& objectQuery,
     if (!reader->readElementPayload(elementName, &payload, &error)) {
         printError(u"Не удалось прочитать " + elementName + u": " + error);
         return 1;
+    }
+    if (!rawQuery.empty() || !attrQuery.empty()) {
+        const std::u16string wanted =
+            v8::base::fromUtf8(attrQuery.empty() ? rawQuery : attrQuery);
+        const std::optional<std::u16string> text = v8::metadata::cf::decodeText(payload);
+        v8::metadata::cf::TextNode root;
+        if (!text.has_value() || !v8::metadata::cf::parseText(*text, root)) {
+            printError(u"Сериализация формы не разобрана");
+            return 1;
+        }
+        const v8::metadata::cf::TextNode* node = nullptr;
+        if (!attrQuery.empty()) {
+            // Реквизиты формы — третий узел корня; у реквизита-таблицы
+            // значений здесь же лежат колонки.
+            const v8::metadata::cf::TextNode* attributes = root.child(3);
+            if (attributes != nullptr) {
+                node = findRawNodeByName(*attributes, wanted);
+            }
+        } else {
+            node = findRawItemNode(root, wanted);
+            if (node == nullptr) {
+                node = findRawNodeByName(root, wanted);
+            }
+        }
+        if (node == nullptr) {
+            printError(u"Элемент не найден: " + wanted);
+            return 1;
+        }
+        printLine(u"Элемент «" + wanted + u"», узел сериализации:");
+        printRawNodes(*node, u"", 0);
+        return 0;
     }
     v8::form::Form form;
     if (!v8::form::parseForm(payload, &form, &error)) {
@@ -1889,18 +2012,28 @@ int runCf(const std::vector<std::string>& args, const std::vector<std::filesyste
             return 2;
         }
         std::string form;
+        std::string rawNode;
+        std::string rawAttribute;
         for (std::size_t i = 5; i < args.size(); ++i) {
             const std::string& arg = args[i];
             if (arg == "--form" && i + 1 < args.size()) {
                 form = args[++i];
             } else if (arg.rfind("--form=", 0) == 0) {
                 form = arg.substr(7);
+            } else if (arg == "--node" && i + 1 < args.size()) {
+                rawNode = args[++i];
+            } else if (arg.rfind("--node=", 0) == 0) {
+                rawNode = arg.substr(7);
+            } else if (arg == "--attribute" && i + 1 < args.size()) {
+                rawAttribute = args[++i];
+            } else if (arg.rfind("--attribute=", 0) == 0) {
+                rawAttribute = arg.substr(12);
             } else {
                 printError(u"Неизвестный параметр: " + v8::base::fromUtf8(arg));
                 return 2;
             }
         }
-        return runCfForm(paths[3], args[4], form);
+        return runCfForm(paths[3], args[4], form, rawNode, rawAttribute);
     }
     if (subcommand == "mxl") {
         if (args.size() < 5) {

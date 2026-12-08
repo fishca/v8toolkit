@@ -115,6 +115,12 @@ struct Item {
     /// Text of the data path when the form stores it as text; the binary form
     /// stores GUID references instead, so this is usually empty for now.
     std::u16string dataPath;
+    /// Номера из двоичного DataPath: `{1,{12}}` — поле реквизита формы,
+    /// `{2,{16},{52}}` — колонка таблицы значений (реквизит и колонка).
+    /// По ним подпись поля и заголовок колонки берутся из реквизитов формы;
+    /// -1 — путь записан ссылкой на реквизит объекта метаданных.
+    int attributeId = -1;
+    int columnId = -1;
     /// Команда кнопки (`Form.StandardCommand.WriteAndClose`) и ссылка на
     /// картинку из XML-выгрузки.
     std::u16string commandName;
@@ -218,6 +224,9 @@ struct Item {
 struct Attribute {
     std::u16string name;
     std::u16string synonym;
+    /// Номер реквизита в двоичной сериализации формы: элементы ссылаются на
+    /// реквизиты числом (`{1,{12}}`), а не именем.  -1 — номер не прочитан.
+    int id = -1;
     /// Type hint from the attribute record, e.g. "Строка(40)"; empty when the
     /// record does not carry it.
     std::u16string typeHint;

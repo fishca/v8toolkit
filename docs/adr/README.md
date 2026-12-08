@@ -125,10 +125,11 @@ ADR фиксирует **почему** решение принято, каки�
 | [0124](0124-qlementine-style.md) | Qlementine — оболочка и диалоги конфигуратора целиком | implemented |
 | [0125](0125-form-grid-layout.md) | Полная сетка управляемой формы: растяжения, колонки и прокрутка | implemented |
 | [0126](0126-field-widths-and-captions.md) | Ширины полей, колонка подписей и пустая таблица как в 1С | implemented, дополнен [0127](0127-form-metadata-and-footer.md) |
-| [0127](0127-form-metadata-and-footer.md) | Синонимы реквизитов, подвал и командная панель формы как в 1С | implemented |
+| [0127](0127-form-metadata-and-footer.md) | Синонимы реквизитов, подвал и командная панель формы как в 1С | implemented, ограничения по двоичной форме сняты в [0131](0131-binary-form-attributes-and-popup.md) |
 | [0128](0128-build-stamp.md) | Подпись сборки в интерфейсе и `--version` | implemented |
 | [0129](0129-qt-runtime-next-to-exe.md) | Qt рядом с exe — из той же установки, что и `.lib` | implemented |
 | [0130](0130-tree-expansion-and-form-open-outside-qt-handlers.md) | Дерево и форма открываются вне обработчиков Qt — падение QList::at | implemented |
+| [0131](0131-binary-form-attributes-and-popup.md) | Двоичная форма: реквизиты формы, колонки таблиц значений и всплывающие группы | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

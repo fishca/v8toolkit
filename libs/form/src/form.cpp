@@ -7,6 +7,7 @@
 
 #include "v8/form/form.h"
 
+#include "v8/base/string_utils.h"
 #include "v8/metadata/cf_text.h"
 
 #include <algorithm>
@@ -472,6 +473,72 @@ std::u16string binaryDataPath(const TextNode& node) {
     return {};
 }
 
+/// Номер из записи пути: `{12}` — номер реквизита или колонки; -1 — запись
+/// другого вида (например, `{0,guid}` — реквизит объекта по UUID).
+int pathRecordId(const TextNode* record) {
+    if (record == nullptr || !record->isList() || record->children.size() != 1) {
+        return -1;
+    }
+    const TextNode* value = record->child(0);
+    if (value == nullptr || !value->isInteger()) {
+        return -1;
+    }
+    return toInt(value->toInteger());
+}
+
+/// Номера реквизита формы и колонки таблицы значений из двоичного DataPath:
+/// `{1,{12}}` — поле реквизита формы, `{2,{16},{52}}` — колонка таблицы
+/// (16 — реквизит-таблица значений, 52 — колонка).  Ссылку на реквизит
+/// объекта (`{2,{1},{0,guid}}`) разбирает binaryDataPath: там подпись ищется
+/// по UUID, а номера не нужны.
+void parsePathIds(const TextNode& node, Item* item) {
+    if (!node.isList() || node.children.size() < 2) {
+        return;
+    }
+    const TextNode* head = node.child(0);
+    if (head == nullptr || !head->isInteger()) {
+        return;
+    }
+    const int kind = toInt(head->toInteger());
+    if (kind == 1) {
+        item->attributeId = pathRecordId(node.child(1));
+    } else if (kind == 2) {
+        item->attributeId = pathRecordId(node.child(1));
+        item->columnId = pathRecordId(node.child(2));
+    }
+}
+
+/// Вид значения по записи типа двоичной формы: `{"Pattern",{"N",10,4}}` —
+/// число, `{"S"}` — строка, `{"B"}` — булево, `{"D"}` — дата, `{"#",guid}` —
+/// ссылка или определяемый тип (без описания метаданных их не отличить).
+ValueKind typePatternKind(const TextNode* type) {
+    if (type == nullptr || !type->isList() || type->children.size() < 2) {
+        return ValueKind::Unknown;
+    }
+    const TextNode* parts = type->child(1);
+    if (parts == nullptr || !parts->isList() || parts->children.empty()) {
+        return ValueKind::Unknown;
+    }
+    const TextNode* letter = parts->child(0);
+    if (letter == nullptr || !letter->isScalar()) {
+        return ValueKind::Unknown;
+    }
+    const std::u16string code = letter->scalar();
+    if (code == u"S") {
+        return ValueKind::String;
+    }
+    if (code == u"N") {
+        return ValueKind::Number;
+    }
+    if (code == u"B") {
+        return ValueKind::Boolean;
+    }
+    if (code == u"D") {
+        return ValueKind::Date;
+    }
+    return ValueKind::Unknown;
+}
+
 Item parseItem(const TextNode& node) {
     Item item;
     item.typeCode = integerChild(node, 0);
@@ -520,6 +587,7 @@ Item parseItem(const TextNode& node) {
         }
         if (const TextNode* path = node.child(nameIndex + 5)) {
             item.dataPath = binaryDataPath(*path);
+            parsePathIds(*path, &item);
         }
         if (const TextNode* enabled = node.child(nameIndex + 7)) {
             if (enabled->isInteger()) {
@@ -616,13 +684,16 @@ Item parseItem(const TextNode& node) {
                 item.collapsed = true;
             }
             // Поведение группы лежит в 29-м поле узла макета: 1 —
-            // Collapsible, 3 — Usual.  В старых тестовых/платформенных
-            // записях тот же признак встречается в полях 10/11, поэтому для
-            // них оставлен совместимый разбор.
+            // Collapsible, 2 — PopUp, 3 — Usual.  В старых
+            // тестовых/платформенных записях тот же признак встречается в
+            // полях 10/11, поэтому для них оставлен совместимый разбор.
             const int behaviorFlag = layoutInteger(*layout, 10);
             const int collapsible = layoutInteger(*layout, 11);
             if (behaviorCode == 1 || collapsible == 1) {
                 item.behavior = GroupBehavior::Collapsible;
+                item.hasBehavior = true;
+            } else if (behaviorCode == 2) {
+                item.behavior = GroupBehavior::PopUp;
                 item.hasBehavior = true;
             } else if (behaviorCode == 3 || behaviorFlag == 0) {
                 item.behavior = GroupBehavior::Usual;
@@ -656,6 +727,15 @@ Item parseItem(const TextNode& node) {
                 }
             }
             break;
+        }
+    }
+
+    // Таблица тоже ссылается на данные: `{1,{16}}` — реквизит-таблица
+    // значений, `{2,{1},{0,guid}}` — табличная часть объекта.  У таблицы имя
+    // стоит на поле раньше, чем у поля, поэтому и путь сдвинут на поле позже.
+    if (isTableCode(item.typeCode) && nameIndex != kNoIndex) {
+        if (const TextNode* path = node.child(nameIndex + 6)) {
+            parsePathIds(*path, &item);
         }
     }
 
@@ -702,6 +782,115 @@ void markCommandBarButtons(std::vector<Item>* items, int parentGroupKind) {
         }
         const int groupKind = item.type == ItemType::Group ? item.groupKind : -1;
         markCommandBarButtons(&item.children, groupKind);
+    }
+}
+
+const Attribute* findFormAttribute(const Form& form, int id) {
+    if (id < 0) {
+        return nullptr;
+    }
+    for (const Attribute& attribute : form.attributes) {
+        if (attribute.id == id) {
+            return &attribute;
+        }
+    }
+    return nullptr;
+}
+
+const Attribute* findFormAttributeByName(const Form& form, std::u16string_view name) {
+    if (name.empty()) {
+        return nullptr;
+    }
+    for (const Attribute& attribute : form.attributes) {
+        if (v8::base::equalsIgnoreCase(attribute.name, name)) {
+            return &attribute;
+        }
+    }
+    return nullptr;
+}
+
+const Attribute* findFormColumn(const Attribute& table, int id) {
+    if (id < 0) {
+        return nullptr;
+    }
+    for (const Attribute& column : table.columns) {
+        if (column.id == id) {
+            return &column;
+        }
+    }
+    return nullptr;
+}
+
+/// Колонка по имени элемента: двоичная форма склеивает имя колонки из имени
+/// таблицы и имени реквизита-колонки («ТаблицаИтоговПоВалютам» + «Валюта»).
+const Attribute* findFormColumnByName(const Attribute& table, std::u16string_view tableName,
+                                      std::u16string_view itemName) {
+    for (const Attribute& column : table.columns) {
+        if (v8::base::equalsIgnoreCase(column.name, itemName)) {
+            return &column;
+        }
+    }
+    const std::u16string foldedTable = v8::base::foldCase(tableName);
+    const std::u16string foldedItem = v8::base::foldCase(itemName);
+    if (foldedTable.empty() || foldedItem.size() <= foldedTable.size() ||
+        foldedItem.compare(0, foldedTable.size(), foldedTable) != 0) {
+        return nullptr;
+    }
+    const std::u16string_view rest = std::u16string_view(itemName).substr(tableName.size());
+    for (const Attribute& column : table.columns) {
+        if (v8::base::equalsIgnoreCase(column.name, rest)) {
+            return &column;
+        }
+    }
+    return nullptr;
+}
+
+void applyFormAttribute(const Attribute& attribute, Item* item) {
+    if (item->synonym.empty() && !attribute.synonym.empty()) {
+        item->synonym = attribute.synonym;
+    }
+    if (item->valueKind == ValueKind::Unknown) {
+        item->valueKind = attribute.kind;
+    }
+    if (attribute.multiLine || attribute.kind == ValueKind::UnlimitedString) {
+        item->multiLine = true;
+    }
+}
+
+/// Подписи из реквизитов формы.  Двоичная форма не пишет заголовок поля,
+/// который 1С выводит по синониму реквизита формы, а колонки таблицы значений
+/// адресует номерами, а не именами: без этого шага поля панели назывались бы
+/// «Поле», а колонки — «ТаблицаИтоговПоВалютамВалюта».  Номера пути
+/// подставляются так же, как applyObjectInfo подставляет UUID реквизитов
+/// объекта (ADR-0127).
+void applyFormAttributesToItems(const Form& form, std::vector<Item>* items, bool insideTable) {
+    for (Item& item : *items) {
+        if (!insideTable && item.type != ItemType::Table) {
+            if (const Attribute* attribute = findFormAttribute(form, item.attributeId)) {
+                applyFormAttribute(*attribute, &item);
+            }
+        }
+        if (item.type == ItemType::Table && !item.children.empty()) {
+            const Attribute* table = findFormAttribute(form, item.attributeId);
+            if (table == nullptr || table->columns.empty()) {
+                table = findFormAttributeByName(form, item.name);
+            }
+            if (table != nullptr) {
+                for (Item& child : item.children) {
+                    if (child.type != ItemType::Field && child.type != ItemType::Column) {
+                        continue;
+                    }
+                    const Attribute* column = findFormColumn(*table, child.columnId);
+                    if (column == nullptr) {
+                        column = findFormColumnByName(*table, item.name, child.name);
+                    }
+                    if (column != nullptr) {
+                        applyFormAttribute(*column, &child);
+                    }
+                }
+            }
+        }
+        applyFormAttributesToItems(form, &item.children, item.type == ItemType::Table);
     }
 }
 
@@ -835,6 +1024,39 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
                 if (attribute.name.empty()) {
                     continue;
                 }
+                // Номер реквизита: первый элемент записи — {12}; на него
+                // ссылаются поля и таблицы (`{1,{12}}`).
+                attribute.id = pathRecordId(entry->child(1));
+                attribute.kind = typePatternKind(entry->child(5));
+                // Колонки реквизита-таблицы значений: счётчик — тринадцатое
+                // поле записи, сами колонки идут следом.  Подписи колонок 1С
+                // выводит по их синонимам, а не по именам.
+                const int columnCount = integerChild(*entry, 13);
+                if (columnCount > 0 && columnCount <= 1024 &&
+                    entry->children.size() >= 14 + static_cast<std::size_t>(columnCount)) {
+                    for (int index = 0; index < columnCount; ++index) {
+                        const TextNode* columnEntry =
+                            entry->child(14 + static_cast<std::size_t>(index));
+                        if (columnEntry == nullptr || !columnEntry->isList()) {
+                            continue;
+                        }
+                        Attribute column;
+                        column.name = findName(*columnEntry, 2);
+                        if (column.name.empty()) {
+                            continue;
+                        }
+                        // Номер колонки записан целым числом, а не списком.
+                        column.id = integerChild(*columnEntry, 1);
+                        if (const TextNode* columnTitle = columnEntry->child(4)) {
+                            std::u16string text;
+                            if (localizedRecord(*columnTitle, &text)) {
+                                column.synonym = std::move(text);
+                            }
+                        }
+                        column.kind = typePatternKind(columnEntry->child(5));
+                        attribute.columns.push_back(std::move(column));
+                    }
+                }
                 if (const TextNode* title = entry->child(4)) {
                     std::u16string text;
                     if (localizedRecord(*title, &text)) {
@@ -873,6 +1095,10 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
             }
         }
     }
+
+    // Подписи полей и заголовки колонок таблиц значений берутся из реквизитов
+    // формы — их записи прочитаны выше.
+    applyFormAttributesToItems(*form, &form->items, false);
 
     if (form->items.empty() && form->moduleText.empty()) {
         return fail(u"Форма не содержит элементов.");

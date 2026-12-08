@@ -6821,6 +6821,18 @@ bool MainWindow::selectOpenFormItem(const QString& name) {
     return view != nullptr && view->selectFormItem(name);
 }
 
+bool MainWindow::selectOpenFormPage(int index) {
+    if (tabs_ == nullptr || index < 0) {
+        return false;
+    }
+    auto* view = dynamic_cast<FormView*>(tabs_->currentWidget());
+    if (view == nullptr) {
+        return false;
+    }
+    view->selectFormPage(index);
+    return true;
+}
+
 bool MainWindow::openTemplateByName(const QString& objectQuery, const QString& templateQuery) {
     return openContentByName(objectQuery, templateQuery, v8::metadata::cf::SectionKind::Templates);
 }

@@ -73,6 +73,9 @@ public:
     /// Выбирает элемент в текущей открытой вкладке формы (для снимков и
     /// smoke-проверки Object Inspector).
     bool selectOpenFormItem(const QString& name);
+    /// Переключает страницу формы в открытой вкладке (`--form-page`): у форм
+    /// из `.1CD` страницы тоже есть, а снимки вкладок нужны для сверки с 1С.
+    bool selectOpenFormPage(int index);
     /// Открывает управляемую форму из XML-выгрузки платформы (`Ext/Form.xml`).
     bool openFormXmlFile(const QString& path, int pageIndex = -1,
                          const QString& itemName = QString(),

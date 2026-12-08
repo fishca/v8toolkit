@@ -1959,7 +1959,10 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
         // формы сжимается, и правая колонка наезжает на левую.
         tabs->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
         for (const v8::form::Item& page : item.children) {
-            if (!page.visible) {
+            // Расширенная подсказка страниц — декорация рядом со страницами,
+            // а не закладка: без фильтра в полосе появляется
+            // «ГруппаСтраницыРасширеннаяПодсказка».
+            if (!page.visible || isServiceItem(page)) {
                 continue;
             }
             auto* pageWidget = new QWidget(tabs);

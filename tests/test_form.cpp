@@ -68,7 +68,7 @@ std::u16string itemRef(int id) {
 /// поля после TitleLocation, видимость — через 37 полей после имени.
 std::u16string fieldItem(int id, std::u16string_view name, int fieldKind,
                          std::u16string_view title, int titleLocation, bool visible,
-                         std::u16string_view choice = {}) {
+                         std::u16string_view choice = {}, std::u16string_view dataPath = {}) {
     std::vector<std::u16string> fields(44, u"0");
     fields[0] = u"37";
     fields[1] = itemRef(id);
@@ -80,6 +80,51 @@ std::u16string fieldItem(int id, std::u16string_view name, int fieldKind,
     if (!choice.empty()) {
         fields[39] = std::u16string(choice);
     }
+    if (!dataPath.empty()) {
+        // Путь к данным поля — одиннадцатое поле записи (имя — шестое).
+        fields[11] = std::u16string(dataPath);
+    }
+    return joinSlots(fields);
+}
+
+/// Таблица с путём к данным: `{1,{16}}` — реквизит-таблица значений,
+/// `{2,{1},{0,guid}}` — табличная часть объекта.  У таблицы имя — шестое
+/// поле записи, путь — одиннадцатое, поэтому запись длиннее, чем у поля.
+std::u16string tableItemWithPath(int id, std::u16string_view name, std::u16string_view dataPath,
+                                 const std::vector<std::u16string>& children) {
+    std::vector<std::u16string> fields = {
+        u"55", itemRef(id), u"0", u"1", u"0", std::u16string(name), u"0", u"0", u"1",
+        localized(u""), localized(u""), std::u16string(dataPath)};
+    fields.insert(fields.end(), children.begin(), children.end());
+    return joinSlots(fields);
+}
+
+/// Запись реквизита-таблицы значений: номер реквизита, синоним, счётчик
+/// колонок (тринадцатое поле) и сами колонки.
+std::u16string valueTableColumn(int id, std::u16string_view name, std::u16string_view title) {
+    std::vector<std::u16string> fields(10, u"0");
+    fields[0] = u"5";
+    fields[1] = number(id);
+    fields[3] = quoted(name);
+    fields[4] = localized(title);
+    fields[5] = u"{\"Pattern\",{\"N\",10,2,0}}";
+    return joinSlots(fields);
+}
+
+std::u16string valueTableAttributeEntry(int id, std::u16string_view name,
+                                        std::u16string_view title,
+                                        const std::vector<std::u16string>& columns,
+                                        std::u16string_view type = u"{\"Pattern\",{\"#\",\"0\"}}") {
+    std::vector<std::u16string> fields(14, u"0");
+    fields[0] = u"9";
+    fields[1] = u"{" + number(id) + u"}";
+    fields[3] = quoted(name);
+    fields[4] = localized(title);
+    fields[5] = std::u16string(type);
+    fields[13] = number(static_cast<int>(columns.size()));
+    fields.insert(fields.end(), columns.begin(), columns.end());
+    fields.emplace_back(u"{0,0}");
+    fields.emplace_back(u"{0,0}");
     return joinSlots(fields);
 }
 
@@ -87,7 +132,7 @@ std::u16string fieldItem(int id, std::u16string_view name, int fieldKind,
 /// (4), поведение (10–12), режим ориентации (27).
 std::u16string layoutRecord(int orientation, int representation, int showTitle,
                             int behaviorFlag, int collapsible, int collapsedSwitch,
-                            int groupMode) {
+                            int groupMode, int behaviorCode = 0) {
     std::vector<std::u16string> fields(29, u"0");
     fields[0] = u"29";
     fields[1] = number(orientation);
@@ -97,6 +142,8 @@ std::u16string layoutRecord(int orientation, int representation, int showTitle,
     fields[11] = number(collapsible);
     fields[12] = number(collapsedSwitch);
     fields[27] = number(groupMode);
+    // Поведение группы (Behavior): 1 — Collapsible, 2 — PopUp, 3 — Usual.
+    fields[28] = number(behaviorCode);
     return joinSlots(fields);
 }
 
@@ -480,6 +527,102 @@ V8_TEST(form_marks_command_bar_children_as_buttons) {
     CHECK(form.items[0].children[0].type == ItemType::Button);
     CHECK_EQ(form.items[0].children[0].name, u"ФормаОбщаяКомандаИсторияИзменений");
     CHECK(form.items[0].children[1].type == ItemType::Field);
+}
+
+V8_TEST(form_group_popup_behavior_from_layout) {
+    using v8::form::GroupBehavior;
+
+    // Поведение группы — двадцать девятое поле узла макета: 1 — Collapsible,
+    // 2 — PopUp (всплывающая «Итого» подвала), 3 — Usual.  Без разбора кода 2
+    // таблица итогов оставалась на полотне формы вместо ссылки.
+    const std::vector<std::u16string> items = {
+        groupItem(1, u"ГруппаИтого", 5, u"Итого", {},
+                  layoutRecord(1, 1, 1, 1, 0, 0, 3, 2)),
+        groupItem(2, u"ГруппаОбычная", 5, u"Обычная", {},
+                  layoutRecord(1, 1, 1, 1, 0, 0, 3, 3)),
+        groupItem(3, u"ГруппаСвёрнутая", 5, u"Свёрнутая", {},
+                  layoutRecord(1, 1, 1, 1, 1, 1, 3, 1)),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK_EQ(form.items.size(), std::size_t{3});
+    if (form.items.size() != 3) {
+        return;
+    }
+    CHECK(form.items[0].behavior == GroupBehavior::PopUp);
+    CHECK_EQ(form.items[0].hasBehavior, true);
+    CHECK(form.items[1].behavior == GroupBehavior::Usual);
+    CHECK(form.items[2].behavior == GroupBehavior::Collapsible);
+}
+
+V8_TEST(form_binary_attributes_fill_captions_and_table_columns) {
+    using v8::form::ItemType;
+    using v8::form::ValueKind;
+
+    // Двоичная форма не пишет заголовок поля, который 1С выводит по синониму
+    // реквизита формы, а колонки таблицы значений адресует номерами:
+    // {1,{12}} — поле реквизита, {2,{16},{52}} — колонка 52 таблицы 16.
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"Получено", 2, u"", 0, true, {}, u"{1,{12}}"),
+        tableItemWithPath(
+            2, u"ТаблицаИтогов", u"{1,{16}}",
+            {fieldItem(3, u"ТаблицаИтоговВалюта", 2, u"", 1, true, {}, u"{2,{16},{1}}"),
+             fieldItem(4, u"ТаблицаИтоговЦельВыдачи", 2, u"", 1, true, {},
+                       u"{2,{16},{52}}")}),
+    };
+    const std::vector<std::u16string> attributes = {
+        attributeEntry(12, u"СуммаПолучено", u"Получен аванс"),
+        valueTableAttributeEntry(16, u"ТаблицаИтогов", u"Таблица итогов",
+                                 {valueTableColumn(1, u"Валюта", u"Валюта"),
+                                  valueTableColumn(52, u"ЦельВыдачи", u"Цель выдачи")}),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, attributes),
+                    listSection(0, {}));
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK_EQ(form.attributes.size(), std::size_t{2});
+    CHECK_EQ(form.items.size(), std::size_t{2});
+    if (form.items.size() != 2) {
+        return;
+    }
+    if (form.attributes.size() == 2) {
+        CHECK_EQ(form.attributes[0].id, 12);
+        CHECK_EQ(form.attributes[1].id, 16);
+        CHECK_EQ(form.attributes[1].columns.size(), std::size_t{2});
+        if (form.attributes[1].columns.size() == 2) {
+            CHECK_EQ(form.attributes[1].columns[1].id, 52);
+            CHECK_EQ(form.attributes[1].columns[1].synonym, u"Цель выдачи");
+            CHECK(form.attributes[1].columns[1].kind == ValueKind::Number);
+        }
+    }
+
+    // Поле реквизита формы: путь числом, подпись и вид — из реквизита.
+    const v8::form::Item& field = form.items[0];
+    CHECK_EQ(field.attributeId, 12);
+    CHECK_EQ(field.synonym, u"Получен аванс");
+    CHECK(field.valueKind == ValueKind::String);
+
+    // Таблица значений: у таблицы — номер реквизита, у колонок — номера
+    // колонок и подписи из их синонимов.
+    const v8::form::Item& table = form.items[1];
+    CHECK(table.type == ItemType::Table);
+    CHECK_EQ(table.attributeId, 16);
+    CHECK_EQ(table.children.size(), std::size_t{2});
+    if (table.children.size() == 2) {
+        CHECK_EQ(table.children[0].columnId, 1);
+        CHECK_EQ(table.children[0].synonym, u"Валюта");
+        CHECK_EQ(table.children[1].columnId, 52);
+        CHECK_EQ(table.children[1].synonym, u"Цель выдачи");
+        CHECK(table.children[1].valueKind == ValueKind::Number);
+    }
 }
 
 V8_TEST(form_titles) {
