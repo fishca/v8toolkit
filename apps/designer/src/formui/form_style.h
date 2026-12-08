@@ -47,6 +47,22 @@ inline const QColor& kHover = activePalette().hover;
 inline const QColor& kGreen = activePalette().success;
 inline const QColor& kDanger = activePalette().danger;
 
+/// Зелёная отметка флажка и переключателя.  У гаммы «1С» это цвет платформы
+/// `checkMark` (#009646), у остальных гамм — их `success`.  Функция, а не
+/// ссылка: у большинства гамм `checkMark` невалиден, и значение выводится из
+/// `success` при каждом вызове.
+inline QColor checkMark() {
+    const QColor& mark = activePalette().checkMark;
+    return mark.isValid() ? mark : activePalette().success;
+}
+
+/// Вид флажков платформы 1С: белая коробка с серой рамкой и зелёная галочка,
+/// выходящая за угол.  Включается гаммой «1С» (`PlatformChecks`), остальные
+/// гаммы сохраняют заливку акцентом.
+inline bool platformChecks() {
+    return activePalette().platformChecks;
+}
+
 // Встроенная кнопка поля: список, выбор, календарь.
 inline const QColor& kFieldButtonTop = activePalette().fieldButtonTop;
 inline const QColor& kFieldButtonBottom = activePalette().fieldButtonBottom;

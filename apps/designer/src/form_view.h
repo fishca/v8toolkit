@@ -6,6 +6,7 @@
 #include <QVariant>
 
 #include <functional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -210,6 +211,12 @@ private:
     /// Горизонтальные ряды читают её у родителя; вертикальные контейнеры
     /// пересчитывают её по своим полям (см. captionColumnWidth).
     int captionWidth_ = 0;
+    /// DataPath переключателей, уже отмеченных в этой пересборке превью.
+    /// У платформы несколько `RadioButtonField` с общим DataPath — одна
+    /// группа: значение реквизита одно, и отмечена в ней одна кнопка.  Без
+    /// этого «НесколькоВалют» (две кнопки на одном реквизите) показывал две
+    /// отмеченные сразу (ADR-0151).
+    std::set<std::u16string> checkedRadioPaths_;
     int activePage_ = 0;
     QPlainTextEdit* module_ = nullptr;
 };

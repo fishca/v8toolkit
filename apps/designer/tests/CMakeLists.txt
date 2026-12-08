@@ -25,6 +25,7 @@ add_executable(v8_designer_tests
     test_object_dialog.cpp
     test_form_layout.cpp
     test_form_command_bar.cpp
+    test_form_checks.cpp
     test_form_pictures.cpp
     test_form_table.cpp
     ../src/formui/form_layout.cpp
@@ -32,6 +33,7 @@ add_executable(v8_designer_tests
     ../src/formui/form_pictures.cpp
     ../src/formui/form_buttons.cpp
     ../src/formui/form_containers.cpp
+    ../src/formui/form_fields.cpp
     ../src/formui/form_table.cpp)
 
 target_include_directories(v8_designer_tests PRIVATE

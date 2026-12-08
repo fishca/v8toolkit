@@ -543,7 +543,28 @@ void CheckBox::paintEvent(QPaintEvent*) {
     const int top = (height() - style::kCheckSize) / 2;
     const QRectF box(0.5, top + 0.5, style::kCheckSize - 1, style::kCheckSize - 1);
     const bool checked = isChecked();
-    if (checked && isEnabled()) {
+    if (style::platformChecks()) {
+        // Флажок платформы: белая коробка 15×15 с рамкой #A0A0A0 и зелёная
+        // галочка #009646, чьё длинное плечо выходит за верхний правый угол
+        // (снимок клиента 8.3.27 при 100 %: коробка 789..803 по x и 363..377
+        // по y, галочка — 791..805 и 362..373, ADR-0151).  Прежняя заливка
+        // акцентом — вид Fluent, у платформы её нет.
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        painter.setPen(isEnabled() ? style::kFieldBorder : style::kButtonDisabledBorder);
+        painter.setBrush(isEnabled() ? style::kFieldBackground : style::kReadonlyBackground);
+        painter.drawRect(box);
+        if (checked && isEnabled()) {
+            QPen checkPen(style::checkMark(), 2.2);
+            checkPen.setCapStyle(Qt::RoundCap);
+            checkPen.setJoinStyle(Qt::RoundJoin);
+            painter.setPen(checkPen);
+            QPainterPath check;
+            check.moveTo(box.left() + 2.2, box.top() + 7.0);
+            check.lineTo(box.left() + 5.4, box.top() + 10.2);
+            check.lineTo(box.right() + 2.2, box.top() - 2.2);
+            painter.drawPath(check);
+        }
+    } else if (checked && isEnabled()) {
         // Fluent: отмеченный флажок заливается акцентом, галочка — цветом,
         // контрастным к заливке.  Размер 15×15 не меняется.
         painter.setPen(style::kFocus);
@@ -592,13 +613,16 @@ void RadioButton::paintEvent(QPaintEvent*) {
     painter.setRenderHint(QPainter::Antialiasing, true);
     const int top = (height() - style::kCheckSize) / 2;
     const QRectF circle(0.5, top + 0.5, style::kCheckSize - 1, style::kCheckSize - 1);
-    painter.setPen(isEnabled() ? (isChecked() ? style::kGreen : style::kFieldBorder)
-                               : style::kButtonDisabledBorder);
+    // Ободок переключателя серый (#A0A0A0 на снимке клиента 8.3.27 при 100 %)
+    // и в отмеченном состоянии: платформа красит только точку внутри, а не
+    // кольцо.  Точка — 6 px зелёного #009646 (замер: 329..333 по x, 368..372
+    // по y внутри кольца 324..337, ADR-0151).
+    painter.setPen(isEnabled() ? style::kFieldBorder : style::kButtonDisabledBorder);
     painter.setBrush(isEnabled() ? style::kFieldBackground : style::kReadonlyBackground);
     painter.drawEllipse(circle);
     if (isChecked()) {
         painter.setPen(Qt::NoPen);
-        painter.setBrush(isEnabled() ? style::kGreen : style::kDisabledText);
+        painter.setBrush(isEnabled() ? style::checkMark() : style::kDisabledText);
         painter.drawEllipse(circle.center(), 3.0, 3.0);
     }
     painter.setRenderHint(QPainter::Antialiasing, false);

@@ -122,6 +122,8 @@ Palette darkVariant(const Palette& light) {
         .tableGrid = mix(text, background, 0.86),
         .tableBorder = mix(text, background, 0.74),
         .tableAlternate = tint(32, 29),
+        .checkMark = light.checkMark.isValid() ? mix(light.checkMark, white, 0.35) : QColor(),
+        .platformChecks = light.platformChecks,
     };
 }
 
@@ -144,7 +146,11 @@ Palette oneCPalette() {
         .headingText = rgb(0x1A1A1A),
         .disabledText = rgb(0x8A8A8A),
         .fieldBackground = rgb(0xFFFFFF),
-        .fieldBorder = rgb(0xA6A6A6),
+        // Рамка поля, ободок переключателя и коробка флажка на снимке клиента
+        // 8.3.27 при 100 % — #A0A0A0 (левый край поля «Организация» — 789,
+        // ободок переключателя «Мультивалютный» — 324, коробка флажка «Цена
+        // включает НДС» — 789).  Было #A6A6A6 (ADR-0151).
+        .fieldBorder = rgb(0xA0A0A0),
         .readonlyBackground = rgb(0xF5F5F5),
         .border = rgb(0xD2D2D2),
         .borderStrong = rgb(0xA8A8A8),
@@ -193,6 +199,11 @@ Palette oneCPalette() {
         .tableGrid = rgb(0xCCCCCC),
         .tableBorder = rgb(0xA0A0A0),
         .tableAlternate = rgb(0xF7F7F7),
+        // Отметка платформы: зелёная галочка флажка и точка переключателя
+        // ровно #009646 — замер по снимку клиента 8.3.27 при 100 % (пиксели
+        // (0, 150, 70) в обеих фигурах).  У остальных гамм отметка — `success`.
+        .checkMark = rgb(0x009646),
+        .platformChecks = true,
     };
 }
 

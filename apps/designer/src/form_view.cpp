@@ -1555,6 +1555,7 @@ void FormView::fillPreview() {
     }
     formPages_ = nullptr;
     widgets_.clear();
+    checkedRadioPaths_.clear();
     clearHighlight();
     if (previewLayout_ != nullptr) {
         QLayoutItem* item = nullptr;
@@ -2540,7 +2541,14 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
         } else {
             for (std::size_t i = 0; i < item.choiceItems.size(); ++i) {
                 auto* radio = new v8::formui::RadioButton(toQString(item.choiceItems[i]), group);
-                if (i == 0) {
+                // Платформа держит один реквизит на несколько
+                // `RadioButtonField`: «ОднаВалюта» и «НесколькоВалют» в форме
+                // авансового отчёта связаны с `НесколькоВалют`, поэтому
+                // отмечена только первая кнопка группы.  Раньше каждая
+                // кнопка отмечалась в своей группе, и обе стояли отмеченными
+                // (ADR-0151).
+                if (i == 0 &&
+                    (item.dataPath.empty() || checkedRadioPaths_.insert(item.dataPath).second)) {
                     radio->setChecked(true);
                 }
                 layout->addWidget(radio);
