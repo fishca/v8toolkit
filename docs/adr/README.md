@@ -146,6 +146,10 @@ ADR фиксирует **почему** решение принято, каки�
 | [0145](0145-form-command-bar-flat.md) | Панель команд формы — белая полоса листа, поля кнопок по 12 px | implemented, уточняет кнопки панели из [0137](0137-form-look-of-configurator.md) |
 | [0146](0146-form-page-tab-caption-offset.md) | Подпись закладки страницы — по строке платформы | implemented, уточняет строку подписи из [0143](0143-form-page-tabs-flat-as-platform.md) |
 | [0147](0147-form-reference-is-platform-snapshot.md) | Эталон формы — только настоящий снимок платформы | implemented, пересматривает эталоны [0127](0127-form-metadata-and-footer.md), [0137](0137-form-look-of-configurator.md)…[0146](0146-form-page-tab-caption-offset.md): их снимки оказались собственным превью |
+| [0148](0148-form-metrics-from-client-snapshot.md) | Панель таблицы, поиск и шапка страницы — по снимку клиента платформы при 100 % | implemented, выполняет [0147](0147-form-reference-is-platform-snapshot.md) |
+| [0149](0149-form-preview-theme-and-button-face.md) | Гамма превью — гамма «1С»; кнопки и строка таблицы по замеру клиента | implemented, дополняет [0148](0148-form-metrics-from-client-snapshot.md) |
+| [0150](0150-form-command-bar-overflow.md) | Переполнение панели команд: «Еще», компактные группы и зазор 9 px | implemented, дополняет [0149](0149-form-preview-theme-and-button-face.md) |
+| [0151](0151-form-checkbox-and-radio-platform-look.md) | Флажок и переключатель платформы: серая рамка и зелёная отметка | implemented, дополняет [0149](0149-form-preview-theme-and-button-face.md) |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
