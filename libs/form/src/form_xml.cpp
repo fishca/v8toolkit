@@ -520,6 +520,17 @@ Item parseItem(const Node* node) {
         item.fieldKindCode = 3;
         return item;
     }
+    if (local == u"PictureField") {
+        // Поле-картинка: у колонки таблицы оно рисуется значком без подписи
+        // (`<TitleLocation>None</TitleLocation>` + `<HeaderPicture>`), и без
+        // этой ветки объявленная колонка пропадала из шапки целиком — в
+        // «Оплате поставщикам» форма объявляет признак непроверенного
+        // контрагента перед группой входящего документа.
+        item.type = ItemType::Field;
+        item.fieldKind = FieldKind::Picture;
+        item.fieldKindCode = 4;
+        return item;
+    }
     if (local == u"RadioButtonField") {
         item.type = ItemType::Field;
         item.fieldKind = FieldKind::RadioButton;

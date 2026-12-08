@@ -149,6 +149,11 @@ private:
     int captionAdvance(const v8::form::Item& item) const;
     /// Стоит ли подпись поля в колонке контейнера (слева от поля).
     bool usesColumnCaption(const v8::form::Item& item) const;
+    /// Надпись значения: `<LabelField>` без подписи и синонима с
+    /// `<TitleLocation>None</TitleLocation>` — платформа выводит в ней значение
+    /// реквизита («ТекущаяВалюта» подвала), а не текст.  Ширину такой надписи
+    /// задаёт объявленный `Width`, нижнего предела читаемого поля у неё нет.
+    bool isValueLabel(const v8::form::Item& item) const;
     /// Вид значения поля с учётом реквизитов формы — как в buildFieldWidget.
     v8::form::ValueKind fieldValueKind(const v8::form::Item& item) const;
     /// Многострочное ли поле: `<MultiLine>` формы или реквизита.

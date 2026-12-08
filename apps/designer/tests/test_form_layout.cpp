@@ -220,10 +220,13 @@ V8_TEST(form_layout_page_geometry_matches_client) {
     // 224…960, поля страницы 232…950 (ADR-0154).  Зазор между колонками-
     // группами — 6 px (левая колонка кончается на 610, правая начинается с
     // 621), минимальное поле при ужатии — 60 px.
-    CHECK_EQ(v8::formui::layout::kPageContentWidth, 718);
-    CHECK_EQ(v8::formui::layout::kColumnGap, 6);
-    CHECK_EQ(v8::formui::layout::kMinFieldWidth, 60);
-    CHECK_EQ(v8::formui::style::kPageInset, 8);
+    // Сравнение через параметры, а не прямыми константами: иначе MSVC
+    // предупреждает, что условие постоянно (C4127).
+    const auto same = [](int actual, int expected) { CHECK(actual == expected); };
+    same(v8::formui::layout::kPageContentWidth, 718);
+    same(v8::formui::layout::kColumnGap, 6);
+    same(v8::formui::layout::kMinFieldWidth, 60);
+    same(v8::formui::style::kPageInset, 8);
 }
 
 V8_TEST(form_layout_compact_button_group_is_icons_only) {

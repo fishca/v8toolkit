@@ -4,6 +4,7 @@
 #include <QStyledItemDelegate>
 #include <QTableWidget>
 
+#include <string>
 #include <vector>
 
 class QPainter;
@@ -63,6 +64,16 @@ struct ColumnSize {
     bool autoWidth = true;
 };
 
+/// Рамка колонки в координатах таблицы: по ней геометрия шапки попадает в
+/// таблицу раскладки (`--form-preview-dump`) и сверяется с окном 1С числами.
+struct ColumnFrame {
+    /// Имя элемента формы (`InputField`/`LabelField` колонки), пусто — нет.
+    std::u16string name;
+    QString title;
+    int x = 0;
+    int width = 0;
+};
+
 /// Таблица формы: тонкая внешняя рамка, шапка 24 px, строки по 20 px.
 class Table : public QTableWidget {
 public:
@@ -74,6 +85,14 @@ public:
     /// Ширины колонок в порядке следования; пустой список — по умолчанию.
     void setColumnSizes(std::vector<ColumnSize> sizes);
 
+    /// Имена элементов формы, из которых построены колонки: заголовок шапки
+    /// их не заменяет (у колонки без `<Title>` он берётся из синонима, а у
+    /// значковой колонки пуст — сверить такую колонку с выгрузкой нечем).
+    void setColumnNames(std::vector<std::u16string> names);
+
+    /// Рамки колонок в координатах таблицы, в порядке шапки.
+    std::vector<ColumnFrame> columnFrames() const;
+
     QSize sizeHint() const override;
 
 protected:
@@ -83,6 +102,7 @@ private:
     void applyColumnSizes();
 
     std::vector<ColumnSize> sizes_;
+    std::vector<std::u16string> names_;
 };
 
 } // namespace v8::formui

@@ -100,3 +100,47 @@ V8_TEST(form_table_wide_columns_do_not_shrink_below_auto_width) {
     }
     CHECK(totalWidth(table) > table.viewport()->width());
 }
+
+V8_TEST(form_table_narrow_columns_keep_their_width) {
+    // Колонка-значок (поле-картинка без подписи) и объявленная узкая колонка
+    // не раздуваются до минимума секции шапки: у стиля он 44 px, а у 1С
+    // колонка значка и «Width» в 4 единицы уже этого.
+    v8::formui::Table table;
+    table.setColumnCount(3);
+    table.setHorizontalHeaderLabels(
+        {QStringLiteral("N"), QString(), QStringLiteral("Поставщик")});
+    table.setColumnSizes({{0, true}, {v8::formui::style::kIconColumnWidth, false},
+                          {40, false}});
+    table.resize(600, 200);
+
+    CHECK_EQ(table.columnWidth(1), v8::formui::style::kIconColumnWidth);
+    CHECK_EQ(table.columnWidth(2), 40);
+}
+
+V8_TEST(form_table_column_frames_follow_header) {
+    // Рамки колонок для таблицы раскладки: колонка опознаётся именем элемента
+    // формы, а не подписью шапки, и её x/ширина — те же, что нарисованы.
+    v8::formui::Table table;
+    table.setColumnCount(3);
+    table.setHorizontalHeaderLabels({QStringLiteral("Номер"), QString(),
+                                     QStringLiteral("Сумма")});
+    table.setColumnNames({u"НомерВходящегоДокумента", u"ИнойДокумент",
+                          u"Сумма"});
+    table.setColumnSizes({{120, false}, {80, false}, {90, false}});
+    table.resize(600, 200);
+
+    const std::vector<v8::formui::ColumnFrame> frames = table.columnFrames();
+    CHECK_EQ(frames.size(), std::size_t(3));
+    CHECK(frames[0].name == u"НомерВходящегоДокумента");
+    CHECK_EQ(frames[0].title, QStringLiteral("Номер"));
+    // Колонка-значок без `<Title>`: имя есть, подписи нет — сверять её можно
+    // только по имени.
+    CHECK(frames[1].name == u"ИнойДокумент");
+    CHECK_EQ(frames[1].title, QString());
+    int x = 0;
+    for (std::size_t index = 0; index < frames.size(); ++index) {
+        CHECK_EQ(frames[index].x, x);
+        CHECK_EQ(frames[index].width, table.columnWidth(int(index)));
+        x += frames[index].width;
+    }
+}

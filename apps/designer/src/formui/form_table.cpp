@@ -228,6 +228,11 @@ Table::Table(QWidget* parent) : QTableWidget(parent) {
     horizontalHeader()->setFixedHeight(style::kTableHeaderHeight);
     horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    // Колонка-значок уже обычной: у поля-картинки нет ни подписи, ни данных,
+    // и 1С отводит ей место ширины значка (в «Оплате поставщикам» это признак
+    // непроверенного контрагента).  Стиль держит общий минимум шапки в 44 px,
+    // поэтому узкую колонку без этого не поставить.
+    horizontalHeader()->setMinimumSectionSize(v8::formui::style::kIconColumnWidth);
     verticalHeader()->hide();
     verticalHeader()->setDefaultSectionSize(style::kTableRowHeight);
 
@@ -250,6 +255,31 @@ void Table::setColumnGroups(std::vector<ColumnGroupSpan> groups) {
 void Table::setColumnSizes(std::vector<ColumnSize> sizes) {
     sizes_ = std::move(sizes);
     applyColumnSizes();
+}
+
+void Table::setColumnNames(std::vector<std::u16string> names) {
+    names_ = std::move(names);
+}
+
+std::vector<ColumnFrame> Table::columnFrames() const {
+    std::vector<ColumnFrame> frames;
+    const auto* header = horizontalHeader();
+    frames.reserve(std::size_t(columnCount()));
+    for (int index = 0; index < columnCount(); ++index) {
+        ColumnFrame frame;
+        if (std::size_t(index) < names_.size()) {
+            frame.name = names_[std::size_t(index)];
+        }
+        frame.title = model() != nullptr
+                          ? model()
+                                ->headerData(index, Qt::Horizontal, Qt::DisplayRole)
+                                .toString()
+                          : QString();
+        frame.x = header->sectionViewportPosition(index);
+        frame.width = header->sectionSize(index);
+        frames.push_back(std::move(frame));
+    }
+    return frames;
 }
 
 void Table::applyColumnSizes() {

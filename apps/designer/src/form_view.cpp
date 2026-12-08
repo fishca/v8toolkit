@@ -769,6 +769,22 @@ QString FormView::previewGeometryDump() const {
                 rows.push_back(inner);
             }
         }
+        // Колонки таблицы — не отдельные виджеты, поэтому без этой ветки в
+        // таблице раскладки их не было вовсе и ширины шапки нечем было
+        // сверить с окном 1С.  Рамка колонки берётся у шапки.
+        if (auto* table = dynamic_cast<v8::formui::Table*>(widget)) {
+            QHeaderView* header = table->horizontalHeader();
+            const QPoint headerOrigin = header->mapTo(previewContent_, QPoint(0, 0));
+            for (const v8::formui::ColumnFrame& column : table->columnFrames()) {
+                Row inner;
+                inner.name = row.name + QStringLiteral(" · ") +
+                             (column.name.empty() ? column.title : toQString(column.name));
+                inner.kind = QStringLiteral("Колонка");
+                inner.origin = headerOrigin + QPoint(column.x, 0);
+                inner.size = QSize(column.width, header->height());
+                rows.push_back(inner);
+            }
+        }
     }
     std::sort(rows.begin(), rows.end(), [](const Row& left, const Row& right) {
         if (left.origin.y() != right.origin.y()) {
@@ -1775,6 +1791,20 @@ bool FormView::usesColumnCaption(const v8::form::Item& item) const {
            !fieldCaption(form_, item).isEmpty();
 }
 
+bool FormView::isValueLabel(const v8::form::Item& item) const {
+    if (item.type != v8::form::ItemType::Field ||
+        item.fieldKind != v8::form::FieldKind::Label) {
+        return false;
+    }
+    // Подписи нет: либо `<TitleLocation>None</TitleLocation>`, либо заголовок
+    // формы пуст.  Имя у такой надписи тоже не задано — иначе это обычная
+    // подпись-ссылка («Состояние ЭДО»).
+    const bool captionVisible = item.showTitle &&
+                                item.titleLocation != v8::form::TitleLocation::None &&
+                                !fieldCaption(form_, item).isEmpty();
+    return !captionVisible && item.title.empty() && item.synonym.empty();
+}
+
 int FormView::captionColumnWidth(const std::vector<v8::form::Item>& items) const {
     int width = 0;
     for (const v8::form::Item& item : items) {
@@ -2169,7 +2199,10 @@ void FormView::applyItemGeometry(QWidget* widget, const v8::form::Item& item) {
         item.type == v8::form::ItemType::Field &&
         (item.titleLocation == v8::form::TitleLocation::Auto ||
          item.titleLocation == v8::form::TitleLocation::Left);
-    if (const int width = fieldWidth(item); width > 0 && !rowCaption) {
+    // Надписи значения ширину уже задал buildFieldWidget по объявленному
+    // `Width`: нижний предел читаемого поля (60 px) к ней не относится.
+    if (const int width = fieldWidth(item);
+        width > 0 && !rowCaption && !isValueLabel(item)) {
         widget->setFixedWidth(width);
     }
     if (const int height = fixedHeight(item); height > 0) {
@@ -3017,10 +3050,30 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     // Поле-надпись: «Основание:», ссылка «Состояние ЭДО:».  Подпись-ссылка
     // рисуется цветом ссылки, значение — отдельный элемент формы.
     if (item.fieldKind == v8::form::FieldKind::Label) {
-        if (!captionVisible || (item.title.empty() && item.synonym.empty())) {
+        // Поле-надпись без подписи и без синонима — «надпись значения»: в XML
+        // это `<LabelField>` с `<TitleLocation>None</TitleLocation>` и
+        // `<DataPath>` на реквизит (`ТекущаяВалюта` подвала), и платформа
+        // выводит в нём значение реквизита, а не текст.  Значений в превью
+        // нет, поэтому надпись остаётся пустой, но место занимает объявленной
+        // шириной: без неё ряд «Остаток / Перерасход: 0» сдвигался к краю.
+        const bool valueLabel = isValueLabel(item);
+        if (!valueLabel &&
+            (!captionVisible || (item.title.empty() && item.synonym.empty()))) {
             return nullptr;
         }
-        auto* label = new v8::formui::Label(caption + QStringLiteral(":"), previewContent_);
+        auto* label = new v8::formui::Label(
+            valueLabel ? QString() : caption + QStringLiteral(":"), previewContent_);
+        if (valueLabel) {
+            // Объявленная ширина как есть: у поля ввода есть нижний предел
+            // читаемой подписи, а надпись значения — место под значение, и 1С
+            // отводит ей ровно `Width` (у «Текущей валюты» 4 единицы — 37 px).
+            const int width = v8::formui::layout::fixedWidth(item);
+            if (width > 0) {
+                label->setFixedWidth(width);
+            }
+            label->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+            return label;
+        }
         label->setWordWrap(true);
         // Ссылкой 1С рисует значение поля-надписи.  У «Состояния ЭДО» это
         // реквизит формы (DataPath без «Объект.»), у «Основания» — реквизит
@@ -3354,13 +3407,16 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
         return column.name.empty() ? QStringLiteral("Колонка") : toQString(column.name);
     };
     QStringList headers;
+    /// Имена элементов формы, из которых построены колонки: в выгрузке
+    /// `Form.xml` колонку зовут по имени, а подпись в шапке у неё своя.
+    std::vector<std::u16string> columnNames;
     /// Ширина колонки в единицах формы 1С; 0 — автоширина.
     QVector<int> columnWidths;
     /// Заголовки групп колонок (`ColumnGroup`): 1С рисует их полосой над
     /// шапкой таблицы, а сами колонки остаются обычными.
     std::vector<v8::formui::ColumnGroupSpan> columnGroups;
     const std::function<void(const v8::form::Item&, int)> collect =
-        [&headers, &columnWidths, &columnGroups, &collect, &columnLabel](
+        [&headers, &columnNames, &columnWidths, &columnGroups, &collect, &columnLabel](
             const v8::form::Item& node, int depth) {
             for (const v8::form::Item& child : node.children) {
                 if (!child.visible || isServiceItem(child)) {
@@ -3369,6 +3425,7 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
                 if (child.type == v8::form::ItemType::Field ||
                     child.type == v8::form::ItemType::Column) {
                     headers << columnLabel(child);
+                    columnNames.push_back(child.name);
                     // Ширина колонки: явный Width или фиксированная
                     // максимальная ширина (AutoMaxWidth=false + MaxWidth);
                     // 0 — колонка делит остаток.
@@ -3393,11 +3450,13 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
     if (headers.isEmpty()) {
         headers << QStringLiteral("Колонка 1") << QStringLiteral("Колонка 2");
         columnWidths << 0 << 0;
+        columnNames.clear();
     }
 
     auto* table = new v8::formui::Table(previewContent_);
     table->setColumnCount(headers.size());
     table->setHorizontalHeaderLabels(headers);
+    table->setColumnNames(columnNames);
     table->setColumnGroups(std::move(columnGroups));
     table->verticalHeader()->setVisible(false);
     // Явная Width колонки — фиксированная ширина в тех же единицах, что и у
@@ -3413,7 +3472,7 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
         sizes.push_back(
             {explicitWidth
                  ? std::clamp(int(std::lround(units * v8::formui::layout::kUnitPx)), 40, 400)
-                 : (iconColumn ? 30 : 0),
+                 : (iconColumn ? v8::formui::style::kIconColumnWidth : 0),
              !explicitWidth && !iconColumn});
     }
     table->setColumnSizes(std::move(sizes));
