@@ -2665,10 +2665,10 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                         applyIcon(submenu, child);
                     }
                     submenu->setIconOnly(true);
-                    // У «Отчетов» клиент рисует компактную кнопку в 29 px —
+                    // У «Отчетов» клиент рисует компактную кнопку в 30 px —
                     // уже, чем подменю с картинкой и стрелкой («Создать на
-                    // основании» — 41 px).
-                    const int width = standard.pictureOnly ? 30 : 38;
+                    // основании» — 42 px у клиента 8.3.27: 472…513).
+                    const int width = standard.pictureOnly ? 30 : 42;
                     submenu->setMinimumWidth(width);
                     submenu->setMaximumWidth(width);
                 } else {
@@ -2679,15 +2679,14 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                             applyIcon(submenu, child);
                         }
                     }
-                    // Поля подписи 1С: по 12 px на сторону плюс место под
-                    // стрелку подменю.  Замер по окну платформы: «Создать на
-                    // основании» (advance 134) занимает 170 px, «ЭДО»
-                    // (advance 27) — 63 px, то есть advance + 24 + 12
-                    // (ADR-0145).
-                    submenu->setPadding(12);
-                    submenu->setMinimumWidth(submenu->fontMetrics().horizontalAdvance(
-                                                 toQString(child.title)) +
-                                             24 + 12);
+                    // Поля подписи 1С берёт по виду кнопки: подпись со
+                    // стрелкой — по 12 px на сторону («Создать на основании»
+                    // в окне 8.3.27 шире: advance 134 и 170 px) плюс
+                    // пиктограмма 16 и зазор 4, если она есть.  У клиента
+                    // 8.3.27 «ЭДО» (advance 29) занимает 77 px, «Печать»
+                    // (43) — 91, то есть advance + 2·8 + 16 + 4 + 12
+                    // (ADR-0164).
+                    submenu->setPadding(hasIcon ? 8 : 12);
                 }
                 registerWidget(child, submenu);
                 bar->addButton(submenu, false);
@@ -2767,15 +2766,29 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                 // подменю в кнопке нет (534…563 — лист списка и рамка), хотя у
                 // подменю с подписью она есть (ADR-0163).
                 button->setDropDown(child.popup && !platformPictureOnly);
-                const int iconWidth = platformPictureOnly ? 30 : (child.popup ? 38 : 30);
+                const int iconWidth = platformPictureOnly ? 30 : (child.popup ? 42 : 30);
                 button->setMinimumWidth(iconWidth);
                 button->setMaximumWidth(iconWidth);
             } else {
                 button->setDropDown(child.popup);
-                // Поля подписи командной панели — по 12 px на сторону, как у
-                // «Еще» (advance 25, ширина 61) и «Провести и закрыть»
-                // (advance 127, ширина 151) в окне платформы (ADR-0145).
-                button->setPadding(12);
+                // Поля подписи кнопки платформа берёт по виду кнопки, а не
+                // одним числом на панель.  Замер рамок клиента 8.3.27 при
+                // 100 %: «Провести и закрыть» 224…385 (161 px) при подписи
+                // 131 — поля по 15; «Еще» 861…921 (61) при подписи 27, то
+                // есть 11 плюс 12 под стрелку подменю; «ЭДО» 584…660 (77) и
+                // «Печать» 670…760 (91) при 29 и 43 — поля по 8 плюс
+                // пиктограмма 16 и зазор 4.  Прежние 12 px на все кнопки
+                // растягивали «ЭДО» и «Печать» на 7–8 px и сужали кнопку по
+                // умолчанию на 7 (ADR-0164).
+                if (pictureAndText) {
+                    button->setPadding(8);
+                } else if (child.defaultButton) {
+                    button->setPadding(15);
+                } else if (child.popup) {
+                    button->setPadding(11);
+                } else {
+                    button->setPadding(12);
+                }
                 if (pictureAndText) {
                     if (standard.known && standard.glyph != v8::formui::Glyph::None) {
                         button->setGlyph(standard.glyph);
@@ -2783,9 +2796,9 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                         applyIcon(button, child);
                     }
                 }
-                button->setMinimumWidth(
-                    button->fontMetrics().horizontalAdvance(toQString(child.title)) + 24 +
-                    (child.popup ? 12 : 0) + (pictureAndText ? 20 : 0));
+                // Ширину кнопки задаёт `sizeHint` (`minimumSizeHint` у кнопки
+                // — тот же `sizeHint`): отдельный минимум перебивал бы поля и
+                // возвращал прежнюю ширину.
             }
             registerWidget(child, button);
             bar->addButton(button, false);
@@ -2827,11 +2840,13 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                                     v8::formui::standardSubmenuRank(toQString(right->title));
                          });
         for (const v8::form::Item* group : groups) {
-            // Между стандартными группами платформа оставляет 20 px, а не 9,
-            // как между кнопками: у клиента 8.3.27 «Создать на основании»
-            // кончается на 513, «Отчеты» начинаются с 534 (ADR-0163).
-            if (added > 0) {
-                bar->addSpacing(11);
+            // Зазор перед стандартной группой платформа выбирает сама: перед
+            // «Отчетами» и «ЭДО» 20 px, а перед «Печатью» — обычные 9, как
+            // между кнопками (ADR-0164).
+            const int extra = v8::formui::standardSubmenuLook(toQString(group->title))
+                                  .extraGapBefore;
+            if (added > 0 && extra > 0) {
+                bar->addSpacing(extra);
             }
             addChild(*group);
             ++added;
@@ -2882,6 +2897,9 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
         auto* more = new v8::formui::Button(QStringLiteral("Еще"), bar);
         more->setKind(v8::formui::Button::Kind::Normal);
         more->setDropDown(true);
+        // «Еще» у клиента 8.3.27 занимает 861…921, то есть 61 px при
+        // подписи 27: поля по 11 и 12 под стрелку (ADR-0164).
+        more->setPadding(11);
         more->setMinimumWidth(58);
         more->setToolTip(QStringLiteral("Дополнительные команды"));
         bar->addButton(more, false);
@@ -2892,8 +2910,9 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
     if (table == nullptr && !hasHelp) {
         auto* help = new v8::formui::Button(QStringLiteral("?"), bar);
         help->setKind(v8::formui::Button::Kind::Normal);
-        help->setMinimumWidth(28);
-        help->setMaximumWidth(28);
+        // «?» у клиента 8.3.27 — 30 px (931…960), как пиктограммная кнопка.
+        help->setMinimumWidth(30);
+        help->setMaximumWidth(30);
         help->setToolTip(QStringLiteral("Справка"));
         bar->addButton(help, false);
     }

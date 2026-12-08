@@ -346,12 +346,19 @@ StandardSubmenu standardSubmenuLook(const QString& title) {
         look.known = true;
         look.glyph = Glyph::List;
         look.pictureOnly = true;
+        // Перед «Отчетами» платформа оставляет 20 px, а не 9: у клиента
+        // «Создать на основании» кончается на 513, «Отчеты» начинаются на 534
+        // (ADR-0164).
+        look.extraGapBefore = 11;
     } else if (caption == QStringLiteral("ЭДО")) {
         // У «ЭДО» в записи формы картинки нет вовсе, а клиент рисует документ
         // со стрелками: пиктограмму даёт платформа, признак группы —
         // подпись «ЭДО» и меню электронного документооборота (ADR-0163).
         look.known = true;
         look.glyph = Glyph::Edo;
+        // 20 px от «Отчетов» (563 → 584), а до «Печати» — обычные 9 (660 →
+        // 670): «Печать» платформа ставит в ту же полосу (ADR-0164).
+        look.extraGapBefore = 11;
     } else if (caption == QStringLiteral("Заполнение") ||
                caption == QStringLiteral("Заполнить")) {
         // Подпись группы зависит от версии платформы, которая писала форму:

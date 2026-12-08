@@ -263,6 +263,9 @@ V8_TEST(form_layout_standard_submenu_look) {
     // 534…563 (29 px) без подписи, хотя запись формы объявляет
     // `PictureAndText` (ADR-0163).
     CHECK(reports.pictureOnly);
+    // Перед «Отчетами» и «ЭДО» платформа оставляет 20 px, а не 9, как между
+    // кнопками; перед «Печатью» — обычные 9 (ADR-0164).
+    CHECK_EQ(reports.extraGapBefore, 11);
 
     const v8::formui::StandardSubmenu fill =
         v8::formui::standardSubmenuLook(QStringLiteral("Заполнение"));
@@ -281,6 +284,8 @@ V8_TEST(form_layout_standard_submenu_look) {
         v8::formui::standardSubmenuLook(QStringLiteral("Печать"));
     CHECK(print.known);
     CHECK(print.glyph == v8::formui::Glyph::Print);
+    // «Печать» идёт вплотную к «ЭДО»: зазор обычный (ADR-0164).
+    CHECK_EQ(print.extraGapBefore, 0);
 
     // «Создать на основании» в окне платформы 8.3.27 — документ с зелёным
     // плюсом и стрелкой, а не подпись: прежнее ожидание было снято с
@@ -300,6 +305,7 @@ V8_TEST(form_layout_standard_submenu_look) {
     CHECK(edo.known);
     CHECK(!edo.pictureOnly);
     CHECK(edo.glyph == v8::formui::Glyph::Edo);
+    CHECK_EQ(edo.extraGapBefore, 11);
     CHECK(!v8::formui::standardSubmenuLook(QStringLiteral("Создать на основании копии")).known);
 }
 

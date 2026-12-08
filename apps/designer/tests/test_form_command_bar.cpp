@@ -113,7 +113,7 @@ V8_TEST(form_command_bar_buttons_sit_on_panel_edges) {
     hostLayout->addWidget(bar);
     auto* primary = new v8::formui::Button(QStringLiteral("Провести и закрыть"), bar);
     primary->setKind(v8::formui::Button::Kind::Primary);
-    primary->setPadding(12);
+    primary->setPadding(15);
     bar->addButton(primary, false);
     // Кнопки панели прижаты влево: у формы справа от них стоит растяжение
     // («Еще», «?»), и без него раскладка раздаёт свободное место иначе.
@@ -127,17 +127,33 @@ V8_TEST(form_command_bar_buttons_sit_on_panel_edges) {
     // брались из собственного превью.
     CHECK_EQ(primary->x(), 0);
     CHECK_EQ(primary->y(), 1);
-    // Ширина: полужирная подпись плюс поля по 12 px — 151 px у платформы.
-    CHECK_EQ(primary->width(), advance(*primary, true) + 24);
+    // Ширина: полужирная подпись плюс поля по 15 px — 161 px у платформы
+    // (ADR-0164).
+    CHECK_EQ(primary->width(), advance(*primary, true) + 30);
 }
 
-V8_TEST(form_command_bar_label_padding_is_twelve) {
+V8_TEST(form_command_bar_label_padding_by_kind) {
     ThemeGuard guard;
-    v8::formui::Button button(QStringLiteral("Создать на основании"));
-    button.setPadding(12);
-    button.setDropDown(true);
-    // Подпись, поля по 12 px и место под стрелку подменю: 170 px у платформы.
-    CHECK_EQ(button.sizeHint().width(), advance(button, false) + 24 + 12);
+    // Поля подписи кнопки платформа берёт по виду кнопки.  Замер рамок клиента
+    // 8.3.27 при 100 %: «Провести и закрыть» 224…385 (161 px) при подписи 131 —
+    // поля по 15; «Еще» 861…921 (61) при подписи 27 и стрелке подменю — поля по
+    // 11; «ЭДО» 584…660 (77) и «Печать» 670…760 (91) при 29 и 43 — поля по 8
+    // плюс пиктограмма 16 и зазор 4 (ADR-0164).
+    v8::formui::Button primary(QStringLiteral("Провести и закрыть"));
+    primary.setKind(v8::formui::Button::Kind::Primary);
+    primary.setPadding(15);
+    CHECK_EQ(primary.sizeHint().width(), advance(primary, true) + 30);
+
+    v8::formui::Button more(QStringLiteral("Еще"));
+    more.setPadding(11);
+    more.setDropDown(true);
+    CHECK_EQ(more.sizeHint().width(), advance(more, false) + 22 + 12);
+
+    v8::formui::Button edo(QStringLiteral("ЭДО"));
+    edo.setPadding(8);
+    edo.setDropDown(true);
+    edo.setGlyph(v8::formui::Glyph::Edo);
+    CHECK_EQ(edo.sizeHint().width(), advance(edo, false) + 16 + 16 + 4 + 12);
 
     v8::formui::Button plain(QStringLiteral("ЕДО"));
     plain.setPadding(12);

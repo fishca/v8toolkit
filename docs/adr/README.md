@@ -162,6 +162,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0161](0161-form-field-strips-and-column-separator.md) | Полосы кнопок вне объявленной ширины поля и цвет пунктира колонок | implemented, дополняет [0160](0160-form-multiline-height-and-footer-settings.md) |
 | [0162](0162-form-platform-font-and-insets.md) | Шрифт формы — Arial 13 px по умолчанию платформы, поля листа и ленты закладок | implemented, дополняет [0161](0161-form-field-strips-and-column-separator.md), пересматривает кегль [0153](0153-form-font-and-size-unit.md) |
 | [0163](0163-form-command-bar-standard-groups.md) | Стандартные группы командной панели формы: порядок платформы, «Отчеты» пиктограммой, «ЭДО» с картинкой | implemented, дополняет [0139](0139-standard-submenu-look.md), пересматривает поля панели из [0145](0145-form-command-bar-flat.md) |
+| [0164](0164-form-command-bar-button-widths.md) | Ширины кнопок командной панели: поля по виду кнопки и зазор перед стандартной группой | implemented, дополняет [0163](0163-form-command-bar-standard-groups.md) |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
