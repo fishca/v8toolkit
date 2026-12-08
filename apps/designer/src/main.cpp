@@ -184,6 +184,11 @@ int main(int argc, char** argv) {
             argument == QStringLiteral("--theme") || argument == QStringLiteral("--appearance") ||
             argument == QStringLiteral("--ui-style") ||
             argument == QStringLiteral("--gallery-screenshot") ||
+            // Снимок поверхности формы и таблица её геометрии — тоже с путём:
+            // без этого путь попадал в «файл для открытия» и просмотрщик
+            // пытался открыть PNG или TSV как элемент конфигурации.
+            argument == QStringLiteral("--form-preview-screenshot") ||
+            argument == QStringLiteral("--form-preview-dump") ||
             argument == QStringLiteral("--designer-select")) {
             ++i;
             continue;
@@ -663,6 +668,10 @@ int main(int argc, char** argv) {
     // в 1С, а не с окном конфигуратора.
     const int formPreviewShotIndex =
         arguments.indexOf(QStringLiteral("--form-preview-screenshot"));
+    // `--form-preview-dump <файл>` пишет таблицу рамок контролов поверхности
+    // формы: геометрия раскладки сверяется с окном 1С числами, а не на глаз.
+    const int formPreviewDumpIndex =
+        arguments.indexOf(QStringLiteral("--form-preview-dump"));
     // `--dialog-screenshot <вид> <файл>` — снимок диалога в текущей половине
     // оформления: у диалогов нет своих QSS, их рисует тема Qlementine, и
     // проверить это на снимке нужно так же, как меню и галерею.
@@ -807,22 +816,45 @@ int main(int argc, char** argv) {
             }
             QCoreApplication::quit();
         });
-    } else if (formPreviewShotIndex >= 0 && formPreviewShotIndex + 1 < arguments.size()) {
-        const QString path = arguments.at(formPreviewShotIndex + 1);
-        QTimer::singleShot(800, &application, [&window, path] {
-            const QPixmap pixmap = window.grabOpenFormPreview();
+    } else if ((formPreviewShotIndex >= 0 && formPreviewShotIndex + 1 < arguments.size()) ||
+               (formPreviewDumpIndex >= 0 && formPreviewDumpIndex + 1 < arguments.size())) {
+        // Снимок и таблица геометрии снимаются в одном проходе: так снимок и
+        // числа описывают одно и то же состояние раскладки.
+        const QString path = formPreviewShotIndex >= 0 ? arguments.at(formPreviewShotIndex + 1)
+                                                       : QString();
+        const QString dumpPath = formPreviewDumpIndex >= 0
+                                     ? arguments.at(formPreviewDumpIndex + 1)
+                                     : QString();
+        QTimer::singleShot(800, &application, [&window, path, dumpPath] {
+            const QPixmap pixmap = path.isEmpty() ? QPixmap() : window.grabOpenFormPreview();
             QString failure;
-            if (pixmap.isNull()) {
-                failure = QStringLiteral("форма не открыта или не отрисована");
-            } else {
-                QImageWriter writer(path);
-                if (!writer.write(pixmap.toImage())) {
-                    failure = writer.errorString();
+            if (!dumpPath.isEmpty()) {
+                const QString dump = window.dumpOpenFormPreviewGeometry();
+                if (dump.isEmpty()) {
+                    failure = QStringLiteral("форма не открыта: нечего писать в таблицу геометрии");
+                } else {
+                    QFile file(dumpPath);
+                    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                        failure = file.errorString();
+                    } else {
+                        file.write(dump.toUtf8());
+                    }
+                }
+            }
+            if (!path.isEmpty()) {
+                if (pixmap.isNull()) {
+                    failure = QStringLiteral("форма не открыта или не отрисована");
+                } else {
+                    QImageWriter writer(path);
+                    if (!writer.write(pixmap.toImage())) {
+                        failure = writer.errorString();
+                    }
                 }
             }
             if (!failure.isEmpty()) {
-                qWarning("v8designer: снимок формы не записан в %s: %s",
-                         qUtf8Printable(path), qUtf8Printable(failure));
+                qWarning("v8designer: снимок формы не записан в %s %s: %s",
+                         qUtf8Printable(path), qUtf8Printable(dumpPath),
+                         qUtf8Printable(failure));
             }
             QCoreApplication::quit();
         });

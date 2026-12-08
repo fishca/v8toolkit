@@ -1265,6 +1265,13 @@ QPixmap MainWindow::grabOpenFormPreview() const {
     return QPixmap();
 }
 
+QString MainWindow::dumpOpenFormPreviewGeometry() const {
+    if (FormView* view = currentFormView()) {
+        return view->previewGeometryDump();
+    }
+    return QString();
+}
+
 QPixmap MainWindow::formPicturePixmap(const std::u16string& reference) {
     const QString token = toQString(reference);
     // Стандартные пиктограммы платформы (`StdPicture.Print`) растром не

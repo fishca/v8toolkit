@@ -730,6 +730,63 @@ QPixmap FormView::grabPreview() const {
     return previewContent_->grab();
 }
 
+QString FormView::previewGeometryDump() const {
+    if (previewContent_ == nullptr) {
+        return QString();
+    }
+    struct Row {
+        QString name;
+        QString kind;
+        QPoint origin;
+        QSize size;
+    };
+    std::vector<Row> rows;
+    rows.reserve(std::size_t(widgets_.size()));
+    for (auto it = widgets_.constBegin(); it != widgets_.constEnd(); ++it) {
+        QWidget* widget = it.value();
+        const auto* item = reinterpret_cast<const v8::form::Item*>(it.key());
+        // Виджет страницы, которая не открыта, тоже попадает в таблицу: иначе
+        // сверять можно было бы только активную страницу.
+        if (widget == nullptr || item == nullptr || !previewContent_->isAncestorOf(widget)) {
+            continue;
+        }
+        Row row;
+        row.name = item->name.empty() ? QStringLiteral("(без имени)") : toQString(item->name);
+        row.kind = itemKindLabel(*item);
+        row.origin = widget->mapTo(previewContent_, QPoint(0, 0));
+        row.size = widget->size();
+        rows.push_back(row);
+        // У поля с подписью слева зарегистрирована вся строка; рамка контрола —
+        // редактор внутри неё, и сверять с 1С нужно именно его.
+        if (auto* fieldRow = dynamic_cast<v8::formui::FieldRow*>(widget)) {
+            QWidget* editor = fieldRow->fieldWidget();
+            if (editor != nullptr) {
+                Row inner;
+                inner.name = row.name + QStringLiteral(" · поле");
+                inner.kind = row.kind;
+                inner.origin = editor->mapTo(previewContent_, QPoint(0, 0));
+                inner.size = editor->size();
+                rows.push_back(inner);
+            }
+        }
+    }
+    std::sort(rows.begin(), rows.end(), [](const Row& left, const Row& right) {
+        if (left.origin.y() != right.origin.y()) {
+            return left.origin.y() < right.origin.y();
+        }
+        return left.origin.x() < right.origin.x();
+    });
+    QString text = QStringLiteral("name\tkind\tx\ty\tw\th\n");
+    for (const Row& row : rows) {
+        text += row.name + QLatin1Char('\t') + row.kind + QLatin1Char('\t') +
+                QString::number(row.origin.x()) + QLatin1Char('\t') +
+                QString::number(row.origin.y()) + QLatin1Char('\t') +
+                QString::number(row.size.width()) + QLatin1Char('\t') +
+                QString::number(row.size.height()) + QLatin1Char('\n');
+    }
+    return text;
+}
+
 void FormView::refreshAppearance() {
     fillPreview();
     update();
@@ -1842,7 +1899,7 @@ int FormView::preferredEditorWidth(const v8::form::Item& item) const {
         return v8::formui::style::kCheckSize + 4 + widest;
     }
     case v8::form::FieldKind::Calendar:
-        return 140;
+        return v8::formui::layout::kDateAutoWidth;
     case v8::form::FieldKind::SpreadSheetDocument:
         return 320;
     case v8::form::FieldKind::Label:
@@ -1856,7 +1913,7 @@ int FormView::preferredEditorWidth(const v8::form::Item& item) const {
         return 240;
     }
     if (kind == v8::form::ValueKind::Date) {
-        return 140;
+        return v8::formui::layout::kDateAutoWidth;
     }
     if (wantsDropDown(item, kind)) {
         return reference ? 280 : 150;
@@ -1868,7 +1925,8 @@ int FormView::preferredFieldWidth(const v8::form::Item& item) const {
     const int declared = v8::formui::layout::fixedWidth(item);
     int width = preferredEditorWidth(item);
     // Кнопка календаря стоит рядом с полем даты и в объявленную ширину не
-    // входит: у клиента поле 130 px и кнопка 22 px (ADR-0154).
+    // входит: у клиента поле 130 px и кнопка 22 px (ADR-0154).  У поля без
+    // объявленной ширины кнопка уже входит в kDateAutoWidth.
     if (declared > 0 && isDateField(item)) {
         width += kDateButtonWidth;
     }
@@ -2866,6 +2924,13 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
         delete group;
         return nullptr;
     }
+    // Группа без видимых детей, скрытым заголовком и без рамки ничего не
+    // рисует, но занимает в макете строку и зазор: у клиента 8.3.27 пустая
+    // «Дополнительные реквизиты» не отодвигает закладки (ADR-0155).
+    if (!hasChildren && v8::formui::layout::isInvisibleGroup(item)) {
+        delete group;
+        return nullptr;
+    }
     return group;
 }
 
@@ -2921,6 +2986,12 @@ QWidget* FormView::buildPopupGroupWidget(const v8::form::Item& item) {
 }
 
 QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
+    // Выключенная автомаксимальная ширина без единого размера: платформе не из
+    // чего считать ширину, и элемента на форме нет.  Так записано «Основание»
+    // преамбулы авансового отчёта — у клиента 8.3.27 там пусто (ADR-0155).
+    if (v8::formui::layout::hasZeroWidth(item)) {
+        return nullptr;
+    }
     const QString caption = fieldCaption(form_, item);
     const bool captionVisible = item.showTitle &&
                                 item.titleLocation != v8::form::TitleLocation::None &&
@@ -3009,11 +3080,16 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     }
     case v8::form::FieldKind::Calendar: {
         auto* date = new v8::formui::DateField(previewContent_);
-        date->setMinimumWidth(140);
         // `MaxWidth` с выключенной автомаксимальной шириной — фактическая
-        // ширина поля даты; у «Даты» документа она равна 14 единицам.
+        // ширина поля даты; у «Даты» документа она равна 14 единицам.  Без
+        // объявленной ширины платформа считает поле по представлению значения:
+        // 101 px и кнопка календаря 22 px (ADR-0155).
         if (editorWidth > 0) {
             date->setFixedWidth(editorWidth);
+        } else if (!v8::formui::layout::stretchesHorizontally(item)) {
+            date->setFixedWidth(v8::formui::layout::kDateAutoWidth);
+        } else {
+            date->setMinimumWidth(v8::formui::layout::kDateAutoWidth);
         }
         editor = date;
         break;
@@ -3055,10 +3131,14 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
             editor = edit;
         } else if (valueKind == v8::form::ValueKind::Date) {
             auto* date = new v8::formui::DateField(previewContent_);
+            // Поле даты без объявленной ширины: у клиента 8.3.27 оно 122 px
+            // вместе с кнопкой календаря и не растягивается (ADR-0155).
             if (editorWidth > 0) {
                 date->setFixedWidth(editorWidth);
+            } else if (!v8::formui::layout::stretchesHorizontally(item)) {
+                date->setFixedWidth(v8::formui::layout::kDateAutoWidth);
             } else {
-                date->setMinimumWidth(140);
+                date->setMinimumWidth(v8::formui::layout::kDateAutoWidth);
             }
             editor = date;
         } else if (wantsDropDown(item, valueKind)) {

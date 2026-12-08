@@ -49,6 +49,11 @@ public:
     /// Ширина подписи с учётом двоеточия и небольшого зазора — по ней
     /// выравнивается колонка подписей в группе.
     int captionNaturalWidth() const;
+    /// Редактор строки.  Нужен снимку геометрии (`--form-preview-dump`): у
+    /// поля с подписью слева рамка контрола — это редактор, а не вся строка.
+    QWidget* fieldWidget() const {
+        return field_;
+    }
 
 private:
     QLabel* caption_ = nullptr;

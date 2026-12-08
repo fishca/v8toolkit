@@ -148,6 +148,44 @@ int fixedWidth(const v8::form::Item& item) {
     return unitsToPx(units, 40, 800);
 }
 
+bool hasZeroWidth(const v8::form::Item& item) {
+    if (item.type != v8::form::ItemType::Field) {
+        return false;
+    }
+    // Растягиваемому полю ширину даёт контейнер, а не автомаксимальная
+    // ширина: `Width` в этом случае — вес распределения места.
+    if (stretchesHorizontally(item) || item.widthUnits > 0) {
+        return false;
+    }
+    // `<AutoMaxWidth>true</AutoMaxWidth>` — штатный режим: платформа считает
+    // ширину по представлению значения.
+    if (!item.hasAutoMaxWidth || item.autoMaxWidth) {
+        return false;
+    }
+    return item.maxWidthUnits <= 0;
+}
+
+bool isInvisibleGroup(const v8::form::Item& item) {
+    if (item.type != v8::form::ItemType::Group) {
+        return false;
+    }
+    // Страницы, командные панели и группы кнопок рисуют своё содержимое даже
+    // без детей; обычная группа (вид 5) — нет.
+    if (item.groupKind == 3 || item.groupKind == 4 || item.groupKind == 6 ||
+        item.groupKind == 8 || item.groupKind == 9) {
+        return false;
+    }
+    for (const v8::form::Item& child : item.children) {
+        if (child.visible) {
+            return false;
+        }
+    }
+    const bool titled = item.showTitle && !item.title.empty();
+    const bool painted = item.representation != v8::form::GroupRepresentation::None ||
+                         !item.backColor.empty();
+    return !titled && !painted;
+}
+
 int fixedHeight(const v8::form::Item& item) {
     if (stretchesVertically(item) || item.heightUnits <= 0) {
         return -1;

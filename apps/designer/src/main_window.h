@@ -88,6 +88,9 @@ public:
     /// окна.  `--form-preview-screenshot` пишет его в файл — так превью
     /// сравнивается с экраном формы в 1С.
     QPixmap grabOpenFormPreview() const;
+    /// Таблица рамок контролов поверхности формы (TSV).  `--form-preview-dump`
+    /// пишет её в файл: геометрия сверяется с окном 1С по числам.
+    QString dumpOpenFormPreviewGeometry() const;
     /// Картинка элемента формы растром по ссылке `CommonPicture.<имя|GUID>`:
     /// payload общей картинки из базы или файл `Ext/Picture` из выгрузки.
     /// Пустая картинка — рендерер рисует значок палитры (ADR-0136).

@@ -1,3 +1,4 @@
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -356,4 +357,92 @@ V8_TEST(form_rows_step_matches_client_34) {
     CHECK_EQ(first->y(), 0);
     CHECK_EQ(second->y() - first->y(), 34);
     CHECK_EQ(check->y() - second->y(), 34);
+}
+
+
+V8_TEST(form_layout_zero_width_field_is_not_drawn) {
+    // «Основание» преамбулы авансового отчёта — LabelField с
+    // `<AutoMaxWidth>false</AutoMaxWidth>` и без `MaxWidth`: платформе не из
+    // чего считать ширину, и у клиента 8.3.27 на этом месте пусто (ADR-0155).
+    v8::form::Item label = item(v8::form::ItemType::Field);
+    label.fieldKind = v8::form::FieldKind::Label;
+    label.hasAutoMaxWidth = true;
+    label.autoMaxWidth = false;
+    CHECK(v8::formui::layout::hasZeroWidth(label));
+
+    // Автомаксимальная ширина включена — ширина считается по представлению.
+    label.autoMaxWidth = true;
+    CHECK(!v8::formui::layout::hasZeroWidth(label));
+
+    // Размер объявлен — поле выводится.
+    label.autoMaxWidth = false;
+    label.hasMaxWidth = true;
+    label.maxWidthUnits = 12;
+    CHECK(!v8::formui::layout::hasZeroWidth(label));
+
+    v8::form::Item wide = item(v8::form::ItemType::Field);
+    wide.fieldKind = v8::form::FieldKind::Input;
+    wide.hasAutoMaxWidth = true;
+    wide.autoMaxWidth = false;
+    wide.widthUnits = 9;
+    CHECK(!v8::formui::layout::hasZeroWidth(wide));
+
+    // Растягиваемому полю ширину даёт контейнер, а не объявленный размер.
+    v8::form::Item stretching = item(v8::form::ItemType::Field);
+    stretching.hasAutoMaxWidth = true;
+    stretching.autoMaxWidth = false;
+    stretching.hasHorizontalStretch = true;
+    stretching.horizontalStretch = true;
+    CHECK(!v8::formui::layout::hasZeroWidth(stretching));
+
+    // Группа — не поле: нулевой ширины у неё не бывает.
+    v8::form::Item group = item(v8::form::ItemType::Group);
+    group.hasAutoMaxWidth = true;
+    group.autoMaxWidth = false;
+    CHECK(!v8::formui::layout::hasZeroWidth(group));
+}
+
+V8_TEST(form_layout_empty_group_is_not_drawn) {
+    // Пустая «Дополнительные реквизиты» со скрытым заголовком у клиента не
+    // занимает строку: превью отодвигало из-за неё закладки на 8 px (ADR-0155).
+    v8::form::Item group = item(v8::form::ItemType::Group);
+    group.groupKind = 5;
+    group.title = u"Дополнительные реквизиты";
+    group.showTitle = false;
+    CHECK(v8::formui::layout::isInvisibleGroup(group));
+
+    // Заголовок показан — группа видна.
+    group.showTitle = true;
+    CHECK(!v8::formui::layout::isInvisibleGroup(group));
+
+    // Рамка или фон тоже делают группу видимой.
+    group.showTitle = false;
+    group.representation = v8::form::GroupRepresentation::Weak;
+    CHECK(!v8::formui::layout::isInvisibleGroup(group));
+    group.representation = v8::form::GroupRepresentation::None;
+    group.backColor = u"style:ИтогиФон";
+    CHECK(!v8::formui::layout::isInvisibleGroup(group));
+
+    // Видимый ребёнок — группа не пустая; скрытый её пустой и оставляет.
+    group.backColor.clear();
+    group.children.push_back(item(v8::form::ItemType::Field));
+    group.children.back().visible = true;
+    CHECK(!v8::formui::layout::isInvisibleGroup(group));
+    group.children.back().visible = false;
+    CHECK(v8::formui::layout::isInvisibleGroup(group));
+
+    // Страницы и командные панели рисуют содержимое и без детей.
+    v8::form::Item pages = item(v8::form::ItemType::Group);
+    pages.groupKind = 3;
+    CHECK(!v8::formui::layout::isInvisibleGroup(pages));
+}
+
+V8_TEST(form_layout_date_auto_width_matches_client) {
+    // Поле даты без объявленных размеров: у клиента 8.3.27 поле «от:»
+    // преамбулы 101 px, кнопка календаря 22 px — 122 px вместе (ADR-0155).
+    // Платформа считает ширину по представлению значения: десять знаков даты
+    // плюс внутренние поля ввода.
+    const int presentation = 10;  // «26.09.2025»
+    const int input = int(std::lround(presentation * v8::formui::layout::kUnitPx)) + 8;
+    CHECK_EQ(v8::formui::layout::kDateAutoWidth, input + 22);
 }
