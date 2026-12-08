@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <vector>
 
 #include <QAbstractButton>
 #include <QDate>
@@ -56,25 +57,41 @@ public:
     }
 
 private:
-    QLabel* caption_ = nullptr;
+    Label* caption_ = nullptr;
     QWidget* field_ = nullptr;
     QHBoxLayout* layout_ = nullptr;
     bool fieldExpanding_ = false;
 };
 
 /// Поле ввода 1С: белая рамка #a0a0a0, высота 25 px и встроенная кнопка
-/// выбора, списка или календаря справа.  Наследники QLineEdit, чтобы форма
-/// получала обычные text()/setText(), курсор и выделение бесплатно.
+/// выбора, списка, календаря или «перейти» справа.  Наследники QLineEdit,
+/// чтобы форма получала обычные text()/setText(), курсор и выделение
+/// бесплатно.  Кнопки стоят внутри рамки полосами по 20 px, между ними и
+/// слева от них — линия цвета рамки: так у клиента 8.3.27 нарисованы
+/// «Статус» (273…454 с полосой 434…453) и «Организация» (789…949 с полосами
+/// 908…927 и 929…948, ADR-0158).
 class LineEdit : public QLineEdit {
 public:
-    enum class FieldButton { None, Choice, List, Calendar };
+    enum class FieldButton { None, Choice, List, Calendar, Goto };
 
     explicit LineEdit(QWidget* parent = nullptr);
 
     void setFieldButton(FieldButton button);
+    /// Полный набор полос справа: кнопки стоят слева направо в порядке
+    /// перечисления, последняя — у правой грани рамки, как в 1С («Организация»:
+    /// текст, список, «перейти»).
+    void setFieldButtons(const std::vector<FieldButton>& buttons);
+    /// Добавить ещё одну полосу правее уже стоящих.  Так выглядит строка с
+    /// двумя кнопками у платформы: «Организация» — список и «перейти».
+    void addFieldButton(FieldButton button);
     FieldButton fieldButton() const {
-        return buttonKind_;
+        return buttonKinds_.empty() ? FieldButton::None : buttonKinds_.front();
     }
+    const std::vector<FieldButton>& fieldButtons() const {
+        return buttonKinds_;
+    }
+    /// Ширина одной полосы кнопки внутри рамки поля.
+    static constexpr int kSegmentWidth = 20;
     void setFieldButtonHandler(std::function<void()> handler);
     /// Цвет значения (`TextColor` формы): отклонённая сумма в 1С красная.
     /// Невалидный цвет возвращает обычный цвет текста гаммы.
@@ -93,12 +110,13 @@ protected:
 
 private:
     void activateFieldButton();
-    void positionFieldButton();
+    void positionFieldButtons();
+    void updateFieldMargins();
     void updatePalette();
     void applyFieldStyle();
 
-    FieldButton buttonKind_ = FieldButton::None;
-    QWidget* button_ = nullptr;
+    std::vector<FieldButton> buttonKinds_;
+    std::vector<QWidget*> buttons_;
     std::function<void()> buttonHandler_;
     QColor valueColor_;
 };

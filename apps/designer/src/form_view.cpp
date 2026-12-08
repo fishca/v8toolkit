@@ -276,10 +276,10 @@ QString fieldCaption(const v8::form::Form& form, const v8::form::Item& item) {
 constexpr int kOpenButtonWidth = 24;
 constexpr int kOpenButtonGap = 2;
 
-/// Кнопка календаря справа от поля даты: у клиента 8.3.27 поле «Дата»
-/// (`MaxWidth=14`) занимает 460…589, а кнопка календаря — 589…610, то есть
-/// 22 px сверх объявленной ширины поля (ADR-0154).
-constexpr int kDateButtonWidth = 22;
+/// Кнопка календаря — полоса внутри рамки поля даты: у клиента 8.3.27 поле
+/// «Дата» (`MaxWidth=14`) занимает 460…610, из них текст 460…589 и полоса
+/// календаря 590…609 (ADR-0154, ADR-0158).
+constexpr int kDateButtonWidth = 20;
 
 /// Зазор между полями ряда: у клиента «Номер» кончается на 434, подпись «от:»
 /// начинается через 5 px (232 + 202 = 434), а поля шапки стоят через 4 px.
@@ -1716,15 +1716,19 @@ void FormView::fillPreview() {
         previewArea_->setWidget(previewContent_);
     }
     // Рамка и фон поверхности формы: это не оболочка, а сама управляемая
-    // форма, поэтому цвета берутся из гаммы формы (formui).  У гаммы «1С» фон
-    // серый, как в Конфигураторе, а страница поверх него — белая.  Строка
-    // обновляется при каждой пересборке превью: смена гаммы пересоздаёт
-    // контролы, но не сам `previewContent_`.
+    // форма, поэтому цвета берутся из гаммы формы (formui).  У клиента 8.3.27
+    // поверхность формы белая от рамки до рамки: и панель команд, и строка
+    // «Статус», и лента закладок, и подвал стоят на белом листе, серый
+    // #F2F2F2 — фон приложения вокруг формы (снимок
+    // `designer-form-avans-platform-osnovnoe.png`, ADR-0158).  Прежний фон
+    // формы брался из окна Конфигуратора, а не из клиента.  Строка обновляется
+    // при каждой пересборке превью: смена гаммы пересоздаёт контролы, но не
+    // сам `previewContent_`.
     previewContent_->setStyleSheet(
         QStringLiteral("QWidget#formPreviewContent { border: 1px solid %1;"
                        " background: %2; }")
             .arg(v8::formui::style::kBorder.name(),
-                 v8::formui::style::kFormBackground.name()));
+                 v8::formui::style::pageBackground().name()));
 
     // Автоматическая командная панель формы в дереве скрыта (как в
     // Конфигураторе), но в макете она должна быть сверху.
@@ -1966,16 +1970,16 @@ int FormView::preferredEditorWidth(const v8::form::Item& item) const {
 int FormView::preferredFieldWidth(const v8::form::Item& item) const {
     const int declared = v8::formui::layout::fixedWidth(item);
     int width = preferredEditorWidth(item);
-    // Кнопка календаря стоит рядом с полем даты и в объявленную ширину не
-    // входит: у клиента поле 130 px и кнопка 22 px (ADR-0154).  У поля без
-    // объявленной ширины кнопка уже входит в kDateAutoWidth.
+    // Кнопка календаря — полоса внутри поля, а объявленная ширина 1С считает
+    // только текст: у клиента поле 130 px и полоса 20 px (ADR-0154, ADR-0158).
+    // У поля без объявленной ширины полоса уже входит в kDateAutoWidth.
     if (declared > 0 && isDateField(item)) {
         width += kDateButtonWidth;
     }
-    // Кнопка «перейти» входит в объявленную ширину 1С; у поля без ширины она
-    // добавляется к редактору.
+    // «Перейти» — тоже полоса внутри рамки: объявленная ширина её включает, а
+    // у поля без объявленной ширины она добавляется к тексту.
     if (declared <= 0 && wantsOpenButton(item, fieldValueKind(item))) {
-        width += kOpenButtonWidth + kOpenButtonGap;
+        width += v8::formui::LineEdit::kSegmentWidth;
     }
     return width;
 }
@@ -2115,8 +2119,8 @@ int FormView::fieldWidth(const v8::form::Item& item) const {
     // Бюджет полосы значений — про поля: у группы явная `Width` остаётся
     // размером, её раскладывает ряд.
     const bool field = item.type == v8::form::ItemType::Field;
-    // Кнопка календаря рисуется рядом с полем даты и в объявленную ширину не
-    // входит: у клиента поле 130 px и кнопка 22 px (ADR-0154).
+    // Полоса календаря нарисована внутри рамки поля, а объявленная ширина 1С
+    // считает только текст: у клиента поле 130 px и полоса 20 px (ADR-0158).
     if (field && isDateField(item)) {
         declared += kDateButtonWidth;
     }
@@ -3051,13 +3055,15 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     // Ширина контрола: объявленная в форме, урезанная остатком полосы значений
     // контейнера (у клиента правая колонка шапки оставила полю 161 px).
     const int controlWidth = fieldWidth(item);
-    // Кнопка «перейти» входит в объявленную ширину 1С: редактору остаётся
-    // остальное.  Без объявленной ширины кнопка прибавляется к редактору.
+    // Кнопка «перейти» — полоса внутри рамки поля, и объявленная ширина 1С
+    // считается вместе с ней: у клиента «Организация» занимает 161 px, из них
+    // 117 px текста и по 20 px на список и «перейти» (ADR-0158).  Поэтому
+    // редактор получает всю ширину контрола, а не за вычетом кнопки.
     const bool openButton = wantsOpenButton(item, valueKind);
     const int editorWidth =
-        controlWidth > 0 ? std::max(v8::formui::layout::kMinFieldWidth,
-                                    controlWidth - (openButton ? kOpenButtonWidth + kOpenButtonGap : 0))
-                         : -1;
+        controlWidth > 0
+            ? std::max(v8::formui::layout::kMinFieldWidth, controlWidth)
+            : -1;
 
     // Поле-надпись: «Основание:», ссылка «Состояние ЭДО:».  Подпись-ссылка
     // рисуется цветом ссылки, значение — отдельный элемент формы.
@@ -3087,12 +3093,12 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
             return label;
         }
         label->setWordWrap(true);
-        // Ссылкой 1С рисует значение поля-надписи.  У «Состояния ЭДО» это
-        // реквизит формы (DataPath без «Объект.»), у «Основания» — реквизит
-        // документа, и его подпись остаётся обычным текстом.
-        if (item.hyperlink && item.dataPath.find(u'.') == std::u16string::npos) {
-            label->setLink(true);
-        }
+        // Ссылкой 1С рисует значение поля-надписи, а не его подпись: у
+        // «Состояния ЭДО» подпись остаётся обычным текстом #4D4D4D, а значение
+        // («Требуется настройка») — синим #1C55AE (снимок клиента 8.3.27,
+        // ADR-0158).  Значения в превью нет, поэтому подпись не красится
+        // ссылкой.
+        label->setMuted(true);
         return label;
     }
 
@@ -3280,26 +3286,38 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
         }
     }
 
-    // Кнопка «перейти» справа от ссылочного поля: у «Организации» — после
-    // выпадающего списка, у «Подотчётного лица» — после кнопки «…».
-    if (wantsOpenButton(item, valueKind)) {
-        auto* box = new QWidget(previewContent_);
-        auto* layout = new QHBoxLayout(box);
-        layout->setContentsMargins(0, 0, 0, 0);
-        layout->setSpacing(kOpenButtonGap);
-        editor->setParent(box);
-        layout->addWidget(editor);
-        auto* open = new v8::formui::Button(QString(), box);
-        open->setGlyph(v8::formui::Glyph::Open);
-        open->setIconOnly(true);
-        open->setMinimumWidth(kOpenButtonWidth);
-        open->setMaximumWidth(kOpenButtonWidth);
-        // Кнопка живёт в строке поля, а строка у платформы 25 px; прежние
-        // 26 px растягивали ряд и сбивали шаг строк (ADR-0152).
-        open->setFixedHeight(v8::formui::style::kFieldHeight);
-        open->setToolTip(QStringLiteral("Открыть"));
-        layout->addWidget(open);
-        editor = box;
+    // Кнопка «перейти» — полоса внутри рамки поля, как у платформы: у
+    // «Организации» она стоит справа от полосы списка, у «Подотчётного
+    // лица» — справа от «…».  Поле уже получило объявленную ширину вместе с
+    // ней, поэтому отдельного контрола в строке больше нет (ADR-0158).
+    if (openButton) {
+        if (auto* line = dynamic_cast<v8::formui::LineEdit*>(editor)) {
+            line->addFieldButton(v8::formui::LineEdit::FieldButton::Goto);
+        } else {
+            // Неполевой контрол (например, надпись ссылки): прежняя отдельная
+            // кнопка справа, и ширина редактора на неё урезается.
+            auto* box = new QWidget(previewContent_);
+            auto* layout = new QHBoxLayout(box);
+            layout->setContentsMargins(0, 0, 0, 0);
+            layout->setSpacing(kOpenButtonGap);
+            if (controlWidth > 0) {
+                editor->setFixedWidth(std::max(v8::formui::layout::kMinFieldWidth,
+                                               controlWidth - kOpenButtonWidth - kOpenButtonGap));
+            }
+            editor->setParent(box);
+            layout->addWidget(editor);
+            auto* open = new v8::formui::Button(QString(), box);
+            open->setGlyph(v8::formui::Glyph::Open);
+            open->setIconOnly(true);
+            open->setMinimumWidth(kOpenButtonWidth);
+            open->setMaximumWidth(kOpenButtonWidth);
+            // Кнопка живёт в строке поля, а строка у платформы 25 px; прежние
+            // 26 px растягивали ряд и сбивали шаг строк (ADR-0152).
+            open->setFixedHeight(v8::formui::style::kFieldHeight);
+            open->setToolTip(QStringLiteral("Открыть"));
+            layout->addWidget(open);
+            editor = box;
+        }
     }
 
     if (!captionVisible) {

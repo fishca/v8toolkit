@@ -137,6 +137,9 @@ private:
 class TabWidget : public QTabWidget {
 public:
     explicit TabWidget(QWidget* parent = nullptr);
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
 };
 
 /// Горизонтальный разделитель-декорация.

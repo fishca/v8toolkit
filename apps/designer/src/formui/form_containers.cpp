@@ -360,10 +360,10 @@ void TabBar::paintEvent(QPaintEvent*) {
     const int barHeight = height();
     // Лента закладок — верх «листа» страницы: у платформы 8.3.27 она белая, а
     // закладки — коробочки с рамкой: неоткрытая залита #EBEBEB, открытая белая
-    // и сливается с листом страницы (ADR-0148).  Верхняя линия ленты и
-    // линия-стык снизу идут во всю ширину и цветом рамки.
+    // и сливается с листом страницы (ADR-0148).  Верхняя линия принадлежит
+    // самим закладкам (у платформы она есть только над ними), линия-стык снизу
+    // идёт во всю ширину и цветом рамки (ADR-0158).
     painter.fillRect(rect(), style::pageBackground());
-    painter.fillRect(QRect(0, 0, width(), 1), style::kTabBorder);
     painter.fillRect(QRect(0, barHeight - 1, width(), 1), style::kTabBorder);
 
     const int active = currentIndex();
@@ -374,7 +374,7 @@ void TabBar::paintEvent(QPaintEvent*) {
         }
         // Ячейка занимает всю высоту ленты: открытая закладка доходит до
         // линии-стыка и закрашивает её листом страницы.
-        cell.setTop(1);
+        cell.setTop(0);
         cell.setBottom(selected ? barHeight : barHeight - 2);
         const QColor fill = selected ? style::pageBackground()
                                      : (index == hovered_ ? style::kHover : style::kTabBackground);
@@ -432,14 +432,32 @@ TabWidget::TabWidget(QWidget* parent) : QTabWidget(parent) {
     setTabBar(new TabBar(this));
     // Панель страницы — белый «лист» (у гаммы «1С»); у остальных гамм это
     // прежний фон формы.  Рамку листа рисует системный paintEvent по этому
-    // стилю, поэтому своего paintEvent у панели нет: перекрыв его, панель
-    // теряет и лист, и рамку.  Лента закладок стоит в поле страницы 8 px, как
-    // у клиента 8.3.27: лист начинается на 224, а закладки — на 232 (ADR-0154).
+    // стилю, поэтому paintEvent панели только дописывает линию-стык ленты
+    // закладок и не перекрывает лист и рамку.  Лента закладок стоит в поле
+    // страницы 8 px, как у клиента 8.3.27: лист начинается на 224, а закладки —
+    // на 232 (ADR-0154).
     setStyleSheet(QStringLiteral("QTabWidget::pane { border-left: 1px solid %1;"
                                  " border-right: 1px solid %1; border-bottom: 1px solid %1;"
                                  " background: %2; }"
                                  " QTabWidget::tab-bar { left: 8px; }")
                       .arg(style::kTabBorder.name(), style::pageBackground().name()));
+}
+
+void TabWidget::paintEvent(QPaintEvent* event) {
+    QTabWidget::paintEvent(event);
+    // Линия-стык ленты закладок идёт во всю ширину листа: у клиента 8.3.27
+    // колонка 251 тянется от 224 до 960, хотя закладки кончаются на 901
+    // (ADR-0158).  Лента закладок уже листа, поэтому её нижнюю линию рисует
+    // панель: сами закладки стоят выше и закрывают её своим фоном, а над
+    // открытой закладки линии нет — она сливается с листом.
+    const QTabBar* bar = tabBar();
+    if (bar == nullptr || bar->height() <= 0) {
+        return;
+    }
+    QPainter painter(this);
+    painter.setPen(style::kTabBorder);
+    const int y = bar->y() + bar->height() - 1;
+    painter.drawLine(0, y, width(), y);
 }
 
 Separator::Separator(QWidget* parent) : QWidget(parent) {

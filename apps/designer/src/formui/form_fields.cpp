@@ -18,8 +18,9 @@ namespace v8::formui {
 
 namespace {
 
-/// Встроенная кнопка поля: тёплый прямоугольник с точками или календарём,
-/// как в 1С, либо белая кнопка списка со стрелкой вниз.
+/// Встроенная кнопка поля: полоса внутри рамки, отделённая линией цвета
+/// рамки, с пиктограммой платформы — треугольником списка, календарём,
+/// точками выбора или значком «перейти» (ADR-0158).
 class FieldButtonWidget final : public QWidget {
 public:
     explicit FieldButtonWidget(LineEdit::FieldButton kind, QWidget* parent)
@@ -31,32 +32,41 @@ public:
     std::function<void()> onClicked;
 
     QSize sizeHint() const override {
-        return QSize(14, style::kFieldHeight - 2);
+        return QSize(LineEdit::kSegmentWidth, style::kFieldHeight - 2);
     }
 
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing, false);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        const QRectF frame = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-        const QPointF center = frame.center();
+        const QRect frame = rect();
+        const int cx = frame.center().x();
+        const int cy = frame.center().y();
 
-        // Кнопка живёт внутри рамки поля: своей рамки и градиента у неё нет,
-        // иначе справа от поля появлялся бы второй, «вложенный» прямоугольник.
+        // Полоса живёт внутри рамки поля: своей рамки и градиента у неё нет,
+        // только подсветка при наведении.
         if (hovered_ || pressed_) {
             painter.setPen(Qt::NoPen);
             painter.setBrush(style::kHover);
-            painter.drawRoundedRect(frame.adjusted(1, 1, -1, -1), 3, 3);
+            painter.drawRect(frame);
         }
-        painter.setBrush(Qt::NoBrush);
-        painter.setPen(style::kMuted);
 
-        if (kind_ == LineEdit::FieldButton::List) {
-            painter.drawLine(center + QPointF(-4, -2), center + QPointF(0, 2));
-            painter.drawLine(center + QPointF(0, 2), center + QPointF(4, -2));
-        } else if (kind_ == LineEdit::FieldButton::Calendar) {
-            const QRectF cal(center.x() - 4.5, center.y() - 4.5, 9.0, 9.0);
+        painter.setBrush(style::kMuted);
+        painter.setPen(Qt::NoPen);
+        switch (kind_) {
+        case LineEdit::FieldButton::List: {
+            // Треугольник 5×3: у клиента 8.3.27 в поле «Статус» строки
+            // 200…202 — 5, 3 и 1 px, центр полосы 443.
+            const int top = cy - 2;
+            painter.drawRect(QRect(cx - 2, top, 5, 1));
+            painter.drawRect(QRect(cx - 1, top + 1, 3, 1));
+            painter.drawRect(QRect(cx, top + 2, 1, 1));
+            break;
+        }
+        case LineEdit::FieldButton::Calendar: {
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(style::kMuted);
+            const QRectF cal(cx - 4.5, cy - 4.5, 9.0, 9.0);
             painter.drawRect(QRectF(cal.left(), cal.top() + 2.0, cal.width(), cal.height() - 2.0));
             painter.drawLine(QPointF(cal.left(), cal.top() + 4.0),
                              QPointF(cal.right(), cal.top() + 4.0));
@@ -64,12 +74,33 @@ protected:
                              QPointF(cal.left() + 2.0, cal.top() + 3.0));
             painter.drawLine(QPointF(cal.right() - 2.0, cal.top()),
                              QPointF(cal.right() - 2.0, cal.top() + 3.0));
-        } else {
-            painter.setBrush(style::kMuted);
+            break;
+        }
+        case LineEdit::FieldButton::Goto: {
+            // «Перейти»: два квадрата 6×6 со смещением 3.  У клиента у
+            // «Организации» передний 935…940/270…275, задний 938…943/267…272,
+            // задний закрывает передний фоном поля.
+            const QRect front(cx - 3, cy - 2, 6, 6);
+            const QRect back(cx, cy - 5, 6, 6);
+            const auto outline = [&](const QRect& box) {
+                painter.fillRect(QRect(box.left(), box.top(), box.width(), 1), style::kMuted);
+                painter.fillRect(QRect(box.left(), box.bottom(), box.width(), 1), style::kMuted);
+                painter.fillRect(QRect(box.left(), box.top(), 1, box.height()), style::kMuted);
+                painter.fillRect(QRect(box.right(), box.top(), 1, box.height()), style::kMuted);
+            };
+            outline(front);
+            painter.fillRect(back, style::kFieldBackground);
+            outline(back);
+            break;
+        }
+        case LineEdit::FieldButton::Choice:
+        case LineEdit::FieldButton::None:
+        default: {
             for (int i = 0; i < 3; ++i) {
-                painter.drawEllipse(QPointF(center.x() - 4.0 + i * 4.0, center.y()), 1.2, 1.2);
+                painter.drawEllipse(QPointF(cx - 4 + i * 4, cy), 1.2, 1.2);
             }
-            painter.setBrush(Qt::NoBrush);
+            break;
+        }
         }
     }
 
@@ -197,6 +228,10 @@ FieldRow::FieldRow(const QString& caption, QWidget* field, QWidget* parent)
     layout_->setSpacing(4);
 
     caption_ = new Label(caption + QStringLiteral(":"), this);
+    // Подпись поля у платформы светлее значения: на снимке клиента 8.3.27 при
+    // 100 % ядро «Номер:» и «Организация:» — #4D4D4D, а «Утвержден» и
+    // «Торговый дом "Кон» — #333333 (ADR-0158).
+    caption_->setMuted(true);
     const bool tallField = field_->minimumHeight() > style::kFieldHeight + 4;
     // В управляемых формах 1С подпись стоит слева от поля и выровнена по
     // левому краю; колонка значений начинается на одной вертикали.
@@ -273,27 +308,44 @@ void LineEdit::setValueColor(const QColor& color) {
 }
 
 void LineEdit::setFieldButton(FieldButton button) {
-    if (buttonKind_ == button && button_ != nullptr) {
+    if (buttonKinds_.size() == 1 && buttonKinds_.front() == button) {
         return;
     }
-    buttonKind_ = button;
-    if (button_ != nullptr) {
-        button_->deleteLater();
-        button_ = nullptr;
-    }
-    if (button == FieldButton::None) {
-        setTextMargins(4, 0, 4, 0);
-        update();
-        return;
-    }
+    setFieldButtons(std::vector<FieldButton>{button});
+}
 
-    auto* widget = new FieldButtonWidget(button, this);
-    widget->onClicked = [this] { activateFieldButton(); };
-    widget->show();
-    button_ = widget;
-    setTextMargins(4, 0, 20, 0);
-    positionFieldButton();
+void LineEdit::setFieldButtons(const std::vector<FieldButton>& buttons) {
+    for (QWidget* widget : buttons_) {
+        widget->deleteLater();
+    }
+    buttons_.clear();
+    buttonKinds_.clear();
+    for (FieldButton button : buttons) {
+        if (button == FieldButton::None) {
+            continue;
+        }
+        auto* widget = new FieldButtonWidget(button, this);
+        // «Перейти» в превью ничего не открывает, у остальных полос есть
+        // обработчик списка или календаря.
+        if (button != FieldButton::Goto) {
+            widget->onClicked = [this] { activateFieldButton(); };
+        }
+        widget->show();
+        buttonKinds_.push_back(button);
+        buttons_.push_back(widget);
+    }
+    positionFieldButtons();
+    updateFieldMargins();
     update();
+}
+
+void LineEdit::addFieldButton(FieldButton button) {
+    if (button == FieldButton::None) {
+        return;
+    }
+    std::vector<FieldButton> buttons = buttonKinds_;
+    buttons.push_back(button);
+    setFieldButtons(buttons);
 }
 
 void LineEdit::setFieldButtonHandler(std::function<void()> handler) {
@@ -309,16 +361,28 @@ void LineEdit::activateFieldButton() {
 
 void LineEdit::onFieldButtonClicked() {}
 
-void LineEdit::positionFieldButton() {
-    if (button_ == nullptr) {
-        return;
+void LineEdit::updateFieldMargins() {
+    // Текст кончается на линии перед первой полосой: у клиента 8.3.27 поле
+    // «Статус» 273…454, полоса 434…453, то есть справа 21 px на полосу и
+    // линия; у «Организации» при двух полосах — 43 px.
+    const int right = buttonKinds_.empty() ? 4 : 21 * int(buttonKinds_.size()) + 1;
+    setTextMargins(4, 0, right, 0);
+}
+
+void LineEdit::positionFieldButtons() {
+    // Полосы стоят справа налево вплотную к правой грани рамки, в порядке
+    // перечисления слева направо: у клиента «Организация» 789…949, полосы
+    // списка 908…927 и «перейти» 929…948, между ними линия в 1 px.
+    const int count = int(buttons_.size());
+    for (int i = 0; i < count; ++i) {
+        const int left = width() - 21 - 21 * (count - 1 - i);
+        buttons_[i]->setGeometry(left, 1, kSegmentWidth, height() - 2);
     }
-    button_->setGeometry(width() - 16, 1, 14, height() - 2);
 }
 
 void LineEdit::resizeEvent(QResizeEvent* event) {
     QLineEdit::resizeEvent(event);
-    positionFieldButton();
+    positionFieldButtons();
 }
 
 void LineEdit::focusInEvent(QFocusEvent* event) {
@@ -360,6 +424,19 @@ void LineEdit::paintEvent(QPaintEvent* event) {
     // Рамку и скругление рисует QSS: своя квадратная обводка поверх неё
     // давала двойной контур и срезала углы.
     QLineEdit::paintEvent(event);
+    if (buttons_.empty()) {
+        return;
+    }
+    // Линия между текстом и первой полосой и между полосами: у клиента
+    // 8.3.27 она цвета рамки #A0A0A0 и идёт от верхней грани до нижней
+    // (колонки 433 в «Статусе», 907 и 928 в «Организации»).
+    QPainter painter(this);
+    painter.setPen(style::kFieldBorder);
+    const int count = int(buttons_.size());
+    for (int i = 0; i < count; ++i) {
+        const int x = width() - 22 - 21 * (count - 1 - i);
+        painter.drawLine(x, 1, x, height() - 2);
+    }
 }
 
 TextEdit::TextEdit(QWidget* parent) : QPlainTextEdit(parent) {

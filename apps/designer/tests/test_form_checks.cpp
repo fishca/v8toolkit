@@ -176,3 +176,62 @@ V8_TEST(form_checkbox_other_themes_keep_fluent_fill) {
     CHECK(hasColor(image, v8::formui::style::kFocus, 6));
     CHECK_EQ(countMarkPixels(image, 0, image.height()), 0);
 }
+
+/// Поле ввода целиком: полосы кнопок внутри рамки (ADR-0158).
+QImage renderField(QWidget& field, int width) {
+    field.setFixedWidth(width);
+    field.resize(width, v8::formui::style::kFieldHeight);
+    return field.grab().toImage().convertToFormat(QImage::Format_ARGB32);
+}
+
+V8_TEST(form_field_buttons_are_segments_inside_the_frame) {
+    // У клиента 8.3.27 поле «Организация» занимает 789…949: текст до 906,
+    // линия 907, полоса списка 908…927, линия 928, полоса «перейти» 929…948
+    // (снимок designer-form-avans-platform-osnovnoe.png).  Значит ширина поля
+    // считается вместе с кнопками, а кнопки стоят внутри рамки полосами по
+    // 20 px, отделённые линией цвета рамки (ADR-0158).
+    ThemeGuard guard;
+    v8::formui::ComboField field;
+    field.addFieldButton(v8::formui::LineEdit::FieldButton::Goto);
+    const QImage image = renderField(field, 161);
+
+    CHECK_EQ(field.textMargins().right(), 21 * 2 + 1);
+    // Линии между текстом, списком и «перейти» — цвета рамки.
+    CHECK(nearColor(image.pixelColor(118, 12), v8::formui::style::kFieldBorder, 6));
+    CHECK(nearColor(image.pixelColor(139, 12), v8::formui::style::kFieldBorder, 6));
+    // Треугольник списка: 5 px в верхней строке, 3 и 1 ниже — строки 10…12
+    // поля, центр полосы 128.
+    CHECK(nearColor(image.pixelColor(126, 10), v8::formui::style::kMuted, 8));
+    CHECK(nearColor(image.pixelColor(130, 10), v8::formui::style::kMuted, 8));
+    CHECK(nearColor(image.pixelColor(128, 12), v8::formui::style::kMuted, 8));
+    // «Перейти» — два квадрата 6×6 со смещением 3: задний 149…154 × 7…12,
+    // передний 146…151 × 10…15.
+    CHECK(nearColor(image.pixelColor(149, 7), v8::formui::style::kMuted, 8));
+    CHECK(nearColor(image.pixelColor(154, 7), v8::formui::style::kMuted, 8));
+    CHECK(nearColor(image.pixelColor(154, 12), v8::formui::style::kMuted, 8));
+    CHECK(nearColor(image.pixelColor(146, 10), v8::formui::style::kMuted, 8));
+    CHECK(nearColor(image.pixelColor(146, 15), v8::formui::style::kMuted, 8));
+}
+
+V8_TEST(form_field_frame_has_one_pixel_corner) {
+    // У клиента 8.3.27 рамка поля «Организация» начинается с 790 по верхней
+    // грани при левой грани 789, у «Комментария» — с 353 при левой 352: угол
+    // срезан на один пиксель, а не на четыре (ADR-0158).
+    ThemeGuard guard;
+    v8::formui::ComboField field;
+    const QImage image = renderField(field, 161);
+
+    // Верхняя грань идёт от угла до угла: при радиусе 4 px первые четыре
+    // пикселя строки оставались бы фоном.  Угловые пиксели сглажены (181 и
+    // 185 вместо 160), поэтому сверяется «серость» рамки, а не точный цвет.
+    int borderRun = 0;
+    for (int x = 0; x < image.width(); ++x) {
+        const QColor pixel = image.pixelColor(x, 0);
+        if (std::abs(pixel.red() - pixel.green()) <= 6 &&
+            std::abs(pixel.green() - pixel.blue()) <= 6 && pixel.red() >= 150 &&
+            pixel.red() <= 205) {
+            ++borderRun;
+        }
+    }
+    CHECK_EQ(borderRun, image.width());
+}
