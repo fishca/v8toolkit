@@ -1981,6 +1981,28 @@ QWidget* FormView::buildItemWidgetBody(const v8::form::Item& item) {
     return nullptr;
 }
 
+/// Состав подменю достраивает платформа, а не форма: в записи остаются только
+/// группы-заготовки «Важное / Обычное / См. также» без команд и расширенная
+/// подсказка.  Это и есть признак стандартной группы, у которой вид берётся у
+/// платформы, а не из записи (ADR-0139).
+bool autofilledSubmenu(const v8::form::Item& item) {
+    for (const v8::form::Item& child : item.children) {
+        if (child.type == v8::form::ItemType::Group && child.groupKind == 6) {
+            for (const v8::form::Item& nested : child.children) {
+                if (nested.type != v8::form::ItemType::Decoration) {
+                    return false;
+                }
+            }
+            continue;
+        }
+        if (child.type == v8::form::ItemType::Decoration) {
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
 QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
     auto* bar = new v8::formui::CommandBar(previewContent_);
     int buttons = 0;
@@ -2018,14 +2040,32 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
                 // списка, а подпись оставляет в подсказке; подменю без картинки
                 // и с `Representation=Text` («Создать на основании») остаётся
                 // подписью (ADR-0135).
-                const bool iconOnly = v8::formui::layout::showsPicture(child);
+                //
+                // У стандартных групп («Создать на основании», «Печать»,
+                // «Отчеты», «Заполнение») платформа достраивает состав на ходу,
+                // а картинку и представление берёт у самой группы: «Отчеты» —
+                // список, «Заполнение» — зелёный плюс, «Печать» — принтер,
+                // «Создать на основании» — подпись.  Запись формы хранит снимок
+                // автозаполнения прежней версии платформы, поэтому для них
+                // картинка из записи не используется (ADR-0139).
+                const v8::formui::StandardSubmenu standard =
+                    autofilledSubmenu(child)
+                        ? v8::formui::standardSubmenuLook(toQString(child.title))
+                        : v8::formui::StandardSubmenu{};
+                const bool iconOnly = standard.known
+                                          ? !standard.textOnly
+                                          : v8::formui::layout::showsPicture(child);
                 auto* submenu = new v8::formui::Button(
                     iconOnly ? QString() : toQString(child.title), bar);
                 submenu->setKind(v8::formui::Button::Kind::Normal);
                 submenu->setToolTip(toQString(child.title));
                 submenu->setDropDown(true);
                 if (iconOnly) {
-                    applyIcon(submenu, child);
+                    if (standard.known && standard.glyph != v8::formui::Glyph::None) {
+                        submenu->setGlyph(standard.glyph);
+                    } else {
+                        applyIcon(submenu, child);
+                    }
                     submenu->setIconOnly(true);
                     submenu->setMinimumWidth(38);
                     submenu->setMaximumWidth(38);
@@ -2077,15 +2117,30 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
             // («Печать», «Отчеты», «Заполнение»), а `Representation=Text`
             // оставляет подписью: так во двоичной форме записано «Создать на
             // основании» (ADR-0135).
-            const bool popupIcon = child.popup && !child.picture.empty() &&
-                                   child.buttonRepresentation != u"Text";
+            //
+            // У стандартных групп вид задаёт платформа, а не запись формы: у
+            // «Отчетов» — список, у «Заполнения» — зелёный плюс, у «Печати» —
+            // принтер, «Создать на основании» — подпись (ADR-0139).
+            const v8::formui::StandardSubmenu standard =
+                child.popup && autofilledSubmenu(child)
+                    ? v8::formui::standardSubmenuLook(toQString(child.title))
+                    : v8::formui::StandardSubmenu{};
+            const bool popupIcon =
+                child.popup && (standard.known
+                                    ? !standard.textOnly
+                                    : (!child.picture.empty() &&
+                                       child.buttonRepresentation != u"Text"));
             const bool iconOnly = (child.buttonRepresentation == u"Picture" &&
                                    !child.popup && !child.defaultButton) ||
                                   popupIcon;
             const bool pictureAndText = child.buttonRepresentation == u"PictureAndText" &&
                                         !child.popup;
             if (iconOnly) {
-                applyIcon(button, child);
+                if (standard.known && standard.glyph != v8::formui::Glyph::None) {
+                    button->setGlyph(standard.glyph);
+                } else {
+                    applyIcon(button, child);
+                }
                 button->setIconOnly(true);
                 button->setDropDown(child.popup);
                 button->setMinimumWidth(child.popup ? 38 : 30);

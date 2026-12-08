@@ -1,5 +1,6 @@
 #include <string>
 
+#include "formui/form_icons.h"
 #include "formui/form_layout.h"
 #include "v8/form/form.h"
 
@@ -177,6 +178,38 @@ V8_TEST(form_layout_pages_fill_free_height) {
     sums.children.push_back(field);
     CHECK(!v8::formui::layout::growsVertically(sums));
     CHECK(v8::formui::layout::growsVertically(field));
+}
+
+V8_TEST(form_layout_standard_submenu_look) {
+    // Состав подменю стандартных групп платформа достраивает на ходу, а их вид
+    // берёт у себя: «Отчеты» — список, «Заполнение» — зелёный плюс, «Печать» —
+    // принтер, «Создать на основании» — подпись без пиктограммы (ADR-0139).
+    const v8::formui::StandardSubmenu reports =
+        v8::formui::standardSubmenuLook(QStringLiteral("Отчеты"));
+    CHECK(reports.known);
+    CHECK(!reports.textOnly);
+    CHECK(reports.glyph == v8::formui::Glyph::List);
+
+    const v8::formui::StandardSubmenu fill =
+        v8::formui::standardSubmenuLook(QStringLiteral("Заполнение"));
+    CHECK(fill.known);
+    CHECK(fill.glyph == v8::formui::Glyph::Create);
+
+    const v8::formui::StandardSubmenu print =
+        v8::formui::standardSubmenuLook(QStringLiteral("Печать"));
+    CHECK(print.known);
+    CHECK(print.glyph == v8::formui::Glyph::Print);
+
+    const v8::formui::StandardSubmenu basedOn =
+        v8::formui::standardSubmenuLook(QStringLiteral("Создать на основании"));
+    CHECK(basedOn.known);
+    CHECK(basedOn.textOnly);
+    CHECK(basedOn.glyph == v8::formui::Glyph::None);
+
+    // Своё подменю конфигурации остаётся как в записи формы: подпись и
+    // картинка из неё.
+    CHECK(!v8::formui::standardSubmenuLook(QStringLiteral("ЭДО")).known);
+    CHECK(!v8::formui::standardSubmenuLook(QStringLiteral("Создать на основании копии")).known);
 }
 
 V8_TEST(form_layout_picture_replaces_popup_caption) {

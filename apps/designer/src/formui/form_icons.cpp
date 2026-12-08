@@ -9,6 +9,7 @@
 #include <QPen>
 #include <QPixmap>
 #include <QPolygonF>
+#include <QString>
 #include <QtMath>
 
 #include <algorithm>
@@ -282,6 +283,33 @@ void paintGlyph(QPainter& painter, Glyph glyph, const QRectF& rect) {
         break;
     }
     painter.restore();
+}
+
+StandardSubmenu standardSubmenuLook(const QString& title) {
+    // Подписи стандартных групп задаёт платформа, а не конфигурация: в
+    // русской локали это «Создать на основании», «Печать», «Отчеты»,
+    // «Заполнение».  Их картинки — тоже платформенные: у «Отчетов» это
+    // список, у «Заполнения» зелёный плюс, у «Печати» принтер, а «Создать на
+    // основании» 1С рисует подписью без пиктограммы.  Запись формы хранит
+    // снимок автозаполнения прежней версии платформы (документ с диаграммой,
+    // синяя стрелка) и этому виду не соответствует, поэтому для стандартных
+    // групп он не используется.
+    StandardSubmenu look;
+    const QString caption = title.trimmed();
+    if (caption == QStringLiteral("Создать на основании")) {
+        look.known = true;
+        look.textOnly = true;
+    } else if (caption == QStringLiteral("Отчеты") || caption == QStringLiteral("Отчёты")) {
+        look.known = true;
+        look.glyph = Glyph::List;
+    } else if (caption == QStringLiteral("Заполнение")) {
+        look.known = true;
+        look.glyph = Glyph::Create;
+    } else if (caption == QStringLiteral("Печать")) {
+        look.known = true;
+        look.glyph = Glyph::Print;
+    }
+    return look;
 }
 
 QPixmap glyphPixmap(Glyph glyph, int size) {

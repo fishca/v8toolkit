@@ -137,6 +137,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0136](0136-form-pictures-from-configuration.md) | Пиктограммы из конфигурации растром — ZIP картинки 1С | implemented |
 | [0137](0137-form-look-of-configurator.md) | Вид формы как в Конфигураторе — кнопки панели, закладки, фон | implemented |
 | [0138](0138-field-value-alignment-and-panel-width.md) | Выравнивание значений полей и ширина серой панели итогов | implemented |
+| [0139](0139-standard-submenu-look.md) | Вид подменю стандартных групп — как у платформы | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
