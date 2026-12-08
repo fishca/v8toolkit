@@ -2316,7 +2316,7 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
             auto* container = new QWidget(previewContent_);
             auto* inlineLayout = new QVBoxLayout(container);
             inlineLayout->setContentsMargins(0, 0, 0, 0);
-            inlineLayout->setSpacing(6);
+            inlineLayout->setSpacing(v8::formui::style::kRowGap);
             for (const v8::form::Item& page : item.children) {
                 if (!page.visible) {
                     continue;
@@ -2339,7 +2339,10 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
             auto* pageWidget = new QWidget(tabs);
             pageWidget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
             auto* pageLayout = new QVBoxLayout(pageWidget);
-            pageLayout->setContentsMargins(10, 10, 10, 10);
+            // Поля страницы: платформа держит первую строку в 8 px под лентой
+            // закладок (252 -> 260, снимок 8.3.27) и столько же слева.
+            pageLayout->setContentsMargins(8, 8, 8, 8);
+            pageLayout->setSpacing(v8::formui::style::kRowGap);
             addItemsToLayout(pageLayout, page.children);
             // Таблица внутри страницы забирает свободную высоту; если её нет,
             // страница прижимает содержимое к верху, как в 1С.
@@ -2383,7 +2386,7 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
     group->setCollapsible(item.hasBehavior && item.behavior == v8::form::GroupBehavior::Collapsible);
     group->setCollapsed(item.collapsed);
     QVBoxLayout* body = group->contentLayout();
-    body->setSpacing(6);
+    body->setSpacing(v8::formui::style::kRowGap);
 
     bool hasChildren = false;
     if (item.heightUnits > 0) {
@@ -2398,7 +2401,7 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
         auto* content = new QWidget(scroller);
         auto* contentLayout = new QVBoxLayout(content);
         contentLayout->setContentsMargins(0, 0, 0, 0);
-        contentLayout->setSpacing(6);
+        contentLayout->setSpacing(v8::formui::style::kRowGap);
         hasChildren = layoutGroupChildren(item, contentLayout);
         scroller->setWidget(content);
         const int height = v8::formui::layout::fixedHeight(item);
@@ -2452,11 +2455,11 @@ QWidget* FormView::buildPopupGroupWidget(const v8::form::Item& item) {
                      v8::formui::style::kBorder.name()));
         auto* body = new QVBoxLayout(popup);
         body->setContentsMargins(8, 8, 8, 8);
-        body->setSpacing(6);
+        body->setSpacing(v8::formui::style::kRowGap);
         auto* content = new QWidget(popup);
         auto* contentLayout = new QVBoxLayout(content);
         contentLayout->setContentsMargins(0, 0, 0, 0);
-        contentLayout->setSpacing(6);
+        contentLayout->setSpacing(v8::formui::style::kRowGap);
         layoutGroupChildren(*popupItem, contentLayout);
         body->addWidget(content);
         popup->setFixedSize(std::min(popup->sizeHint().width(), 900),
@@ -2528,6 +2531,11 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
         const int columnWidth = captionWidth_ > 0 ? captionWidth_
                                                   : std::max(80, row->captionNaturalWidth());
         row->setCaptionWidth(columnWidth);
+        // Строка флажка — 17 px, как у платформы: на снимке 8.3.27 коробка
+        // 789..803 × 363..377 внутри ряда 361..377 (ADR-0152).  Фиксируем
+        // высоту, иначе раскладка договорит лишний пиксель и шаг строк
+        // разъедется с 34 px.
+        row->setFixedHeight(v8::formui::style::kCheckSize + 2);
         row->setMinimumWidth(columnWidth + box->minimumSizeHint().width() + 8);
         return row;
     }
@@ -2699,6 +2707,9 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
         open->setIconOnly(true);
         open->setMinimumWidth(24);
         open->setMaximumWidth(24);
+        // Кнопка живёт в строке поля, а строка у платформы 25 px; прежние
+        // 26 px растягивали ряд и сбивали шаг строк (ADR-0152).
+        open->setFixedHeight(v8::formui::style::kFieldHeight);
         open->setToolTip(QStringLiteral("Открыть"));
         layout->addWidget(open);
         editor = box;
@@ -2726,6 +2737,12 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
                                     ? editor->minimumWidth()
                                     : std::max(60, editor->sizeHint().width());
         row->setMinimumWidth(columnWidth + editorWidth + 8);
+        // Однострочное поле — ровно 25 px, как у платформы: шаг строк 34 =
+        // 25 + зазор 9 (замер 8.3.27, ADR-0152).  Без фиксации раскладка
+        // отдавала строке лишний пиксель, и шаг становился 35.
+        if (editor->minimumSizeHint().height() <= v8::formui::style::kFieldHeight + 4) {
+            row->setFixedHeight(v8::formui::style::kFieldHeight);
+        }
         return row;
     }
 

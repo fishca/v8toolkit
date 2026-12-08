@@ -107,6 +107,12 @@ inline constexpr int kFieldHeight = 25;
 inline constexpr int kButtonHeight = 26;
 inline constexpr int kFlatButtonHeight = 25;
 inline constexpr int kCheckSize = 15;
+/// Шаг строк формы: зазор между соседними элементами одного контейнера —
+/// 9 px.  Замер клиента 8.3.27 при 100 % (`designer-form-avans-platform-osnovnoe.png`):
+/// верхние границы строк правой колонки шапки — 260, 294, 328, 361, то есть
+/// поле 25 px плюс зазор 9 px; «Комментарий» стоит через те же 9 px после
+/// ряда флажка (377 -> 387).  Прежние 6 px брались из собственного превью,
+/// а не со снимка платформы (ADR-0152).
 inline constexpr int kRowGap = 9;
 /// Шапка таблицы в окне платформы 8.3.27 при 100 %: полоса заголовка группы
 /// (`ColumnGroup`) 297..325 и строка заголовков колонок 327..355 — по 29 px

@@ -1,7 +1,13 @@
 #include <string>
 
+#include <QCoreApplication>
+#include <QVBoxLayout>
+#include <QWidget>
+
+#include "formui/form_fields.h"
 #include "formui/form_icons.h"
 #include "formui/form_layout.h"
+#include "formui/form_style.h"
 #include "v8/form/form.h"
 
 #include "test_framework.h"
@@ -258,4 +264,57 @@ V8_TEST(form_layout_picture_replaces_popup_caption) {
     plain.picture = u"CommonPicture.Отчеты";
     plain.buttonRepresentation = u"Picture";
     CHECK(v8::formui::layout::showsPicture(plain));
+}
+
+V8_TEST(form_field_row_heights_match_platform) {
+    // Ряд однострочного поля — 25 px, ряд флажка — 17 px: по этим двум
+    // высотам превью и держит шаг строк платформы 34 = 25 + 9 (замер клиента
+    // 8.3.27, ADR-0152).  FieldRow задаёт высоту по самому высокому ребёнку,
+    // поэтому проверяем именно контракт ряда.
+    auto* field = new v8::formui::LineEdit(nullptr);
+    auto* row = new v8::formui::FieldRow(QStringLiteral("Номер"), field, nullptr);
+    CHECK_EQ(row->sizeHint().height(), v8::formui::style::kFieldHeight);
+    CHECK_EQ(row->minimumSizeHint().height(), v8::formui::style::kFieldHeight);
+    delete row;
+
+    auto* box = new v8::formui::CheckBox(QString(), nullptr);
+    auto* checkRow =
+        new v8::formui::FieldRow(QStringLiteral("Цена включает НДС"), box, nullptr);
+    CHECK_EQ(checkRow->sizeHint().height(), v8::formui::style::kCheckSize + 2);
+    delete checkRow;
+}
+
+V8_TEST(form_rows_step_matches_client_34) {
+    // Замер клиента 8.3.27 при 100 %: верхние границы строк правой колонки
+    // шапки — 260, 294, 328, 361; поле 25 px, зазор 9 px, у флажка ряд 17 px
+    // (361..377) и те же 9 px до «Комментария» (387).  Проверяем шаг прямо по
+    // раскладке: два ряда полей и ряд флажка в контейнере с зазором платформы.
+    QWidget container;
+    auto* layout = new QVBoxLayout(&container);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(v8::formui::style::kRowGap);
+    auto* first = new v8::formui::FieldRow(
+        QStringLiteral("Номер"), new v8::formui::LineEdit(nullptr), nullptr);
+    first->setFixedHeight(v8::formui::style::kFieldHeight);
+    auto* second = new v8::formui::FieldRow(
+        QStringLiteral("Дата"), new v8::formui::LineEdit(nullptr), nullptr);
+    second->setFixedHeight(v8::formui::style::kFieldHeight);
+    auto* check = new v8::formui::FieldRow(
+        QStringLiteral("Цена включает НДС"), new v8::formui::CheckBox(QString(), nullptr),
+        nullptr);
+    check->setFixedHeight(v8::formui::style::kCheckSize + 2);
+    layout->addWidget(first);
+    layout->addWidget(second);
+    layout->addWidget(check);
+    // Высота контейнера — ровно сумма рядов и зазоров, как у колонки превью:
+    // лишнее место забирает пружина, иначе раскладка растягивает зазоры.
+    container.resize(320, layout->sizeHint().height());
+    container.setAttribute(Qt::WA_DontShowOnScreen, true);
+    container.show();
+    layout->activate();
+    QCoreApplication::processEvents();
+
+    CHECK_EQ(first->y(), 0);
+    CHECK_EQ(second->y() - first->y(), 34);
+    CHECK_EQ(check->y() - second->y(), 34);
 }
