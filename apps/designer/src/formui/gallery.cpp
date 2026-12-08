@@ -350,7 +350,8 @@ QWidget* pagesSection() {
     tabs->addTab(third, QStringLiteral("Прочее"));
 
     return section(QStringLiteral("Страницы"), tabs,
-                   QStringLiteral("закладки: активная подчёркнута акцентом, неактивные приглушены"));
+                   QStringLiteral("закладки-корешки: активная сливается со страницей "
+                                  "и помечена акцентом сверху, неактивные приглушены"));
 }
 
 QWidget* labelsSection() {
