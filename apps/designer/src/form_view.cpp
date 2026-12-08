@@ -1843,15 +1843,29 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
         auto* rowLayout = new QHBoxLayout(row);
         rowLayout->setContentsMargins(0, 0, 0, 0);
         rowLayout->setSpacing(8);
-        // В горизонтальном ряду у каждого поля своя подпись: в 1С «Номер»
-        // и «от:» стоят вплотную к своим полям, а не по общей колонке формы.
+        // Подпись первого поля ряда остаётся в колонке родителя: у платформы
+        // «Номер» и «Подотчетное лицо» начинают строку с одной вертикали
+        // (снимок 8.3.27: поле «Номера» и поля ниже — 352), а «от:» стоит
+        // вплотную к своему полю, то есть у остальных полей ряда колонки нет.
         const int savedRowCaption = captionWidth_;
-        captionWidth_ = 0;
+        bool firstField = true;
         bool anyStretch = false;
         for (const v8::form::Item& child : item.children) {
             if (!child.visible) {
                 continue;
             }
+            bool usesRowCaption = false;
+            if (child.type == v8::form::ItemType::Field) {
+                const bool captionOnLeft =
+                    child.showTitle &&
+                    child.titleLocation != v8::form::TitleLocation::None &&
+                    child.titleLocation != v8::form::TitleLocation::Top &&
+                    child.titleLocation != v8::form::TitleLocation::Bottom &&
+                    !fieldCaption(form_, child).isEmpty();
+                usesRowCaption = firstField && captionOnLeft;
+                firstField = false;
+            }
+            captionWidth_ = usesRowCaption ? savedRowCaption : 0;
             QWidget* widget = buildItemWidget(child);
             if (widget == nullptr) {
                 continue;
