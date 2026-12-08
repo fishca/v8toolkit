@@ -592,6 +592,13 @@ int main(int argc, char** argv) {
         window.selectTreeNode(arguments.at(selectIndex + 1));
     }
 
+    // `--activate-selected` повторяет двойной клик по выбранному узлу дерева:
+    // тот же обработчик, что у пользователя, поэтому smoke-прогон проверяет
+    // настоящее открытие модуля или тела объекта, а не отдельную ветку.
+    if (arguments.contains(QStringLiteral("--activate-selected"))) {
+        QTimer::singleShot(0, &window, [&window] { window.activateSelectedTreeNode(); });
+    }
+
     // `--open-form <объект> <форма>` открывает вкладку формы через тот же путь,
     // что и двойной клик: снимок показывает настоящий экран, а не отдельную
     // ветку кода (ADR-0019).

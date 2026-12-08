@@ -48,6 +48,7 @@
 #include <QStringList>
 #include <QStyledItemDelegate>
 #include <QTabBar>
+#include <QPersistentModelIndex>
 #include <QTimer>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -987,9 +988,27 @@ void MainWindow::buildCentralWidget() {
 
     // Двойной клик (и Enter) по общему модулю открывает его текст: у общего
     // модуля нет ни состава, ни свойств, которые стоило бы показать, — 1С тоже
-    // показывает редактор модуля (ADR-0017).
-    connect(tree_, &QTreeWidget::itemActivated, this,
-            [this](QTreeWidgetItem* item, int) { activateCfObject(item); });
+    // показывает редактор модуля (ADR-0017).  Действие выполняется следующим
+    // тиком: открытие формы или модуля строит подокно и меняет фокус, а внутри
+    // обработчика двойного клика Qt ещё держит строки модели — Debug-сборка
+    // падала на этом с assert «QList::at: index out of range».
+    connect(tree_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item, int) {
+        if (item == nullptr || tree_ == nullptr) {
+            return;
+        }
+        const QPersistentModelIndex index = tree_->indexFromItem(item);
+        if (!index.isValid()) {
+            return;
+        }
+        QTimer::singleShot(0, this, [this, index]() {
+            if (!index.isValid() || tree_ == nullptr) {
+                return;
+            }
+            if (QTreeWidgetItem* target = tree_->itemFromIndex(index)) {
+                activateCfObject(target);
+            }
+        });
+    });
 
     tabs_ = new DocumentArea(content);
     tabs_->setObjectName(QStringLiteral("documentArea"));
@@ -1138,14 +1157,30 @@ void MainWindow::buildCentralWidget() {
     });
 
     connect(tree_, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem* item) {
-        if (cfReader_ == nullptr || item == nullptr) {
+        if (cfReader_ == nullptr || item == nullptr || tree_ == nullptr) {
             return;
         }
         if (item->data(0, NodeKindRole).toInt() != static_cast<int>(TreeNodeKind::Object) ||
             !item->data(0, CategoryIndexRole).isValid()) {
             return;
         }
-        loadCfSections(item);
+        // Состав строим следующим тиком, уже после того как Qt закончил
+        // раскрытие: удалять заглушку и добавлять десятки узлов прямо в
+        // обработчике itemExpanded нельзя — строки модели оказываются
+        // несогласованными, и Debug-сборка падала с assert «QList::at: index
+        // out of range» в qtbase при двойном клике в дереве.
+        const QPersistentModelIndex index = tree_->indexFromItem(item);
+        if (!index.isValid()) {
+            return;
+        }
+        QTimer::singleShot(0, this, [this, index]() {
+            if (!index.isValid() || tree_ == nullptr) {
+                return;
+            }
+            if (QTreeWidgetItem* target = tree_->itemFromIndex(index)) {
+                loadCfSections(target);
+            }
+        });
     });
 }
 
@@ -1801,6 +1836,10 @@ void MainWindow::loadCfSections(QTreeWidgetItem* item) {
         return;
     }
 
+    // Разделы добавляем свёрнутыми, как в Конфигураторе 1С.  Раскрывать их
+    // прямо в обработчике itemExpanded нельзя: вложенные раскрытия ломают
+    // согласованность строк QTreeModel, и Debug-сборка падает с assert
+    // «QList::at: index out of range» в qtbase при двойном клике в дереве.
     for (int sectionIndex = 0; sectionIndex < static_cast<int>(object.sections.size());
          ++sectionIndex) {
         v8::metadata::cf::Section& section = object.sections[sectionIndex];
@@ -1879,7 +1918,6 @@ void MainWindow::loadCfSections(QTreeWidgetItem* item) {
                 childItem->setToolTip(0, childTip);
             }
         }
-        sectionItem->setExpanded(true);
     }
 
     if (item->childCount() == 0) {
@@ -6445,6 +6483,18 @@ void MainWindow::openRootModule(int moduleIndex) {
                   module.present, &binding, toQString(module.title));
 }
 
+bool MainWindow::activateSelectedTreeNode() {
+    if (tree_ == nullptr) {
+        return false;
+    }
+    QTreeWidgetItem* item = tree_->currentItem();
+    if (item == nullptr) {
+        return false;
+    }
+    activateCfObject(item);
+    return true;
+}
+
 void MainWindow::activateCfObject(QTreeWidgetItem* item) {
     if (cfReader_ == nullptr || item == nullptr) {
         return;
@@ -8481,6 +8531,15 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
                              const std::vector<std::uint8_t>& payload,
                              const QString& catalogName, const QString& formName,
                              const v8::form::ObjectInfo* objectInfo) {
+    // Повторный двойной клик по уже открытой форме только активирует её
+    // закладку: заново разбирать 470 КБ тела формы и строить второй
+    // FormView незачем, а построение вида внутри обработчика двойного
+    // клика раньше доводило Debug-сборку до assert в QList::at.
+    if (QWidget* existing = contentTabs_.value(elementName)) {
+        tabs_->setCurrentWidget(existing);
+        statusBar()->showMessage(QStringLiteral("Открыт: ") + title);
+        return;
+    }
     v8::form::Form form;
     std::u16string error;
     if (!v8::form::parseForm(payload, &form, &error)) {
@@ -8518,6 +8577,11 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
 
 void MainWindow::openTemplateTab(const QString& title, const QString& elementName,
                                  const std::vector<std::uint8_t>& payload) {
+    if (QWidget* existing = contentTabs_.value(elementName)) {
+        tabs_->setCurrentWidget(existing);
+        statusBar()->showMessage(QStringLiteral("Открыт: ") + title);
+        return;
+    }
     if (payload.empty()) {
         showContentMessage(
             elementName, title + QStringLiteral(" — пусто"),

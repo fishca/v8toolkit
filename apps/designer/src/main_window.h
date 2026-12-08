@@ -60,6 +60,11 @@ public:
     /// known object (ADR-0018).
     bool selectTreeNode(const QString& text);
 
+    /// Активирует текущий узел дерева тем же обработчиком, что и двойной клик
+    /// или Enter (`activateCfObject`).  Нужен `--activate-selected`: без него
+    /// открытие модуля или тела объекта из дерева нечем проверить без мыши.
+    bool activateSelectedTreeNode();
+
     /// Opens a form of a metadata object by names, e.g.
     /// ("Контролы", "ПоляВвода") from `--open-form`.  Used for screenshots and
     /// smoke runs, so the form tab is opened through the same code path as a
