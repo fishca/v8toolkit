@@ -82,8 +82,8 @@ inline const QColor& kTableBorder = activePalette().tableBorder;
 inline const QColor& kTableAlternate = activePalette().tableAlternate;
 
 // Метрики 1С 8.3, в логических пикселях.  Кегль подобран под метрики:
-// Segoe UI 14 px по высоте строчных совпадает с Arial 13 px, которым сняты
-// эталонные размеры, поэтому поля 25 px и строки таблицы 20 px не меняются.
+// у платформы подпись формы 13 px классическим Segoe UI, поэтому поля 25 px
+// и строки таблицы 20 px остаются эталонными.
 inline constexpr int kFontPixels = 13;
 inline constexpr int kFontSmallPixels = 13;
 inline constexpr int kFontTitlePixels = 20;
@@ -107,16 +107,20 @@ inline constexpr qreal kFieldRadius = 4.0;
 inline constexpr qreal kButtonRadius = 4.0;
 inline constexpr qreal kCheckRadius = 3.0;
 
-/// Шрифт формы: Segoe UI Variable Text с откатом на Segoe UI, Noto Sans и
-/// Arial.  Пиксельный размер, а не пункты: метрики 1С сняты в пикселях.
-/// 14 px Segoe UI оптически равен Arial 13 px (та же высота строчных), но
-/// шире примерно на 4 %; полужирный — DemiBold 600, а не Bold 700, чтобы
-/// заголовки не выглядели тяжёлыми.
+/// Шрифт формы: классический Segoe UI с откатом на Segoe UI Variable Text,
+/// Noto Sans и Arial.  Пиксельный размер, а не пункты: метрики 1С сняты в
+/// пикселях.
+///
+/// Семейство выбрано по замеру окна платформы 8.3.27: классическим Segoe UI
+/// 13 px все восемь подписей закладок формы «АвансовыйОтчет» совпадают с
+/// эталоном до пикселя («Основное» 62×9, «Закупки» 44×12, «Оплата поставщикам»
+/// 41+78), а у Variable Text те же подписи на 4–10 % уже, и форма расходится
+/// с 1С.  Variable Text остаётся первым запасным вариантом.
 inline QFont font(int pixels = kFontPixels, bool bold = false) {
     QFont value;
-    value.setFamilies({QStringLiteral("Segoe UI Variable Text"),
-                       QStringLiteral("Segoe UI"), QStringLiteral("Noto Sans"),
-                       QStringLiteral("Arial")});
+    value.setFamilies({QStringLiteral("Segoe UI"),
+                       QStringLiteral("Segoe UI Variable Text"),
+                       QStringLiteral("Noto Sans"), QStringLiteral("Arial")});
     value.setPixelSize(pixels);
     value.setWeight(bold ? QFont::DemiBold : QFont::Normal);
     return value;

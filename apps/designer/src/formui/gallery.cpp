@@ -350,8 +350,9 @@ QWidget* pagesSection() {
     tabs->addTab(third, QStringLiteral("Прочее"));
 
     return section(QStringLiteral("Страницы"), tabs,
-                   QStringLiteral("закладки-корешки: активная сливается со страницей "
-                                  "и помечена акцентом сверху, неактивные приглушены"));
+                   QStringLiteral("плоская лента закладок, как в 1С: лист страницы, "
+                                  "линия-стык на всю ширину и акцентная полоса под "
+                                  "открытой закладкой"));
 }
 
 QWidget* labelsSection() {

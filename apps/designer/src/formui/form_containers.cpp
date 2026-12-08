@@ -7,7 +7,6 @@
 #include <QHBoxLayout>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPainterPath>
 #include <QPen>
 #include <QPolygonF>
 #include <QRegion>
@@ -217,11 +216,13 @@ TabBar::TabBar(QWidget* parent) : QTabBar(parent) {
 
 QSize TabBar::tabSizeHint(int index) const {
     // Ширина считается по полужирному начертанию: активная закладка рисуется
-    // DemiBold, и её подпись не должна обрезаться при переключении.  34 px —
-    // это зазор по 2 px на сторону плюс поля подписи.
+    // DemiBold, и её подпись не должна обрезаться при переключении.  28 px —
+    // поля подписи по 14 px на сторону, как обмерено у платформы: у окна 1С
+    // закладка «Основное» (advance 64 px) занимает 92 px, а подписи соседних
+    // закладок отстоят на 34 px (14 + 14 + зазор 6).
     const QFontMetrics metrics(style::font(style::kFontPixels, true));
-    const int width = metrics.horizontalAdvance(tabText(index)) + 34;
-    return QSize(std::max(width, 78), style::kTabHeight);
+    const int width = metrics.horizontalAdvance(tabText(index)) + 28;
+    return QSize(std::max(width, 40), style::kTabHeight);
 }
 
 void TabBar::paintEvent(QPaintEvent*) {
@@ -229,36 +230,17 @@ void TabBar::paintEvent(QPaintEvent*) {
         return;
     }
     QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing, true);
     const int barHeight = height();
-    const qreal baseline = barHeight - 1.0;
-
-    // Закладки страниц формы — «корешки» платформы: неактивная закладка
-    // залита цветом ленты и обведена рамкой, активная сливается с панелью
-    // страницы и помечена акцентной полосой у верхней кромки.  Плоская лента
-    // остаётся у закладок окон Конфигуратора: у гаммы без отдельного «листа»
-    // страницы подпись без рамки не читается как закладка — на «Акве» лента и
-    // поле страницы одного цвета.
-    painter.fillRect(rect(), style::kFormBackground);
-    // Линия-стык страницы — целыми пикселями и без сглаживания: под закладками
-    // она видна на просвет между рамками, и полутон вместо линии читается как
-    // грязь.
+    // Лента закладок — верх «листа» страницы, поэтому залита цветом листа, а не
+    // фоном формы: у 1С лента и поле страницы белые, а полосу от поля отделяет
+    // одна линия-стык.  Гаммы без своего листа заливаются фоном формы, и там
+    // закладки читаются по линии, полужирной подписи и акцентной полосе.
+    painter.fillRect(rect(), style::pageBackground());
+    // Линия-стык — целыми пикселями и без сглаживания: под закладками она
+    // должна читаться линией, а не полутоном.
     painter.setRenderHint(QPainter::Antialiasing, false);
-    painter.fillRect(QRectF(0.0, baseline, width(), 1.0), style::kTabBorder);
+    painter.fillRect(QRectF(0.0, barHeight - 1, width(), 1.0), style::kTabBorder);
     painter.setRenderHint(QPainter::Antialiasing, true);
-
-    // Корешок: скруглённый верх, прямой низ.
-    const auto bookmarkShape = [](const QRectF& frame, qreal radius) {
-        QPainterPath path;
-        path.moveTo(frame.left(), frame.bottom());
-        path.lineTo(frame.left(), frame.top() + radius);
-        path.quadTo(frame.left(), frame.top(), frame.left() + radius, frame.top());
-        path.lineTo(frame.right() - radius, frame.top());
-        path.quadTo(frame.right(), frame.top(), frame.right(), frame.top() + radius);
-        path.lineTo(frame.right(), frame.bottom());
-        path.closeSubpath();
-        return path;
-    };
 
     const int active = currentIndex();
     const auto paintTab = [&](int index, bool selected) {
@@ -266,38 +248,38 @@ void TabBar::paintEvent(QPaintEvent*) {
         if (!raw.isValid() || raw.width() < 8) {
             return;
         }
-        // Зазор по 2 px на сторону: рамки соседних закладок не сливаются в
-        // сплошную линию, а подсветка наведения видна целиком.
-        QRectF frame = QRectF(raw).adjusted(2.0, 3.0, -2.0, 0.0);
-        // Активная закладка доходит до линии и сливается с панелью страницы,
-        // остальные останавливаются над линией.
-        frame.setBottom(selected ? barHeight : baseline);
-        painter.setPen(QPen(style::kTabBorder, 1));
-        painter.setBrush(selected ? style::pageBackground()
-                                  : (index == hovered_ ? style::kHover : style::kTabBackground));
-        painter.drawPath(bookmarkShape(frame, 5.0));
-
+        const QRectF cell(raw);
+        if (!selected && index == hovered_) {
+            // Наведение: плоскую подпись без лёгкой заливки не читать как
+            // кликабельный элемент.
+            painter.fillRect(cell, style::kHover);
+        }
         if (selected) {
-            // Акцентная полоса у верхней кромки: рамка сливается с панелью, и
-            // без неё открытая закладка отличается только начертанием.
-            QPen accent(style::kFocus, 2);
-            accent.setCapStyle(Qt::RoundCap);
-            painter.setPen(accent);
-            const qreal inset = 7.0;
-            painter.drawLine(QPointF(frame.left() + inset, frame.top() + 2.0),
-                             QPointF(frame.right() - inset, frame.top() + 2.0));
+            // Акцентная полоса внизу, как у 1С: шириной в подпись плюс 10 px,
+            // поэтому от ячейки (подпись плюс 28 px) отступает по 8 px, и
+            // накрывает линию-стык двумя пикселями.
+            const qreal inset = 8.0;
+            painter.fillRect(QRectF(cell.left() + inset, barHeight - 2.0,
+                                    cell.width() - 2.0 * inset, 2.0),
+                             style::kFocus);
         }
 
         const QFont labelFont = selected ? style::font(style::kFontPixels, true) : font();
         const QFontMetrics metrics(labelFont);
-        const QRectF textFrame = frame.adjusted(6.0, 0.0, -6.0, 0.0);
+        // Подпись центрируется в полосе над акцентной, как у 1С: капитель
+        // садится на 6 px от верхней кромки ленты, до линии-стыка остаётся
+        // 8 px.  Центрирование по всей высоте ячейки опускает её на 1 px.
+        const int lineHeight = metrics.ascent() + metrics.descent();
+        const int lineTop = (raw.height() - 2 - lineHeight) / 2;
+        const QRectF textFrame(cell.left() + 6.0, cell.top() + lineTop,
+                               cell.width() - 12.0, lineHeight);
         const QString label =
             metrics.elidedText(tabText(index), Qt::ElideRight,
                                std::max(10, int(textFrame.width())));
         painter.setFont(labelFont);
-        painter.setPen(selected ? style::kText
+        painter.setPen(selected ? style::kHeading
                                 : (index == hovered_ ? style::kText : style::kMuted));
-        painter.drawText(textFrame, Qt::AlignCenter, label);
+        painter.drawText(textFrame, Qt::AlignHCenter | Qt::AlignTop, label);
     };
 
     for (int index = 0; index < count(); ++index) {
@@ -331,27 +313,13 @@ TabWidget::TabWidget(QWidget* parent) : QTabWidget(parent) {
     setFont(style::font());
     setTabBar(new TabBar(this));
     // Панель страницы — белый «лист» (у гаммы «1С»); у остальных гамм это
-    // прежний фон формы.
+    // прежний фон формы.  Рамку листа рисует системный paintEvent по этому
+    // стилю, поэтому своего paintEvent у панели нет: перекрыв его, панель
+    // теряет и лист, и рамку.
     setStyleSheet(QStringLiteral("QTabWidget::pane { border-left: 1px solid %1;"
                                  " border-right: 1px solid %1; border-bottom: 1px solid %1;"
                                  " background: %2; }")
                       .arg(style::kTabBorder.name(), style::pageBackground().name()));
-}
-
-void TabWidget::paintEvent(QPaintEvent*) {
-    // Полосу закладок ставит конструктор, поэтому приведение без проверки типа.
-    auto* bar = static_cast<TabBar*>(tabBar());
-    if (bar == nullptr || bar->count() == 0) {
-        return;
-    }
-    // QTabWidget отдаёт полосе закладок только её собственную ширину, поэтому
-    // остаток ленты и линию-стык страницы до правой кромки рисует сама панель.
-    // Без этого лента обрывалась за последней закладкой, а на гаммах, где фон
-    // формы и поле страницы одного цвета, страница сливалась с лентой.
-    QPainter painter(this);
-    const int band = bar->geometry().bottom() + 1;
-    painter.fillRect(QRect(0, 0, width(), band), style::kFormBackground);
-    painter.fillRect(QRect(0, band - 1, width(), 1), style::kTabBorder);
 }
 
 Separator::Separator(QWidget* parent) : QWidget(parent) {

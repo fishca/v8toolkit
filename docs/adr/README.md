@@ -26,7 +26,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0018](0018-object-palette.md) | Палитра свойств объекта метаданных (просмотр) | accepted |
 | [0019](0019-forms-and-mxl-viewing.md) | Отображение управляемых форм и макетов MXL из базы | accepted |
 | [0020](0020-form-controls-and-palettes.md) | Свои элементы управления формы и цветовые гаммы | accepted, дополнен [0021](0021-form-typography.md) и [0022](0022-fluent-shell-and-dark-theme.md) |
-| [0021](0021-form-typography.md) | Типографика контролов формы: шрифт, кегли и роли текста | accepted, дополнен [0022](0022-fluent-shell-and-dark-theme.md) |
+| [0021](0021-form-typography.md) | Типографика контролов формы: шрифт, кегли и роли текста | accepted, дополнен [0022](0022-fluent-shell-and-dark-theme.md); семейство шрифта формы пересмотрено в [0144](0144-form-font-segoe-ui.md) |
 | [0022](0022-fluent-shell-and-dark-theme.md) | Fluent-оболочка конфигуратора, Fluent-облик форм и тёмная тема | accepted; в части оболочки заменён [0124](0124-qlementine-style.md), оформление форм в силе |
 | [0023](0023-form-designer.md) | Конструктор управляемых форм и формат `.v8form` | accepted, использует [0020](0020-form-controls-and-palettes.md) и [0022](0022-fluent-shell-and-dark-theme.md) |
 | [0024](0024-1cd-write.md) | Запись в файловую базу 1CD: локальная правка и пересборка | accepted, уточняет [0009](0009-1cd-reader.md) и [0008](0008-proprietary-formats-policy.md) |
@@ -135,12 +135,14 @@ ADR фиксирует **почему** решение принято, каки�
 | [0134](0134-tabular-column-titles-and-groups.md) | Колонки табличных частей и группы колонок — как в 1С | implemented |
 | [0135](0135-form-pictures-and-fonts.md) | Картинки и шрифты элементов формы | implemented |
 | [0136](0136-form-pictures-from-configuration.md) | Пиктограммы из конфигурации растром — ZIP картинки 1С | implemented |
-| [0137](0137-form-look-of-configurator.md) | Вид формы как в Конфигураторе — кнопки панели, закладки, фон | implemented, вид закладок страниц пересмотрен в [0142](0142-form-page-tabs-bookmarks.md) |
+| [0137](0137-form-look-of-configurator.md) | Вид формы как в Конфигураторе — кнопки панели, закладки, фон | implemented, вид закладок страниц пересмотрен в [0142](0142-form-page-tabs-bookmarks.md) и [0143](0143-form-page-tabs-flat-as-platform.md) |
 | [0138](0138-field-value-alignment-and-panel-width.md) | Выравнивание значений полей и ширина серой панели итогов | implemented |
 | [0139](0139-standard-submenu-look.md) | Вид подменю стандартных групп — как у платформы | implemented |
 | [0140](0140-picture-file-from-dump-descriptor.md) | Файл картинки формы — из описателя выгрузки | implemented, выполняет следующий шаг [0136](0136-form-pictures-from-configuration.md) |
 | [0141](0141-picture-decoration-visible.md) | Декорация-картинка видна на форме | implemented |
-| [0142](0142-form-page-tabs-bookmarks.md) | Закладки страниц формы — «корешки», плоскими остаются закладки окон | implemented, пересматривает закладки из [0137](0137-form-look-of-configurator.md) |
+| [0142](0142-form-page-tabs-bookmarks.md) | Закладки страниц формы — «корешки», плоскими остаются закладки окон | implemented, пересматривает закладки из [0137](0137-form-look-of-configurator.md), отменён в [0143](0143-form-page-tabs-flat-as-platform.md) |
+| [0143](0143-form-page-tabs-flat-as-platform.md) | Лента закладок страниц формы — плоская, по метрикам платформы | implemented, отменяет «корешки» [0142](0142-form-page-tabs-bookmarks.md) |
+| [0144](0144-form-font-segoe-ui.md) | Шрифт формы — классический Segoe UI 13 px, как у платформы | implemented, пересматривает семейство из [0021](0021-form-typography.md) |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
