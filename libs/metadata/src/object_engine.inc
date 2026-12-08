@@ -3252,6 +3252,17 @@ bool readObjectPayloadBytes(const std::filesystem::path& databasePath,
     return true;
 }
 
+bool picturePayloadBytes(std::u16string_view payloadText, std::vector<std::uint8_t>* bytes,
+                         bool* transparent, std::u16string* error) {
+    if (bytes == nullptr || transparent == nullptr) {
+        setError(error, u"Не передан приёмник картинки");
+        return false;
+    }
+    bytes->clear();
+    *transparent = false;
+    return parsePicturePayload(payloadText, transparent, bytes, error);
+}
+
 bool writeObjectPayload(DatabaseEditor& editor, std::u16string_view kind,
                         std::u16string_view name, std::u16string_view suffix,
                         std::u16string_view text, ObjectResult* result,

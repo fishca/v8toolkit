@@ -24,6 +24,12 @@ void Button::setKind(Kind kind) {
     update();
 }
 
+void Button::setPixmap(const QPixmap& pixmap) {
+    pixmap_ = pixmap;
+    updateGeometry();
+    update();
+}
+
 void Button::setGlyph(Glyph glyph) {
     glyph_ = glyph;
     updateGeometry();
@@ -53,7 +59,7 @@ QSize Button::sizeHint() const {
         width = kind_ == Kind::Flat ? 25 : 30;
     } else {
         width = metrics.horizontalAdvance(text()) + (kind_ == Kind::Flat ? 14 : 24);
-        if (glyph_ != Glyph::None) {
+        if (glyph_ != Glyph::None || hasPixmap()) {
             width += 16 + (text().isEmpty() ? 0 : 4);
         }
         if (dropDown_) {
@@ -90,7 +96,7 @@ void Button::paintContent(QPainter& painter, const QRectF& rect) {
     }
     painter.setFont(textFont);
     const QFontMetrics metrics(textFont);
-    const bool hasGlyph = glyph_ != Glyph::None;
+    const bool hasGlyph = glyph_ != Glyph::None || hasPixmap();
     const int iconSize = 16;
     const int gap = hasGlyph && !iconOnly_ && !text().isEmpty() ? 4 : 0;
     const int textWidth = iconOnly_ ? 0 : metrics.horizontalAdvance(text());
@@ -105,7 +111,20 @@ void Button::paintContent(QPainter& painter, const QRectF& rect) {
         if (!isEnabled()) {
             painter.setOpacity(0.45);
         }
-        paintGlyph(painter, glyph_, iconRect);
+        if (hasPixmap()) {
+            // Картинка конфигурации: вписываем в квадрат значка, сохраняя
+            // пропорции — у 1С пиктограммы 16×16 и 24×24 приходят разными
+            // файлами (ADR-0136).
+            const QPixmap scaled = pixmap_.scaled(iconSize, iconSize, Qt::KeepAspectRatio,
+                                                  Qt::SmoothTransformation);
+            painter.drawPixmap(
+                QRectF(iconRect.center().x() - scaled.width() / 2.0,
+                       iconRect.center().y() - scaled.height() / 2.0,
+                       scaled.width(), scaled.height()),
+                scaled, QRectF(scaled.rect()));
+        } else {
+            paintGlyph(painter, glyph_, iconRect);
+        }
         painter.setOpacity(1.0);
         x += iconSize + gap;
     }

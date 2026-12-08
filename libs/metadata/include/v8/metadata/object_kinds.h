@@ -331,4 +331,12 @@ bool writeObjectPayloadBytes(v8::storage::DatabaseEditor& editor, std::u16string
                              const std::vector<std::uint8_t>& bytes, ObjectResult* result,
                              std::u16string* error);
 
+/// Байты изображения из текста payload общей картинки
+/// `{1,{<прозрачность>,0,-1,-1},{{#base64:…}}}` (ADR-0109): обёртка
+/// разворачивается в файл изображения (PNG/JPEG).  `false` — base64-обёртки в
+/// тексте нет (payload не картинка); `transparent` — флаг `LoadTransparent`
+/// из заголовка.
+bool picturePayloadBytes(std::u16string_view payloadText, std::vector<std::uint8_t>* bytes,
+                         bool* transparent, std::u16string* error = nullptr);
+
 } // namespace v8::metadata

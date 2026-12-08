@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QAbstractButton>
+#include <QPixmap>
 #include <QString>
 
 #include "form_icons.h"
@@ -25,6 +26,13 @@ public:
     void setKind(Kind kind);
     Kind kind() const {
         return kind_;
+    }
+
+    /// Картинка элемента формы: общая картинка конфигурации растром.  Пока
+    /// её нет, кнопка рисует значок палитры (`setGlyph`).
+    void setPixmap(const QPixmap& pixmap);
+    bool hasPixmap() const {
+        return !pixmap_.isNull();
     }
 
     void setGlyph(Glyph glyph);
@@ -55,6 +63,7 @@ private:
 
     Kind kind_ = Kind::Normal;
     Glyph glyph_ = Glyph::None;
+    QPixmap pixmap_;
     bool iconOnly_ = false;
     bool dropDown_ = false;
 };

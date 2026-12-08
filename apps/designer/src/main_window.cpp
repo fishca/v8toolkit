@@ -98,6 +98,8 @@
 #include "v8/form/form_dump_create.h"
 #include "v8/form/form_styles.h"
 #include "v8/metadata/config_writer.h"
+#include "v8/metadata/object_kinds.h"
+#include "v8/storage/zip.h"
 #include "v8/metadata/platform_cache.h"
 #include "v8/metadata/object_view.h"
 #include "v8/mxl/mxl_reader.h"
@@ -1261,6 +1263,104 @@ QPixmap MainWindow::grabOpenFormPreview() const {
         return view->grabPreview();
     }
     return QPixmap();
+}
+
+/// Байты изображения из payload картинки 1С.  С 8.3.15 платформа хранит
+/// «масштабируемую» картинку ZIP-архивом с вариантами под DPI (`85.png`,
+/// `100.png`, …, `Picture.png`), старые картинки — одним файлом PNG.  Для
+/// значка 16×16 лучший вариант — `100.png`, иначе `Picture.png`, иначе первый
+/// PNG по имени.
+QByteArray pictureImageBytes(std::span<const std::uint8_t> bytes) {
+    if (bytes.empty()) {
+        return {};
+    }
+    if (!v8::storage::looksLikeZip(bytes)) {
+        return QByteArray(reinterpret_cast<const char*>(bytes.data()),
+                          static_cast<int>(bytes.size()));
+    }
+    const std::vector<v8::storage::ZipEntry> entries = v8::storage::readZip(bytes);
+    const v8::storage::ZipEntry* best = nullptr;
+    const v8::storage::ZipEntry* fallback = nullptr;
+    for (const v8::storage::ZipEntry& entry : entries) {
+        if (entry.name.size() < 4 || entry.data.empty()) {
+            continue;
+        }
+        if (entry.name.compare(entry.name.size() - 4, 4, u".png") != 0) {
+            continue;
+        }
+        if (entry.name == u"100.png") {
+            best = &entry;
+            break;
+        }
+        if (entry.name == u"Picture.png") {
+            best = &entry;
+            continue;
+        }
+        if (fallback == nullptr) {
+            fallback = &entry;
+        }
+    }
+    if (best == nullptr) {
+        best = fallback;
+    }
+    if (best == nullptr) {
+        return {};
+    }
+    return QByteArray(reinterpret_cast<const char*>(best->data.data()),
+                      static_cast<int>(best->data.size()));
+}
+QPixmap MainWindow::formPicturePixmap(const std::u16string& reference) {
+    const QString token = toQString(reference);
+    // Стандартные пиктограммы платформы (`StdPicture.Print`) растром не
+    // хранятся: их рисует значок палитры, поэтому здесь только общие картинки.
+    if (!token.startsWith(QStringLiteral("CommonPicture."))) {
+        return {};
+    }
+    const auto cached = formPictureCache_.constFind(token);
+    if (cached != formPictureCache_.constEnd()) {
+        return *cached;
+    }
+    QPixmap pixmap;
+    if (cfReader_ != nullptr) {
+        QString key = token.mid(int(std::char_traits<char>::length("CommonPicture.")));
+        QString guid;
+        if (key.contains(QLatin1Char('-')) && key.size() >= 36) {
+            guid = key;
+        }
+        // Имя и GUID ходят в одну сторону: двоичная форма даёт GUID, XML —
+        // имя, а payload лежит по GUID.
+        for (const auto& entry : pictureNames_) {
+            if (guid.isEmpty() &&
+                v8::base::equalsIgnoreCase(entry.second, key.toStdU16String())) {
+                guid = toQString(entry.first);
+            }
+            if (!guid.isEmpty() &&
+                v8::base::equalsIgnoreCase(entry.first, guid.toStdU16String())) {
+                // Имя найдено: по нему пиктограмма выбирается в рендерере.
+                break;
+            }
+        }
+        if (!guid.isEmpty()) {
+            std::u16string error;
+            std::vector<std::uint8_t> payload;
+            const std::u16string element =
+                v8::metadata::cf::referencePayloadName(guid.toStdU16String());
+            if (cfReader_->readElementPayload(element, &payload, &error)) {
+                std::u16string text;
+                if (cfReader_->readPayloadText(payload, &text, &error)) {
+                    std::vector<std::uint8_t> bytes;
+                    bool transparent = false;
+                    if (v8::metadata::picturePayloadBytes(text, &bytes, &transparent, &error) &&
+                        !bytes.empty()) {
+                        const QByteArray image = pictureImageBytes(bytes);
+                        pixmap.loadFromData(image);
+                    }
+                }
+            }
+        }
+    }
+    formPictureCache_.insert(token, pixmap);
+    return pixmap;
 }
 
 void MainWindow::showMessagesDock() {
@@ -8531,6 +8631,40 @@ std::vector<std::pair<std::u16string, v8::form::FontSpec>> styleFontsFromDump(
     return fonts;
 }
 
+/// Картинка общей картинки из выгрузки: `Ext/Picture.bin` (выгрузка
+/// Конфигуратора), `Ext/Picture.png` или `Ext/Picture/Picture.png` (проект
+/// EDT).  Пусто — рядом с формой картинки нет, и рисуется значок палитры.
+QPixmap dumpPicturePixmap(const QString& root, const QString& token) {
+    if (root.isEmpty() || !token.startsWith(QStringLiteral("CommonPicture."))) {
+        return {};
+    }
+    const QString name =
+        token.mid(int(std::char_traits<char>::length("CommonPicture.")));
+    const QStringList candidates = {
+        QStringLiteral("CommonPictures/%1/Ext/Picture.bin"),
+        QStringLiteral("CommonPictures/%1/Ext/Picture.png"),
+        QStringLiteral("CommonPictures/%1/Ext/Picture/Picture.png"),
+        QStringLiteral("ConfigFiles/CommonPictures/%1/Ext/Picture.bin"),
+        QStringLiteral("ConfigFiles/CommonPictures/%1/Ext/Picture.png"),
+        QStringLiteral("ConfigFiles/CommonPictures/%1/Ext/Picture/Picture.png"),
+    };
+    const QDir base(root);
+    for (const QString& pattern : candidates) {
+        QFile input(base.filePath(pattern.arg(name)));
+        if (!input.open(QIODevice::ReadOnly)) {
+            continue;
+        }
+        const QByteArray bytes = input.readAll();
+        QPixmap pixmap;
+        const QByteArray image = pictureImageBytes(std::span<const std::uint8_t>(
+            reinterpret_cast<const std::uint8_t*>(bytes.constData()),
+            static_cast<std::size_t>(bytes.size())));
+        if (pixmap.loadFromData(image) && !pixmap.isNull()) {
+            return pixmap;
+        }
+    }
+    return {};
+}
 bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
                                  const QString& itemName,
                                  const QString& titleEdit,
@@ -8591,6 +8725,11 @@ bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
     }
     const QString title = form.title.empty() ? directory.dirName() : toQString(form.title);
     auto* view = new FormView(tabs_, objectInspector_);
+    // Картинки общих картинок 1С лежат в той же выгрузке, что и форма.
+    const QString dumpRoot = dumpRootForForm(path);
+    view->setPictureResolver([dumpRoot](const std::u16string& reference) {
+        return dumpPicturePixmap(dumpRoot, toQString(reference));
+    });
     view->setForm(form, title, path);
     addContentTab(path, title, view);
     view->selectFormPage(pageIndex);
@@ -8650,6 +8789,10 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
         view->setObjectInfo(*objectInfo);
     }
     view->setStyleNames(styleNames_);
+    // Пиктограммы команд — растром из payload общих картинок базы (ADR-0136).
+    view->setPictureResolver([this](const std::u16string& reference) {
+        return formPicturePixmap(reference);
+    });
     // Определяемый тип реквизита формы записан GUID-ом: имя типа («Денежная
     // сумма») отдаёт конфигурация, и поле-итог получает вид числа.
     view->setTypeNameResolver([this](const std::u16string& guid) {

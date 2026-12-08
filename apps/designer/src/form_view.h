@@ -55,6 +55,10 @@ public:
     /// Имена типов конфигурации по GUID: определяемый тип (`{"#",guid}`)
     /// раскрывается в `ДенежнаяСумма…`, и поле-итог показывает «0», как в 1С.
     void setTypeNameResolver(std::function<std::u16string(const std::u16string&)> resolver);
+    /// Картинка элемента растром: общая картинка конфигурации по ссылке
+    /// `CommonPicture.<имя|GUID>`.  Пустая картинка — кнопка и декорация
+    /// рисуют значок палитры (ADR-0136).
+    void setPictureResolver(std::function<QPixmap(const std::u16string&)> resolver);
 
     /// Открывает страницу формы по индексу — для снимков и проверки
     /// отрисовки конкретной вкладки без кликов мышью.
@@ -149,6 +153,10 @@ private:
     /// 1С рисует её полосой над шапкой.  `nullptr` — панели нет или в ней нет
     /// ни одной кнопки.
     QWidget* buildTableCommandBarWidget(const v8::form::Item& item);
+    /// Пиктограмма элемента: растровая картинка конфигурации, если её отдал
+    /// источник; пусто — вызывающий рисует значок палитры.
+    QPixmap itemPicture(const v8::form::Item& item) const;
+
     QWidget* buildDecorationWidget(const v8::form::Item& item);
 
     v8::form::Form form_;
@@ -159,6 +167,8 @@ private:
     v8::form::ObjectInfo objectInfo_;
     /// Имена элементов стиля конфигурации: GUID → имя (style-guid → style:имя).
     std::vector<std::pair<std::u16string, std::u16string>> styleNames_;
+    /// Источник растровых картинок формы; `nullptr` — только значки палитры.
+    std::function<QPixmap(const std::u16string&)> pictureResolver_;
     /// Имя типа конфигурации по GUID: определяемый тип → «ДенежнаяСумма…».
     std::function<std::u16string(const std::u16string&)> typeNameResolver_;
     QString title_;

@@ -642,6 +642,22 @@ void FormView::setTypeNameResolver(
     }
 }
 
+void FormView::setPictureResolver(std::function<QPixmap(const std::u16string&)> resolver) {
+    pictureResolver_ = std::move(resolver);
+    if (!form_.items.empty() && previewContent_ != nullptr) {
+        // База могла открыться позже формы: панель перерисовывается с
+        // настоящими пиктограммами.
+        fillPreview();
+    }
+}
+
+QPixmap FormView::itemPicture(const v8::form::Item& item) const {
+    if (pictureResolver_ == nullptr || item.picture.empty()) {
+        return {};
+    }
+    return pictureResolver_(item.picture);
+}
+
 void FormView::selectFormPage(int index) {
     if (formPages_ != nullptr && index >= 0 && index < formPages_->count()) {
         activePage_ = index;
@@ -1968,6 +1984,16 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
     // основании», «ЭДО», «Печать») рисуется выпадающей кнопкой с заголовком, а
     // состав его команд платформа достраивает на ходу — в форме лежат только
     // группы-заготовки, поэтому обход вложенный, а не по прямым детям.
+    // Пиктограмма кнопки: растровая картинка конфигурации, иначе — значок
+    // палитры по подписи и имени команды (ADR-0136).
+    const auto applyIcon = [this](v8::formui::Button* button, const v8::form::Item& source) {
+        const QPixmap picture = itemPicture(source);
+        if (!picture.isNull()) {
+            button->setPixmap(picture);
+        } else {
+            button->setGlyph(buttonGlyph(source));
+        }
+    };
     std::function<void(const v8::form::Item&)> addChild =
         [&](const v8::form::Item& child) {
             if (!child.visible) {
@@ -1993,7 +2019,7 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
                 submenu->setToolTip(toQString(child.title));
                 submenu->setDropDown(true);
                 if (iconOnly) {
-                    submenu->setGlyph(buttonGlyph(child));
+                    applyIcon(submenu, child);
                     submenu->setIconOnly(true);
                     submenu->setMinimumWidth(38);
                     submenu->setMaximumWidth(40);
@@ -2049,7 +2075,7 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
             const bool pictureAndText = child.buttonRepresentation == u"PictureAndText" &&
                                         !child.popup;
             if (iconOnly) {
-                button->setGlyph(buttonGlyph(child));
+                applyIcon(button, child);
                 button->setIconOnly(true);
                 button->setDropDown(child.popup);
                 button->setMinimumWidth(child.popup ? 38 : 30);
@@ -2057,7 +2083,7 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
             } else {
                 button->setDropDown(child.popup);
                 if (pictureAndText) {
-                    button->setGlyph(buttonGlyph(child));
+                    applyIcon(button, child);
                 }
                 button->setMinimumWidth(
                     button->fontMetrics().horizontalAdvance(toQString(child.title)) + 24 +
@@ -2687,9 +2713,16 @@ QWidget* FormView::buildDecorationWidget(const v8::form::Item& item) {
     // растром.  Неизвестную картинку показываем пустым местом: выдуманный
     // значок хуже, чем его отсутствие.
     if (!item.picture.empty() && item.title.empty()) {
-        const v8::formui::Glyph glyph = buttonGlyph(item);
         auto* icon = new v8::formui::Label(QString(), previewContent_);
-        if (glyph != v8::formui::Glyph::None) {
+        // Сначала настоящая картинка конфигурации, затем значок палитры
+        // («Внимание»), иначе пустое место (ADR-0135, ADR-0136).
+        const QPixmap picture = itemPicture(item);
+        if (!picture.isNull()) {
+            icon->setPixmap(picture.scaled(16, 16, Qt::KeepAspectRatio,
+                                           Qt::SmoothTransformation));
+            icon->setFixedSize(16, 16);
+        } else if (const v8::formui::Glyph glyph = buttonGlyph(item);
+                   glyph != v8::formui::Glyph::None) {
             icon->setPixmap(v8::formui::glyphPixmap(glyph, 16));
             icon->setFixedSize(16, 16);
         }

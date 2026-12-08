@@ -20,7 +20,8 @@ add_library(v8_storage STATIC
     src/repacker.cpp
     src/table.cpp
     src/text_format.cpp
-    src/value.cpp)
+    src/value.cpp
+    src/zip.cpp)
 
 add_library(v8::storage ALIAS v8_storage)
 

@@ -88,6 +88,10 @@ public:
     /// окна.  `--form-preview-screenshot` пишет его в файл — так превью
     /// сравнивается с экраном формы в 1С.
     QPixmap grabOpenFormPreview() const;
+    /// Картинка элемента формы растром по ссылке `CommonPicture.<имя|GUID>`:
+    /// payload общей картинки из базы или файл `Ext/Picture` из выгрузки.
+    /// Пустая картинка — рендерер рисует значок палитры (ADR-0136).
+    QPixmap formPicturePixmap(const std::u16string& reference);
 
     /// Opens a template of a metadata object by names (`--open-template`).
     bool openTemplateByName(const QString& objectQuery, const QString& templateQuery);
@@ -584,6 +588,9 @@ private:
     /// Content tabs of forms and templates, keyed by the element name
     /// (`<guid>.0`), so the same form never opens twice.
     QHash<QString, QWidget*> contentTabs_;
+    /// Картинки формы по ссылке: повторный разбор формы не должен заново
+    /// читать payload картинки из базы.
+    QHash<QString, QPixmap> formPictureCache_;
     /// Вкладки конструктора форм.  Они не принадлежат базе и не закрываются
     /// при открытии другого `.cf`/`.1CD`.
     QHash<QWidget*, FormDesigner*> designerTabs_;
