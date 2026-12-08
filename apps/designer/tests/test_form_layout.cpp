@@ -259,6 +259,10 @@ V8_TEST(form_layout_standard_submenu_look) {
     CHECK(reports.known);
     CHECK(!reports.textOnly);
     CHECK(reports.glyph == v8::formui::Glyph::List);
+    // Представление тоже задаёт платформа: у клиента кнопка «Отчеты» занимает
+    // 534…563 (29 px) без подписи, хотя запись формы объявляет
+    // `PictureAndText` (ADR-0163).
+    CHECK(reports.pictureOnly);
 
     const v8::formui::StandardSubmenu fill =
         v8::formui::standardSubmenuLook(QStringLiteral("Заполнение"));
@@ -288,9 +292,35 @@ V8_TEST(form_layout_standard_submenu_look) {
     CHECK(basedOn.glyph == v8::formui::Glyph::CreateBasedOn);
 
     // Своё подменю конфигурации остаётся как в записи формы: подпись и
-    // картинка из неё.
-    CHECK(!v8::formui::standardSubmenuLook(QStringLiteral("ЭДО")).known);
+    // картинка из неё.  «ЭДО» — исключение: картинки в записи нет вовсе, а
+    // клиент рисует документ со стрелками, значит это тоже стандартная группа
+    // платформы (ADR-0163).
+    const v8::formui::StandardSubmenu edo =
+        v8::formui::standardSubmenuLook(QStringLiteral("ЭДО"));
+    CHECK(edo.known);
+    CHECK(!edo.pictureOnly);
+    CHECK(edo.glyph == v8::formui::Glyph::Edo);
     CHECK(!v8::formui::standardSubmenuLook(QStringLiteral("Создать на основании копии")).known);
+}
+
+V8_TEST(form_layout_standard_submenu_platform_order) {
+    // Порядок стандартных групп задаёт платформа, а не запись формы: в
+    // выгрузке авансового отчёта «Отчеты» объявлены последними, а у клиента
+    // 8.3.27 стоят перед «ЭДО» и «Печатью» — 534…563, 584…660, 670…760
+    // (ADR-0163).
+    const int basedOn = v8::formui::standardSubmenuRank(QStringLiteral("Создать на основании"));
+    const int reports = v8::formui::standardSubmenuRank(QStringLiteral("Отчеты"));
+    const int edo = v8::formui::standardSubmenuRank(QStringLiteral("ЭДО"));
+    const int print = v8::formui::standardSubmenuRank(QStringLiteral("Печать"));
+    CHECK(basedOn < reports);
+    CHECK(reports < edo);
+    CHECK(edo < print);
+    // «Заполнение» на панели клиента не показано — оно уходит в «Еще»,
+    // поэтому в порядке стоит последним.
+    CHECK(print < v8::formui::standardSubmenuRank(QStringLiteral("Заполнение")));
+    // Своё подменю конфигурации в сортировке не участвует.
+    CHECK_EQ(v8::formui::standardSubmenuRank(QStringLiteral("Закупки")),
+             v8::formui::kStandardSubmenuRankUnknown);
 }
 
 V8_TEST(form_layout_picture_replaces_popup_caption) {

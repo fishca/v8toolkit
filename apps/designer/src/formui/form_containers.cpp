@@ -176,7 +176,11 @@ CommandBar::CommandBar(QWidget* parent) : QWidget(parent) {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     setFont(style::font());
     layout_ = new QHBoxLayout(this);
-    layout_->setContentsMargins(3, 1, 3, 1);
+    // Панель команд самой формы идёт вплотную к кромке листа: у клиента 8.3.27
+    // кнопка по умолчанию занимает 224…385 при листе с 224, а «?» кончается на
+    // 960 при кромке 960 (ADR-0163).  Панель таблицы стоит внутри страницы и
+    // получает поле 3 px от `FormView`.
+    layout_->setContentsMargins(0, 1, 0, 1);
     // Зазор между кнопками — 9 px, как у платформы: в окне 8.3.27 при 100 %
     // «Добавить» занимает 238…315, «Добавить билет» — 331…445 (между рамками
     // 9 px), а между группами команд — 20 px (ADR-0150).
@@ -216,6 +220,12 @@ void CommandBar::addWidget(QWidget* widget) {
 
 void CommandBar::addSpacing(int pixels) {
     layout_->addSpacing(pixels);
+}
+
+void CommandBar::setContentMargins(int left, int top, int right, int bottom) {
+    layout_->setContentsMargins(left, top, right, bottom);
+    layout_->invalidate();
+    updateGeometry();
 }
 
 void CommandBar::setOverflowButton(Button* button) {

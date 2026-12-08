@@ -2543,6 +2543,18 @@ bool autofilledSubmenu(const v8::form::Item& item) {
     return true;
 }
 
+/// Стандартная группа платформы в командной панели: подменю, состав которого
+/// достраивает платформа, с известной подписью («Создать на основании»,
+/// «Отчеты», «ЭДО», «Печать», «Заполнение»).
+bool isStandardGroup(const v8::form::Item& item) {
+    // В XML-выгрузке подменю — это `ItemType::Button` с `popup`, в двоичной
+    // форме — группа с видом 1; проверка принимает оба разбора.
+    const bool popup = (item.type == v8::form::ItemType::Button && item.popup) ||
+                       (item.type == v8::form::ItemType::Group && item.groupKind == 1);
+    return popup && !item.title.empty() && autofilledSubmenu(item) &&
+           v8::formui::standardSubmenuLook(toQString(item.title)).known;
+}
+
 QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                                          const v8::form::Item* table) {
     auto* bar = new v8::formui::CommandBar(previewContent_);
@@ -2633,7 +2645,11 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                         : v8::formui::StandardSubmenu{};
                 // `Representation` решает вид: `Picture` — без подписи, `Auto`
                 // и `PictureAndText` — с подписью, как у платформы (ADR-0148).
-                const bool iconOnly = child.buttonRepresentation == u"Picture";
+                // У «Отчетов» представление задаёт платформа: у клиента это
+                // пиктограмма без подписи, хотя запись формы объявляет
+                // `PictureAndText` (ADR-0163).
+                const bool iconOnly = child.buttonRepresentation == u"Picture" ||
+                                      standard.pictureOnly;
                 const bool hasIcon =
                     standard.known ? standard.glyph != v8::formui::Glyph::None
                                    : v8::formui::layout::showsPicture(child);
@@ -2649,8 +2665,12 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                         applyIcon(submenu, child);
                     }
                     submenu->setIconOnly(true);
-                    submenu->setMinimumWidth(38);
-                    submenu->setMaximumWidth(38);
+                    // У «Отчетов» клиент рисует компактную кнопку в 29 px —
+                    // уже, чем подменю с картинкой и стрелкой («Создать на
+                    // основании» — 41 px).
+                    const int width = standard.pictureOnly ? 30 : 38;
+                    submenu->setMinimumWidth(width);
+                    submenu->setMaximumWidth(width);
                 } else {
                     if (hasIcon) {
                         if (standard.known && standard.glyph != v8::formui::Glyph::None) {
@@ -2723,14 +2743,19 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
             // `Auto` в 1С — пиктограмма с подписью: так в окне платформы
             // выглядят «Создать», «ЭДО», «Печать», «Отчеты» (ADR-0148).
             const bool popupIcon = child.popup && child.buttonRepresentation == u"Picture";
+            // У «Отчетов» представление задаёт платформа: у клиента это
+            // пиктограмма без подписи в 29 px, хотя запись формы объявляет
+            // `PictureAndText` (ADR-0163).
+            const bool platformPictureOnly = child.popup && standard.pictureOnly;
             const bool iconOnly = (child.buttonRepresentation == u"Picture" &&
                                    !child.popup && !child.defaultButton) ||
-                                  popupIcon;
+                                  popupIcon || platformPictureOnly;
             const bool pictureAndText =
-                (!child.popup && child.buttonRepresentation == u"PictureAndText") ||
-                (child.popup && !popupIcon &&
-                 (!child.picture.empty() ||
-                  (standard.known && standard.glyph != v8::formui::Glyph::None)));
+                !iconOnly &&
+                ((!child.popup && child.buttonRepresentation == u"PictureAndText") ||
+                 (child.popup && !popupIcon &&
+                  (!child.picture.empty() ||
+                   (standard.known && standard.glyph != v8::formui::Glyph::None))));
             if (iconOnly) {
                 if (standard.known && standard.glyph != v8::formui::Glyph::None) {
                     button->setGlyph(standard.glyph);
@@ -2738,9 +2763,13 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                     applyIcon(button, child);
                 }
                 button->setIconOnly(true);
-                button->setDropDown(child.popup);
-                button->setMinimumWidth(child.popup ? 38 : 30);
-                button->setMaximumWidth(child.popup ? 38 : 30);
+                // У «Отчетов» клиент рисует только пиктограмму: стрелки
+                // подменю в кнопке нет (534…563 — лист списка и рамка), хотя у
+                // подменю с подписью она есть (ADR-0163).
+                button->setDropDown(child.popup && !platformPictureOnly);
+                const int iconWidth = platformPictureOnly ? 30 : (child.popup ? 38 : 30);
+                button->setMinimumWidth(iconWidth);
+                button->setMaximumWidth(iconWidth);
             } else {
                 button->setDropDown(child.popup);
                 // Поля подписи командной панели — по 12 px на сторону, как у
@@ -2765,8 +2794,48 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
             }
             ++buttons;
         };
+    // Панель команд самой формы идёт вплотную к кромке листа: у клиента
+    // 8.3.27 кнопка по умолчанию занимает 224…385 при листе с 224, а «?» —
+    // 931…960 при кромке 960.  Панель таблицы стоит внутри страницы и
+    // сохраняет поле 3 px (ADR-0163).
+    if (table != nullptr) {
+        bar->setContentMargins(3, 1, 3, 1);
+    }
+    // Собственные кнопки формы платформа выводит в порядке записи, а
+    // стандартные группы достраивает сама и ставит после них в своём порядке
+    // (ADR-0163).  Порядок записи у групп при этом не соблюдается: у клиента
+    // «Отчеты» стоят перед «ЭДО» и «Печатью», хотя в выгрузке объявлены
+    // последними.
+    const bool orderStandardGroups = table == nullptr;
     for (const v8::form::Item& child : item.children) {
+        if (orderStandardGroups && isStandardGroup(child)) {
+            continue;
+        }
         addChild(child);
+    }
+    if (orderStandardGroups) {
+        std::vector<const v8::form::Item*> groups;
+        int added = 0;
+        for (const v8::form::Item& child : item.children) {
+            if (isStandardGroup(child)) {
+                groups.push_back(&child);
+            }
+        }
+        std::stable_sort(groups.begin(), groups.end(),
+                         [](const v8::form::Item* left, const v8::form::Item* right) {
+                             return v8::formui::standardSubmenuRank(toQString(left->title)) <
+                                    v8::formui::standardSubmenuRank(toQString(right->title));
+                         });
+        for (const v8::form::Item* group : groups) {
+            // Между стандартными группами платформа оставляет 20 px, а не 9,
+            // как между кнопками: у клиента 8.3.27 «Создать на основании»
+            // кончается на 513, «Отчеты» начинаются с 534 (ADR-0163).
+            if (added > 0) {
+                bar->addSpacing(11);
+            }
+            addChild(*group);
+            ++added;
+        }
     }
     const bool tableExtras =
         table != nullptr && (table->hasSearchString || table->hasSearchControl);

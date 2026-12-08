@@ -279,6 +279,41 @@ void paintGlyph(QPainter& painter, Glyph glyph, const QRectF& rect) {
         painter.drawPoint(QPointF(c.x(), rect.bottom() - s * 0.2));
         break;
     }
+    case Glyph::Edo: {
+        // «ЭДО» у платформы — документ с двумя стрелками обмена: подпись
+        // группы в записи формы есть, а картинки нет, клиент рисует её сам
+        // (ADR-0163).  Лист документа с линиями текста, слева и справа от
+        // него стрелки в разные стороны.
+        painter.setPen(QPen(style::kMuted, std::max(1.0, stroke * 0.9)));
+        painter.setBrush(Qt::white);
+        const QRectF sheet(rect.left() + s * 0.3, rect.top() + s * 0.12, s * 0.4, s * 0.76);
+        painter.drawRect(sheet);
+        painter.setPen(QPen(QColor(150, 150, 150), 0.9));
+        for (int i = 0; i < 3; ++i) {
+            const double y = sheet.top() + s * (0.24 + i * 0.19);
+            painter.drawLine(QPointF(sheet.left() + s * 0.08, y),
+                             QPointF(sheet.right() - s * 0.08, y));
+        }
+        painter.setPen(QPen(style::kMuted, std::max(1.0, stroke * 0.9),
+                            Qt::SolidLine, Qt::RoundCap));
+        // Стрелка влево — от листа к левой кромке, стрелка вправо — от листа к
+        // правой: 1С так изображает обмен документами.
+        const double leftY = rect.top() + s * 0.34;
+        painter.drawLine(QPointF(sheet.left(), leftY), QPointF(rect.left() + s * 0.06, leftY));
+        painter.drawLine(QPointF(rect.left() + s * 0.06, leftY),
+                         QPointF(rect.left() + s * 0.2, leftY - s * 0.13));
+        painter.drawLine(QPointF(rect.left() + s * 0.06, leftY),
+                         QPointF(rect.left() + s * 0.2, leftY + s * 0.13));
+        const double rightY = rect.top() + s * 0.66;
+        painter.drawLine(QPointF(sheet.right(), rightY),
+                         QPointF(rect.right() - s * 0.06, rightY));
+        painter.drawLine(QPointF(rect.right() - s * 0.06, rightY),
+                         QPointF(rect.right() - s * 0.2, rightY - s * 0.13));
+        painter.drawLine(QPointF(rect.right() - s * 0.06, rightY),
+                         QPointF(rect.right() - s * 0.2, rightY + s * 0.13));
+        painter.setBrush(Qt::NoBrush);
+        break;
+    }
     case Glyph::None:
         break;
     }
@@ -303,8 +338,20 @@ StandardSubmenu standardSubmenuLook(const QString& title) {
         look.known = true;
         look.glyph = Glyph::CreateBasedOn;
     } else if (caption == QStringLiteral("Отчеты") || caption == QStringLiteral("Отчёты")) {
+        // Платформа рисует «Отчеты» одной пиктограммой списка: у клиента
+        // 8.3.27 кнопка занимает 534…563 (29 px), хотя запись формы объявляет
+        // `PictureAndText`.  Соседние «ЭДО» (584…660) и «Печать» (670…760)
+        // стоят с подписью — значит представление задаёт платформа, а не
+        // запись (ADR-0163).
         look.known = true;
         look.glyph = Glyph::List;
+        look.pictureOnly = true;
+    } else if (caption == QStringLiteral("ЭДО")) {
+        // У «ЭДО» в записи формы картинки нет вовсе, а клиент рисует документ
+        // со стрелками: пиктограмму даёт платформа, признак группы —
+        // подпись «ЭДО» и меню электронного документооборота (ADR-0163).
+        look.known = true;
+        look.glyph = Glyph::Edo;
     } else if (caption == QStringLiteral("Заполнение") ||
                caption == QStringLiteral("Заполнить")) {
         // Подпись группы зависит от версии платформы, которая писала форму:
@@ -318,6 +365,34 @@ StandardSubmenu standardSubmenuLook(const QString& title) {
         look.glyph = Glyph::Print;
     }
     return look;
+}
+
+int standardSubmenuRank(const QString& title) {
+    // Порядок платформы в командной панели формы: собственные кнопки формы
+    // стоят первыми, затем стандартные группы.  Замер окна 8.3.27 при 100 %
+    // по панели авансового отчёта: «Создать на основании» 472…513, «Отчеты»
+    // 534…563, «ЭДО» 584…660, «Печать» 670…760 (ADR-0163).
+    const QString caption = title.trimmed();
+    if (caption == QStringLiteral("Создать на основании")) {
+        return 10;
+    }
+    if (caption == QStringLiteral("Отчеты") || caption == QStringLiteral("Отчёты")) {
+        return 30;
+    }
+    if (caption == QStringLiteral("ЭДО")) {
+        return 40;
+    }
+    if (caption == QStringLiteral("Печать")) {
+        return 50;
+    }
+    if (caption == QStringLiteral("Заполнение") || caption == QStringLiteral("Заполнить")) {
+        // Положение этой группы замером не подтверждено: в окне клиента её на
+        // панели нет — 128 px ширины ушли бы на свободное место, а кнопки не
+        // видно, то есть платформа её не выводит.  Поставлена последней, чтобы
+        // она уходила в «Еще» и состав панели совпадал с клиентом (ADR-0163).
+        return 60;
+    }
+    return kStandardSubmenuRankUnknown;
 }
 
 QPixmap glyphPixmap(Glyph glyph, int size) {
