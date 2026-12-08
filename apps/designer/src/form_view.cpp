@@ -2075,12 +2075,15 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
                     submenu->setMinimumWidth(38);
                     submenu->setMaximumWidth(38);
                 } else {
-                    // Поля подписи 1С: по 10 px на сторону плюс место под
-                    // стрелку подменю.
-                    submenu->setPadding(10);
+                    // Поля подписи 1С: по 12 px на сторону плюс место под
+                    // стрелку подменю.  Замер по окну платформы: «Создать на
+                    // основании» (advance 134) занимает 170 px, «ЭДО»
+                    // (advance 27) — 63 px, то есть advance + 24 + 12
+                    // (ADR-0145).
+                    submenu->setPadding(12);
                     submenu->setMinimumWidth(submenu->fontMetrics().horizontalAdvance(
                                                  toQString(child.title)) +
-                                             20 + 12);
+                                             24 + 12);
                 }
                 registerWidget(child, submenu);
                 bar->addButton(submenu, false);
@@ -2152,12 +2155,15 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
                 button->setMaximumWidth(child.popup ? 38 : 30);
             } else {
                 button->setDropDown(child.popup);
-                button->setPadding(10);
+                // Поля подписи командной панели — по 12 px на сторону, как у
+                // «Еще» (advance 25, ширина 61) и «Провести и закрыть»
+                // (advance 127, ширина 151) в окне платформы (ADR-0145).
+                button->setPadding(12);
                 if (pictureAndText) {
                     applyIcon(button, child);
                 }
                 button->setMinimumWidth(
-                    button->fontMetrics().horizontalAdvance(toQString(child.title)) + 20 +
+                    button->fontMetrics().horizontalAdvance(toQString(child.title)) + 24 +
                     (child.popup ? 12 : 0) + (pictureAndText ? 20 : 0));
             }
             registerWidget(child, button);

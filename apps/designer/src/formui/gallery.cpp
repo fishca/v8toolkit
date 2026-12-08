@@ -245,7 +245,8 @@ QWidget* commandBarSection() {
     bar->addButton(more);
 
     return section(QStringLiteral("Командная панель"), bar,
-                   QStringLiteral("плоские кнопки команд, разделитель и «Ещё»"));
+                   QStringLiteral("панель команд на листе страницы: плоские кнопки, "
+                                  "поля подписи по 12 px, разделитель и «Ещё»"));
 }
 
 QWidget* tableSection() {

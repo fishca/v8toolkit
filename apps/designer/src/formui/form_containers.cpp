@@ -198,7 +198,10 @@ void CommandBar::addStretch() {
 
 void CommandBar::paintEvent(QPaintEvent*) {
     QPainter painter(this);
-    painter.fillRect(rect(), style::kFormBackground);
+    // Панель команд — белая полоса листа, как у платформы: у окна 1С 8.3.27
+    // она закрашена #FFFFFF от края до края и ограничена снизу линией, а
+    // фон формы вокруг остаётся #F3F3F3 (ADR-0145).
+    painter.fillRect(rect(), style::pageBackground());
     painter.setPen(style::kBorder);
     painter.drawLine(0, height() - 1, width(), height() - 1);
 }
@@ -266,11 +269,13 @@ void TabBar::paintEvent(QPaintEvent*) {
 
         const QFont labelFont = selected ? style::font(style::kFontPixels, true) : font();
         const QFontMetrics metrics(labelFont);
-        // Подпись центрируется в полосе над акцентной, как у 1С: капитель
-        // садится на 6 px от верхней кромки ленты, до линии-стыка остаётся
-        // 8 px.  Центрирование по всей высоте ячейки опускает её на 1 px.
+        // Подпись центрируется по всей высоте ячейки, а открытая закладка
+        // садится на 1 px выше соседних — как у платформы: у окна 1С капитель
+        // «Основное» стоит в строках 97…105, у «Закупок» и «Расходов» — в
+        // 98…106 при одинаковой высоте капители 9 px.  Наш расчёт по центру
+        // ставил обе подписи на 96 (замер 08.12.2026, ADR-0146).
         const int lineHeight = metrics.ascent() + metrics.descent();
-        const int lineTop = (raw.height() - 2 - lineHeight) / 2;
+        const int lineTop = (raw.height() - lineHeight) / 2 + (selected ? 0 : 1);
         const QRectF textFrame(cell.left() + 6.0, cell.top() + lineTop,
                                cell.width() - 12.0, lineHeight);
         const QString label =

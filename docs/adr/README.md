@@ -135,14 +135,16 @@ ADR фиксирует **почему** решение принято, каки�
 | [0134](0134-tabular-column-titles-and-groups.md) | Колонки табличных частей и группы колонок — как в 1С | implemented |
 | [0135](0135-form-pictures-and-fonts.md) | Картинки и шрифты элементов формы | implemented |
 | [0136](0136-form-pictures-from-configuration.md) | Пиктограммы из конфигурации растром — ZIP картинки 1С | implemented |
-| [0137](0137-form-look-of-configurator.md) | Вид формы как в Конфигураторе — кнопки панели, закладки, фон | implemented, вид закладок страниц пересмотрен в [0142](0142-form-page-tabs-bookmarks.md) и [0143](0143-form-page-tabs-flat-as-platform.md) |
+| [0137](0137-form-look-of-configurator.md) | Вид формы как в Конфигураторе — кнопки панели, закладки, фон | implemented, вид закладок страниц пересмотрен в [0142](0142-form-page-tabs-bookmarks.md) и [0143](0143-form-page-tabs-flat-as-platform.md), поверхность панели команд и поля кнопок — в [0145](0145-form-command-bar-flat.md) |
 | [0138](0138-field-value-alignment-and-panel-width.md) | Выравнивание значений полей и ширина серой панели итогов | implemented |
 | [0139](0139-standard-submenu-look.md) | Вид подменю стандартных групп — как у платформы | implemented |
 | [0140](0140-picture-file-from-dump-descriptor.md) | Файл картинки формы — из описателя выгрузки | implemented, выполняет следующий шаг [0136](0136-form-pictures-from-configuration.md) |
 | [0141](0141-picture-decoration-visible.md) | Декорация-картинка видна на форме | implemented |
 | [0142](0142-form-page-tabs-bookmarks.md) | Закладки страниц формы — «корешки», плоскими остаются закладки окон | implemented, пересматривает закладки из [0137](0137-form-look-of-configurator.md), отменён в [0143](0143-form-page-tabs-flat-as-platform.md) |
-| [0143](0143-form-page-tabs-flat-as-platform.md) | Лента закладок страниц формы — плоская, по метрикам платформы | implemented, отменяет «корешки» [0142](0142-form-page-tabs-bookmarks.md) |
+| [0143](0143-form-page-tabs-flat-as-platform.md) | Лента закладок страниц формы — плоская, по метрикам платформы | implemented, отменяет «корешки» [0142](0142-form-page-tabs-bookmarks.md), строка подписи уточнена в [0146](0146-form-page-tab-caption-offset.md) |
 | [0144](0144-form-font-segoe-ui.md) | Шрифт формы — классический Segoe UI 13 px, как у платформы | implemented, пересматривает семейство из [0021](0021-form-typography.md) |
+| [0145](0145-form-command-bar-flat.md) | Панель команд формы — белая полоса листа, поля кнопок по 12 px | implemented, уточняет кнопки панели из [0137](0137-form-look-of-configurator.md) |
+| [0146](0146-form-page-tab-caption-offset.md) | Подпись закладки страницы — по строке платформы | implemented, уточняет строку подписи из [0143](0143-form-page-tabs-flat-as-platform.md) |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
