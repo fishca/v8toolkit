@@ -343,11 +343,12 @@ TabBar::TabBar(QWidget* parent) : QTabBar(parent) {
 }
 
 QSize TabBar::tabSizeHint(int index) const {
-    // Поля подписи по 14 px на сторону, как у закладки «Основное» окна
-    // платформы 8.3.27 при 100 %: подпись 52 px, ячейка 80 px.  Подпись
-    // рисуется обычным начертанием, поэтому и метрики обычные (ADR-0148).
+    // Поля подписи по 11 px на сторону, как у закладки «Основное» окна
+    // платформы 8.3.27 при 100 %: подпись 57 px, ячейка 80 px (225..304).
+    // Подпись рисуется обычным начертанием, поэтому и метрики обычные
+    // (ADR-0148); 28 px превью брало с собственного снимка (ADR-0159).
     const QFontMetrics metrics(style::font(style::kFontPixels));
-    const int width = metrics.horizontalAdvance(tabText(index)) + 28;
+    const int width = metrics.horizontalAdvance(tabText(index)) + 22;
     return QSize(std::max(width, 40), style::kTabHeight);
 }
 
@@ -380,16 +381,31 @@ void TabBar::paintEvent(QPaintEvent*) {
                                      : (index == hovered_ ? style::kHover : style::kTabBackground);
         painter.fillRect(cell, fill);
         painter.setPen(style::kTabBorder);
-        // Рамка с трёх сторон: снизу у открытой закладки её нет — она
-        // сливается с листом.
-        painter.drawLine(cell.left(), cell.top(), cell.left(), cell.bottom());
-        painter.drawLine(cell.left(), cell.top(), cell.right(), cell.top());
-        painter.drawLine(cell.right(), cell.top(), cell.right(), cell.bottom());
+        // Верхняя линия ячейки не накрывает столбец правой рамки: у клиента
+        // в столбце стыка верхней линии нет — 224-я строка идёт кусками
+        // 225..303, 305..372, а рамка начинается строкой ниже (ADR-0159).
+        painter.drawLine(cell.left(), cell.top(), cell.right() - 1, cell.top());
+        const int borderTop = cell.top() + 1;
+        // Стык закладок — одна строка: у клиента рамка принадлежит левой
+        // закладке (304, 373, 467…), а соседняя начинается сразу за ней.
+        // Превью рисовало обе рамки, и стык выходил вдвое толще (ADR-0159).
+        painter.drawLine(cell.right(), borderTop, cell.right(), cell.bottom());
+        if (index == 0) {
+            // Левый край ленты — рамка поля страницы: у клиента по x=224 она
+            // идёт от строки под верхней линией.
+            painter.drawLine(cell.left(), borderTop, cell.left(), cell.bottom());
+        }
 
         const QFont labelFont = style::font(style::kFontPixels);
         const QFontMetrics metrics(labelFont);
         const int lineHeight = metrics.ascent() + metrics.descent();
-        const int lineTop = cell.top() + (cell.height() - lineHeight) / 2;
+        // Строка подписи считается по полосе подписи ленты, а не по высоте
+        // ячейки: у открытой ячейка выше на строку линии-стыка, и подпись
+        // съезжала на 1 px вниз.  У клиента обе подписи стоят на одной строке
+        // (232-я при ленте 224…251), базовая линия — на 18 px от кромки
+        // (ADR-0159).
+        const int captionBand = barHeight - 1;
+        const int lineTop = cell.top() + (captionBand - lineHeight) / 2;
         const QRectF textFrame(cell.left() + 6.0, lineTop, cell.width() - 12.0, lineHeight);
         const QString label = metrics.elidedText(tabText(index), Qt::ElideRight,
                                                 std::max(10, int(textFrame.width())));

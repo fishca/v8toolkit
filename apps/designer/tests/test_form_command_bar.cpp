@@ -285,15 +285,32 @@ V8_TEST(form_page_tabs_are_boxes_with_white_open_tab) {
     bar.resize(400, v8::formui::style::kTabHeight);
     bar.setCurrentIndex(1);
 
-    // Ячейка закладки — подпись обычным начертанием плюс 28 px (по 14 px на
-    // сторону): у платформы «Основное» занимает 80 px при подписи 52 px.
+    // Ячейка закладки — подпись обычным начертанием плюс 22 px (по 11 px на
+    // сторону): у клиента «Основное» занимает 80 px при подписи 57 px
+    // (столбцы 225..304), а «Закупки» — 69 px при подписи 47 (305..373).
     const QFontMetrics regular(v8::formui::style::font(v8::formui::style::kFontPixels));
-    CHECK_EQ(bar.tabRect(0).width(), regular.horizontalAdvance(QStringLiteral("Основное")) + 28);
-    CHECK_EQ(bar.tabRect(1).width(), regular.horizontalAdvance(QStringLiteral("Закупки")) + 28);
+    CHECK_EQ(bar.tabRect(0).width(), regular.horizontalAdvance(QStringLiteral("Основное")) + 22);
+    CHECK_EQ(bar.tabRect(1).width(), regular.horizontalAdvance(QStringLiteral("Закупки")) + 22);
 
     const QImage image = render(bar);
     const QRect open = bar.tabRect(1);
     const QRect closed = bar.tabRect(0);
+
+    // Стык закладок — одна строка рамки: у клиента рамка принадлежит левой
+    // закладке (304, 373, 467…), а верхняя линия идёт кусками по 225..303,
+    // 305..372.  Превью рисовало рамку каждой закладки, и стык выходил 2 px.
+    const int seamRow = bar.height() - 4;
+    int seam = 0;
+    for (int x = closed.right() - 1; x <= open.left() + 1; ++x) {
+        if (image.pixelColor(x, seamRow) == v8::formui::style::kTabBorder) {
+            ++seam;
+        }
+    }
+    CHECK_EQ(seam, 1);
+    // В строке верхней линии столбец стыка остаётся фоном: у клиента там
+    // (250, 250, 250), а не цвет рамки.
+    CHECK(image.pixelColor(closed.right(), 0) != v8::formui::style::kTabBorder);
+
     // Открытая закладка залита листом страницы, соседние — цветом ленты: у
     // окна платформы 8.3.27 это #FFFFFF и #EBEBEB (ADR-0148).
     const QColor openFill = image.pixelColor(open.left() + open.width() / 2, open.top() + 3);
@@ -301,12 +318,16 @@ V8_TEST(form_page_tabs_are_boxes_with_white_open_tab) {
     CHECK_EQ(openFill.name(), v8::formui::style::pageBackground().name());
     CHECK_EQ(closedFill.name(), v8::formui::style::kTabBackground.name());
 
-    // Подписи обеих закладок на одной строке: у платформы чернила подписи
+    // Подписи обеих закладок на одной строке: у клиента чернила подписи
     // начинаются на восьмой строке ленты у всех закладок, полужирного
-    // начертания и полутонов у открытой закладки нет.
-    const int openTop = inkTop(image, open.left() + 4, open.right() - 4, 0, bar.height());
-    const int closedTop = inkTop(image, closed.left() + 4, closed.right() - 4, 0, bar.height());
-    CHECK(openTop >= 0);
-    CHECK(closedTop >= 0);
+    // начертания и полутонов у открытой закладки нет.  Строка верхней линии
+    // и рамки из замера исключены: их цвет отличается от листа сильнее
+    // чернил, и проверка выродилась бы в «0 == 0».
+    const int inkFrom = 2;
+    const int inkTo = bar.height() - 2;
+    const int openTop = inkTop(image, open.left() + 4, open.right() - 4, inkFrom, inkTo);
+    const int closedTop = inkTop(image, closed.left() + 4, closed.right() - 4, inkFrom, inkTo);
+    CHECK(openTop > inkFrom);
+    CHECK(closedTop > inkFrom);
     CHECK_EQ(closedTop, openTop);
 }
