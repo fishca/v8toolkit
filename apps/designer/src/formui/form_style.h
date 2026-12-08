@@ -63,6 +63,15 @@ inline bool platformChecks() {
     return activePalette().platformChecks;
 }
 
+/// Цвет вертикального пунктира между колонками-группами шапки.  У платформы
+/// это #DCDCDC, а не цвет рамки поля: замер штрихов окна 8.3.27 при 100 %
+/// (x = 615, штрих 4 через 2, цвет 220).  Гаммы без своей роли рисуют линию
+/// цветом `border` (ADR-0161).
+inline QColor columnSeparator() {
+    const QColor& separator = activePalette().columnSeparator;
+    return separator.isValid() ? separator : activePalette().border;
+}
+
 // Встроенная кнопка поля: список, выбор, календарь.
 inline const QColor& kFieldButtonTop = activePalette().fieldButtonTop;
 inline const QColor& kFieldButtonBottom = activePalette().fieldButtonBottom;

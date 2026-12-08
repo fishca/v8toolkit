@@ -213,6 +213,20 @@ V8_TEST(form_field_buttons_are_segments_inside_the_frame) {
     CHECK(nearColor(image.pixelColor(146, 15), v8::formui::style::kMuted, 8));
 }
 
+V8_TEST(form_column_separator_is_the_platform_color) {
+    // Пунктир между колонками шапки у клиента 8.3.27 при 100 % — #DCDCDC,
+    // штрих 4 через 2 (x = 615, строки 260…377).  Превью рисовало линию
+    // цветом рамки #D2D2D2 — на 5 уровней темнее (ADR-0161).
+    ThemeGuard guard;
+    const QColor separator = v8::formui::style::columnSeparator();
+    CHECK_EQ(separator.name(), QStringLiteral("#dcdcdc"));
+    CHECK(separator != v8::formui::style::kBorder);
+
+    // У гамм без своей роли линия берётся из `border`.
+    CHECK(v8::formui::setTheme(QStringLiteral("indigo")));
+    CHECK_EQ(v8::formui::style::columnSeparator().name(), v8::formui::style::kBorder.name());
+}
+
 V8_TEST(form_field_frame_has_one_pixel_corner) {
     // У клиента 8.3.27 рамка поля «Организация» начинается с 790 по верхней
     // грани при левой грани 789, у «Комментария» — с 353 при левой 352: угол

@@ -124,6 +124,11 @@ Palette darkVariant(const Palette& light) {
         .tableAlternate = tint(32, 29),
         .checkMark = light.checkMark.isValid() ? mix(light.checkMark, white, 0.35) : QColor(),
         .platformChecks = light.platformChecks,
+        // Пунктир колонок: у светлых гамм цвет свой, в тёмной он светлеет к
+        // чернилам, иначе линия сливается с фоном.
+        .columnSeparator = light.columnSeparator.isValid()
+                               ? mix(light.columnSeparator, white, 0.35)
+                               : QColor(),
     };
 }
 
@@ -210,6 +215,11 @@ Palette oneCPalette() {
         // (0, 150, 70) в обеих фигурах).  У остальных гамм отметка — `success`.
         .checkMark = rgb(0x009646),
         .platformChecks = true,
+        // Пунктир между колонками шапки — #DCDCDC: замер штрихов окна 8.3.27
+        // при 100 % (x = 615, строки 260…377, штрих 4 через 2, цвет 220).
+        // Прежняя линия была цвета рамки #D2D2D2 — на 5 уровней темнее
+        // (ADR-0161).
+        .columnSeparator = rgb(0xDCDCDC),
     };
 }
 

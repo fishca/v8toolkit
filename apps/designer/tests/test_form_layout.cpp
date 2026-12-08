@@ -325,6 +325,47 @@ V8_TEST(form_multiline_field_height_matches_client) {
     CHECK_EQ(v8::formui::layout::multiLineFieldHeight(comment), 360);
 }
 
+V8_TEST(form_declared_width_adds_list_and_calendar_strips) {
+    // Клиент 8.3.27 при 100 %: «Валюта» (`MaxWidth=15`, стрелка списка) —
+    // 451…610, то есть 138 px текста и 21 px полосы; «Дата» (`MaxWidth=14`,
+    // календарь) — 460…610 = 130 + 21; «Подотчётное лицо» (`MaxWidth=28`,
+    // кнопки «…» и «перейти») укладывается в свои 259 px вместе с полосами
+    // (ADR-0161).  Значит объявленная ширина — только текст, а стрелка списка
+    // и календарь прибавляются отдельно.
+    v8::form::Item field = item(v8::form::ItemType::Field);
+    field.widthUnits = 15;
+    field.hasMaxWidth = true;
+    field.maxWidthUnits = 15;
+    field.hasAutoMaxWidth = true;
+    field.autoMaxWidth = false;
+    CHECK_EQ(v8::formui::layout::fixedWidth(field), 139);
+    CHECK(v8::formui::layout::dropsDownList(field, v8::form::ValueKind::Reference));
+    CHECK_EQ(v8::formui::layout::declaredFieldWidth(field, v8::form::ValueKind::Reference),
+             139 + v8::formui::layout::kButtonStripPx);
+
+    // Поле с выключенной кнопкой списка рисует «…» и «перейти» внутри
+    // объявленной ширины: у «Подотчётного лица» полосы входят в 259 px.
+    v8::form::Item choice = field;
+    choice.dropListButton = 0;
+    CHECK(!v8::formui::layout::dropsDownList(choice, v8::form::ValueKind::Reference));
+    CHECK_EQ(v8::formui::layout::declaredFieldWidth(choice, v8::form::ValueKind::Reference), 139);
+
+    // Дата рисует календарь — тоже отдельная полоса.
+    v8::form::Item date = field;
+    CHECK_EQ(v8::formui::layout::declaredFieldWidth(date, v8::form::ValueKind::Date),
+             139 + v8::formui::layout::kButtonStripPx);
+
+    // Флажок и переключатель встроенных полос не имеют.
+    v8::form::Item check = field;
+    check.fieldKind = v8::form::FieldKind::CheckBox;
+    CHECK_EQ(v8::formui::layout::declaredFieldWidth(check, v8::form::ValueKind::Boolean), 139);
+
+    // Без объявленного размера ширину считает содержимое.
+    v8::form::Item autoWidth = item(v8::form::ItemType::Field);
+    CHECK_EQ(v8::formui::layout::declaredFieldWidth(autoWidth, v8::form::ValueKind::Reference),
+             -1);
+}
+
 V8_TEST(form_field_row_heights_match_platform) {
     // Ряд однострочного поля — 25 px, ряд флажка — 17 px: по этим двум
     // высотам превью и держит шаг строк платформы 34 = 25 + 9 (замер клиента

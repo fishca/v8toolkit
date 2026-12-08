@@ -276,11 +276,6 @@ QString fieldCaption(const v8::form::Form& form, const v8::form::Item& item) {
 constexpr int kOpenButtonWidth = 24;
 constexpr int kOpenButtonGap = 2;
 
-/// Кнопка календаря — полоса внутри рамки поля даты: у клиента 8.3.27 поле
-/// «Дата» (`MaxWidth=14`) занимает 460…610, из них текст 460…589 и полоса
-/// календаря 590…609 (ADR-0154, ADR-0158).
-constexpr int kDateButtonWidth = 20;
-
 /// Зазор между полями ряда: у клиента «Номер» кончается на 434, подпись «от:»
 /// начинается через 5 px (232 + 202 = 434), а поля шапки стоят через 4 px.
 constexpr int kFieldRowGap = 4;
@@ -301,22 +296,6 @@ bool wantsOpenButton(const v8::form::Item& item, v8::form::ValueKind kind) {
         return item.openButton == 1;
     }
     return kind == v8::form::ValueKind::Reference;
-}
-
-/// Поле выпадающего списка: явный `<ListChoiceMode>`, включённый
-/// `<DropListButton>` или перечисление.  Строки и даты остаются полями ввода.
-bool wantsDropDown(const v8::form::Item& item, v8::form::ValueKind kind) {
-    if (item.listChoiceMode) {
-        return true;
-    }
-    if (item.dropListButton == 0) {
-        return false;
-    }
-    if (kind == v8::form::ValueKind::Enum ||
-        kind == v8::form::ValueKind::Reference) {
-        return true;
-    }
-    return item.dropListButton == 1;
 }
 
 QString itemKindLabel(const v8::form::Item& item) {
@@ -386,10 +365,11 @@ bool isServiceItem(const v8::form::Item& item) {
 }
 
 /// Ряд формы с вертикальным пунктиром между колонками-группами.  Клиент
-/// 8.3.27 рисует линию цвета рамки штрихами 4/2 px на границе левой и правой
-/// колонок шапки (x = 615 при листе 224…960, то есть 383 px от левого края
-/// содержимого и 4 px после правого края левой колонки).  В `Form.xml` такого
-/// элемента нет — линию рисует раскладка (ADR-0154).
+/// 8.3.27 рисует линию штрихами 4/2 px на границе левой и правой колонок
+/// шапки (x = 615 при листе 224…960, то есть 383 px от левого края содержимого
+/// и 4 px после правого края левой колонки) цветом #DCDCDC, а не цветом рамки
+/// поля.  В `Form.xml` такого элемента нет — линию рисует раскладка
+/// (ADR-0154, ADR-0161).
 class FormRow final : public QWidget {
 public:
     explicit FormRow(QWidget* parent) : QWidget(parent) {}
@@ -405,7 +385,7 @@ protected:
             return;
         }
         QPainter painter(this);
-        QPen pen(v8::formui::style::kBorder);
+        QPen pen(v8::formui::style::columnSeparator());
         pen.setStyle(Qt::CustomDashLine);
         pen.setDashPattern({4.0, 2.0});
         painter.setPen(pen);
@@ -1922,12 +1902,14 @@ bool FormView::isDateField(const v8::form::Item& item) const {
 }
 
 int FormView::preferredEditorWidth(const v8::form::Item& item) const {
+    const v8::form::ValueKind kind = fieldValueKind(item);
     // Объявленная ширина поля (`Width` или `MaxWidth` с выключенной
-    // автомаксимальной) — это и есть ширина редактора.
-    if (const int declared = v8::formui::layout::fixedWidth(item); declared > 0) {
+    // автомаксимальной) — ширина редактора вместе с теми полосами, которые в
+    // неё не входят: календарём и стрелкой списка (ADR-0161).
+    const int declared = v8::formui::layout::declaredFieldWidth(item, kind);
+    if (declared > 0) {
         return declared;
     }
-    const v8::form::ValueKind kind = fieldValueKind(item);
     const bool reference = kind == v8::form::ValueKind::Reference;
     const QFontMetrics metrics(v8::formui::style::font());
     switch (item.fieldKind) {
@@ -1961,7 +1943,7 @@ int FormView::preferredEditorWidth(const v8::form::Item& item) const {
     if (kind == v8::form::ValueKind::Date) {
         return v8::formui::layout::kDateAutoWidth;
     }
-    if (wantsDropDown(item, kind)) {
+    if (v8::formui::layout::dropsDownList(item, kind)) {
         return reference ? 280 : 150;
     }
     return reference ? 280 : 210;
@@ -1970,14 +1952,9 @@ int FormView::preferredEditorWidth(const v8::form::Item& item) const {
 int FormView::preferredFieldWidth(const v8::form::Item& item) const {
     const int declared = v8::formui::layout::fixedWidth(item);
     int width = preferredEditorWidth(item);
-    // Кнопка календаря — полоса внутри поля, а объявленная ширина 1С считает
-    // только текст: у клиента поле 130 px и полоса 20 px (ADR-0154, ADR-0158).
-    // У поля без объявленной ширины полоса уже входит в kDateAutoWidth.
-    if (declared > 0 && isDateField(item)) {
-        width += kDateButtonWidth;
-    }
-    // «Перейти» — тоже полоса внутри рамки: объявленная ширина её включает, а
-    // у поля без объявленной ширины она добавляется к тексту.
+    // У поля без объявленной ширины полоса «перейти» добавляется к тексту:
+    // объявленная ширина её включает (ADR-0158).  Календарь и стрелка списка в
+    // объявленную ширину не входят — они уже в preferredEditorWidth (ADR-0161).
     if (declared <= 0 && wantsOpenButton(item, fieldValueKind(item))) {
         width += v8::formui::LineEdit::kSegmentWidth;
     }
@@ -2112,17 +2089,15 @@ int FormView::minimumItemWidth(const v8::form::Item& item, int captionLabel) con
 }
 
 int FormView::fieldWidth(const v8::form::Item& item) const {
-    int declared = v8::formui::layout::fixedWidth(item);
+    // Бюджет полосы значений — про поля: у группы явная `Width` остаётся
+    // размером, её раскладывает ряд.  Поэтому у поля берётся объявленный размер
+    // вместе с полосами, которые в него не входят (ADR-0161).
+    const bool field = item.type == v8::form::ItemType::Field;
+    int declared = field
+                       ? v8::formui::layout::declaredFieldWidth(item, fieldValueKind(item))
+                       : v8::formui::layout::fixedWidth(item);
     if (declared <= 0) {
         return -1;
-    }
-    // Бюджет полосы значений — про поля: у группы явная `Width` остаётся
-    // размером, её раскладывает ряд.
-    const bool field = item.type == v8::form::ItemType::Field;
-    // Полоса календаря нарисована внутри рамки поля, а объявленная ширина 1С
-    // считает только текст: у клиента поле 130 px и полоса 20 px (ADR-0158).
-    if (field && isDateField(item)) {
-        declared += kDateButtonWidth;
     }
     if (field && editorBudget_ > 0) {
         declared = std::min(declared, editorBudget_);
@@ -3210,7 +3185,7 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
                 date->setMinimumWidth(v8::formui::layout::kDateAutoWidth);
             }
             editor = date;
-        } else if (wantsDropDown(item, valueKind)) {
+        } else if (v8::formui::layout::dropsDownList(item, valueKind)) {
             // «Статус», «Валюта», «Закупка под деятельность»: поле со
             // стрелкой списка, текст не редактируется.
             auto* combo = new v8::formui::ComboField(previewContent_);

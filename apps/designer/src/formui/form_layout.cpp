@@ -118,6 +118,19 @@ int verticalWeight(const v8::form::Item& item) {
     return item.heightUnits > 0 ? std::clamp(item.heightUnits, 1, 200) : 1;
 }
 
+bool dropsDownList(const v8::form::Item& item, v8::form::ValueKind kind) {
+    if (item.listChoiceMode) {
+        return true;
+    }
+    if (item.dropListButton == 0) {
+        return false;
+    }
+    if (kind == v8::form::ValueKind::Enum || kind == v8::form::ValueKind::Reference) {
+        return true;
+    }
+    return item.dropListButton == 1;
+}
+
 int widthUnits(const v8::form::Item& item) {
     if (item.widthUnits > 0) {
         return item.widthUnits;
@@ -146,6 +159,26 @@ int fixedWidth(const v8::form::Item& item) {
     // Нижняя граница — читаемая подпись/поле, верхняя — защита от значений,
     // которыми 1С описывает очень широкие табличные реквизиты.
     return unitsToPx(units, 40, 800);
+}
+
+int declaredFieldWidth(const v8::form::Item& item, v8::form::ValueKind kind) {
+    const int declared = fixedWidth(item);
+    if (declared <= 0) {
+        return -1;
+    }
+    // Флажок и переключатель встроенных полос не имеют; поле даты рисует
+    // календарь, поле выпадающего списка — стрелку, и обе полосы платформа
+    // прибавляет к объявленной ширине (см. kButtonStripPx).
+    if (item.fieldKind == v8::form::FieldKind::CheckBox ||
+        item.fieldKind == v8::form::FieldKind::RadioButton) {
+        return declared;
+    }
+    const bool date = item.fieldKind == v8::form::FieldKind::Calendar ||
+                      kind == v8::form::ValueKind::Date;
+    if (date || dropsDownList(item, kind)) {
+        return declared + kButtonStripPx;
+    }
+    return declared;
 }
 
 bool hasZeroWidth(const v8::form::Item& item) {
