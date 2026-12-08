@@ -77,6 +77,10 @@ private:
 
 /// Полоса закладок страниц: серая неактивная закладка, белая активная,
 /// скругления сверху и общая линия под полосой.
+/// Закладки страниц формы: «книжные» корешки с скруглённым верхом.  Активная
+/// закладка сливается с панелью страницы и помечена акцентной полосой сверху,
+/// остальные приглушены заливкой — так закладки читаются как отдельные
+/// элементы, а не как строка подписей.
 class TabBar : public QTabBar {
 public:
     explicit TabBar(QWidget* parent = nullptr);
@@ -85,6 +89,11 @@ public:
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+
+private:
+    int hovered_ = -1;
 };
 
 /// Страницы формы: закладки TabBar и панель с рамкой и светлым фоном формы.

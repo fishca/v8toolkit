@@ -340,9 +340,9 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
     layout->setContentsMargins(12, 10, 12, 10);
     layout->setSpacing(v8::shell::spacing());
 
-    header_ = v8::shell::label(QString(), v8::shell::LabelRole::Title, this);
-    header_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-
+    // Заголовка формы здесь нет: имя уже стоит и в заголовке окна, и на
+    // закладке «Форма», а в 1С над формой его не повторяют.  Остаётся одна
+    // строка-подсказка: режим, элемент и версия формы.
     hint_ = v8::shell::label(QString(), v8::shell::LabelRole::Hint, this);
     hint_->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
@@ -525,7 +525,6 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
     moduleLayout->addWidget(module_);
     tabs_->addTab(modulePage, QStringLiteral("Модуль"));
 
-    layout->addWidget(header_);
     layout->addWidget(hint_);
     layout->addWidget(tabs_, 1);
 }
@@ -542,12 +541,6 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
     elementName_ = elementName;
     selectedItem_ = nullptr;
 
-    header_->setText(title_);
-    if (!form_.title.empty() && toQString(form_.title) != title_) {
-        // Форма с собственным заголовком: имя вкладки — имя формы, а в
-        // заголовке окна 1С показывает её Title.
-        header_->setText(title_ + QStringLiteral(" — ") + toQString(form_.title));
-    }
     QString hint = addFieldHandler_ != nullptr
                        ? QStringLiteral("Управляемая форма из базы · можно добавлять поля")
                        : QStringLiteral("Просмотр · управляемая форма из базы · правки в превью");

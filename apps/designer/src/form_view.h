@@ -140,7 +140,6 @@ private:
     v8::form::ObjectInfo objectInfo_;
     QString title_;
     QString elementName_;
-    QLabel* header_ = nullptr;
     QLabel* hint_ = nullptr;
     QTabWidget* tabs_ = nullptr;
     QTabWidget* leftTabs_ = nullptr;

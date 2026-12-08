@@ -193,14 +193,18 @@ TabBar::TabBar(QWidget* parent) : QTabBar(parent) {
     setDrawBase(false);
     setUsesScrollButtons(false);
     setElideMode(Qt::ElideRight);
+    // Подсветка наведения: на плоской ленте закладок подпись без неё не
+    // читается как кликабельный элемент.
+    setMouseTracking(true);
 }
 
 QSize TabBar::tabSizeHint(int index) const {
     // Ширина считается по полужирному начертанию: активная закладка рисуется
-    // DemiBold, и её подпись не должна обрезаться при переключении.
+    // DemiBold, и её подпись не должна обрезаться при переключении.  34 px —
+    // это зазор по 2 px на сторону плюс поля подписи.
     const QFontMetrics metrics(style::font(style::kFontPixels, true));
-    const int width = metrics.horizontalAdvance(tabText(index)) + 28;
-    return QSize(std::max(width, 72), style::kTabHeight);
+    const int width = metrics.horizontalAdvance(tabText(index)) + 34;
+    return QSize(std::max(width, 78), style::kTabHeight);
 }
 
 void TabBar::paintEvent(QPaintEvent*) {
@@ -210,34 +214,94 @@ void TabBar::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
     const int barHeight = height();
+    const qreal baseline = barHeight - 1.0;
 
-    // Fluent: закладки больше не «папки» с крышей и тенью — это плоские
-    // подписи на фоне формы, активная подчёркнута акцентом 2 px.  Высота
-    // 26 px и ширина остались прежними: метрики 1С не меняются.
+    // Лента закладок лежит на фоне формы; общая линия внизу отделяет её от
+    // панели страницы, но активная закладка эту линию накрывает.
     painter.fillRect(rect(), style::kFormBackground);
-    painter.setPen(style::kTabBorder);
-    painter.drawLine(QPointF(0, barHeight - 0.5), QPointF(width(), barHeight - 0.5));
+    painter.setPen(QPen(style::kTabBorder, 1));
+    painter.drawLine(QPointF(0, baseline + 0.5), QPointF(width(), baseline + 0.5));
 
-    const QFont activeFont = style::font(style::kFontPixels, true);
-    for (int index = 0; index < count(); ++index) {
-        const QRect tab = tabRect(index);
-        if (!tab.isValid()) {
-            continue;
+    // «Книжный» корешок: скруглённый верх, прямой низ.
+    const auto tabShape = [](const QRectF& frame, qreal radius) {
+        QPainterPath path;
+        path.moveTo(frame.left(), frame.bottom());
+        path.lineTo(frame.left(), frame.top() + radius);
+        path.quadTo(frame.left(), frame.top(), frame.left() + radius, frame.top());
+        path.lineTo(frame.right() - radius, frame.top());
+        path.quadTo(frame.right(), frame.top(), frame.right(), frame.top() + radius);
+        path.lineTo(frame.right(), frame.bottom());
+        path.closeSubpath();
+        return path;
+    };
+
+    const int active = currentIndex();
+    const auto paintTab = [&](int index, bool selected) {
+        const QRect raw = tabRect(index);
+        if (!raw.isValid() || raw.width() < 8) {
+            return;
         }
-        const bool selected = index == currentIndex();
+        const QRectF frame =
+            QRectF(raw).adjusted(2.0, 3.0, -2.0, 0.0);
+        // Активная закладка доходит до линии и сливается с панелью страницы,
+        // остальные останавливаются над линией.
+        const qreal bottom = selected ? barHeight : baseline;
+        QRectF shapeFrame = frame;
+        shapeFrame.setBottom(bottom);
+        painter.setPen(QPen(style::kTabBorder, 1));
+        painter.setBrush(selected ? style::kFormBackground
+                                  : (index == hovered_ ? style::kHover : style::kTabBackground));
+        painter.drawPath(tabShape(shapeFrame, 5.0));
+
         if (selected) {
-            painter.setPen(Qt::NoPen);
-            painter.setBrush(style::kFocus);
-            painter.drawRect(QRect(tab.left() + 8, barHeight - 2, std::max(1, tab.width() - 16), 2));
+            // Акцентная полоса у верхней кромки вместо прежнего подчёркивания:
+            // она заметно помечает открытую закладку.
+            QPen accent(style::kFocus, 2);
+            accent.setCapStyle(Qt::RoundCap);
+            painter.setPen(accent);
+            const qreal inset = 7.0;
+            painter.drawLine(QPointF(shapeFrame.left() + inset, shapeFrame.top() + 1.5),
+                             QPointF(shapeFrame.right() - inset, shapeFrame.top() + 1.5));
         }
-        const QFont labelFont = selected ? activeFont : font();
+
+        QRectF textFrame = frame.adjusted(6.0, 0.0, -6.0, 0.0);
+        textFrame.setBottom(bottom);
+        const QFont labelFont = selected ? style::font(style::kFontPixels, true) : font();
         const QFontMetrics metrics(labelFont);
         const QString label =
-            metrics.elidedText(tabText(index), Qt::ElideRight, std::max(10, tab.width() - 14));
+            metrics.elidedText(tabText(index), Qt::ElideRight,
+                               std::max(10, int(textFrame.width())));
         painter.setFont(labelFont);
-        painter.setPen(selected ? style::kHeading : style::kMuted);
-        painter.drawText(tab.adjusted(7, 0, -7, selected ? -2 : 0), Qt::AlignCenter, label);
+        painter.setPen(selected ? style::kHeading
+                                : (index == hovered_ ? style::kText : style::kMuted));
+        painter.drawText(textFrame, Qt::AlignCenter, label);
+    };
+
+    for (int index = 0; index < count(); ++index) {
+        if (index != active) {
+            paintTab(index, false);
+        }
     }
+    if (active >= 0 && active < count()) {
+        paintTab(active, true);
+    }
+}
+
+void TabBar::mouseMoveEvent(QMouseEvent* event) {
+    const int index = tabAt(event->position().toPoint());
+    if (index != hovered_) {
+        hovered_ = index;
+        update();
+    }
+    QTabBar::mouseMoveEvent(event);
+}
+
+void TabBar::leaveEvent(QEvent* event) {
+    if (hovered_ != -1) {
+        hovered_ = -1;
+        update();
+    }
+    QTabBar::leaveEvent(event);
 }
 
 TabWidget::TabWidget(QWidget* parent) : QTabWidget(parent) {
