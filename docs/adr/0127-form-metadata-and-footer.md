@@ -124,10 +124,15 @@
   `object_info_resolves_binary_guid_data_paths`,
   `form_layout_group_without_orientation_follows_1c`,
   `form_layout_pages_fill_free_height`.
-- Снимок формы: `docs/images/designer-form-avans-1c-layout.png` (981×620),
+- Снимок формы: `docs/images/designer-form-avans-preview-page.png` (981×620,
+  это превью v8toolkit, а не окно 1С — см. [ADR-0147](0147-form-reference-is-platform-snapshot.md)),
   форма из `.1CD` — `docs/images/designer-form-avans-db.png`, сравнение с 1С —
   `docs/images/designer-form-avans-compare.png`; вкладка «Закупки» с пустой
-  таблицей — `designer-form-avans-tab-table.png`.
+  таблицей — `designer-form-avans-preview-tab-table.png`.
+
+  Снимок вкладки «Закупки» устарел: работающая платформа выводит на этой
+  странице панель таблицы, строку поиска и группу колонок
+  ([ADR-0147](0147-form-reference-is-platform-snapshot.md)).
 
   ![Форма «АвансовыйОтчет» из .1CD: подписи по UUID реквизитов](../images/designer-form-avans-db.png)
 
