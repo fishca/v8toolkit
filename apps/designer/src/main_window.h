@@ -83,6 +83,9 @@ public:
     /// Переключает страницу формы в открытой вкладке (`--form-page`): у форм
     /// из `.1CD` страницы тоже есть, а снимки вкладок нужны для сверки с 1С.
     bool selectOpenFormPage(int index);
+    /// Задаёт фильтр дерева элементов открытой формы (`--form-filter`): тем
+    /// же полем, что Ctrl+F, но без ручного ввода — для снимков.
+    bool setOpenFormStructureFilter(const QString& text);
     /// Открывает управляемую форму из XML-выгрузки платформы (`Ext/Form.xml`).
     bool openFormXmlFile(const QString& path, int pageIndex = -1,
                          const QString& itemName = QString(),

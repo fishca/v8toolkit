@@ -199,7 +199,9 @@ int main(int argc, char** argv) {
             argument == QStringLiteral("--theme") || argument == QStringLiteral("--appearance") ||
             argument == QStringLiteral("--ui-style") ||
             argument == QStringLiteral("--gallery-screenshot") ||
-            argument == QStringLiteral("--designer-select")) {
+            argument == QStringLiteral("--designer-select") ||
+            argument == QStringLiteral("--designer-filter") ||
+            argument == QStringLiteral("--form-filter")) {
             ++i;
             continue;
         }
@@ -514,6 +516,15 @@ int main(int argc, char** argv) {
         window.selectDesignerElement(arguments.at(designerSelectIndex + 1));
     }
 
+    // `--designer-filter <текст>` ставит фильтр в дерево структуры формы — тем
+    // же полем, что Ctrl+F; нужно для снимков отфильтрованной структуры.
+    const int designerFilterIndex = arguments.indexOf(QStringLiteral("--designer-filter"));
+    if (designerFilterIndex >= 0 && designerFilterIndex + 1 < arguments.size()) {
+        if (auto* designer = window.findChild<FormDesigner*>()) {
+            designer->setStructureFilter(arguments.at(designerFilterIndex + 1));
+        }
+    }
+
     // Программный сценарий конструктора: добавление, undo/redo, сохранение и
     // повторное открытие.  Нужен, чтобы smoke проверял связку UI и модели, а
     // не только запуск окна.
@@ -582,6 +593,57 @@ int main(int argc, char** argv) {
                 return;
             }
             designer->redo();
+
+            // Правка из дерева структуры (ADR-0144): переименование, буфер
+            // обмена и перенос в другую группу проходят тот же путь, что и
+            // жесты пользователя, и складываются в undo-стек.
+            if (!designer->renameElement(fieldId, QStringLiteral("НовоеПоле"))) {
+                application.exit(1);
+                return;
+            }
+            if (designer->document().items[0].children[0].name != u"НовоеПоле") {
+                application.exit(1);
+                return;
+            }
+            designer->undo();
+            if (designer->document().items[0].children[0].name != u"Поле") {
+                application.exit(1);
+                return;
+            }
+            if (!designer->selectElementByName(QStringLiteral("Поле")) ||
+                !designer->copySelected()) {
+                application.exit(1);
+                return;
+            }
+            designer->selectElement(QString());
+            designer->addElement(static_cast<int>(v8::form::ItemType::Group),
+                                 static_cast<int>(v8::form::FieldKind::Input),
+                                 static_cast<int>(v8::formdesign::ButtonKind::Normal));
+            if (designer->document().items.size() != 2) {
+                application.exit(1);
+                return;
+            }
+            const QString secondGroupId =
+                QString::fromStdString(designer->document().items[1].id.toAsciiString());
+            if (!designer->pasteSelected() ||
+                designer->document().items[1].children.size() != 1) {
+                application.exit(1);
+                return;
+            }
+            if (!designer->moveElement(fieldId, secondGroupId, -1) ||
+                designer->document().items[0].children.size() != 0 ||
+                designer->document().items[1].children.size() != 2) {
+                application.exit(1);
+                return;
+            }
+            designer->undo();
+            designer->undo();
+            designer->undo();
+            if (designer->document().items.size() != 1 ||
+                designer->document().items[0].children.size() != 1) {
+                application.exit(1);
+                return;
+            }
 
             const QString path = QStringLiteral("build-ui/designer-smoke.v8form");
             QString error;
@@ -652,6 +714,13 @@ int main(int argc, char** argv) {
         window.openFormXmlFile(arguments.at(formXmlIndex + 1), page, itemName,
                                titleEdit,
                                arguments.contains(QStringLiteral("--form-save")));
+    }
+
+    // `--form-filter <текст>` — фильтр дерева элементов открытой формы, то же
+    // поле, что Ctrl+F: на снимке видно, какие строки структуры остались.
+    const int formFilterIndex = arguments.indexOf(QStringLiteral("--form-filter"));
+    if (formFilterIndex >= 0 && formFilterIndex + 1 < arguments.size()) {
+        window.setOpenFormStructureFilter(arguments.at(formFilterIndex + 1));
     }
 
     // `--open-template <объект> <макет>` — то же для табличного документа MXL.

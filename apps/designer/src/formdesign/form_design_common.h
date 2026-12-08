@@ -17,6 +17,10 @@
 namespace v8::formdesign::ui {
 
 inline constexpr char kElementMimeType[] = "application/x-v8-form-element";
+/// Идентификатор элемента при перетаскивании строки дерева структуры.
+inline constexpr char kElementIdMimeType[] = "application/x-v8-form-element-id";
+/// Поддеревья формы в буфере обмена (JSON-массив, см. elementsToJson).
+inline constexpr char kElementsMimeType[] = "application/x-v8-form-elements";
 
 struct PaletteEntry {
     v8::form::ItemType type = v8::form::ItemType::Field;

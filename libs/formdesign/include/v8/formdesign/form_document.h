@@ -92,6 +92,15 @@ struct FormDocument {
     /// Возвращает GUID копии или пустой GUID при ошибке.
     v8::base::Guid duplicate(const v8::base::Guid& id);
 
+    /// Вставляет копию поддерева в контейнер `parentId` на позицию `index`
+    /// (пустой GUID — корень формы).  Как и duplicate, копия получает новые
+    /// GUID и уникальные имена, поэтому её можно вставить в любое место формы,
+    /// в том числе в другой контейнер (вставка из буфера обмена).
+    /// Возвращает GUID корня копии или пустой GUID, если контейнер не принимает
+    /// элемент такого вида.
+    v8::base::Guid insertCopy(const v8::base::Guid& parentId, std::size_t index,
+                              const Element& source);
+
     /// Свободное имя элемента: `base`, `base2`, `base3`, …
     std::u16string uniqueName(std::u16string_view base) const;
 

@@ -658,9 +658,19 @@ void MainWindow::buildMenu() {
     });
     editMenu->addSeparator();
 
-    QAction* findAction = editMenu->addAction(QStringLiteral("Поиск в дереве метаданных"));
+    QAction* findAction = editMenu->addAction(QStringLiteral("Поиск в дереве"));
     findAction->setShortcut(QKeySequence::Find);
     connect(findAction, &QAction::triggered, this, [this] {
+        // У активной формы ищут по её структуре: дерево метаданных в этот
+        // момент не то, что нужно пользователю (ADR-0144).
+        if (FormDesigner* designer = currentDesigner()) {
+            designer->focusStructureSearch();
+            return;
+        }
+        if (FormView* view = currentFormView()) {
+            view->focusStructureSearch();
+            return;
+        }
         if (treeFilter_ == nullptr) {
             return;
         }
@@ -670,6 +680,14 @@ void MainWindow::buildMenu() {
     QAction* resetFilterAction = editMenu->addAction(QStringLiteral("Сбросить фильтр дерева"));
     resetFilterAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+F")));
     connect(resetFilterAction, &QAction::triggered, this, [this] {
+        if (FormDesigner* designer = currentDesigner()) {
+            designer->clearStructureFilter();
+            return;
+        }
+        if (FormView* view = currentFormView()) {
+            view->clearStructureFilter();
+            return;
+        }
         if (treeFilter_ != nullptr) {
             treeFilter_->clear();
         }
@@ -7147,6 +7165,18 @@ bool MainWindow::selectOpenFormPage(int index) {
         return false;
     }
     view->selectFormPage(index);
+    return true;
+}
+
+bool MainWindow::setOpenFormStructureFilter(const QString& text) {
+    if (tabs_ == nullptr) {
+        return false;
+    }
+    auto* view = dynamic_cast<FormView*>(tabs_->currentWidget());
+    if (view == nullptr) {
+        return false;
+    }
+    view->setStructureFilter(text);
     return true;
 }
 

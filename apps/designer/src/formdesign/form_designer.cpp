@@ -8,8 +8,14 @@
 #include "form_inspector.h"
 #include "shell/chrome.h"
 
+#include <QApplication>
+#include <QClipboard>
 #include <QFrame>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMimeData>
 #include <QRegularExpression>
 #include <QSplitter>
 #include <QStringList>
@@ -29,6 +35,74 @@ QString idString(const v8::base::Guid& id) {
 
 v8::base::Guid parseId(const QString& text) {
     return v8::base::Guid::parse(text.toStdString()).value_or(v8::base::Guid{});
+}
+
+/// Совпадает ли порядок и вложенность элементов до и после правки: команда
+/// перетаскивания может не изменить документ (элемент уже стоит на месте), и
+/// такая «правка» не должна попадать в undo-стек и делать форму изменённой.
+bool sameElements(const std::vector<v8::formdesign::Element>& left,
+                  const std::vector<v8::formdesign::Element>& right) {
+    if (left.size() != right.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < left.size(); ++i) {
+        if (left[i].id != right[i].id ||
+            !sameElements(left[i].children, right[i].children)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::vector<v8::formdesign::Element> clipboardElements(QString* error) {
+    const QMimeData* mime = QApplication::clipboard()->mimeData();
+    if (mime == nullptr ||
+        !mime->hasFormat(QLatin1String(v8::formdesign::ui::kElementsMimeType))) {
+        return {};
+    }
+    const QJsonDocument json = QJsonDocument::fromJson(
+        mime->data(QLatin1String(v8::formdesign::ui::kElementsMimeType)));
+    if (!json.isArray()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("В буфере обмена не список элементов формы.");
+        }
+        return {};
+    }
+    std::vector<v8::formdesign::Element> elements;
+    QString parseError;
+    if (!v8::formdesign::elementsFromJson(json.array(), &elements, &parseError)) {
+        if (error != nullptr) {
+            *error = parseError;
+        }
+        return {};
+    }
+    return elements;
+}
+
+/// При вставке из другой формы поле может ссылаться на реквизит, которого в
+/// этой форме нет.  Такой DataPath отвязывается: иначе документ становится
+/// невалидным и не сохраняется (validate отвергает неизвестный реквизит).
+void detachUnknownAttributes(const v8::formdesign::FormDocument& document,
+                             v8::formdesign::Element* element, int* detached) {
+    if (element == nullptr) {
+        return;
+    }
+    if (!element->dataPath.empty()) {
+        bool found = false;
+        for (const v8::formdesign::Attribute& attribute : document.attributes) {
+            if (attribute.name == element->dataPath) {
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            element->dataPath.clear();
+            ++*detached;
+        }
+    }
+    for (v8::formdesign::Element& child : element->children) {
+        detachUnknownAttributes(document, &child, detached);
+    }
 }
 
 } // namespace
@@ -105,11 +179,15 @@ void FormDesigner::buildUi() {
     auto* treeTitle =
         v8::shell::label(QStringLiteral("Структура формы"), v8::shell::LabelRole::Section, left);
     treeTitle->setObjectName(QStringLiteral("designerSection"));
+    structureSearch_ =
+        new v8::shell::TreeFilterEdit(QStringLiteral("Поиск по структуре формы…"), left);
+    structureSearch_->setObjectName(QStringLiteral("formStructureSearch"));
     tree_ = new ElementTree(left);
     tree_->setMinimumHeight(220);
     leftLayout->addWidget(paletteTitle);
     leftLayout->addWidget(palette_, 2);
     leftLayout->addWidget(treeTitle);
+    leftLayout->addWidget(structureSearch_);
     leftLayout->addWidget(tree_, 3);
 
     auto* center = new QWidget(splitter);
@@ -153,6 +231,23 @@ void FormDesigner::buildUi() {
             [this](const QString& id, const QString& action) {
                 handleAction(id, action);
             });
+    connect(tree_, &ElementTree::renameRequested, this,
+            [this](const QString& id, const QString& name) {
+                renameElement(id, name);
+            });
+    connect(tree_, &ElementTree::moveRequested, this,
+            [this](const QString& id, const QString& parentId, int index) {
+                moveElement(id, parentId, index);
+            });
+    connect(structureSearch_, &QLineEdit::textChanged, tree_, &ElementTree::setFilter);
+    // Дерево сняло фильтр, чтобы показать выбранный не из него элемент:
+    // очищаем и текст поиска, иначе он расходится с видимыми строками.
+    connect(tree_, &ElementTree::filterReset, structureSearch_, &QLineEdit::clear);
+    connect(structureSearch_, &QLineEdit::returnPressed, this, [this] {
+        if (!tree_->selectFirstMatch()) {
+            emit statusMessage(QStringLiteral("В структуре формы ничего не найдено."));
+        }
+    });
     connect(canvas_, &FormCanvas::selected, this, [this](const QString& id) {
         selectElement(id);
     });
@@ -179,6 +274,7 @@ void FormDesigner::newDocument() {
     document_ = v8::formdesign::FormDocument{};
     filePath_.clear();
     selectedId_.clear();
+    clearStructureFilter();
     undo_->clear();
     undo_->setClean();
     applyDocument(document_);
@@ -228,6 +324,7 @@ bool FormDesigner::load(const QString& path, QString* error) {
     document_ = std::move(loaded);
     filePath_ = path;
     selectedId_.clear();
+    clearStructureFilter();
     undo_->clear();
     undo_->setClean();
     applyDocument(document_);
@@ -435,19 +532,24 @@ void FormDesigner::addElementTo(const QString& parentId, int type, int fieldKind
 }
 
 void FormDesigner::deleteSelected() {
-    if (selectedId_.isEmpty() || element(selectedId_) == nullptr) {
-        return;
+    removeElement(selectedId_, QStringLiteral("Удалить элемент"));
+}
+
+bool FormDesigner::removeElement(const QString& id, const QString& text) {
+    if (id.isEmpty() || element(id) == nullptr) {
+        return false;
     }
     const v8::formdesign::FormDocument before = document_;
-    const v8::formdesign::Element* selected = element(selectedId_);
+    const v8::formdesign::Element* selected = element(id);
     const v8::formdesign::Element* parent =
         selected != nullptr ? document_.parentOf(selected->id) : nullptr;
     const QString parentId = parent != nullptr ? idString(parent->id) : QString();
-    if (!document_.remove(parseId(selectedId_))) {
-        return;
+    if (!document_.remove(parseId(id))) {
+        return false;
     }
     selectedId_ = parentId;
-    commit(before, QStringLiteral("Удалить элемент"));
+    commit(before, text);
+    return true;
 }
 
 void FormDesigner::duplicateSelected() {
@@ -488,7 +590,278 @@ void FormDesigner::moveSelected(int delta) {
     commit(before, QStringLiteral("Переместить элемент"));
 }
 
+bool FormDesigner::validateElementName(const QString& name, const QString& exceptId,
+                                       QString* error) const {
+    static const QRegularExpression valid(
+        QStringLiteral("^[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*$"));
+    if (name.isEmpty() || !valid.match(name).hasMatch()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Имя должно начинаться с буквы или «_» и "
+                                    "содержать только буквы, цифры и «_».");
+        }
+        return false;
+    }
+    if (nameUsedByOther(name, exceptId)) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Элемент с именем «%1» уже есть.").arg(name);
+        }
+        return false;
+    }
+    return true;
+}
+
+bool FormDesigner::renameElement(const QString& id, const QString& name) {
+    v8::formdesign::Element* target = element(id);
+    if (target == nullptr) {
+        return false;
+    }
+    const QString trimmed = name.trimmed();
+    QString error;
+    if (!validateElementName(trimmed, id, &error)) {
+        emit statusMessage(error);
+        return false;
+    }
+    if (v8::formdesign::ui::toQString(target->name) == trimmed) {
+        return true;
+    }
+    const v8::formdesign::FormDocument before = document_;
+    target->name = v8::formdesign::ui::toStdU16(trimmed);
+    commit(before, QStringLiteral("Переименовать элемент"));
+    emit statusMessage(QStringLiteral("Элемент переименован: ") + trimmed);
+    return true;
+}
+
+bool FormDesigner::moveElement(const QString& id, const QString& newParentId, int index) {
+    const v8::base::Guid movedId = parseId(id);
+    const v8::formdesign::Element* moving = element(id);
+    if (moving == nullptr) {
+        return false;
+    }
+    v8::base::Guid parentGuid;
+    if (!newParentId.isEmpty()) {
+        const v8::formdesign::Element* parent = element(newParentId);
+        if (parent == nullptr) {
+            emit statusMessage(QStringLiteral("Не найден контейнер для переноса."));
+            return false;
+        }
+        if (!v8::formdesign::FormDocument::canContain(parent->type, moving->type)) {
+            emit statusMessage(
+                QStringLiteral("Элемент «%1» нельзя вложить в «%2».")
+                    .arg(v8::formdesign::ui::toQString(moving->name),
+                         v8::formdesign::ui::toQString(parent->name)));
+            return false;
+        }
+        for (const v8::formdesign::Element* cursor = parent; cursor != nullptr;
+             cursor = document_.parentOf(cursor->id)) {
+            if (cursor->id == movedId) {
+                emit statusMessage(
+                    QStringLiteral("Контейнер нельзя переместить внутрь себя."));
+                return false;
+            }
+        }
+        parentGuid = parent->id;
+    } else if (!v8::formdesign::FormDocument::canBeRootChild(moving->type)) {
+        emit statusMessage(QStringLiteral("Этот элемент не может лежать в корне формы."));
+        return false;
+    }
+
+    int target = index;
+    if (target < 0) {
+        const v8::formdesign::Element* parent =
+            newParentId.isEmpty() ? nullptr : element(newParentId);
+        target = parent != nullptr
+                     ? static_cast<int>(parent->children.size())
+                     : static_cast<int>(document_.items.size());
+    }
+    const v8::formdesign::FormDocument before = document_;
+    if (!document_.move(movedId, parentGuid, static_cast<std::size_t>(target))) {
+        emit statusMessage(QStringLiteral("Не удалось переместить элемент."));
+        return false;
+    }
+    if (sameElements(before.items, document_.items)) {
+        // Элемент уже стоял на этом месте: не делаем форму изменённой ради
+        // команды, которая ничего не изменила.
+        document_ = before;
+        return true;
+    }
+    selectedId_ = id;
+    commit(before, QStringLiteral("Переместить элемент"));
+    return true;
+}
+
+bool FormDesigner::copySelected() {
+    const v8::formdesign::Element* selected = element(selectedId_);
+    if (selected == nullptr) {
+        emit statusMessage(QStringLiteral("Выберите элемент формы."));
+        return false;
+    }
+    const std::vector<v8::formdesign::Element> one{*selected};
+    const QJsonDocument json(v8::formdesign::elementsToJson(one));
+    auto* mime = new QMimeData();
+    mime->setData(QLatin1String(v8::formdesign::ui::kElementsMimeType),
+                  json.toJson(QJsonDocument::Compact));
+    // Текстовая копия — чтобы элемент можно было вставить в заметки или
+    // разобрать вручную; для вставки в форму она не используется.
+    mime->setText(QString::fromUtf8(json.toJson(QJsonDocument::Indented)));
+    QApplication::clipboard()->setMimeData(mime);
+    emit statusMessage(QStringLiteral("Элемент «%1» скопирован.")
+                           .arg(v8::formdesign::ui::toQString(selected->name)));
+    return true;
+}
+
+bool FormDesigner::cutSelected() {
+    const v8::formdesign::Element* selected = element(selectedId_);
+    if (selected == nullptr) {
+        emit statusMessage(QStringLiteral("Выберите элемент формы."));
+        return false;
+    }
+    const QString name = v8::formdesign::ui::toQString(selected->name);
+    if (!copySelected()) {
+        return false;
+    }
+    if (!removeElement(selectedId_, QStringLiteral("Вырезать элемент"))) {
+        return false;
+    }
+    emit statusMessage(QStringLiteral("Элемент «%1» вырезан.").arg(name));
+    return true;
+}
+
+bool FormDesigner::pasteSelected() {
+    QString error;
+    const std::vector<v8::formdesign::Element> elements = clipboardElements(&error);
+    if (elements.empty()) {
+        emit statusMessage(error.isEmpty() ? QStringLiteral("Буфер обмена пуст.")
+                                           : error);
+        return false;
+    }
+    return pasteElements(elements);
+}
+
+bool FormDesigner::pasteElements(const std::vector<v8::formdesign::Element>& elements) {
+    std::vector<v8::formdesign::Element> prepared = elements;
+    int detached = 0;
+    for (v8::formdesign::Element& source : prepared) {
+        detachUnknownAttributes(document_, &source, &detached);
+    }
+
+    const v8::formdesign::Element* selected = element(selectedId_);
+    QString parentId;
+    int index = -1;
+    if (selected != nullptr) {
+        if (selected->type == v8::form::ItemType::Group ||
+            selected->type == v8::form::ItemType::Table) {
+            parentId = selectedId_;
+        } else {
+            const v8::formdesign::Element* parent = document_.parentOf(selected->id);
+            parentId = parent != nullptr ? idString(parent->id) : QString();
+            index = document_.indexOf(selected->id) + 1;
+        }
+    } else {
+        index = static_cast<int>(document_.items.size());
+    }
+
+    const v8::formdesign::Element* container =
+        parentId.isEmpty() ? nullptr : element(parentId);
+    for (const v8::formdesign::Element& source : prepared) {
+        bool allowed = false;
+        if (container == nullptr) {
+            allowed = v8::formdesign::FormDocument::canBeRootChild(source.type);
+        } else {
+            allowed = v8::formdesign::FormDocument::canContain(container->type,
+                                                               source.type);
+        }
+        if (!allowed) {
+            emit statusMessage(
+                QStringLiteral("Элемент «%1» нельзя вставить в выбранное место.")
+                    .arg(v8::formdesign::ui::toQString(source.name)));
+            return false;
+        }
+    }
+
+    const v8::formdesign::FormDocument before = document_;
+    const v8::base::Guid parentGuid = parseId(parentId);
+    v8::base::Guid firstId;
+    for (const v8::formdesign::Element& source : prepared) {
+        int position = index;
+        if (position < 0) {
+            const v8::formdesign::Element* parent =
+                parentId.isEmpty() ? nullptr : element(parentId);
+            position = parent != nullptr
+                           ? static_cast<int>(parent->children.size())
+                           : static_cast<int>(document_.items.size());
+        }
+        const v8::base::Guid copyId = document_.insertCopy(
+            parentGuid, static_cast<std::size_t>(std::max(0, position)), source);
+        if (copyId.isNull()) {
+            document_ = before;
+            emit statusMessage(QStringLiteral("Не удалось вставить элемент."));
+            return false;
+        }
+        if (index >= 0) {
+            ++index;
+        }
+        if (firstId.isNull()) {
+            firstId = copyId;
+        }
+    }
+    selectedId_ = idString(firstId);
+    commit(before, prepared.size() > 1 ? QStringLiteral("Вставить элементы")
+                                       : QStringLiteral("Вставить элемент"));
+    QString status = QStringLiteral("Вставлено элементов: %1")
+                         .arg(static_cast<int>(prepared.size()));
+    if (detached > 0) {
+        status += QStringLiteral("; отвязано полей без реквизита: %1").arg(detached);
+    }
+    emit statusMessage(status);
+    return true;
+}
+
+void FormDesigner::focusStructureSearch() {
+    if (structureSearch_ != nullptr) {
+        structureSearch_->setFocus();
+        structureSearch_->selectAll();
+    }
+}
+
+void FormDesigner::clearStructureFilter() {
+    if (structureSearch_ != nullptr) {
+        structureSearch_->clear();
+    }
+    if (tree_ != nullptr) {
+        tree_->setFilter(QString());
+    }
+}
+
+void FormDesigner::setStructureFilter(const QString& text) {
+    if (structureSearch_ != nullptr) {
+        structureSearch_->setText(text);
+    }
+}
+
 void FormDesigner::handleAction(const QString& id, const QString& action) {
+    if (action == QStringLiteral("rename")) {
+        selectElement(id);
+        tree_->beginRename();
+        return;
+    }
+    if (action == QStringLiteral("copy")) {
+        selectElement(id);
+        copySelected();
+        return;
+    }
+    if (action == QStringLiteral("cut")) {
+        selectElement(id);
+        cutSelected();
+        return;
+    }
+    if (action == QStringLiteral("paste")) {
+        // Пункт меню относится к строке под курсором: она может быть корнем
+        // формы (пустой id), контейнером или полем — цель вставки выберется
+        // по выделению.
+        selectElement(id);
+        pasteSelected();
+        return;
+    }
     if (action == QStringLiteral("duplicate")) {
         selectElement(id);
         duplicateSelected();
@@ -510,14 +883,7 @@ void FormDesigner::handleAction(const QString& id, const QString& action) {
         return;
     }
     if (action == QStringLiteral("root")) {
-        const v8::formdesign::Element* selected = element(id);
-        if (selected != nullptr) {
-            const v8::formdesign::FormDocument before = document_;
-            if (document_.move(selected->id, {}, document_.items.size())) {
-                selectedId_ = id;
-                commit(before, QStringLiteral("Перенести в корень"));
-            }
-        }
+        moveElement(id, QString(), -1);
         return;
     }
     if (action.startsWith(QStringLiteral("add:"))) {
@@ -562,16 +928,9 @@ void FormDesigner::applyProperty(const QString& id, int property, const QVariant
     switch (static_cast<Property>(property)) {
     case Property::Name: {
         const QString name = value.toString().trimmed();
-        static const QRegularExpression valid(
-            QStringLiteral("^[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]*$"));
-        if (name.isEmpty() || !valid.match(name).hasMatch()) {
-            emit statusMessage(QStringLiteral("Имя должно начинаться с буквы или «_» и "
-                                              "содержать только буквы, цифры и «_»."));
-            inspector_->setDocument(document_, selectedId_);
-            return;
-        }
-        if (nameUsedByOther(name, id)) {
-            emit statusMessage(QStringLiteral("Элемент с именем «%1» уже есть.").arg(name));
+        QString error;
+        if (!validateElementName(name, id, &error)) {
+            emit statusMessage(error);
             inspector_->setDocument(document_, selectedId_);
             return;
         }

@@ -85,6 +85,13 @@ public:
     /// отрисовки конкретной вкладки без кликов мышью.
     void selectFormPage(int index);
 
+    /// Поиск по структуре формы: Ctrl+F ставит курсор в поле, Esc/Ctrl+Shift+F
+    /// снимают фильтр (как в конструкторе форм).
+    void focusStructureSearch();
+    void clearStructureFilter();
+    /// Задаёт текст фильтра программно (снимки и smoke-прогоны).
+    void setStructureFilter(const QString& text);
+
     /// Снимок всей поверхности формы (без дерева и инспектора).  Нужен для
     /// сравнения с формой 1С: `--form-preview-screenshot` пишет его в файл.
     QPixmap grabPreview() const;
@@ -102,7 +109,7 @@ public:
     /// Сохраняет свойства выбранного элемента в исходный Form.xml.
     bool saveSelectedFormItem();
 
-    /// Для формы, открытой из `.1CD`, кнопка «Добавить поле…» должна писать
+    /// Для формы, открытой из `.1CD`, пункт «Добавить поле…» должен писать
     /// в бинарный payload, а не в несуществующий Form.xml.  Обработчик
     /// получает имя выбранной группы и вызывается вместо XML-редактора.
     void setAddFieldHandler(std::function<void(const QString&)> handler);
@@ -141,6 +148,12 @@ private:
     void addButtonToForm();
     void removeSelectedItem();
     void moveSelectedItem(int offset);
+    /// Правка элемента формы из дерева: контекстное меню правой кнопкой,
+    /// Del — удалить, F2 — свойства, Ctrl+Up/Down — порядок.
+    void showStructureMenu(const QPoint& position);
+    void editSelectedProperties();
+    void applyStructureFilter(const QString& text);
+    bool selectFirstVisibleItem();
     bool reloadFromXml(const QString& selectName = QString());
     void highlightWidget(QWidget* widget);
     void clearHighlight();
@@ -212,14 +225,8 @@ private:
     QWidget* inspector_ = nullptr;
     ObjectInspector* objectInspector_ = nullptr;
     QPushButton* saveXmlButton_ = nullptr;
-    QPushButton* addFieldButton_ = nullptr;
     std::function<void(const QString&)> addFieldHandler_;
     std::function<bool(const v8::form::Item&, QString*)> saveItemHandler_;
-    QPushButton* addGroupButton_ = nullptr;
-    QPushButton* addFormButton_ = nullptr;
-    QPushButton* removeButton_ = nullptr;
-    QPushButton* upButton_ = nullptr;
-    QPushButton* downButton_ = nullptr;
     QScrollArea* previewArea_ = nullptr;
     QWidget* previewContent_ = nullptr;
     QVBoxLayout* previewLayout_ = nullptr;
@@ -234,6 +241,9 @@ private:
     QPlainTextEdit* module_ = nullptr;
     /// Левая панель «Элементы»; в док-режиме её забирает MainWindow.
     QWidget* structurePanel_ = nullptr;
+    /// Поиск по дереву элементов формы: фильтр не должен теряться при
+    /// перечитывании формы после правки, поэтому текст хранится здесь.
+    QLineEdit* structureFilter_ = nullptr;
     /// Реакция оболочки на выбор элемента (показ инспектора).
     std::function<void()> selectionHandler_;
 };

@@ -5,6 +5,7 @@
 #include <QFont>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QPalette>
 #include <QPaintEvent>
@@ -53,6 +54,24 @@ QLabel* label(const QString& text, LabelRole role, QWidget* parent) {
 
 QLabel* hintLabel(const QString& text, QWidget* parent) {
     return label(text, LabelRole::Hint, parent);
+}
+
+TreeFilterEdit::TreeFilterEdit(const QString& placeholder, QWidget* parent)
+    : QLineEdit(parent) {
+    setPlaceholderText(placeholder);
+    setClearButtonEnabled(true);
+    setMinimumHeight(28);
+}
+
+void TreeFilterEdit::keyPressEvent(QKeyEvent* event) {
+    // Esc в поиске 1С снимает фильтр и возвращает к дереву, а не закрывает
+    // окно/диалог: событие поглощается, поле остаётся на месте.
+    if (event->key() == Qt::Key_Escape) {
+        clear();
+        event->accept();
+        return;
+    }
+    QLineEdit::keyPressEvent(event);
 }
 
 AccentButton::AccentButton(const QString& text, QWidget* parent) : QPushButton(text, parent) {

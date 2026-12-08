@@ -359,6 +359,34 @@ QJsonObject documentToJson(const FormDocument& document) {
     return object;
 }
 
+QJsonArray elementsToJson(const std::vector<Element>& elements) {
+    QJsonArray array;
+    for (const Element& element : elements) {
+        array.append(elementToJson(element));
+    }
+    return array;
+}
+
+bool elementsFromJson(const QJsonArray& array, std::vector<Element>* elements, QString* error) {
+    if (elements == nullptr) {
+        return fail(error, QStringLiteral("Не передан приёмник элементов."));
+    }
+    std::vector<Element> parsed;
+    parsed.reserve(static_cast<std::size_t>(array.size()));
+    for (const QJsonValue& value : array) {
+        if (!value.isObject()) {
+            return fail(error, QStringLiteral("Элемент формы должен быть объектом."));
+        }
+        Element element;
+        if (!elementFromJson(value.toObject(), &element, error)) {
+            return false;
+        }
+        parsed.push_back(std::move(element));
+    }
+    *elements = std::move(parsed);
+    return true;
+}
+
 bool documentFromJson(const QJsonObject& object, FormDocument* document, QString* error) {
     if (document == nullptr) {
         return false;

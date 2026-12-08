@@ -10,6 +10,7 @@ class ElementPalette;
 class ElementTree;
 class FormCanvas;
 class FormInspector;
+class QLineEdit;
 class QUndoStack;
 class DocumentCommand;
 
@@ -72,6 +73,26 @@ public:
     void moveSelected(int delta);
     void refreshAppearance();
 
+    /// Правка из дерева структуры (F2, Del, контекстное меню, перетаскивание).
+    /// Все команды идут через undo-стек, как и правка из палитры.
+    bool renameElement(const QString& id, const QString& name);
+    /// Переносит элемент в контейнер `newParentId` (пусто — корень формы) на
+    /// позицию `index`; -1 — в конец контейнера.  Недопустимое вложение
+    /// отклоняется с сообщением в статусной строке.
+    bool moveElement(const QString& id, const QString& newParentId, int index);
+    bool copySelected();
+    bool cutSelected();
+    /// Вставка из буфера обмена: в выбранный контейнер или после выбранного
+    /// элемента.  Копия получает новые GUID и уникальные имена.
+    bool pasteSelected();
+
+    /// Поиск по структуре формы: Ctrl+F ставит курсор в поле, Esc/Ctrl+Shift+F
+    /// снимают фильтр.
+    void focusStructureSearch();
+    void clearStructureFilter();
+    /// Задаёт текст фильтра программно (снимки и smoke-прогоны).
+    void setStructureFilter(const QString& text);
+
 signals:
     void titleChanged();
     void dirtyChanged(bool dirty);
@@ -90,6 +111,11 @@ private:
     void handleAction(const QString& id, const QString& action);
     void addElementTo(const QString& parentId, int type, int fieldKind, int buttonKind);
     void applyProperty(const QString& id, int property, const QVariant& value);
+    bool validateElementName(const QString& name, const QString& exceptId,
+                             QString* error) const;
+    /// Удаляет элемент и ставит команду с указанным текстом в undo-стек.
+    bool removeElement(const QString& id, const QString& text);
+    bool pasteElements(const std::vector<v8::formdesign::Element>& elements);
     void addAttribute();
     void removeAttribute(int index);
     void changeAttribute(int row, int column, const QString& value);
@@ -109,6 +135,7 @@ private:
     QWidget* structurePanel_ = nullptr;
     ElementPalette* palette_ = nullptr;
     ElementTree* tree_ = nullptr;
+    QLineEdit* structureSearch_ = nullptr;
     FormCanvas* canvas_ = nullptr;
     FormInspector* inspector_ = nullptr;
     /// Панели отданы оболочке: в раскладке конструктора только холст.
