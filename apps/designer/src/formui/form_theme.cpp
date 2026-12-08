@@ -135,8 +135,9 @@ Palette oneCPalette() {
     return {
         // Фон формы — серый, как у окна Конфигуратора: на нём лежат
         // командная панель, лента закладок и панель итогов, а страница формы
-        // остаётся белым листом (pageBackground).
-        .formBackground = rgb(0xF3F3F3),
+        // остаётся белым листом (pageBackground).  #F2F2F2 — цвет клиентской
+        // области окна 8.3.27 при 100 % (ADR-0149).
+        .formBackground = rgb(0xF2F2F2),
         .pageBackground = rgb(0xFFFFFF),
         .text = rgb(0x1A1A1A),
         .muted = rgb(0x555555),
@@ -157,9 +158,14 @@ Palette oneCPalette() {
         .fieldButtonBottom = rgb(0xE6E6E6),
         .fieldButtonHoverTop = rgb(0xFFFFFF),
         .fieldButtonHoverBottom = rgb(0xDCE8F5),
-        .buttonFaceBottom = rgb(0xE4E4E4),
-        .buttonBorder = rgb(0xA6A6A6),
-        .buttonBorderBottom = rgb(0x8C8C8C),
+        // Выпуклая кнопка платформы: лицо — градиент от белого (верхняя
+        // половина) к #ECECEC, верхняя и боковые грани #B2B2B2, нижняя
+        // #9B9B9B.  Замер по кнопке «Добавить билет» окна 8.3.27 при 100 %:
+        // строка 261 — #B2B2B2, 262..273 — #FFFFFF, 274..284 — спад
+        // #FEFEFE…​#ECECEC, 285 — #9B9B9B (ADR-0148).
+        .buttonFaceBottom = rgb(0xECECEC),
+        .buttonBorder = rgb(0xB2B2B2),
+        .buttonBorderBottom = rgb(0x9B9B9B),
         .buttonHoverTop = rgb(0xFFFFFF),
         .buttonHoverBottom = rgb(0xE8F1FA),
         .buttonHoverBorder = rgb(0x5B9BD5),

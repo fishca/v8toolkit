@@ -4,6 +4,7 @@
 
 #include <QEnterEvent>
 #include <QFontMetrics>
+#include <QLinearGradient>
 #include <QPainter>
 #include <QPen>
 
@@ -184,32 +185,70 @@ void Button::paintEvent(QPaintEvent*) {
         return;
     }
 
-    // Fluent: плоская заливка, одна обводка и радиус 4 px.  Градиент и
-    // нижняя «тень» остались у классических контролов 1С; здесь они делали
-    // кнопку тяжёлой рядом с плоскими полями и закладками.
-    QColor fill = style::kFieldBackground;
+    // Кнопка 1С выпуклая: лицо — вертикальный градиент, а нижняя грань темнее
+    // верхней и боковых.  У обычной кнопки верхняя половина лица белая, дальше
+    // идёт спад до buttonFaceBottom (замер по кнопке «Добавить билет» окна
+    // платформы 8.3.27 при 100 %: 12 px #FFFFFF, затем #FEFEFE…​#ECECEC);
+    // у кнопки по умолчанию градиент идёт через всю высоту, как у жёлтой
+    // «Провести и закрыть».  Плоская заливка делала кнопку неотличимой от поля
+    // ввода (ADR-0149).
+    QColor top = style::kFieldBackground;
+    QColor bottom = style::kButtonFaceBottom;
     QColor border = style::kButtonBorder;
+    QColor borderBottom = style::kButtonBorderBottom;
+    bool halfWhite = true;
 
     if (!isEnabled()) {
-        fill = style::kButtonDisabledFace;
-        border = style::kButtonDisabledBorder;
+        top = bottom = style::kButtonDisabledFace;
+        border = borderBottom = style::kButtonDisabledBorder;
+        halfWhite = false;
     } else if (kind_ == Kind::Primary) {
         // У акцентной кнопки тоже есть наведение и нажатие: иначе она
         // выглядит «мёртвой» рядом с обычными, у которых состояния есть.
-        fill = isDown() ? style::kButtonPrimaryBottom : style::kButtonPrimaryTop;
-        border = isDown() ? style::kButtonPrimaryBorderBottom
-                          : (underMouse() ? style::kFocus : style::kButtonPrimaryBorder);
+        halfWhite = false;
+        if (isDown()) {
+            top = style::kButtonPrimaryBottom;
+            bottom = style::kButtonPrimaryBorderBottom;
+            border = borderBottom = style::kButtonPrimaryBorderBottom;
+        } else {
+            top = style::kButtonPrimaryTop;
+            bottom = style::kButtonPrimaryBottom;
+            border = underMouse() ? style::kFocus : style::kButtonPrimaryBorder;
+            borderBottom = style::kButtonPrimaryBorderBottom;
+        }
     } else if (isDown()) {
-        fill = style::kSelected;
-        border = style::kFocus;
+        top = style::kButtonDownTop;
+        bottom = style::kButtonDownBottom;
+        border = borderBottom = style::kButtonDownBorder;
+        halfWhite = false;
     } else if (underMouse()) {
-        fill = style::kHover;
-        border = style::kButtonHoverBorder;
+        top = style::kButtonHoverTop;
+        bottom = style::kButtonHoverBottom;
+        border = borderBottom = style::kButtonHoverBorder;
     }
 
+    // Градиент идёт по лицу, а не по рамке: нижний отрезок спуска доходит до
+    // buttonFaceBottom на последней строке лица (у платформы 284 — #ECECEC),
+    // а не прячется под нижней гранью.
+    const QPointF faceTop = bounds.topLeft() + QPointF(0.0, 1.0);
+    const QPointF faceBottom = bounds.bottomLeft() - QPointF(0.0, 1.0);
+    QLinearGradient face(faceTop, faceBottom);
+    face.setColorAt(0.0, top);
+    if (halfWhite) {
+        face.setColorAt(0.5, top);
+    }
+    face.setColorAt(1.0, bottom);
+
     painter.setPen(QPen(border, 1.0));
-    painter.setBrush(fill);
+    painter.setBrush(face);
     painter.drawRoundedRect(bounds, style::kButtonRadius, style::kButtonRadius);
+    if (borderBottom != border) {
+        // Нижняя грань: дуга скруглений остаётся цветом рамки, прямая часть
+        // между ними — тёмной, как у платформы.
+        painter.setPen(QPen(borderBottom, 1.0));
+        painter.drawLine(QPointF(bounds.left() + style::kButtonRadius, bounds.bottom()),
+                         QPointF(bounds.right() - style::kButtonRadius, bounds.bottom()));
+    }
 
     paintContent(painter, bounds);
 }

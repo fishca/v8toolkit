@@ -83,7 +83,7 @@ inline const QColor& kTableAlternate = activePalette().tableAlternate;
 
 // Метрики 1С 8.3, в логических пикселях.  Кегль подобран под метрики:
 // у платформы подпись формы 13 px классическим Segoe UI, поэтому поля 25 px
-// и строки таблицы 20 px остаются эталонными.
+// и строки таблицы 26 px остаются эталонными.
 inline constexpr int kFontPixels = 13;
 inline constexpr int kFontSmallPixels = 13;
 inline constexpr int kFontTitlePixels = 20;
@@ -97,7 +97,11 @@ inline constexpr int kRowGap = 9;
 /// (#F2F2F2, линии #CCCCCC).  Прежние 24/20 были сняты с собственного превью,
 /// а не с платформы (ADR-0147, ADR-0148).
 inline constexpr int kTableHeaderHeight = 29;
-inline constexpr int kTableRowHeight = 20;
+/// Строка таблицы с данными — 26 px: на снимке клиента 8.3.27 при 100 % строка
+/// документа «Расходы» занимает 359..384, под ней 1 px линии #E6E6E6.  Прежние
+/// 20 px были сняты с собственного превью, а не с платформы (ADR-0147,
+/// ADR-0148).
+inline constexpr int kTableRowHeight = 26;
 /// Полоса заголовка группы колонок таблицы (`ColumnGroup`): 1С ставит её над
 /// обычной шапкой, поэтому шапка с группами выше на эту строку.
 inline constexpr int kTableGroupHeaderHeight = 29;
@@ -107,11 +111,12 @@ inline constexpr int kTableGroupHeaderHeight = 29;
 inline constexpr int kCommandBarHeight = 27;
 inline constexpr int kTabHeight = 28;
 
-// Fluent-геометрия внутри метрик 1С: поля, кнопки и флажки получают радиус
-// 4 px, но высоты остаются эталонными (25/26/15 px), поэтому координаты
-// элементов формы не меняются.
+// Геометрия внутри метрик 1С: поля и флажки получают радиус 4 px, кнопки — 3 px
+// (у платформы на снимке 8.3.27 при 100 % верхняя грань кнопки «Добавить билет»
+// срезает 2–3 px угла, а у полей ввода радиус больше), высоты остаются
+// эталонными (25/26/15 px), поэтому координаты элементов формы не меняются.
 inline constexpr qreal kFieldRadius = 4.0;
-inline constexpr qreal kButtonRadius = 4.0;
+inline constexpr qreal kButtonRadius = 3.0;
 inline constexpr qreal kCheckRadius = 3.0;
 
 /// Шрифт формы: классический Segoe UI с откатом на Segoe UI Variable Text,

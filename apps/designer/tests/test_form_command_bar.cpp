@@ -9,7 +9,9 @@
 
 #include <QCoreApplication>
 #include <QFontMetrics>
+#include <QHeaderView>
 #include <QImage>
+#include <QTableWidget>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -18,6 +20,7 @@
 #include "formui/form_buttons.h"
 #include "formui/form_containers.h"
 #include "formui/form_style.h"
+#include "formui/form_table.h"
 #include "formui/form_theme.h"
 
 #include "test_framework.h"
@@ -137,6 +140,59 @@ V8_TEST(form_command_bar_label_padding_is_twelve) {
     v8::formui::Button plain(QStringLiteral("ЕДО"));
     plain.setPadding(12);
     CHECK_EQ(plain.sizeHint().width(), advance(plain, false) + 24);
+}
+
+V8_TEST(form_button_face_is_platform_gradient) {
+    // Кнопка 1С выпуклая: лицо — градиент, верхняя половина белая, низ уходит в
+    // #ECECEC, нижняя грань темнее верхней.  Плоская заливка была снята с
+    // собственного превью, а не с платформы (ADR-0147, ADR-0148); на снимке
+    // окна 8.3.27 при 100 % кнопка «Добавить билет» занимает 260..285:
+    // строка 261 #B2B2B2, 262..273 #FFFFFF, 274..284 спад до #ECECEC,
+    // 285 #9B9B9B.
+    ThemeGuard guard;
+    v8::formui::Button button;
+    button.resize(120, v8::formui::style::kButtonHeight);
+
+    const QImage image = render(button);
+    const int middle = button.width() / 2;
+    const int last = button.height() - 1;
+
+    // Верхняя и нижняя грани — разные цвета: платформа рисует нижнюю темнее.
+    CHECK_EQ(image.pixelColor(middle, 0).name(), v8::formui::style::kButtonBorder.name());
+    CHECK_EQ(image.pixelColor(middle, last).name(),
+             v8::formui::style::kButtonBorderBottom.name());
+
+    // Верхняя половина лица белая, нижняя — спад к цвету нижней грани.
+    const QColor topFace = image.pixelColor(middle, 2);
+    const QColor quarter = image.pixelColor(middle, button.height() / 4);
+    const QColor threeQuarters = image.pixelColor(middle, button.height() * 3 / 4);
+    const QColor bottomFace = image.pixelColor(middle, last - 1);
+    CHECK_EQ(topFace.name(), v8::formui::style::kFieldBackground.name());
+    CHECK_EQ(quarter.name(), v8::formui::style::kFieldBackground.name());
+    CHECK(threeQuarters.lightness() < quarter.lightness());
+    CHECK(bottomFace.lightness() < threeQuarters.lightness());
+    // Низ лица доходит до цвета palette.buttonFaceBottom (#ECECEC).
+    CHECK(std::abs(bottomFace.red() - v8::formui::style::kButtonFaceBottom.red()) <= 2);
+    CHECK(std::abs(bottomFace.blue() - v8::formui::style::kButtonFaceBottom.blue()) <= 2);
+
+    // Радиус 3 px: угол кнопки срезан на 2–3 px, как у платформы.  Значение
+    // читается через переменную, иначе сравнение двух констант вырождается в
+    // постоянное условие.
+    qreal radius = v8::formui::style::kButtonRadius;
+    CHECK_EQ(radius, 3.0);
+    const QColor corner = image.pixelColor(0, 0);
+    CHECK(corner.name() != v8::formui::style::kButtonBorder.name());
+}
+
+V8_TEST(form_table_row_height_matches_client) {
+    // Строка таблицы с данными у платформы 26 px: на снимке окна 8.3.27 при
+    // 100 % строка «Расходы» занимает 359..384, под ней 1 px #E6E6E6.  Прежние
+    // 20 px были сняты с собственного превью (ADR-0147, ADR-0148).
+    ThemeGuard guard;
+    v8::formui::Table table;
+    // Ожидание читается из самого виджета: так проверка не вырождается в
+    // сравнение одной константы с другой.
+    CHECK_EQ(table.verticalHeader()->defaultSectionSize(), 26);
 }
 
 V8_TEST(form_page_tabs_are_boxes_with_white_open_tab) {

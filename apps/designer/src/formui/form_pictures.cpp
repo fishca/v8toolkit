@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QStringList>
 
 #include <vector>
@@ -124,6 +125,46 @@ QByteArray dumpPictureBytes(const QString& dumpRoot, const QString& name) {
         }
     }
     return {};
+}
+
+QString objectDescriptorForForm(const QString& formPath) {
+    if (formPath.isEmpty()) {
+        return {};
+    }
+    // Имена каталогов выгрузки сверяются без учёта регистра: на диске
+    // `…/documents/…/forms/…/ext/form.xml` — это тот же каталог, что и
+    // `Documents/…/Forms/…/Ext`, но сравнение `dirName() == "Ext"` его не
+    // узнавало, описание объекта не подхватывалось, и подписи колонок
+    // оставались именами элементов (ADR-0149).
+    const auto sameDir = [](const QDir& dir, const char* name) {
+        return dir.dirName().compare(QString::fromLatin1(name), Qt::CaseInsensitive) == 0;
+    };
+    QDir formDir = QFileInfo(formPath).absoluteDir(); // …/<Форма>/Ext
+    if (!sameDir(formDir, "Ext") || !formDir.cdUp()) {
+        return {};
+    }
+    QDir parent = formDir; // …/<Форма>
+    if (!parent.cdUp()) {
+        return {};
+    }
+    QDir collection = parent;
+    QString objectName;
+    if (sameDir(parent, "Forms")) {
+        // Documents/<Объект>/Forms/<Форма>/Ext: имя объекта — каталог над
+        // Forms, описание лежит в коллекции над ним.
+        if (!collection.cdUp()) {
+            return {};
+        }
+        objectName = collection.dirName();
+        if (!collection.cdUp()) {
+            return {};
+        }
+    } else {
+        // Общие формы: CommonForms/<Имя>/Ext, описание рядом с формой.
+        objectName = formDir.dirName();
+    }
+    const QString descriptor = collection.filePath(objectName + QStringLiteral(".xml"));
+    return QFileInfo::exists(descriptor) ? descriptor : QString();
 }
 
 } // namespace v8::formui

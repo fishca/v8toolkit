@@ -103,6 +103,56 @@ V8_TEST(form_pictures_best_variant_is_100) {
     CHECK_EQ(v8::formui::bestPictureEntry(withoutPng), std::ptrdiff_t{-1});
 }
 
+V8_TEST(form_pictures_descriptor_lookup_ignores_path_case) {
+    // Описание объекта (`Documents/<Объект>.xml`) подхватывается и тогда, когда
+    // путь к форме набран строчными буквами: на диске это тот же каталог, но
+    // сравнение имён `Ext`/`Forms` учитывало регистр, описание терялось, и
+    // подписи колонок оставались именами элементов — «ПрочиеРасходыСодержание»
+    // вместо «Содержание» (ADR-0149).
+    QTemporaryDir project;
+    CHECK(project.isValid());
+    const QString root = project.path();
+    CHECK(writeFile(root, QStringLiteral("Documents/АвансовыйОтчет/Forms/ФормаДокумента/Ext/"
+                                         "Form.xml"),
+                    QByteArray("<Form/>")));
+    CHECK(writeFile(root, QStringLiteral("Documents/АвансовыйОтчет.xml"),
+                    QByteArray("<MetaDataObject/>")));
+    CHECK(writeFile(root, QStringLiteral("CommonForms/Общая/Ext/Form.xml"),
+                    QByteArray("<Form/>")));
+    CHECK(writeFile(root, QStringLiteral("CommonForms/Общая.xml"),
+                    QByteArray("<MetaDataObject/>")));
+
+    const QString canonical = QDir(root).filePath(
+        QStringLiteral("Documents/АвансовыйОтчет/Forms/ФормаДокумента/Ext/Form.xml"));
+    CHECK_EQ(v8::formui::objectDescriptorForForm(canonical),
+             QDir(root).filePath(QStringLiteral("Documents/АвансовыйОтчет.xml")));
+
+    // Общая форма: описание лежит в коллекции, а не в каталоге объекта.
+    CHECK_EQ(v8::formui::objectDescriptorForForm(QDir(root).filePath(
+                 QStringLiteral("CommonForms/Общая/Ext/Form.xml"))),
+             QDir(root).filePath(QStringLiteral("CommonForms/Общая.xml")));
+
+    // Строчные буквы в пути — тот же каталог там, где файловая система
+    // регистр не различает (Windows); на регистрозависимой системе такого
+    // пути просто нет, и проверять нечего.
+    const QString lower = QDir(root).filePath(
+        QStringLiteral("documents/авансовыйотчет/forms/формадокумента/ext/form.xml"));
+    if (QFileInfo::exists(lower)) {
+        CHECK_EQ(v8::formui::objectDescriptorForForm(lower),
+                 QDir(root).filePath(QStringLiteral("documents/авансовыйотчет.xml")));
+    }
+
+    // Форма в выгрузке без описания рядом и форма вовсе вне выгрузки: пусто,
+    // ошибки нет.
+    CHECK(writeFile(root, QStringLiteral("Documents/БезОписания/Forms/Форма/Ext/Form.xml"),
+                    QByteArray("<Form/>")));
+    CHECK(v8::formui::objectDescriptorForForm(QDir(root).filePath(
+              QStringLiteral("Documents/БезОписания/Forms/Форма/Ext/Form.xml")))
+              .isEmpty());
+    CHECK(v8::formui::objectDescriptorForForm(QStringLiteral("C:/nowhere/Form.xml")).isEmpty());
+    CHECK(v8::formui::objectDescriptorForForm(QString()).isEmpty());
+}
+
 V8_TEST(form_pictures_from_dump_paths) {
     // Картинка рядом с формой: выгрузка Конфигуратора кладёт `Ext/Picture.png`,
     // проект EDT — файл из описателя в подкаталоге `Ext/Picture`, а

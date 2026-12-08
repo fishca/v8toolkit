@@ -31,4 +31,13 @@ QByteArray pictureImageBytes(std::span<const std::uint8_t> bytes);
 /// и рисуется значок палитры.
 QByteArray dumpPictureBytes(const QString& dumpRoot, const QString& name);
 
+/// Описание объекта конфигурации рядом с формой выгрузки:
+/// `…/Documents/<Объект>/Forms/<Форма>/Ext/Form.xml` →
+/// `…/Documents/<Объект>.xml`, для общей формы — `…/CommonForms/<Имя>.xml`.
+/// Пусто — форма открыта вне выгрузки или описания рядом нет.  Имена каталогов
+/// сверяются без учёта регистра: путь, набранный строчными буквами, на диске
+/// ведёт в тот же каталог, и раньше описание терялось, а подписи колонок
+/// оставались именами элементов (ADR-0149).
+QString objectDescriptorForForm(const QString& formPath);
+
 } // namespace v8::formui

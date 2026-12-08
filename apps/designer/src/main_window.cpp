@@ -8625,34 +8625,19 @@ bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
     // Рядом с формой в выгрузке лежит описание объекта конфигурации
     // (`Documents/АвансовыйОтчет.xml`): оттуда приходят синонимы реквизитов
     // («Отклонено», «Цена включает НДС»), тип даты и многострочность
-    // комментария (ADR-0127).  Для формы без описания объекта шаг пропускается.
-    {
-        QDir formDir = QFileInfo(path).absoluteDir(); // …/<Форма>/Ext
-        bool located = formDir.dirName() == QStringLiteral("Ext") && formDir.cdUp();
-        QDir parent = formDir;
-        located = located && parent.cdUp();
-        if (located) {
-            QDir collection = parent;
-            QString objectName;
-            if (parent.dirName() == QStringLiteral("Forms")) {
-                // Documents/<Объект>/Forms/<Форма>/Ext: имя объекта — каталог
-                // над Forms, описание лежит в коллекции над ним.
-                located = collection.cdUp();   // Documents/<Объект>
-                objectName = collection.dirName();
-                located = located && collection.cdUp(); // Documents
-            } else {
-                // Общие формы: CommonForms/<Имя>/Ext, описание рядом с формой.
-                objectName = formDir.dirName();
-            }
-            QFile metaFile(collection.filePath(objectName + QStringLiteral(".xml")));
-            if (located && metaFile.open(QIODevice::ReadOnly)) {
-                v8::form::ObjectInfo object;
-                std::u16string objectError;
-                if (v8::form::parseObjectInfoXml(
-                        QString::fromUtf8(metaFile.readAll()).toStdU16String(), &object,
-                        &objectError)) {
-                    v8::form::applyObjectInfo(object, &form);
-                }
+    // комментария (ADR-0127), а также подписи колонок таблиц («Содержание»
+    // вместо `ПрочиеРасходыСодержание`).  Для формы без описания объекта шаг
+    // пропускается.
+    if (const QString descriptor = v8::formui::objectDescriptorForForm(path);
+        !descriptor.isEmpty()) {
+        QFile metaFile(descriptor);
+        if (metaFile.open(QIODevice::ReadOnly)) {
+            v8::form::ObjectInfo object;
+            std::u16string objectError;
+            if (v8::form::parseObjectInfoXml(
+                    QString::fromUtf8(metaFile.readAll()).toStdU16String(), &object,
+                    &objectError)) {
+                v8::form::applyObjectInfo(object, &form);
             }
         }
     }
@@ -8660,7 +8645,7 @@ bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
     // `<Font ref="style:ЗаголовкиСтрокШрифт"/>` остаётся без начертаний.
     v8::form::resolveStyleFonts(styleFontsFromDump(dumpRootForForm(path)), &form);
     QDir directory = QFileInfo(path).dir();
-    if (directory.dirName() == QStringLiteral("Ext")) {
+    if (directory.dirName().compare(QStringLiteral("Ext"), Qt::CaseInsensitive) == 0) {
         directory.cdUp();
     }
     const QString title = form.title.empty() ? directory.dirName() : toQString(form.title);
