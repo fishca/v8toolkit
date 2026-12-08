@@ -87,9 +87,34 @@ enum class GroupBehavior {
     PopUp = 2,
 };
 
+/// Шрифт элемента формы из `<Font>` Form.xml.  Платформа пишет либо ссылку на
+/// элемент стиля (`ref="style:ЗаголовкиСтрокШрифт" kind="StyleItem"`) — тогда
+/// начертания и размер знает только конфигурация, — либо собственный шрифт с
+/// атрибутами `faceName`, `height` и начертаниями.  Ссылка и флаги хранятся
+/// вместе: у ссылки на стиль флаги уточняют начертания поверх элемента стиля.
+struct FontSpec {
+    /// `style:Имя` для шрифта-элемента стиля; пусто у собственного шрифта.
+    std::u16string styleRef;
+    /// `faceName` собственного шрифта; пусто — семейство берётся из стиля.
+    std::u16string faceName;
+    /// `height` в десятых пункта (120 — 12 pt); -1 — размер не задан.
+    int heightTenths = -1;
+    bool bold = false;
+    bool italic = false;
+    bool underline = false;
+    bool strikeout = false;
+    /// Записаны ли начертания: у ссылки на элемент стиля их может не быть, и
+    /// тогда начертания берутся у стиля, а не сбрасываются в «обычный».
+    bool hasFlags = false;
+    /// Атрибут `kind="StyleItem"`: шрифт целиком задан элементом стиля.
+    bool styleItem = false;
+    /// В форме есть `<Font>`: иначе элемент наследует шрифт родителя.
+    bool defined = false;
+};
+
 /// One element of a managed form: a group, a field, a button, a table or a
-/// decoration.  Only what the viewer needs is kept; colors, fonts, pictures
-/// and command bindings are not parsed yet.
+/// decoration.  Хранится то, что нужно просмотрщику: заголовки, путь к данным,
+/// геометрия, цвета, картинка с представлением, шрифт и привязка к командам.
 struct Item {
     ItemType type = ItemType::Other;
     /// Element class code from the form serialization (22 — group, 37 — field,
@@ -129,9 +154,18 @@ struct Item {
     /// синонима команды, поэтому без ссылки панель остаётся пустой; -1 —
     /// ссылки нет или команда взята из XML по имени.
     int commandId = -1;
+    /// Картинка элемента: `StdPicture.Print` (стандартная пиктограмма
+    /// платформы) или `CommonPicture.Отчеты` (общая картинка конфигурации).
+    /// Двоичная форма пишет общую картинку GUID-ом, поэтому до
+    /// `applyPictureNames` значение выглядит как `CommonPicture.<guid>`.
     std::u16string picture;
+    /// `LoadTransparent` картинки: у пиктограмм команд платформа ставит его,
+    /// чтобы фон кнопки просвечивал через белые поля значка.
+    bool pictureTransparent = false;
     /// `<Representation>` кнопки: Picture, PictureAndText, Text, …
     std::u16string buttonRepresentation;
+    /// Шрифт элемента (`<Font>`); `defined` ложно, если шрифт наследуется.
+    FontSpec font;
     /// `<Type>CommandBarButton</Type>` — кнопка командной панели; вложенные
     /// панели 1С рисует пиктограммами, а не текстом.
     bool commandBarButton = false;

@@ -1,12 +1,13 @@
 // Ported in part from qtv8reader (MIT), original: src/core/FormReader.cpp.
 //
 // Разбор двоичной записи управляемой формы: заголовок, дерево элементов,
-// реквизиты, команды и модуль.  В модель v8::form::Form входят только они;
-// стили, картинки, шрифты, геометрия и пути к данным остаются за рамками
-// разбора — их в модели нет.
+// реквизиты, команды и модуль.  Помимо них читаются геометрия, цвета, ссылки
+// на элементы стиля, картинки с представлением и шрифты (ADR-0125…0135);
+// рамки и формат чисел пока остаются за рамками разбора.
 
 #include "v8/form/form.h"
 
+#include "v8/form/form_styles.h"
 #include "v8/base/string_utils.h"
 #include "v8/metadata/cf_text.h"
 
@@ -676,6 +677,134 @@ std::u16string colorAt(const TextNode& record, std::size_t index) {
     return child == nullptr ? std::u16string() : colorFromRecord(*child);
 }
 
+// ------------------------------------------------------------- картинки ----
+
+/// Запись картинки элемента: `{4, <режим>, <значение>, "", -1, -1,
+/// <прозрачность>, 0, ""}`.  Режим 0 — картинки нет; значение — `{-N}` у
+/// стандартной пиктограммы платформы и `{0,GUID}` у общей картинки
+/// конфигурации; прозрачность (LoadTransparent) — седьмое поле.  Форма записи
+/// сверена на подменю «Печать», «Отчеты», «Заполнение» и на поле-предупреждении
+/// «ОплатаПоставщикамЭтоНекорректныйКонтрагент» формы авансового отчёта.
+bool isPictureRecord(const TextNode& node) {
+    if (!node.isList() || node.children.size() != 9) {
+        return false;
+    }
+    const TextNode* tag = node.child(0);
+    if (tag == nullptr || !tag->isInteger() || toInt(tag->toInteger()) != 4) {
+        return false;
+    }
+    const TextNode* mode = node.child(1);
+    if (mode == nullptr || !mode->isInteger()) {
+        return false;
+    }
+    const TextNode* value = node.child(2);
+    if (value == nullptr || !value->isList() || value->children.empty()) {
+        return false;
+    }
+    const TextNode* blank = node.child(3);
+    if (blank == nullptr || !blank->isScalar() || !blank->scalar().empty()) {
+        return false;
+    }
+    for (const std::size_t index : {std::size_t{4}, std::size_t{5}}) {
+        const TextNode* minus = node.child(index);
+        if (minus == nullptr || !minus->isInteger() || toInt(minus->toInteger()) != -1) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::u16string integerText(std::int64_t value) {
+    if (value == 0) {
+        return u"0";
+    }
+    std::u16string digits;
+    const bool negative = value < 0;
+    std::uint64_t rest = negative ? static_cast<std::uint64_t>(-value)
+                                  : static_cast<std::uint64_t>(value);
+    while (rest != 0) {
+        digits.insert(digits.begin(), static_cast<char16_t>(u'0' + rest % 10));
+        rest /= 10;
+    }
+    return negative ? u"-" + digits : digits;
+}
+
+/// Текст картинки из записи: `StdPicture.Print` или
+/// `CommonPicture.<GUID>`.  Пустая строка — картинки нет.
+std::u16string pictureFromRecord(const TextNode& record) {
+    const TextNode* mode = record.child(1);
+    if (mode == nullptr || toInt(mode->toInteger()) == 0) {
+        return {};
+    }
+    const TextNode* value = record.child(2);
+    if (value == nullptr || !value->isList() || value->children.empty()) {
+        return {};
+    }
+    const TextNode* first = value->child(0);
+    if (first == nullptr || !first->isInteger()) {
+        return {};
+    }
+    if (value->children.size() >= 2 && value->child(1)->isGuid()) {
+        return u"CommonPicture." + value->child(1)->scalar();
+    }
+    const int number = toInt(first->toInteger());
+    const std::u16string name = standardPictureName(number);
+    if (!name.empty()) {
+        return u"StdPicture." + name;
+    }
+    return u"StdPicture#" + integerText(number);
+}
+
+/// `Representation` узла картинки (`{7, <картинка>, {0}, 2, N, 0, 0, …}`):
+/// 1 — Text, 2 — Picture, 3 — PictureAndText.  У подменю платформа пишет
+/// картинку вместе с представлением, и «Печать» с «Заполнением» показываются
+/// пиктограммой, а «Создать на основании» (Text) — подписью.
+std::u16string representationText(int code) {
+    switch (code) {
+    case 1:
+        return u"Text";
+    case 2:
+        return u"Picture";
+    case 3:
+        return u"PictureAndText";
+    default:
+        return {};
+    }
+}
+
+/// Ищет в записи элемента картинку и представление узла, в котором она лежит.
+void readPicture(const TextNode& node, Item* item, int depth = 0) {
+    if (depth > 3) {
+        return;
+    }
+    const bool wrapper = node.children.size() > 4 && node.child(0) != nullptr &&
+                         node.child(0)->isInteger() &&
+                         toInt(node.child(0)->toInteger()) == 7;
+    for (const TextNode& child : node.children) {
+        if (!child.isList() || isItemNode(child)) {
+            continue;
+        }
+        if (isPictureRecord(child)) {
+            if (item->picture.empty()) {
+                item->picture = pictureFromRecord(child);
+                const TextNode* transparent = child.child(6);
+                item->pictureTransparent =
+                    transparent != nullptr && transparent->isInteger() &&
+                    toInt(transparent->toInteger()) == 1;
+                if (wrapper) {
+                    const TextNode* representation = node.child(4);
+                    if (representation != nullptr && representation->isInteger()) {
+                        item->buttonRepresentation =
+                            representationText(toInt(representation->toInteger()));
+                    }
+                }
+            }
+            continue;
+        }
+        readPicture(child, item, depth + 1);
+    }
+}
+
 // ------------------------------------------------------------- геометрия ----
 
 // Размеры и оформление поля лежат в записи макета: ширина и высота — второе
@@ -1307,6 +1436,11 @@ Item parseItem(const TextNode& node) {
     // Положение элемента в родителе (GroupHorizontalAlign/GroupVerticalAlign)
     // читается с конца записи, поэтому делается после всех свойств.
     readElementAlignment(node, &item);
+
+    // Картинка элемента — пиктограмма команды или значок поля: запись стоит на
+    // своём месте у каждого вида (у подменю — в узле вместе с представлением),
+    // поэтому ищется по форме записи, а не по номеру поля.
+    readPicture(node, &item);
 
     for (const TextNode& child : node.children) {
         if (isItemNode(child)) {

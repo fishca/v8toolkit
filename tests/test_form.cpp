@@ -2012,3 +2012,148 @@ V8_TEST(form_binary_command_bar_buttons_take_titles_and_pictures_from_commands) 
     CHECK_EQ(bar.children[3].title, u"Добавить");
     CHECK_EQ(bar.children[3].buttonRepresentation, u"Picture");
 }
+
+V8_TEST(form_binary_picture_and_representation) {
+    using v8::form::ItemType;
+
+    // Пиктограмма подменю записана узлом
+    // `{7,<картинка>,{0},2,<представление>,0,0,<цвет>,<цвет>}`: значение
+    // `{-13}` — стандартная пиктограмма платформы, `{0,GUID}` — общая картинка
+    // конфигурации, седьмое поле записи картинки — `LoadTransparent`.
+    // Представление: 1 — Text («Создать на основании»), 2 — Picture
+    // («Отчеты»), 3 — PictureAndText («Печать»).  Сверено на форме авансового
+    // отчёта базы УТ (ADR-0135).
+    const std::u16string printPicture =
+        u"{7,{4,1,{-13},\"\",-1,-1,1,0,\"\"},{0},2,3,0,0,{3,4,{0}},{3,4,{0}}}";
+    const std::u16string pictureGuid = std::u16string(kItemGuid);
+    const std::u16string textPicture =
+        u"{7,{4,1,{0," + pictureGuid + u"},\"\",-1,-1,0,0,\"\"},{0},2,1,0,0,"
+        u"{3,4,{0}},{3,4,{0}}}";
+    const std::vector<std::u16string> items = {
+        groupItem(1, u"ПодменюПечать", 1, u"Печать", {printPicture}),
+        groupItem(2, u"ПодменюСоздатьНаОсновании", 1, u"Создать на основании",
+                  {textPicture}),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK_EQ(form.items.size(), std::size_t{2});
+    if (form.items.size() != 2) {
+        return;
+    }
+    CHECK_EQ(form.items[0].picture, u"StdPicture.Print");
+    CHECK_EQ(form.items[0].buttonRepresentation, u"PictureAndText");
+    CHECK(form.items[0].pictureTransparent);
+
+    CHECK_EQ(form.items[1].picture, u"CommonPicture." + pictureGuid);
+    CHECK_EQ(form.items[1].buttonRepresentation, u"Text");
+    CHECK(!form.items[1].pictureTransparent);
+
+    // Имя общей картинки знает конфигурация: после подстановки пиктограмма
+    // выбирается по имени, а не по GUID.
+    v8::form::applyPictureNames({{pictureGuid, u"ЗаполнитьФорму"}}, &form);
+    CHECK_EQ(form.items[1].picture, u"CommonPicture.ЗаполнитьФорму");
+}
+
+V8_TEST(form_xml_parses_font) {
+    // Шрифт поля: ссылка на элемент стиля (`kind="StyleItem"` — начертаний в
+    // форме нет, их знает выгрузка элементов стиля) либо собственный шрифт с
+    // семейством, кеглем в десятых пункта и начертаниями (ADR-0135).
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <ChildItems>
+        <InputField name="Описание" id="1">
+            <DataPath>Объект.Товары.Описание</DataPath>
+            <Font ref="style:СодержаниеУслугиШрифт" kind="StyleItem"/>
+        </InputField>
+        <InputField name="Курс" id="2">
+            <Font faceName="Arial" height="120" bold="true" italic="false"/>
+        </InputField>
+        <InputField name="Обычное" id="3"/>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK_EQ(form.items.size(), std::size_t{3});
+    if (form.items.size() != 3) {
+        return;
+    }
+    CHECK(form.items[0].font.defined);
+    CHECK_EQ(form.items[0].font.styleRef, u"style:СодержаниеУслугиШрифт");
+    CHECK(form.items[0].font.styleItem);
+    CHECK(!form.items[0].font.hasFlags);
+
+    CHECK(form.items[1].font.defined);
+    CHECK_EQ(form.items[1].font.faceName, u"Arial");
+    CHECK_EQ(form.items[1].font.heightTenths, 120);
+    CHECK(form.items[1].font.hasFlags);
+    CHECK(form.items[1].font.bold);
+    CHECK(!form.items[1].font.italic);
+
+    CHECK(!form.items[2].font.defined);
+}
+
+V8_TEST(form_style_item_font_and_resolution) {
+    // Элемент стиля «Заголовки строк шрифт» — курсив на основе стандартного
+    // шрифта платформы.  Форма хранит только имя элемента стиля, поэтому
+    // начертания и кегль приходят из выгрузки `StyleItems/<Имя>.xml`.
+    const std::u16string fontXml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"
+                xmlns:v8="http://v8.1c.ru/8.1/data/core"
+                xmlns:v8ui="http://v8.1c.ru/8.1/data/ui"
+                xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <StyleItem uuid="07227517-0cc8-4b02-8ce9-2982dee23040">
+        <Properties>
+            <Name>ЗаголовкиСтрокШрифт</Name>
+            <Type>Font</Type>
+            <Value xsi:type="v8ui:Font" ref="style:NormalTextFont" bold="false"
+                   italic="true" underline="false" strikeout="false" kind="StyleItem"/>
+        </Properties>
+    </StyleItem>
+</MetaDataObject>)";
+    std::u16string name;
+    v8::form::FontSpec font;
+    CHECK(v8::form::parseStyleItemFontXml(fontXml, &name, &font));
+    CHECK_EQ(name, u"ЗаголовкиСтрокШрифт");
+    CHECK_EQ(font.styleRef, u"style:NormalTextFont");
+    CHECK(font.italic);
+    CHECK(!font.bold);
+    CHECK(font.hasFlags);
+
+    // Цвет — тот же элемент стиля, но не шрифт: шрифтом он не читается.
+    const std::u16string colorXml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"
+                xmlns:v8ui="http://v8.1c.ru/8.1/data/ui"
+                xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <StyleItem uuid="dbd881be-7dad-4886-a832-3516f76487e2">
+        <Properties>
+            <Name>БазовыйЦветФона</Name>
+            <Type>Color</Type>
+            <Value xsi:type="v8ui:Color">#F5F5F5</Value>
+        </Properties>
+    </StyleItem>
+</MetaDataObject>)";
+    std::u16string colorName;
+    v8::form::FontSpec ignored;
+    CHECK(!v8::form::parseStyleItemFontXml(colorXml, &colorName, &ignored));
+
+    // Ссылка формы раскрывается по цепочке: элемент стиля → стандартный шрифт
+    // платформы (в выгрузке его нет) — остаются начертания элемента стиля.
+    v8::form::Form form;
+    v8::form::Item field;
+    field.type = v8::form::ItemType::Field;
+    field.name = u"ОплатаПоставщикамНадписьКурс";
+    field.font.defined = true;
+    field.font.styleRef = u"style:ЗаголовкиСтрокШрифт";
+    form.items.push_back(field);
+    v8::form::resolveStyleFonts({{u"ЗаголовкиСтрокШрифт", font}}, &form);
+    CHECK(form.items[0].font.italic);
+    CHECK(!form.items[0].font.bold);
+    CHECK(form.items[0].font.styleRef.empty());
+    CHECK_EQ(form.items[0].font.heightTenths, -1);
+}

@@ -134,6 +134,9 @@ private:
     /// Применяет к готовому виджету явные размеры и растяжение элемента.
     void applyItemGeometry(QWidget* widget, const v8::form::Item& item);
     QWidget* buildItemWidget(const v8::form::Item& item);
+    /// Построение контрола без применения шрифта элемента: шрифт ставит
+    /// `buildItemWidget` после того, как виджет готов (ADR-0135).
+    QWidget* buildItemWidgetBody(const v8::form::Item& item);
     QWidget* buildGroupWidget(const v8::form::Item& item);
     /// Группа с `Behavior=PopUp`: подпись-ссылка («Итого»), по нажатию
     /// раскрывающая содержимое во всплывающей панели, как таблица итогов 1С.

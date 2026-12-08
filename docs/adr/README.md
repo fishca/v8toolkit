@@ -133,6 +133,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0132](0132-binary-form-geometry-and-styles.md) | Двоичная форма: ширины полей, фон панелей, выравнивания и имена стилей | implemented |
 | [0133](0133-binary-form-command-bar.md) | Двоичная форма: командная панель — кнопка ссылается на команду | implemented |
 | [0134](0134-tabular-column-titles-and-groups.md) | Колонки табличных частей и группы колонок — как в 1С | implemented |
+| [0135](0135-form-pictures-and-fonts.md) | Картинки и шрифты элементов формы | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

@@ -1524,6 +1524,38 @@ void printFormItems(const std::vector<v8::form::Item>& items, int depth) {
         if (!item.textColor.empty()) {
             line += u" · цвет " + item.textColor;
         }
+        // Картинка элемента: стандартная пиктограмма платформы или общая
+        // картинка конфигурации; представление уточняет, рисуется ли кнопка
+        // пиктограммой, подписью или тем и другим (ADR-0135).
+        if (!item.picture.empty()) {
+            line += u" · картинка " + item.picture;
+            if (!item.buttonRepresentation.empty()) {
+                line += u" (" + item.buttonRepresentation + u")";
+            }
+        }
+        if (item.font.defined) {
+            line += u" · шрифт ";
+            if (!item.font.styleRef.empty()) {
+                line += item.font.styleRef;
+            } else if (!item.font.faceName.empty()) {
+                line += item.font.faceName;
+            } else {
+                line += u"по умолчанию";
+            }
+            if (item.font.heightTenths > 0) {
+                line += u" " + u16Number(static_cast<std::uint64_t>(item.font.heightTenths)) +
+                        u"/10 pt";
+            }
+            if (item.font.bold) {
+                line += u" полужирный";
+            }
+            if (item.font.italic) {
+                line += u" курсив";
+            }
+            if (item.font.underline) {
+                line += u" подчёркнутый";
+            }
+        }
         if (item.groupHorizontalAlign >= 0) {
             line += u" · выравнивание " +
                     u16Number(static_cast<std::uint32_t>(item.groupHorizontalAlign));
@@ -1707,6 +1739,12 @@ int runCfForm(const std::filesystem::path& path, const std::string& objectQuery,
     v8::form::applyStyleNames(v8::form::styleNamesFromConfiguration(
                                   reader->configuration()),
                               &form);
+    // Картинки подменю и кнопок тоже записаны GUID-ом: имя («Отчеты»,
+    // «ЗаполнитьФорму») нужно, чтобы в дереве была видна пиктограмма, а не
+    // GUID (ADR-0135).
+    v8::form::applyPictureNames(v8::form::pictureNamesFromConfiguration(
+                                    reader->configuration()),
+                                &form);
     // Определяемый тип реквизита формы (`{"#",guid}`) тоже раскрывается по
     // конфигурации: по имени типа видно, почему поле-итог числовое.
     v8::form::applyAttributeTypeNames(

@@ -7,6 +7,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
+#include <QPixmap>
 #include <QPolygonF>
 #include <QtMath>
 
@@ -264,10 +265,35 @@ void paintGlyph(QPainter& painter, Glyph glyph, const QRectF& rect) {
         painter.drawLine(end, QPointF(end.x(), end.y() + s * 0.22));
         break;
     }
+    case Glyph::Warning: {
+        // «Внимание»: красный круг с белым восклицательным знаком — так 1С
+        // рисует проблемное значение поля и декорацию предупреждения.
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(style::kDanger);
+        painter.drawEllipse(rect.adjusted(s * 0.06, s * 0.06, -s * 0.06, -s * 0.06));
+        QPen mark(Qt::white, std::max(1.4, stroke), Qt::SolidLine, Qt::RoundCap);
+        painter.setPen(mark);
+        painter.drawLine(QPointF(c.x(), rect.top() + s * 0.28),
+                         QPointF(c.x(), rect.bottom() - s * 0.34));
+        painter.drawPoint(QPointF(c.x(), rect.bottom() - s * 0.2));
+        break;
+    }
     case Glyph::None:
         break;
     }
     painter.restore();
+}
+
+QPixmap glyphPixmap(Glyph glyph, int size) {
+    QPixmap pixmap(size, size);
+    pixmap.fill(Qt::transparent);
+    if (glyph == Glyph::None) {
+        return pixmap;
+    }
+    QPainter painter(&pixmap);
+    paintGlyph(painter, glyph, QRectF(0, 0, size, size));
+    painter.end();
+    return pixmap;
 }
 
 } // namespace v8::formui

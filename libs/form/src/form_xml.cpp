@@ -322,6 +322,41 @@ Item parseItem(const Node* node) {
         if (const Node* ref = elementChild(picture, u"Ref")) {
             item.picture = ref->textContent();
         }
+        // `<LoadTransparent>` пишется рядом со ссылкой; у подменю он задаёт
+        // прозрачность пиктограммы на кнопке командной панели.
+        item.pictureTransparent = boolOf(picture, u"LoadTransparent", false);
+    }
+    // Шрифт элемента: либо ссылка на элемент стиля (`ref="style:…"
+    // kind="StyleItem"`), либо собственный шрифт с атрибутами.  Ссылка на
+    // элемент стиля не несёт начертаний, поэтому их раскрывает
+    // `resolveStyleFonts` по выгрузке элементов стиля.
+    if (const Node* font = elementChild(node, u"Font")) {
+        item.font.defined = true;
+        item.font.styleRef = font->attributeValue(u"ref");
+        item.font.styleItem = font->attributeValue(u"kind") == u"StyleItem";
+        item.font.faceName = font->attributeValue(u"faceName");
+        item.font.bold = font->attributeValue(u"bold") == u"true";
+        item.font.italic = font->attributeValue(u"italic") == u"true";
+        item.font.underline = font->attributeValue(u"underline") == u"true";
+        item.font.strikeout = font->attributeValue(u"strikeout") == u"true";
+        item.font.hasFlags = font->hasAttribute(u"bold") || font->hasAttribute(u"italic") ||
+                             font->hasAttribute(u"underline") ||
+                             font->hasAttribute(u"strikeout");
+        const std::u16string height = font->attributeValue(u"height");
+        if (!height.empty()) {
+            int tenths = 0;
+            bool digits = false;
+            for (const char16_t ch : height) {
+                if (ch < u'0' || ch > u'9') {
+                    break;
+                }
+                tenths = tenths * 10 + static_cast<int>(ch - u'0');
+                digits = true;
+            }
+            if (digits && tenths > 0) {
+                item.font.heightTenths = tenths;
+            }
+        }
     }
     if (local == u"Button") {
         item.type = ItemType::Button;

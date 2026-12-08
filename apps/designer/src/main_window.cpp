@@ -1533,6 +1533,9 @@ bool MainWindow::openPath(const QString& path, FailureReport report) {
     // Таблица стилей нужна форме из .1CD: ссылки на элемент стиля записаны
     // GUID-ом, а имя («ИтогиФон») знает только конфигурация.
     styleNames_ = v8::form::styleNamesFromConfiguration(configuration);
+    // Так же и общие картинки: двоичная форма ссылается на них GUID-ом, а
+    // пиктограмму на кнопке рендерер выбирает по имени (ADR-0135).
+    pictureNames_ = v8::form::pictureNamesFromConfiguration(configuration);
     populateCfTree();
     showCfProperties(nullptr);
 
@@ -8467,6 +8470,67 @@ void MainWindow::createFormFromDump(const QString& catalogName) {
     }
 }
 
+/// Корень выгрузки конфигурации для формы
+/// `…/Documents/<Объект>/Forms/<Форма>/Ext/form.xml`: поднимаемся до каталога,
+/// в котором лежат коллекции выгрузки (`Documents`, `StyleItems`,
+/// `CommonForms`).  Пустой путь — форма открыта вне выгрузки.
+QString dumpRootForForm(const QString& formPath) {
+    QDir dir = QFileInfo(formPath).absoluteDir();
+    for (int level = 0; level < 8; ++level) {
+        if (!dir.cdUp()) {
+            break;
+        }
+        if (QFileInfo::exists(dir.filePath(QStringLiteral("Documents"))) ||
+            QFileInfo::exists(dir.filePath(QStringLiteral("StyleItems"))) ||
+            QFileInfo::exists(dir.filePath(QStringLiteral("CommonForms")))) {
+            return dir.absolutePath();
+        }
+    }
+    return {};
+}
+
+/// Шрифты элементов стиля выгрузки: `StyleItems/<Имя>.xml` → `FontSpec`.
+/// `<Font ref="style:ЗаголовкиСтрокШрифт" kind="StyleItem"/>` без них остаётся
+/// без начертаний.  В конфигураторской выгрузке элементы стиля лежат прямо в её
+/// корне, в проекте EDT — в `ConfigFiles/StyleItems` (ADR-0135).
+std::vector<std::pair<std::u16string, v8::form::FontSpec>> styleFontsFromDump(
+    const QString& root) {
+    std::vector<std::pair<std::u16string, v8::form::FontSpec>> fonts;
+    if (root.isEmpty()) {
+        return fonts;
+    }
+    QStringList bases{root};
+    const QString configFiles = QDir(root).filePath(QStringLiteral("ConfigFiles"));
+    if (QFileInfo::exists(configFiles)) {
+        bases << configFiles;
+    }
+    for (const QString& base : bases) {
+        QDir styles(QDir(base).filePath(QStringLiteral("StyleItems")));
+        if (!styles.exists()) {
+            continue;
+        }
+        const QFileInfoList files =
+            styles.entryInfoList({QStringLiteral("*.xml")}, QDir::Files);
+        for (const QFileInfo& file : files) {
+            QFile input(file.absoluteFilePath());
+            if (!input.open(QIODevice::ReadOnly)) {
+                continue;
+            }
+            std::u16string name;
+            v8::form::FontSpec font;
+            if (!v8::form::parseStyleItemFontXml(
+                    QString::fromUtf8(input.readAll()).toStdU16String(), &name, &font)) {
+                continue;
+            }
+            fonts.emplace_back(std::move(name), font);
+        }
+        if (!fonts.empty()) {
+            break;
+        }
+    }
+    return fonts;
+}
+
 bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
                                  const QString& itemName,
                                  const QString& titleEdit,
@@ -8518,6 +8582,9 @@ bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
             }
         }
     }
+    // Шрифты элементов стиля лежат в той же выгрузке, что и форма: без них
+    // `<Font ref="style:ЗаголовкиСтрокШрифт"/>` остаётся без начертаний.
+    v8::form::resolveStyleFonts(styleFontsFromDump(dumpRootForForm(path)), &form);
     QDir directory = QFileInfo(path).dir();
     if (directory.dirName() == QStringLiteral("Ext")) {
         directory.cdUp();
@@ -8573,6 +8640,10 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
                                .arg(hint, toQString(error)));
         return;
     }
+
+    // Картинки записаны GUID-ом («CommonPicture.2997e4da-…»): имя знает
+    // конфигурация, и командная панель получает пиктограмму команды (ADR-0135).
+    v8::form::applyPictureNames(pictureNames_, &form);
 
     auto* view = new FormView(tabs_, objectInspector_);
     if (objectInfo != nullptr) {

@@ -517,6 +517,10 @@ private:
     /// Имена элементов стиля конфигурации: GUID → имя.  Двоичная форма
     /// ссылается на стиль GUID-ом, а раскраска формы знает только имя.
     std::vector<std::pair<std::u16string, std::u16string>> styleNames_;
+    /// Имена общих картинок конфигурации: GUID → имя.  Двоичная форма
+    /// ссылается на картинку GUID-ом, а пиктограмму команды рендерер выбирает
+    /// по имени («Отчеты», «Печать», «ЗаполнитьФорму»), — ADR-0135.
+    std::vector<std::pair<std::u16string, std::u16string>> pictureNames_;
     QTreeWidget* tree_ = nullptr;
     QLineEdit* treeFilter_ = nullptr;
     QLabel* treeHint_ = nullptr;

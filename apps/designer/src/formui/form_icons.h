@@ -3,6 +3,7 @@
 #include <QRectF>
 
 class QPainter;
+class QPixmap;
 
 namespace v8::formui {
 
@@ -31,9 +32,15 @@ enum class Glyph {
     Post,
     /// Стрелка «Открыть» рядом со ссылочным полем.
     Open,
+    /// Значок предупреждения: у поля-картинки 1С показывает «Внимание».
+    Warning,
 };
 
 /// Рисует пиктограмму в квадрате `rect` (обычно 16×16).
 void paintGlyph(QPainter& painter, Glyph glyph, const QRectF& rect);
+
+/// Пиктограмма растром: значок декорации или поля-картинки — это `QLabel` с
+/// готовым изображением, а не кнопка с собственным `paintEvent`.
+QPixmap glyphPixmap(Glyph glyph, int size = 16);
 
 } // namespace v8::formui

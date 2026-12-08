@@ -61,6 +61,10 @@ bool growsVertically(const v8::form::Item& item) {
     return hasGrowingTable(item);
 }
 
+bool showsPicture(const v8::form::Item& item) {
+    return !item.picture.empty() && item.buttonRepresentation != u"Text";
+}
+
 bool isHorizontal(const v8::form::Item& item) {
     // «Горизонтально, если помещается» (`Group` в XML не пишется): 1С решает
     // по содержимому, а двоичная форма пишет в поле ориентации 1, поэтому

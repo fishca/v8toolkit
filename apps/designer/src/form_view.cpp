@@ -118,6 +118,9 @@ v8::formui::Glyph buttonGlyph(const v8::form::Item& item) {
     if (has("справ") || has("help")) {
         return v8::formui::Glyph::Help;
     }
+    if (has("вниман") || has("warning")) {
+        return v8::formui::Glyph::Warning;
+    }
     if (has("список") || has("list") || has("отчёт") || has("отчет")) {
         return v8::formui::Glyph::List;
     }
@@ -135,6 +138,31 @@ v8::formui::Glyph buttonGlyph(const v8::form::Item& item) {
         return v8::formui::Glyph::Create;
     }
     return v8::formui::Glyph::More;
+}
+
+/// Шрифт элемента из `<Font>` формы.  У ссылки на элемент стиля семейство,
+/// размер и начертания раскрыты `resolveStyleFonts` по выгрузке («Заголовки
+/// строк шрифт» — курсив на основе `NormalTextFont`), у собственного шрифта они
+/// стоят в самой форме.  Без `<Font>` элемент рисуется шрифтом темы.
+QFont itemFont(const v8::form::Item& item) {
+    QFont font = v8::formui::style::font();
+    if (!item.font.defined) {
+        return font;
+    }
+    if (!item.font.faceName.empty()) {
+        font.setFamily(toQString(item.font.faceName));
+    }
+    if (item.font.heightTenths > 0) {
+        // `height` платформа хранит в десятых пункта: 120 — 12 pt.
+        font.setPointSizeF(static_cast<qreal>(item.font.heightTenths) / 10.0);
+    }
+    if (item.font.hasFlags) {
+        font.setBold(item.font.bold);
+        font.setItalic(item.font.italic);
+        font.setUnderline(item.font.underline);
+        font.setStrikeOut(item.font.strikeout);
+    }
+    return font;
 }
 
 QString humanizeName(const std::u16string& name) {
@@ -1890,6 +1918,16 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
 }
 
 QWidget* FormView::buildItemWidget(const v8::form::Item& item) {
+    QWidget* widget = buildItemWidgetBody(item);
+    // Шрифт элемента-стиля (`<Font>`) применяется к готовому контролу: у
+    // подписи и поля он один, а наследуют его дочерние элементы.
+    if (widget != nullptr && item.font.defined) {
+        widget->setFont(itemFont(item));
+    }
+    return widget;
+}
+
+QWidget* FormView::buildItemWidgetBody(const v8::form::Item& item) {
     if (isServiceItem(item)) {
         return nullptr;
     }
@@ -1943,15 +1981,27 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
             }
             if (child.type == v8::form::ItemType::Group && child.groupKind == 1 &&
                 !child.title.empty()) {
-                auto* submenu = new v8::formui::Button(toQString(child.title), bar);
+                // Подменю с картинкой 1С рисует пиктограммой вместе с галочкой
+                // списка, а подпись оставляет в подсказке; подменю без картинки
+                // и с `Representation=Text` («Создать на основании») остаётся
+                // подписью (ADR-0135).
+                const bool iconOnly = v8::formui::layout::showsPicture(child);
+                auto* submenu = new v8::formui::Button(
+                    iconOnly ? QString() : toQString(child.title), bar);
                 submenu->setKind(nestedBar ? v8::formui::Button::Kind::Flat
                                            : v8::formui::Button::Kind::Normal);
                 submenu->setToolTip(toQString(child.title));
                 submenu->setDropDown(true);
-                submenu->setGlyph(buttonGlyph(child));
-                submenu->setMinimumWidth(submenu->fontMetrics().horizontalAdvance(
-                                             toQString(child.title)) +
-                                         24 + 12 + 20);
+                if (iconOnly) {
+                    submenu->setGlyph(buttonGlyph(child));
+                    submenu->setIconOnly(true);
+                    submenu->setMinimumWidth(38);
+                    submenu->setMaximumWidth(40);
+                } else {
+                    submenu->setMinimumWidth(submenu->fontMetrics().horizontalAdvance(
+                                                 toQString(child.title)) +
+                                             24 + 12 + 20);
+                }
                 registerWidget(child, submenu);
                 bar->addButton(submenu, false);
                 ++buttons;
@@ -1988,10 +2038,11 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
             button->setToolTip(toQString(child.title));
             // `Representation=Picture` — кнопка-пиктограмма («Записать»,
             // «Провести»).  Подменю с картинкой 1С тоже рисует пиктограммой
-            // («Печать», «Отчеты», «Заполнение»), но «Создать на основании»
-            // оставляет подписью: это главное действие шапки.
+            // («Печать», «Отчеты», «Заполнение»), а `Representation=Text`
+            // оставляет подписью: так во двоичной форме записано «Создать на
+            // основании» (ADR-0135).
             const bool popupIcon = child.popup && !child.picture.empty() &&
-                                   child.title != u"Создать на основании";
+                                   child.buttonRepresentation != u"Text";
             const bool iconOnly = (child.buttonRepresentation == u"Picture" &&
                                    !child.popup && !child.defaultButton) ||
                                   popupIcon;
@@ -2630,7 +2681,22 @@ QWidget* FormView::buildTableCommandBarWidget(const v8::form::Item& item) {
     return bar == nullptr ? nullptr : buildCommandBarWidget(*bar);
 }
 
-QWidget* FormView::buildDecorationWidget(const v8::form::Item& item) {    auto* label = new v8::formui::Label(itemLabel(item), previewContent_);
+QWidget* FormView::buildDecorationWidget(const v8::form::Item& item) {
+    // Декорация-картинка: у 1С это значок без подписи (предупреждение о
+    // контрагенте, пиктограмма «Внимание»), поэтому вместо текста рисуется
+    // растром.  Неизвестную картинку показываем пустым местом: выдуманный
+    // значок хуже, чем его отсутствие.
+    if (!item.picture.empty() && item.title.empty()) {
+        const v8::formui::Glyph glyph = buttonGlyph(item);
+        auto* icon = new v8::formui::Label(QString(), previewContent_);
+        if (glyph != v8::formui::Glyph::None) {
+            icon->setPixmap(v8::formui::glyphPixmap(glyph, 16));
+            icon->setFixedSize(16, 16);
+        }
+        icon->setToolTip(toQString(item.picture));
+        return icon;
+    }
+    auto* label = new v8::formui::Label(itemLabel(item), previewContent_);
     label->setWordWrap(true);
     if (!item.title.empty()) {
         label->setBold(true);

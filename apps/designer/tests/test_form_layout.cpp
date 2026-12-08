@@ -178,3 +178,21 @@ V8_TEST(form_layout_pages_fill_free_height) {
     CHECK(!v8::formui::layout::growsVertically(sums));
     CHECK(v8::formui::layout::growsVertically(field));
 }
+
+V8_TEST(form_layout_picture_replaces_popup_caption) {
+    // Подменю с картинкой 1С рисует пиктограммой, подпись оставляет в
+    // подсказке; `Representation=Text` («Создать на основании») — подписью, а
+    // без картинки пиктограммы нет вовсе (ADR-0135).
+    v8::form::Item popup = item(v8::form::ItemType::Group);
+    popup.picture = u"StdPicture.Print";
+    CHECK(v8::formui::layout::showsPicture(popup));
+
+    popup.buttonRepresentation = u"Text";
+    CHECK(!v8::formui::layout::showsPicture(popup));
+
+    v8::form::Item plain = item(v8::form::ItemType::Button);
+    CHECK(!v8::formui::layout::showsPicture(plain));
+    plain.picture = u"CommonPicture.Отчеты";
+    plain.buttonRepresentation = u"Picture";
+    CHECK(v8::formui::layout::showsPicture(plain));
+}
