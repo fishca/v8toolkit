@@ -6,7 +6,9 @@
 #include <QVariant>
 
 #include <functional>
+#include <string>
 #include <utility>
+#include <vector>
 #include <QWidget>
 
 #include "v8/form/form.h"
@@ -43,6 +45,12 @@ public:
     /// и вид значения.  Перечитывание формы после правки сохраняет описание,
     /// поэтому подписи не пропадают.
     void setObjectInfo(const v8::form::ObjectInfo& info);
+
+    /// Имена элементов стиля конфигурации (GUID → имя): двоичная форма хранит
+    /// ссылку на стиль GUID-ом (`style-guid:…`), а раскраска знает только имя
+    /// (`style:ИтогиФон`).  Пустая таблица оставляет ссылки как есть.
+    void setStyleNames(
+        std::vector<std::pair<std::u16string, std::u16string>> names);
 
     /// Открывает страницу формы по индексу — для снимков и проверки
     /// отрисовки конкретной вкладки без кликов мышью.
@@ -138,6 +146,8 @@ private:
     v8::form::Form savedForm_;
     /// Описание объекта для формы из базы: UUID реквизитов → подписи.
     v8::form::ObjectInfo objectInfo_;
+    /// Имена элементов стиля конфигурации: GUID → имя (style-guid → style:имя).
+    std::vector<std::pair<std::u16string, std::u16string>> styleNames_;
     QString title_;
     QString elementName_;
     QLabel* hint_ = nullptr;

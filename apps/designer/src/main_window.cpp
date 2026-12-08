@@ -96,6 +96,7 @@
 #include "v8/bsl/parser.h"
 #include "v8/form/form.h"
 #include "v8/form/form_dump_create.h"
+#include "v8/form/form_styles.h"
 #include "v8/metadata/config_writer.h"
 #include "v8/metadata/platform_cache.h"
 #include "v8/metadata/object_view.h"
@@ -1529,6 +1530,9 @@ bool MainWindow::openPath(const QString& path, FailureReport report) {
     rootModulesLoaded_ = false;
 
     const v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    // Таблица стилей нужна форме из .1CD: ссылки на элемент стиля записаны
+    // GUID-ом, а имя («ИтогиФон») знает только конфигурация.
+    styleNames_ = v8::form::styleNamesFromConfiguration(configuration);
     populateCfTree();
     showCfProperties(nullptr);
 
@@ -8574,6 +8578,7 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
     if (objectInfo != nullptr) {
         view->setObjectInfo(*objectInfo);
     }
+    view->setStyleNames(styleNames_);
     if (!catalogName.isEmpty() && !formName.isEmpty()) {
         view->setAddFieldHandler([this, catalogName, formName](const QString& group) {
             addFieldToFormInDatabase(catalogName, formName, group);

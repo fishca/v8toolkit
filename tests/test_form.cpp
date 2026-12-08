@@ -7,7 +7,9 @@
 #include "v8/base/string_utils.h"
 #include "v8/form/form.h"
 #include "v8/form/form_dump_create.h"
+#include "v8/form/form_styles.h"
 #include "v8/form/form_xml_writer.h"
+#include "v8/metadata/cf_configuration.h"
 #include "v8/xml/document.h"
 
 #include <filesystem>
@@ -66,9 +68,13 @@ std::u16string itemRef(int id) {
 
 /// Поле: вид поля — целое перед именем, заголовок/подсказка — через три
 /// поля после TitleLocation, видимость — через 37 полей после имени.
+/// `extra` — дополнительные записи в конце узла (запись макета {36,…},
+/// блок картинки и т.п.): именно среди них двоичная форма хранит размеры,
+/// цвета и пределы ширины поля.
 std::u16string fieldItem(int id, std::u16string_view name, int fieldKind,
                          std::u16string_view title, int titleLocation, bool visible,
-                         std::u16string_view choice = {}, std::u16string_view dataPath = {}) {
+                         std::u16string_view choice = {}, std::u16string_view dataPath = {},
+                         const std::vector<std::u16string>& extra = {}) {
     std::vector<std::u16string> fields(44, u"0");
     fields[0] = u"37";
     fields[1] = itemRef(id);
@@ -84,6 +90,27 @@ std::u16string fieldItem(int id, std::u16string_view name, int fieldKind,
         // Путь к данным поля — одиннадцатое поле записи (имя — шестое).
         fields[11] = std::u16string(dataPath);
     }
+    fields.insert(fields.end(), extra.begin(), extra.end());
+    return joinSlots(fields);
+}
+
+/// Запись макета поля `{36,…}`: формат значения (1), ширина (2), высота (3),
+/// растяжение (4, 5), многострочность (8), цвета текста и фона (37, 38).
+/// Как и в настоящей форме, второй элемент — список формата, поэтому размеры
+/// стоят со сдвигом на один.
+std::u16string fieldLayoutRecord(int width, int height, int hStretch, int vStretch,
+                                 int multiLine, std::u16string_view textColor = u"{3,4,{0}}",
+                                 std::u16string_view backColor = u"{3,4,{0}}") {
+    std::vector<std::u16string> fields(66, u"0");
+    fields[0] = u"36";
+    fields[1] = u"{3,0}";
+    fields[2] = number(width);
+    fields[3] = number(height);
+    fields[4] = number(hStretch);
+    fields[5] = number(vStretch);
+    fields[8] = number(multiLine);
+    fields[37] = std::u16string(textColor);
+    fields[38] = std::u16string(backColor);
     return joinSlots(fields);
 }
 
@@ -157,10 +184,16 @@ std::u16string pageBlock(int pageMode, bool showTitle) {
     return joinSlots(fields);
 }
 
+/// Группа: вид группы — целое перед именем, заголовок и подсказка — сразу
+/// после имени, узел макета — двадцатое поле.  Ширина и высота двоичной формы
+/// стоят через шесть и семь полей после имени, поэтому `widthUnits` и
+/// `heightUnits` занимают двенадцатое и тринадцатое поля.
 std::u16string groupItem(int id, std::u16string_view name, int groupKind,
                          std::u16string_view title,
                          const std::vector<std::u16string>& children,
-                         std::u16string_view layout = {}) {
+                         std::u16string_view layout = {}, int widthUnits = 0,
+                         int heightUnits = 0, int tailHorizontalAlign = -1,
+                         int tailVerticalAlign = -1) {
     std::vector<std::u16string> fields(22, u"0");
     fields[0] = u"22";
     fields[1] = itemRef(id);
@@ -168,6 +201,16 @@ std::u16string groupItem(int id, std::u16string_view name, int groupKind,
     fields[6] = std::u16string(name);
     fields[7] = localized(title);
     fields[8] = localized(u"");
+    fields[12] = number(widthUnits);
+    fields[13] = number(heightUnits);
+    if (tailHorizontalAlign >= 0) {
+        // «Хвост» записи группы: третье с конца поле — GroupHorizontalAlign,
+        // второе — GroupVerticalAlign (считая, что дочерних элементов нет).
+        fields[19] = number(tailHorizontalAlign);
+    }
+    if (tailVerticalAlign >= 0) {
+        fields[20] = number(tailVerticalAlign);
+    }
     if (!layout.empty()) {
         fields[20] = std::u16string(layout);
     }
@@ -1715,4 +1758,81 @@ V8_TEST(object_info_resolves_binary_guid_data_paths) {
     CHECK_EQ(form.items[1].synonym, u"Номер");
     CHECK_EQ(form.items[2].children[0].synonym, u"Сумма расхода");
     CHECK(form.items[2].children[0].valueKind == v8::form::ValueKind::Number);
+}
+
+V8_TEST(form_binary_field_layout_sizes_stretch_and_colors) {
+    // Двоичная форма не пишет у поля Width/Height и цвета тегами: они лежат в
+    // записи макета {36,…}.  Без этого поля панели итогов выходили шире, чем
+    // в 1С, а «Отклонено» теряло красный цвет.
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"Отклонено", 2, u"", 0, true, {}, {},
+                  {fieldLayoutRecord(10, 0, 2, 2, 2, u"{3,3,{-16}}")}),
+    };
+    const std::vector<std::u16string> attributes = {
+        attributeEntry(1, u"Отклонено", u"Отклонено"),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, attributes),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 1u);
+    if (form.items.size() != 1u) {
+        return;
+    }
+    const v8::form::Item& field = form.items[0];
+    CHECK_EQ(field.widthUnits, 10);
+    CHECK_EQ(field.heightUnits, -1);
+    // 2 — значение по умолчанию: платформа тег растяжения не пишет.
+    CHECK(!field.hasHorizontalStretch);
+    CHECK(!field.hasVerticalStretch);
+    CHECK(!field.multiLine);
+    CHECK_EQ(field.textColor, u"style:SpecialTextColor");
+    CHECK(field.backColor.empty());
+}
+
+V8_TEST(form_binary_group_width_alignment_and_style) {
+    // Подвал 1С: «Итого» — всплывающая группа шириной 40 единиц, прижатая
+    // вправо, а панель итогов залита элементом стиля (ссылка GUID-ом).
+    const std::u16string styleLayout = [] {
+        std::vector<std::u16string> fields(29, u"0");
+        fields[0] = u"29";
+        fields[1] = u"1";
+        fields[9] = u"{3,3,{0,028b37cc-5308-4fe2-bdd2-c905bef3e060}}";
+        return joinSlots(fields);
+    }();
+    const std::vector<std::u16string> items = {
+        groupItem(1, u"ГруппаСуммы", 5, u"Итого", {}, styleLayout),
+        groupItem(2, u"ГруппаИтого", 5, u"Итого", {}, {}, 40, 0, 2),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 2u);
+    if (form.items.size() != 2u) {
+        return;
+    }
+    CHECK_EQ(form.items[0].backColor,
+             u"style-guid:028b37cc-5308-4fe2-bdd2-c905bef3e060");
+    CHECK_EQ(form.items[1].widthUnits, 40);
+    CHECK_EQ(form.items[1].groupHorizontalAlign, 2);
+
+    // Имя стиля знает конфигурация: после applyStyleNames ссылка становится
+    // токеном, который понимает раскраска формы.
+    v8::metadata::cf::Configuration configuration;
+    v8::metadata::cf::Category category;
+    category.guid = u"58848766-36ea-4076-8800-e91eb49590d7";
+    v8::metadata::cf::Object style;
+    style.guid = u"028b37cc-5308-4fe2-bdd2-c905bef3e060";
+    style.name = u"ИтогиФон";
+    category.objects.push_back(style);
+    configuration.categories.push_back(category);
+    v8::form::applyStyleNames(v8::form::styleNamesFromConfiguration(configuration), &form);
+    CHECK_EQ(form.items[0].backColor, u"style:ИтогиФон");
 }

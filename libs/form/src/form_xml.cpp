@@ -295,6 +295,15 @@ Item parseItem(const Node* node) {
     // выбора выглядят иначе, чем в платформе.
     item.groupHorizontalAlign = alignmentOf(node, u"GroupHorizontalAlign");
     item.verticalAlign = alignmentOf(node, u"VerticalAlign");
+    // `GroupVerticalAlign` — положение элемента в родителе по вертикали;
+    // у полей панели итогов 1С задаёт его вместо `VerticalAlign`.
+    item.groupVerticalAlign = alignmentOf(node, u"GroupVerticalAlign");
+    if (item.groupVerticalAlign < 0) {
+        item.groupVerticalAlign = item.verticalAlign;
+    }
+    // У группы `VerticalAlign` — выравнивание содержимого, а не положение
+    // в родителе: рендерер раскладывает по нему столбец панели итогов.
+    item.contentVerticalAlign = item.verticalAlign;
     item.horizontalAlign = alignmentOf(node, u"HorizontalAlign");
     item.backColor = elementText(node, u"BackColor");
     item.textColor = elementText(node, u"TextColor");

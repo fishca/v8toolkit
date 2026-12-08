@@ -23,6 +23,7 @@
 #include "v8/bsl/parser.h"
 #include "v8/form/form.h"
 #include "v8/form/form_dump_create.h"
+#include "v8/form/form_styles.h"
 #include "v8/form/form_xml_writer.h"
 #include "v8/metadata/cf_catalog.h"
 #include "v8/metadata/cf_configuration.h"
@@ -1508,6 +1509,24 @@ void printFormItems(const std::vector<v8::form::Item>& items, int depth) {
         if (!item.visible) {
             line += u" · скрыт";
         }
+        if (item.widthUnits > 0 || item.heightUnits > 0) {
+            line += u" · " + (item.widthUnits > 0
+                                  ? u16Number(static_cast<std::uint32_t>(item.widthUnits))
+                                  : std::u16string(u"?"));
+            line += u"×" + (item.heightUnits > 0
+                                ? u16Number(static_cast<std::uint32_t>(item.heightUnits))
+                                : std::u16string(u"?"));
+        }
+        if (!item.backColor.empty()) {
+            line += u" · фон " + item.backColor;
+        }
+        if (!item.textColor.empty()) {
+            line += u" · цвет " + item.textColor;
+        }
+        if (item.groupHorizontalAlign >= 0) {
+            line += u" · выравнивание " +
+                    u16Number(static_cast<std::uint32_t>(item.groupHorizontalAlign));
+        }
         printLine(line);
         printFormItems(item.children, depth + 1);
     }
@@ -1675,6 +1694,11 @@ int runCfForm(const std::filesystem::path& path, const std::string& objectQuery,
         printError(u"Форма «" + entry->displayName() + u"» не разобрана: " + error);
         return 1;
     }
+    // Ссылки на элементы стиля записаны GUID-ом: имя знает конфигурация,
+    // и без него в дереве видны только `style-guid:…`.
+    v8::form::applyStyleNames(v8::form::styleNamesFromConfiguration(
+                                  reader->configuration()),
+                              &form);
 
     printLine(u"Объект:     " + object->displayName());
     printLine(u"Форма:      " + entry->displayName());

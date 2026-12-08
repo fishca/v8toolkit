@@ -1,5 +1,6 @@
 #include "form_view.h"
 
+#include "v8/form/form_styles.h"
 #include "v8/form/form_xml_writer.h"
 
 #include "form_field_dialog.h"
@@ -147,19 +148,33 @@ QString humanizeName(const std::u16string& name) {
 
 /// Цвет панели итогов и служебных значений из `<BackColor>`/`<TextColor>`
 /// формы.  1С хранит ссылку на элемент стиля (`style:ИтогиФон`), а не цвет:
-/// просмотрщик берёт соответствующий цвет своей гаммы.
+/// просмотрщик берёт соответствующий цвет своей гаммы.  Двоичная форма пишет
+/// ещё и абсолютный цвет (`#RRGGBB`) или web-цвет (`web:Gainsboro`).
 QColor styleTokenColor(const std::u16string& token) {
     if (token.empty()) {
         return {};
     }
-    if (token == u"style:ИтогиФон") {
-        return v8::formui::style::kHover;
+    if (token.compare(0, 5, u"style") == 0) {
+        if (token == u"style:ИтогиФон" || token == u"style:ИтогиФонГруппы") {
+            return v8::formui::style::kHover;
+        }
+        if (token == u"style:SpecialTextColor") {
+            return v8::formui::style::kDanger;
+        }
+        if (token == u"style:ГиперссылкаЦвет") {
+            return v8::formui::style::kLink;
+        }
+        return {};
     }
-    if (token == u"style:SpecialTextColor") {
-        return v8::formui::style::kDanger;
+    if (token.front() == u'#') {
+        const QColor color(toQString(token));
+        return color.isValid() ? color : QColor();
     }
-    if (token == u"style:ГиперссылкаЦвет") {
-        return v8::formui::style::kLink;
+    if (token.compare(0, 4, u"web:") == 0) {
+        // Имена web-цветов 1С — стандартные имена SVG, их понимает QColor.
+        const QColor color(
+            toQString(std::u16string(token.begin() + 4, token.end())));
+        return color.isValid() ? color : QColor();
     }
     return {};
 }
@@ -535,6 +550,9 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
     if (!objectInfo_.name.empty()) {
         v8::form::applyObjectInfo(objectInfo_, &next);
     }
+    // Двоичная форма ссылается на стиль GUID-ом; имя элемента стиля знает
+    // конфигурация, и без него серых панелей и служебных цветов не видно.
+    v8::form::applyStyleNames(styleNames_, &next);
     form_ = next;
     savedForm_ = next;
     title_ = title;
@@ -565,6 +583,17 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
 
 void FormView::setObjectInfo(const v8::form::ObjectInfo& info) {
     objectInfo_ = info;
+}
+
+void FormView::setStyleNames(
+    std::vector<std::pair<std::u16string, std::u16string>> names) {
+    styleNames_ = std::move(names);
+    if (!form_.items.empty() && previewContent_ != nullptr) {
+        // Форма могла быть показана до того, как база отдала таблицу стилей.
+        v8::form::applyStyleNames(styleNames_, &form_);
+        savedForm_ = form_;
+        fillPreview();
+    }
 }
 
 void FormView::selectFormPage(int index) {
@@ -1747,13 +1776,16 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
             // выключенном растяжении Width фиксирует ширину.
             const int weight = horizontalWeight(child);
             rowLayout->addWidget(widget, weight);
-            // VerticalAlignBottom ставит «Отклонено» в нижнюю строку панели
-            // итогов, где соседние колонки занимают две строки.
-            if (child.verticalAlign == 2) {
+            // GroupVerticalAlign ставит «Отклонено» в нижнюю строку панели
+            // итогов, где соседние колонки занимают две строки; у формы из
+            // XML его заменяет VerticalAlign.
+            const int rowAlign = child.groupVerticalAlign >= 0 ? child.groupVerticalAlign
+                                                               : child.verticalAlign;
+            if (rowAlign == 2) {
                 rowLayout->setAlignment(widget, Qt::AlignBottom);
-            } else if (child.verticalAlign == 1) {
+            } else if (rowAlign == 1) {
                 rowLayout->setAlignment(widget, Qt::AlignVCenter);
-            } else if (child.verticalAlign == 0) {
+            } else if (rowAlign == 0) {
                 rowLayout->setAlignment(widget, Qt::AlignTop);
             }
             anyStretch = anyStretch || weight > 0;
@@ -1774,6 +1806,14 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
     const int savedCaptionWidth = captionWidth_;
     captionWidth_ = captionColumnWidth(item.children);
     bool anyStretch = false;
+    // Выравнивание содержимого группы по вертикали (`VerticalAlign` в XML,
+    // 18-е поле узла макета): низ оставляет пустое место сверху, поэтому
+    // «Отклонено» встаёт во вторую строку панели итогов.
+    const bool alignBottom = item.contentVerticalAlign == 2;
+    const bool alignCenter = item.contentVerticalAlign == 1;
+    if (alignBottom || alignCenter) {
+        body->addStretch(1);
+    }
     for (const v8::form::Item& child : item.children) {
         if (!child.visible) {
             continue;
@@ -1790,23 +1830,26 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
         }
         anyStretch = anyStretch || weight > 0;
         // Выравнивание по горизонтали внутри вертикального контейнера:
-        // ссылка «Итого» прижата вправо, серая панель итогов занимает ширину
-        // содержимого, а не всей формы.
+        // ссылка «Итого» прижата вправо, серая панель итогов без явной ширины
+        // занимает всю строку (в 1С она тянется до правого края страницы),
+        // панель с явной шириной — по своему GroupHorizontalAlign.
         Qt::Alignment alignment;
-        if (child.behavior == v8::form::GroupBehavior::PopUp) {
+        const bool fullWidthPanel =
+            !child.backColor.empty() && child.widthUnits <= 0;
+        const bool alignedPanel = child.behavior == v8::form::GroupBehavior::PopUp ||
+                                  !child.backColor.empty();
+        if (!fullWidthPanel && alignedPanel) {
             if (child.groupHorizontalAlign == 2) {
                 alignment = Qt::AlignRight;
             } else if (child.groupHorizontalAlign == 1) {
                 alignment = Qt::AlignHCenter;
             }
-        } else if (!child.backColor.empty()) {
-            alignment = Qt::AlignLeft;
         }
         body->addWidget(widget, weight, alignment);
         hasChildren = true;
     }
     captionWidth_ = savedCaptionWidth;
-    if (!anyStretch) {
+    if (!alignBottom && (!anyStretch || alignCenter)) {
         body->addStretch(1);
     }
     return hasChildren;

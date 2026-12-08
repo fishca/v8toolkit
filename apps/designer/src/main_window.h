@@ -2,6 +2,8 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include <QHash>
@@ -512,6 +514,9 @@ private:
 
     std::unique_ptr<v8::metadata::cf::Reader> cfReader_;
     QString cfPath_;
+    /// Имена элементов стиля конфигурации: GUID → имя.  Двоичная форма
+    /// ссылается на стиль GUID-ом, а раскраска формы знает только имя.
+    std::vector<std::pair<std::u16string, std::u16string>> styleNames_;
     QTreeWidget* tree_ = nullptr;
     QLineEdit* treeFilter_ = nullptr;
     QLabel* treeHint_ = nullptr;

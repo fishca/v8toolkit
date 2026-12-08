@@ -448,6 +448,448 @@ FieldKind fieldKindFromCode(int code) {
     }
 }
 
+// Запись макета поля: список не короче восьми полей, первый элемент которого —
+// код раскладки.  Код зависит от вида поля: поле ввода — 36 или 32, надпись и
+// флажок — 11, поле-картинка — 10, календарь — 6.  Остальные виды записываются
+// теми же записями с другими кодами (13 — табличный документ, 5 — текстовый,
+// 3 — графсхема и HTML, 1 — диаграмма, 2 — ползунок, 4 — индикатор).  Сверено
+// с Form.xml на формах «Авансового отчёта» УТ 11.5.22 и БП 3.0.
+bool isFieldLayoutCode(FieldKind kind, std::u16string_view code) {
+    switch (kind) {
+    case FieldKind::Input:
+        return code == u"36" || code == u"32";
+    case FieldKind::Label:
+    case FieldKind::CheckBox:
+        return code == u"11";
+    case FieldKind::Picture:
+        return code == u"10";
+    case FieldKind::Calendar:
+        return code == u"6";
+    case FieldKind::SpreadSheetDocument:
+        return code == u"13";
+    case FieldKind::TextDocument:
+        return code == u"5";
+    case FieldKind::GraphicalSchema:
+    case FieldKind::HTMLDocument:
+        return code == u"3";
+    case FieldKind::Chart:
+        return code == u"1";
+    case FieldKind::TrackBar:
+        return code == u"2";
+    case FieldKind::ProgressBar:
+        return code == u"4";
+    default:
+        // Вид не прочитался — принимаем записи тех видов, у которых размеры
+        // стоят на первых местах.
+        return code == u"36" || code == u"32" || code == u"11" || code == u"10"
+            || code == u"6";
+    }
+}
+
+// Растяжение (HorizontalStretch/VerticalStretch) записано только у полей
+// ввода (36 и 32), надписей и флажков (11), поля-картинки (10) и календаря (6):
+// у остальных видов на этих местах стоят другие числа.
+bool fieldLayoutHasStretch(std::u16string_view code) {
+    return code == u"36" || code == u"32" || code == u"11" || code == u"10"
+        || code == u"6";
+}
+
+// Блок пределов размера: AutoMaxWidth, MaxWidth, (поле не используется),
+// AutoMaxHeight, MaxHeight.  Начало блока зависит от вида поля и кода записи:
+// у поля ввода — сорок девятое поле, у надписи и флажка — пятнадцатое,
+// у HTML-документа — шестое, у форматированного документа — одиннадцатое,
+// у поля табличного документа — двадцатое.
+int fieldLimitsBlockStart(FieldKind kind, std::u16string_view code) {
+    switch (kind) {
+    case FieldKind::Input:
+        return code == u"36" || code == u"32" ? 49 : -1;
+    case FieldKind::Label:
+    case FieldKind::CheckBox:
+        return code == u"11" ? 15 : -1;
+    case FieldKind::HTMLDocument:
+        return code == u"3" ? 6 : -1;
+    case FieldKind::FormattedDocument:
+        return code == u"1" ? 11 : -1;
+    case FieldKind::SpreadSheetDocument:
+        return code == u"13" ? 20 : -1;
+    default:
+        return -1;
+    }
+}
+
+/// Запись макета поля: ищется по коду раскладки, а не по номеру поля, потому
+/// что запись стоит на разных местах в зависимости от вида поля и его
+/// необязательных блоков (действия, картинки, подсказки).
+const TextNode* findFieldLayoutRecord(const TextNode& node, FieldKind kind,
+                                      std::u16string* code) {
+    for (const TextNode& child : node.children) {
+        if (!child.isList() || child.children.size() < 8) {
+            continue;
+        }
+        const TextNode* first = child.child(0);
+        if (first == nullptr || !first->isScalar()) {
+            continue;
+        }
+        const std::u16string value = first->scalar();
+        if (!isFieldLayoutCode(kind, value)) {
+            continue;
+        }
+        if (code != nullptr) {
+            *code = value;
+        }
+        return &child;
+    }
+    return nullptr;
+}
+
+/// Целое поле записи: -1, если поле отсутствует или записано не числом.
+int slotInteger(const TextNode& record, std::size_t index) {
+    const TextNode* child = record.child(index);
+    if (child == nullptr || !child->isInteger()) {
+        return -1;
+    }
+    return toInt(child->toInteger());
+}
+
+/// Признак растяжения: 0 — false, 1 — true, 2 — значение по умолчанию
+/// (платформа тег в Form.xml не пишет).
+void readStretchFlag(int code, bool* value, bool* present) {
+    if (code != 0 && code != 1) {
+        return;
+    }
+    *value = code == 1;
+    *present = true;
+}
+
+// ---------------------------------------------------------------- цвета ----
+
+// Запись цвета `{3, режим, …}`:
+//   0 — абсолютный цвет числом (0x00BBGGRR, как COLORREF Windows);
+//   2 — web-цвет номером известного цвета (48 — Gainsboro);
+//   3 — ссылка на стиль: `{0, GUID}` у стиля конфигурации, `{код}` у стиля
+//       платформы (отрицательное число);
+//   4 — цвет не задан.
+// Стилем называется и элемент стиля конфигурации («ИтогиФон»), и стиль
+// платформы («SpecialTextColor»); имя первого ещё неизвестно на этом слое,
+// поэтому оно записывается токеном `style-guid:<GUID>` и раскрывается
+// `applyStyleNames` по конфигурации.
+const std::pair<int, const char16_t*>* platformStyleNames() {
+    static const std::pair<int, const char16_t*> kNames[] = {
+        {-1, u"FormBackColor"},
+        {-16, u"SpecialTextColor"},
+        {-22, u"BorderColor"},
+        {-23, u"ToolTipBackColor"},
+        {-35, u"TableHeaderBackColor"},
+        {-46, u"AccentColor"},
+        {0, nullptr},
+    };
+    return kNames;
+}
+
+std::u16string webColorName(int index) {
+    static const std::pair<int, const char16_t*> kColors[] = {
+        {8, u"Black"},        {10, u"Blue"},        {20, u"Cream"},
+        {21, u"Crimson"},     {23, u"DarkBlue"},    {26, u"DarkGray"},
+        {33, u"DarkRed"},     {37, u"DarkSlateGray"}, {44, u"FireBrick"},
+        {46, u"ForestGreen"}, {48, u"Gainsboro"},   {49, u"GhostWhite"},
+        {50, u"Gold"},        {52, u"Gray"},        {53, u"Green"},
+        {55, u"HoneyDew"},    {64, u"LemonChiffon"}, {67, u"LightCyan"},
+        {71, u"LightGray"},   {72, u"LightPink"},   {79, u"LightYellow"},
+        {84, u"Maroon"},      {87, u"MediumGray"},  {98, u"MistyRose"},
+        {105, u"Orange"},     {119, u"Red"},        {128, u"Silver"},
+        {130, u"SlateBlue"},  {134, u"SteelBlue"},  {138, u"Tomato"},
+        {140, u"Violet"},     {141, u"VioletRed"},  {144, u"WhiteSmoke"},
+        {145, u"Yellow"},
+    };
+    for (const auto& color : kColors) {
+        if (color.first == index) {
+            return color.second;
+        }
+    }
+    return {};
+}
+
+std::u16string absoluteColorText(std::int64_t color) {
+    if (color <= 0) {
+        return {};
+    }
+    constexpr char16_t kDigits[] = u"0123456789ABCDEF";
+    const auto byte = [](std::int64_t value, int shift) {
+        return static_cast<int>((value >> shift) & 0xFF);
+    };
+    std::u16string text = u"#";
+    for (const int component : {byte(color, 0), byte(color, 8), byte(color, 16)}) {
+        text += kDigits[(component >> 4) & 0x0F];
+        text += kDigits[component & 0x0F];
+    }
+    return text;
+}
+
+std::u16string colorFromRecord(const TextNode& record) {
+    if (!record.isList() || record.children.size() < 2) {
+        return {};
+    }
+    const TextNode* tag = record.child(0);
+    if (tag == nullptr || !tag->isScalar() || tag->scalar() != u"3") {
+        return {};
+    }
+    const TextNode* modeNode = record.child(1);
+    if (modeNode == nullptr || !modeNode->isScalar()) {
+        return {};
+    }
+    const std::u16string mode = modeNode->scalar();
+    const TextNode* payload = record.child(2);
+    if (mode == u"0" || mode == u"2") {
+        const TextNode* value =
+            payload != nullptr && payload->isList() ? payload->child(0) : nullptr;
+        if (value == nullptr || !value->isInteger()) {
+            return {};
+        }
+        if (mode == u"2") {
+            const std::u16string name = webColorName(toInt(value->toInteger()));
+            return name.empty() ? std::u16string() : u"web:" + name;
+        }
+        return absoluteColorText(value->toInteger());
+    }
+    if (mode != u"3" || payload == nullptr || !payload->isList()) {
+        return {};
+    }
+    if (payload->children.size() >= 2 && payload->child(1)->isGuid()) {
+        return u"style-guid:" + payload->child(1)->normalizedGuid();
+    }
+    const TextNode* code = payload->child(0);
+    if (code != nullptr && code->isInteger()) {
+        const int value = toInt(code->toInteger());
+        for (const auto* style = platformStyleNames();
+             style->second != nullptr; ++style) {
+            if (style->first == value) {
+                return std::u16string(u"style:") + style->second;
+            }
+        }
+    }
+    return {};
+}
+
+std::u16string colorAt(const TextNode& record, std::size_t index) {
+    const TextNode* child = record.child(index);
+    return child == nullptr ? std::u16string() : colorFromRecord(*child);
+}
+
+// ------------------------------------------------------------- геометрия ----
+
+// Размеры и оформление поля лежат в записи макета: ширина и высота — второе
+// и третье поля (или третье и четвёртое, если второе — формат значения).
+// Цвета текста и фона стоят у поля ввода на 37/38 месте, у надписи — на 8/9,
+// у поля-картинки — на 10/11.  Пределы ширины — в блоке limits.
+void readFieldGeometry(const TextNode& node, Item* item) {
+    std::u16string code;
+    const TextNode* layout = findFieldLayoutRecord(node, item->fieldKind, &code);
+    if (layout == nullptr) {
+        return;
+    }
+    const TextNode* second = layout->child(1);
+    const std::size_t base = second != nullptr && second->isList() ? 2 : 1;
+    int width = slotInteger(*layout, base);
+    int height = slotInteger(*layout, base + 1);
+    // У редких видов запись хранит действующие размеры, а не заданные:
+    // графсхема, табличный и текстовый документ, диаграмма — 50×10, ползунок
+    // и индикатор — высоту 1.  Платформа эти умолчания в Form.xml не пишет.
+    if (code == u"13" || code == u"3") {
+        if (width == 50) {
+            width = -1;
+        }
+        if (height == 10) {
+            height = -1;
+        }
+    } else if (code == u"1" || code == u"5") {
+        if (height == 10) {
+            height = -1;
+        }
+    } else if (code == u"4") {
+        if (height == 1) {
+            height = -1;
+        }
+    }
+    if (width > 0) {
+        item->widthUnits = width;
+    }
+    if (height > 0) {
+        item->heightUnits = height;
+    }
+    if (fieldLayoutHasStretch(code) && width >= 0 && height >= 0) {
+        readStretchFlag(slotInteger(*layout, base + 2), &item->horizontalStretch,
+                        &item->hasHorizontalStretch);
+        readStretchFlag(slotInteger(*layout, base + 3), &item->verticalStretch,
+                        &item->hasVerticalStretch);
+    }
+    if (code == u"36" || code == u"32") {
+        const int multiLine = slotInteger(*layout, 8);
+        if (multiLine == 0 || multiLine == 1) {
+            item->multiLine = multiLine == 1;
+        }
+        // Кнопки поля: выбор (12), очистка, переход (15) и список (47).
+        // Значение 2 — умолчание, платформа тег не пишет.
+        const int choice = slotInteger(*layout, 12);
+        if (choice == 0 || choice == 1) {
+            item->choiceButton = choice == 1;
+        }
+        const int open = slotInteger(*layout, 15);
+        if (open == 0 || open == 1) {
+            item->openButton = static_cast<std::int8_t>(open);
+        }
+        const int dropList = slotInteger(*layout, 47);
+        if (dropList == 0 || dropList == 1) {
+            item->dropListButton = static_cast<std::int8_t>(dropList);
+        }
+        const int textEdit = slotInteger(*layout, 41);
+        if (textEdit == 0 || textEdit == 1) {
+            item->textEdit = textEdit == 1;
+        }
+        item->listChoiceMode = slotInteger(*layout, 19) == 1;
+        item->textColor = colorAt(*layout, 37);
+        item->backColor = colorAt(*layout, 38);
+    } else if (code == u"11" || code == u"6") {
+        item->textColor = colorAt(*layout, 8);
+        item->backColor = colorAt(*layout, 9);
+    } else if (code == u"10") {
+        item->textColor = colorAt(*layout, 10);
+        item->backColor = colorAt(*layout, 11);
+        item->hyperlink = slotInteger(*layout, 8) == 1;
+    }
+    const int limits = fieldLimitsBlockStart(item->fieldKind, code);
+    if (limits >= 0) {
+        // `AutoMaxWidth` платформа пишет только значением false: единица —
+        // умолчание, и в Form.xml тега тогда нет.
+        if (slotInteger(*layout, limits) == 0) {
+            item->hasAutoMaxWidth = true;
+            item->autoMaxWidth = false;
+        }
+        const int maxWidth = slotInteger(*layout, limits + 1);
+        if (maxWidth > 0) {
+            item->hasMaxWidth = true;
+            item->maxWidthUnits = maxWidth;
+        }
+    }
+}
+
+// Ширина, высота и растяжение группы — через шесть..девять полей после имени
+// (сверено с Form.xml на группах «Авансового отчёта»).
+void readGroupGeometry(const TextNode& node, std::size_t nameIndex, Item* item) {
+    if (nameIndex == kNoIndex) {
+        return;
+    }
+    const int width = integerChild(node, nameIndex + 6);
+    if (width > 0) {
+        item->widthUnits = width;
+    }
+    const int height = integerChild(node, nameIndex + 7);
+    if (height > 0) {
+        item->heightUnits = height;
+    }
+    readStretchFlag(integerChild(node, nameIndex + 8), &item->horizontalStretch,
+                    &item->hasHorizontalStretch);
+    readStretchFlag(integerChild(node, nameIndex + 9), &item->verticalStretch,
+                    &item->hasVerticalStretch);
+}
+
+// Таблица: ширина и высота — через 14 и 15 полей после имени, растяжение —
+// через 16 и 17 и только когда заданы оба размера (платформа пишет его только
+// тогда, когда размер задан разработчиком).
+void readTableGeometry(const TextNode& node, std::size_t nameIndex, Item* item) {
+    if (nameIndex == kNoIndex) {
+        return;
+    }
+    const int width = integerChild(node, nameIndex + 14);
+    if (width > 0) {
+        item->widthUnits = width;
+    }
+    const int height = integerChild(node, nameIndex + 15);
+    if (height > 0) {
+        item->heightUnits = height;
+    }
+    if (item->widthUnits > 0 && item->heightUnits > 0) {
+        readStretchFlag(integerChild(node, nameIndex + 16), &item->horizontalStretch,
+                        &item->hasHorizontalStretch);
+        readStretchFlag(integerChild(node, nameIndex + 17), &item->verticalStretch,
+                        &item->hasVerticalStretch);
+    }
+}
+
+// Декорация: ширина и высота — через четыре и пять полей после имени,
+// растяжение — через шесть и семь.
+void readDecorationGeometry(const TextNode& node, std::size_t nameIndex, Item* item) {
+    if (nameIndex == kNoIndex) {
+        return;
+    }
+    const int width = integerChild(node, nameIndex + 4);
+    if (width > 0) {
+        item->widthUnits = width;
+    }
+    const int height = integerChild(node, nameIndex + 5);
+    if (height > 0) {
+        item->heightUnits = height;
+    }
+    readStretchFlag(integerChild(node, nameIndex + 6), &item->horizontalStretch,
+                    &item->hasHorizontalStretch);
+    readStretchFlag(integerChild(node, nameIndex + 7), &item->verticalStretch,
+                    &item->hasVerticalStretch);
+}
+
+// Выравнивание элемента внутри родителя (GroupHorizontalAlign и
+// GroupVerticalAlign) записано в «хвосте» записи элемента: необязательные
+// вложенные записи (контекстное меню, расширенная подсказка) его не сдвигают.
+// Смещения с конца: у группы — 3 и 2, у декорации — 4 и 3, у поля — 6 и 5,
+// у поля с кодом 35 — третье с конца (вертикального в корпусе не встретилось).
+// 0 — Left/Top, 1 — Center, 2 — Right/Bottom, 3 — Auto (тег не пишется).
+void readElementAlignment(const TextNode& node, Item* item) {
+    int horizontalFromEnd = -1;
+    int verticalFromEnd = -1;
+    if (isGroupCode(item->typeCode)) {
+        horizontalFromEnd = 3;
+        verticalFromEnd = 2;
+    } else if (isDecorationCode(item->typeCode)) {
+        horizontalFromEnd = 4;
+        verticalFromEnd = 3;
+    } else if (item->typeCode == 35) {
+        horizontalFromEnd = 3;
+    } else if (item->typeCode == 37) {
+        horizontalFromEnd = 6;
+        verticalFromEnd = 5;
+    } else {
+        return;
+    }
+    const int count = static_cast<int>(node.children.size());
+    // У некоторых полей запись заканчивается вложенной записью и её признаком —
+    // они не входят в «хвост», поэтому смещение сдвигается на два слота.
+    int shift = 0;
+    if (count >= 2) {
+        const TextNode* beforeLast = node.child(static_cast<std::size_t>(count - 2));
+        if (beforeLast != nullptr && beforeLast->isList()) {
+            shift = 2;
+        }
+    }
+    const auto tailCode = [&node, count, shift](int fromEnd) {
+        if (fromEnd <= 0) {
+            return -1;
+        }
+        const int index = count - shift - fromEnd;
+        if (index < 0) {
+            return -1;
+        }
+        const TextNode* slot = node.child(static_cast<std::size_t>(index));
+        return slot != nullptr && slot->isInteger() ? toInt(slot->toInteger()) : -1;
+    };
+    const int horizontal = tailCode(horizontalFromEnd);
+    const int vertical = tailCode(verticalFromEnd);
+    if (horizontal >= 0 && horizontal <= 2) {
+        item->groupHorizontalAlign = horizontal;
+    }
+    if (vertical >= 0 && vertical <= 2) {
+        item->groupVerticalAlign = vertical;
+        item->verticalAlign = vertical;
+    }
+}
+
 std::u16string binaryDataPath(const TextNode& node) {
     if (!node.isList() || node.children.size() < 3 ||
         node.children[0].scalar() != u"2") {
@@ -599,20 +1041,6 @@ Item parseItem(const TextNode& node) {
                 item.readOnly = readOnly->toInteger() != 0;
             }
         }
-        if (const TextNode* layout = findLayoutNode(node)) {
-            const int width = layoutInteger(*layout, 2);
-            const int height = layoutInteger(*layout, 3);
-            const int multiLine = layoutInteger(*layout, 8);
-            if (width >= 0) {
-                item.widthUnits = width;
-            }
-            if (height >= 0) {
-                item.heightUnits = height;
-            }
-            if (multiLine >= 0) {
-                item.multiLine = multiLine == 1;
-            }
-        }
     } else if (nameIndex != kNoIndex) {
         // У групп, страниц, декораций, таблиц, кнопок и дополнений панели
         // заголовок и подсказка — две соседние записи сразу после имени.
@@ -652,6 +1080,11 @@ Item parseItem(const TextNode& node) {
         }
         // Подписи списка выбора (у переключателей — по одной на элемент).
         readChoiceBlock(node, &item.choiceItems);
+        // Размеры, растяжение, пределы ширины и оформление поля — из записи
+        // макета {36,…}: двоичная форма не пишет их в отдельный узел.  Читаются
+        // после вида поля: его код решает, где в записи стоят пределы размера
+        // и цвета (`36` — на 49-м поле, `11` — на 15-м).
+        readFieldGeometry(node, &item);
     }
 
     // Ориентация группы — второй элемент узла макета (1 — горизонтальная).
@@ -676,6 +1109,17 @@ Item parseItem(const TextNode& node) {
             if (showTitle >= 0) {
                 item.showTitle = showTitle != 0;
             }
+            // Выравнивание содержимого группы: 17-е поле — горизонтальное,
+            // 18-е — вертикальное (0 — Left/Top, 1 — Center, 2 — Right/Bottom;
+            // 3 — Auto, платформа свойства не пишет).
+            const int contentHorizontal = layoutInteger(*layout, 17);
+            if (contentHorizontal >= 0 && contentHorizontal <= 2) {
+                item.horizontalAlign = contentHorizontal;
+            }
+            const int contentVertical = layoutInteger(*layout, 18);
+            if (contentVertical >= 0 && contentVertical <= 2) {
+                item.contentVerticalAlign = contentVertical;
+            }
             const int behaviorCode = layoutInteger(*layout, 28);
             const int collapsedSwitch = layoutInteger(*layout, 12);
             // Начальное состояние раскрытия группы (Collapsed) — двенадцатое
@@ -699,7 +1143,12 @@ Item parseItem(const TextNode& node) {
                 item.behavior = GroupBehavior::Usual;
                 item.hasBehavior = true;
             }
+            // Фон группы лежит в узле макета девятым полем и записан ссылкой
+            // на элемент стиля (`style:ИтогиФон`) или абсолютным цветом.
+            // У обычной группы это заливка панели итогов.
+            item.backColor = colorAt(*layout, 9);
         }
+        readGroupGeometry(node, nameIndex, &item);
     }
 
     // Ориентация страницы: у тега Page нет узла макета {29,…} обычной группы,
@@ -737,6 +1186,13 @@ Item parseItem(const TextNode& node) {
         if (const TextNode* path = node.child(nameIndex + 6)) {
             parsePathIds(*path, &item);
         }
+        readTableGeometry(node, nameIndex, &item);
+    }
+    // Декорация: размеры и цвет текста — те же «хвостовые» смещения после
+    // имени, что у полей, но со своими номерами.
+    if (isDecorationCode(item.typeCode) && nameIndex != kNoIndex) {
+        readDecorationGeometry(node, nameIndex, &item);
+        item.textColor = colorAt(node, nameIndex + 8);
     }
 
     // Класс элемента: один и тот же тег Form.xml платформа писала разными
@@ -761,6 +1217,10 @@ Item parseItem(const TextNode& node) {
     } else {
         item.type = ItemType::Other;
     }
+
+    // Положение элемента в родителе (GroupHorizontalAlign/GroupVerticalAlign)
+    // читается с конца записи, поэтому делается после всех свойств.
+    readElementAlignment(node, &item);
 
     for (const TextNode& child : node.children) {
         if (isItemNode(child)) {

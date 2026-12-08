@@ -77,10 +77,12 @@ void Group::setCollapsed(bool collapsed) {
 
 void Group::setBackground(const QColor& color) {
     background_ = color;
+    // Панель с фоном в 1С занимает всю ширину контейнера: серая панель
+    // «Состояние ЭДО» тянется до правого края страницы, хотя её поля уже.
+    // Политика Preferred оставляет ширину за раскладкой — родитель может как
+    // растянуть группу, так и прижать её по GroupHorizontalAlign.
     if (color.isValid()) {
-        // Панель с фоном в 1С занимает ширину содержимого, а не всю форму:
-        // «Состояние ЭДО» шире своих полей не растягивается.
-        setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
+        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
     }
     update();
 }
