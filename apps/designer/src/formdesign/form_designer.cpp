@@ -52,7 +52,8 @@ private:
     v8::formdesign::FormDocument after_;
 };
 
-FormDesigner::FormDesigner(QWidget* parent) : QWidget(parent) {
+FormDesigner::FormDesigner(QWidget* parent, bool externalPanels)
+    : QWidget(parent), externalPanels_(externalPanels) {
     setObjectName(QStringLiteral("formDesignerRoot"));
     undo_ = new QUndoStack(this);
     undo_->setUndoLimit(100);
@@ -69,6 +70,16 @@ FormDesigner::FormDesigner(QWidget* parent) : QWidget(parent) {
     newDocument();
 }
 
+FormDesigner::~FormDesigner() {
+    // QUndoStack — QObject-ребёнок и разрушается уже после тела деструктора
+    // конструктора; перед разрушением он может сообщить `canUndoChanged` или
+    // `cleanChanged`, а подписчики ходят в `this`.  Отключаем сигналы, пока
+    // объект ещё жив (Debug иначе падает на проверке типа объекта).
+    if (undo_ != nullptr) {
+        undo_->blockSignals(true);
+    }
+}
+
 void FormDesigner::buildUi() {
     auto* root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
@@ -77,8 +88,12 @@ void FormDesigner::buildUi() {
     auto* splitter = new QSplitter(Qt::Horizontal, this);
     splitter->setObjectName(QStringLiteral("formDesignerSplitter"));
 
-    auto* left = new QWidget(splitter);
-    left->setObjectName(QStringLiteral("formDesignerLeft"));
+    // Левая колонка: палитра «Элементы» над деревом «Структура формы».
+    // Владелец панели — конструктор, но в док-режиме в раскладку окна формы
+    // она не входит: её забирает MainWindow и ставит отдельной панелью.
+    structurePanel_ = new QWidget(this);
+    structurePanel_->setObjectName(QStringLiteral("formDesignerLeft"));
+    auto* left = structurePanel_;
     auto* leftLayout = new QVBoxLayout(left);
     leftLayout->setContentsMargins(10, 10, 10, 10);
     leftLayout->setSpacing(6);
@@ -106,15 +121,25 @@ void FormDesigner::buildUi() {
     canvas_->setMinimumWidth(420);
     centerLayout->addWidget(canvas_, 1);
 
-    inspector_ = new FormInspector(splitter);
+    inspector_ = new FormInspector(this);
 
-    splitter->addWidget(left);
-    splitter->addWidget(center);
-    splitter->addWidget(inspector_);
-    splitter->setStretchFactor(0, 0);
-    splitter->setStretchFactor(1, 1);
-    splitter->setStretchFactor(2, 0);
-    splitter->setSizes({300, 680, 300});
+    if (externalPanels_) {
+        // Панели уходят в доки MainWindow; в окне формы остаётся один холст.
+        // Пока их не забрали, панели спрятаны — иначе они всплыли бы поверх
+        // раскладки нулевого размера.
+        left->hide();
+        inspector_->hide();
+        splitter->addWidget(center);
+        splitter->setStretchFactor(0, 1);
+    } else {
+        splitter->addWidget(left);
+        splitter->addWidget(center);
+        splitter->addWidget(inspector_);
+        splitter->setStretchFactor(0, 0);
+        splitter->setStretchFactor(1, 1);
+        splitter->setStretchFactor(2, 0);
+        splitter->setSizes({300, 680, 300});
+    }
     root->addWidget(splitter, 1);
 
     connect(palette_, &ElementPalette::addRequested, this,

@@ -140,6 +140,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0139](0139-standard-submenu-look.md) | Вид подменю стандартных групп — как у платформы | implemented |
 | [0140](0140-picture-file-from-dump-descriptor.md) | Файл картинки формы — из описателя выгрузки | implemented, выполняет следующий шаг [0136](0136-form-pictures-from-configuration.md) |
 | [0141](0141-picture-decoration-visible.md) | Декорация-картинка видна на форме | implemented |
+| [0143](0143-form-panels-in-docks.md) | Панели формы — в док-панелях оболочки | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

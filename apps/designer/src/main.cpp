@@ -159,6 +159,21 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    // Снимки документации и smoke-прогоны должны видеть стартовую раскладку
+    // доков и размер окна, а не то, что пользователь оставил на этой машине:
+    // иначе один и тот же снимок получается разным на разных машинах.
+    const bool automatedRun =
+        arguments.contains(QStringLiteral("--screenshot")) ||
+        arguments.contains(QStringLiteral("--form-preview-screenshot")) ||
+        arguments.contains(QStringLiteral("--gallery-screenshot")) ||
+        arguments.contains(QStringLiteral("--dialog-screenshot")) ||
+        arguments.contains(QStringLiteral("--menu-screenshot")) ||
+        arguments.contains(QStringLiteral("--smoke-test")) ||
+        arguments.contains(QStringLiteral("--designer-smoke"));
+    if (automatedRun) {
+        qputenv("V8DESIGNER_NO_UI_RESTORE", "1");
+    }
+
     MainWindow window;
     window.show();
     // Тёмная шапка ставится после показа: до создания нативного окна DWM
@@ -547,7 +562,9 @@ int main(int argc, char** argv) {
             }
             const v8::formdesign::Element& field = designer->document().items[0].children[0];
             const QString fieldId = QString::fromStdString(field.id.toAsciiString());
-            auto* inspector = designer->findChild<FormInspector*>();
+            // Инспектор конструктора живёт в док-панели оболочки (ADR-0143),
+            // поэтому его берут у конструктора, а не поиском по дочерним окнам.
+            auto* inspector = designer->formInspector();
             if (inspector == nullptr) {
                 application.exit(1);
                 return;

@@ -387,7 +387,8 @@ protected:
 
 } // namespace
 
-FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(parent) {
+FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool externalPanels)
+    : QWidget(parent) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 10, 12, 10);
     layout->setSpacing(v8::shell::spacing());
@@ -406,7 +407,12 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
 
     auto* splitter = new QSplitter(Qt::Horizontal, formPage);
 
-    auto* leftPanel = new QWidget(splitter);
+    // Панель элементов по умолчанию живёт в доке оболочки: в MDI-окне формы
+    // (а оно на 1280 px шириной ~570 px) боковая колонка оставляла макету
+    // меньше трети ширины.  Без доков (одиночное использование вида) панель
+    // остаётся слева, как раньше.
+    structurePanel_ = new QWidget(this);
+    auto* leftPanel = structurePanel_;
     // 260, а не 460: в окне 1280 конфигуратор отдаёт форме подокно ~560 px, и
     // жёсткие 460 оставляли предпросмотру 90 px — форма из базы выглядела
     // обрезанной, хотя сетка считалась верно.  Панель элементов уступает
@@ -480,11 +486,18 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
     previewPanelLayout->addWidget(previewArea_);
     selectionOverlay_ = new FormSelectionOverlay(previewArea_->viewport());
 
-    splitter->addWidget(leftPanel);
-    splitter->addWidget(previewPanel_);
-    splitter->setStretchFactor(0, 0);
-    splitter->setStretchFactor(1, 1);
-    splitter->setSizes({320, 960});
+    if (externalPanels) {
+        // Панель уходит в левый док MainWindow; в окне формы — только макет.
+        leftPanel->hide();
+        splitter->addWidget(previewPanel_);
+        splitter->setStretchFactor(0, 1);
+    } else {
+        splitter->addWidget(leftPanel);
+        splitter->addWidget(previewPanel_);
+        splitter->setStretchFactor(0, 0);
+        splitter->setStretchFactor(1, 1);
+        splitter->setSizes({320, 960});
+    }
     formLayout->addWidget(splitter);
     tabs_->addTab(formPage, QStringLiteral("Форма"));
 
@@ -780,6 +793,9 @@ void FormView::selectItem(const v8::form::Item* item) {
         highlightWidget(it.value());
     } else {
         clearHighlight();
+    }
+    if (selectionHandler_) {
+        selectionHandler_();
     }
 }
 

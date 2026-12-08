@@ -29,6 +29,7 @@
 #include <QLocale>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMdiSubWindow>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QTemporaryDir>
@@ -80,6 +81,7 @@
 #include "form_create_dialog.h"
 #include "form_view.h"
 #include "formdesign/form_designer.h"
+#include "formdesign/form_inspector.h"
 #include "formui/form_theme.h"
 #include "formui/form_pictures.h"
 #include "formui/gallery.h"
@@ -504,6 +506,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     buildMenu();
     buildCentralWidget();
     createObjectInspectorDock();
+    restoreUiState();
     populateEmptyTree();
     updateCommandHint();
     updateDesignerActions();
@@ -528,13 +531,56 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         QStringLiteral("Готово. База не открыта — откройте файл базы 1CD (Ctrl+O) "
                        "или создайте новую (Ctrl+N)."));
     // QDockWidget, добавленный до первого show(), иногда остаётся свёрнутым;
-    // после запуска цикла событий показываем панель сообщений внизу.
+    // после запуска цикла событий показываем панель сообщений внизу.  Если
+    // раскладка восстановлена из настроек, высоту и видимость панели задаёт
+    // она, а не этот стартовый показ (ADR-0143).
     QTimer::singleShot(0, this, [this] {
-        if (outputDock_ != nullptr) {
-            outputDock_->show();
-            resizeDocks({outputDock_}, {170}, Qt::Vertical);
+        if (outputDock_ == nullptr) {
+            return;
         }
+        if (uiStateRestored_) {
+            if (outputDockAction_ != nullptr && !outputDockAction_->isChecked()) {
+                outputDock_->hide();
+            }
+            return;
+        }
+        outputDock_->show();
+        resizeDocks({outputDock_}, {170}, Qt::Vertical);
     });
+}
+
+MainWindow::~MainWindow() {
+    // При уничтожении MDI-подокон QMdiArea сообщает `currentChanged(-1)`, а
+    // QDockWidget — `visibilityChanged`; обработчики этих сигналов обращаются к
+    // полям окна, которые к этому моменту уже разрушены (обычные члены
+    // уничтожаются до QObject-детей).  В Release это «просто работает», в
+    // Debug падает на QHash внутри currentDesigner(), поэтому гасим сигналы
+    // до того, как начнут разрушаться дочерние объекты (ADR-0143).
+    if (tabs_ != nullptr) {
+        tabs_->blockSignals(true);
+    }
+    for (QDockWidget* dock :
+         {metadataDock_, structureDock_, objectInspectorDock_, outputDock_}) {
+        if (dock != nullptr) {
+            dock->blockSignals(true);
+        }
+    }
+    if (objectInspector_ != nullptr) {
+        objectInspector_->blockSignals(true);
+    }
+    // Конструктор при разрушении своего undo-стека ещё может сообщить
+    // `titleChanged`/`dirtyChanged`; обработчики окна к этому моменту уже
+    // недействительны.
+    for (FormDesigner* designer : designerTabs_) {
+        if (designer != nullptr) {
+            designer->blockSignals(true);
+        }
+    }
+    for (QPlainTextEdit* editor : moduleTabEditors_) {
+        if (editor != nullptr) {
+            editor->blockSignals(true);
+        }
+    }
 }
 
 void MainWindow::buildMenu() {
@@ -645,6 +691,17 @@ void MainWindow::buildMenu() {
     connect(metadataDockAction_, &QAction::toggled, this, [this](bool checked) {
         if (metadataDock_ != nullptr) {
             metadataDock_->setVisible(checked);
+        }
+    });
+    structureDockAction_ = viewMenu->addAction(QStringLiteral("Структура формы"));
+    structureDockAction_->setCheckable(true);
+    structureDockAction_->setChecked(true);
+    structureDockAction_->setToolTip(
+        QStringLiteral("Дерево элементов открытой формы. Панель можно отстыковать "
+                       "и унести в отдельное окно, как любую док-панель"));
+    connect(structureDockAction_, &QAction::toggled, this, [this](bool checked) {
+        if (structureDock_ != nullptr) {
+            structureDock_->setVisible(checked);
         }
     });
     outputDockAction_ = viewMenu->addAction(QStringLiteral("Сообщения"));
@@ -1129,8 +1186,10 @@ void MainWindow::buildCentralWidget() {
                     tabs_->removeTab(index);
                 }
                 contentTabs_.remove(it.key());
+                detachDocumentPanels(widget);
                 widget->deleteLater();
                 updateDesignerActions();
+                updateDocumentPanels();
                 return;
             }
         }
@@ -1187,7 +1246,111 @@ void MainWindow::buildCentralWidget() {
     });
 }
 
+void MainWindow::createFormStructureDock() {
+    structureDock_ = new QDockWidget(QStringLiteral("Структура формы"), this);
+    structureDock_->setObjectName(QStringLiteral("formStructureDock"));
+    structureDock_->setAllowedAreas(Qt::AllDockWidgetAreas);
+    structureDock_->setFeatures(QDockWidget::DockWidgetMovable |
+                                QDockWidget::DockWidgetFloatable |
+                                QDockWidget::DockWidgetClosable);
+    structureDock_->setToolTip(
+        QStringLiteral("Дерево элементов формы и палитра конструктора. "
+                       "Панель отстыковывается: «Структура формы» перетаскивается "
+                       "в отдельное окно"));
+
+    structureStack_ = new QStackedWidget(this);
+    structureStack_->setObjectName(QStringLiteral("formStructureStack"));
+    auto* structureCard = new v8::shell::Card();
+    structureCard->layout()->setContentsMargins(v8::shell::spacing(),
+                                                v8::shell::spacing(),
+                                                v8::shell::spacing(),
+                                                v8::shell::spacing());
+    structureCard->layout()->addWidget(structureStack_);
+    structureDock_->setWidget(structureCard);
+    structureDock_->setMinimumWidth(280);
+    addDockWidget(Qt::LeftDockWidgetArea, structureDock_);
+    // Дерево метаданных и структура формы делят левую область закладками:
+    // в 1С это отдельные панели, но окно 1280 px не выдерживает двух колонок.
+    if (metadataDock_ != nullptr) {
+        tabifyDockWidget(metadataDock_, structureDock_);
+    }
+    // Закладки доков слева — сверху, как в остальном окне: вертикальную
+    // полосу закладок Qlementine рисует зеркально, и подписи «Объекты
+    // метаданных» / «Структура формы» читались перевёрнутыми.
+    setTabPosition(Qt::LeftDockWidgetArea, QTabWidget::North);
+    structureDock_->hide();
+
+    connect(structureDock_, &QDockWidget::visibilityChanged, this, [this](bool visible) {
+        if (structureDockAction_ != nullptr && structureDockAction_->isChecked() != visible) {
+            const QSignalBlocker blocker(structureDockAction_);
+            structureDockAction_->setChecked(visible);
+        }
+    });
+}
+
+void MainWindow::attachDocumentPanels(QWidget* document, QWidget* structure) {
+    if (document == nullptr) {
+        return;
+    }
+    if (structure != nullptr && structureStack_ != nullptr) {
+        structureStack_->addWidget(structure);
+        structurePages_.insert(document, structure);
+    }
+    // Своя панель свойств есть только у конструктора: форма из базы
+    // показывает свойства в общем ObjectInspector.
+    if (FormDesigner* designer = designerTabs_.value(document, nullptr)) {
+        if (FormInspector* inspector = designer->formInspector()) {
+            if (objectInspectorStack_ != nullptr) {
+                objectInspectorStack_->addWidget(inspector);
+                documentInspectorPages_.insert(document, inspector);
+            }
+        }
+    }
+}
+
+void MainWindow::detachDocumentPanels(QWidget* document) {
+    if (document == nullptr) {
+        return;
+    }
+    if (QWidget* structure = structurePages_.take(document)) {
+        if (structureStack_ != nullptr) {
+            structureStack_->removeWidget(structure);
+        }
+        structure->deleteLater();
+    }
+    if (QWidget* inspector = documentInspectorPages_.take(document)) {
+        if (objectInspectorStack_ != nullptr) {
+            objectInspectorStack_->removeWidget(inspector);
+        }
+        inspector->deleteLater();
+    }
+}
+
+void MainWindow::updateDocumentPanels() {
+    QWidget* current = (tabs_ != nullptr) ? tabs_->currentWidget() : nullptr;
+    QWidget* structure =
+        (current != nullptr) ? structurePages_.value(current, nullptr) : nullptr;
+
+    if (structure != nullptr && structureStack_ != nullptr) {
+        structureStack_->setCurrentWidget(structure);
+        if (structureDock_ != nullptr) {
+            if (structureDock_->isHidden() &&
+                (structureDockAction_ == nullptr || structureDockAction_->isChecked())) {
+                structureDock_->show();
+            }
+            structureDock_->raise();
+        }
+    } else if (metadataDock_ != nullptr) {
+        // У документа без структуры (модуль, макет) — снова дерево метаданных.
+        metadataDock_->raise();
+    }
+    updateObjectInspectorForCurrentTab();
+}
+
 void MainWindow::createObjectInspectorDock() {
+    // Панели формы нужны и документу, и инспектору: создаём левый док первым,
+    // чтобы updateDocumentPanels одинаково работал до и после открытия формы.
+    createFormStructureDock();
     objectInspector_ = new ObjectInspector(this);
     objectInspectorStack_ = new QStackedWidget(this);
     objectInspectorStack_->addWidget(objectInspector_);
@@ -1247,7 +1410,7 @@ void MainWindow::createObjectInspectorDock() {
                            : QStringLiteral("Свойства: ") + name);
     });
     connect(tabs_, &DocumentArea::currentChanged, this, [this](int) {
-        updateObjectInspectorForCurrentTab();
+        updateDocumentPanels();
     });
 }
 
@@ -1350,25 +1513,113 @@ void MainWindow::showMetadataInspector(const QString& title) {
     }
 }
 
+void MainWindow::saveUiState() {
+    // Снимки и smoke-прогоны не трогают раскладку пользователя.
+    if (qEnvironmentVariableIsSet("V8DESIGNER_NO_UI_RESTORE")) {
+        return;
+    }
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("v8toolkit"),
+                       QStringLiteral("v8designer"));
+    settings.setValue(QStringLiteral("ui/dockStateVersion"), 1);
+    settings.setValue(QStringLiteral("ui/dockState"), saveState(1));
+    settings.setValue(QStringLiteral("ui/geometry"), saveGeometry());
+    settings.sync();
+}
+
+void MainWindow::restoreUiState() {
+    // Автоматические прогоны (снимки, smoke) видят стартовую раскладку и
+    // размер окна, сохранённые пользователем настройки для них не действуют.
+    if (qEnvironmentVariableIsSet("V8DESIGNER_NO_UI_RESTORE")) {
+        return;
+    }
+    QSettings settings(QSettings::IniFormat, QSettings::UserScope, QStringLiteral("v8toolkit"),
+                       QStringLiteral("v8designer"));
+    if (settings.value(QStringLiteral("ui/dockStateVersion"), 0).toInt() != 1) {
+        return;
+    }
+    const QByteArray geometry = settings.value(QStringLiteral("ui/geometry")).toByteArray();
+    if (!geometry.isEmpty()) {
+        restoreGeometry(geometry);
+    }
+    const QByteArray state = settings.value(QStringLiteral("ui/dockState")).toByteArray();
+    if (state.isEmpty()) {
+        return;
+    }
+    uiStateRestored_ = restoreState(state, 1);
+    // Структура формы принадлежит открытому документу: пустой док на старте
+    // только отнимает место.  Он появится сам при открытии формы, а позиция
+    // (в том числе отстыкованное окно) уже восстановлена выше.
+    if (structureDock_ != nullptr) {
+        structureDock_->hide();
+        if (structureDockAction_ != nullptr) {
+            const QSignalBlocker blocker(structureDockAction_);
+            structureDockAction_->setChecked(true);
+        }
+    }
+}
+
+void MainWindow::hideInspectorDockTemporarily() {
+    if (objectInspectorDock_ == nullptr || !objectInspectorDock_->isVisible()) {
+        return;
+    }
+    objectInspectorDock_->hide();
+    // hide() выставляет галочку пункта меню в false через visibilityChanged, а
+    // прячем док мы сами: пользователь его не закрывал, и при выборе элемента
+    // он должен вернуться без ручного включения (ADR-0143).
+    if (inspectorDockAction_ != nullptr) {
+        const QSignalBlocker blocker(inspectorDockAction_);
+        inspectorDockAction_->setChecked(true);
+    }
+}
+
 void MainWindow::updateObjectInspectorForCurrentTab() {
     if (objectInspectorDock_ == nullptr || objectInspector_ == nullptr) {
         return;
     }
+    // Конструктор формы приносит в правый док свой инспектор: свойства
+    // элемента и реквизиты формы ближе к полотну, чем палитра метаданных.
+    if (FormDesigner* designer = currentDesigner()) {
+        QWidget* page = documentInspectorPages_.value(designer, nullptr);
+        if (page != nullptr && objectInspectorStack_ != nullptr) {
+            objectInspectorStack_->setCurrentWidget(page);
+            objectInspectorDock_->setWindowTitle(QStringLiteral("Свойства формы"));
+            if (inspectorDockAction_ == nullptr || inspectorDockAction_->isChecked()) {
+                objectInspectorDock_->show();
+            }
+            objectInspectorDock_->raise();
+        }
+        return;
+    }
     FormView* view = currentFormView();
     if (view == nullptr) {
+        // В стеке могла остаться страница конструктора: на вкладке модуля её
+        // свойства не должны выглядеть свойствами модуля.
+        if (objectInspectorStack_ != nullptr &&
+            documentInspectorPages_.values().contains(objectInspectorStack_->currentWidget())) {
+            objectInspectorStack_->setCurrentWidget(propertiesStack_);
+            objectInspectorDock_->setWindowTitle(QStringLiteral("Инспектор объектов"));
+        }
         if (objectInspectorStack_ != nullptr &&
             objectInspectorStack_->currentWidget() == propertiesStack_) {
             return;
         }
         objectInspector_->clearObject();
         objectInspectorDock_->setWindowTitle(QStringLiteral("Инспектор объектов"));
+        hideInspectorDockTemporarily();
         return;
     }
     if (objectInspectorStack_ != nullptr) {
         objectInspectorStack_->setCurrentWidget(objectInspector_);
     }
-    if (inspectorDockAction_ == nullptr || inspectorDockAction_->isChecked()) {
-        objectInspectorDock_->show();
+    // Пока в форме ничего не выбрано, правый док отнимал бы треть ширины у
+    // макета: показываем его только при выборе элемента (ADR-0143).
+    if (view->hasSelectedItem()) {
+        if (inspectorDockAction_ == nullptr || inspectorDockAction_->isChecked()) {
+            objectInspectorDock_->show();
+            objectInspectorDock_->raise();
+        }
+    } else {
+        hideInspectorDockTemporarily();
     }
     view->refreshInspector();
 }
@@ -2428,9 +2679,11 @@ void MainWindow::closeModuleTabs() {
         if (index >= 0) {
             tabs_->removeTab(index);
         }
+        detachDocumentPanels(tab);
         tab->deleteLater();
     }
     contentTabs_.clear();
+    updateDocumentPanels();
 
     lastModuleTab_ = nullptr;
     if (moduleTab_ != nullptr) {
@@ -7090,7 +7343,7 @@ void MainWindow::openControlGallery() {
 }
 
 void MainWindow::newForm() {
-    auto* designer = new FormDesigner(tabs_);
+    auto* designer = new FormDesigner(tabs_, true);
     addDesignerTab(designer);
     statusBar()->showMessage(QStringLiteral("Новая форма"));
 }
@@ -7113,6 +7366,12 @@ void MainWindow::addDesignerTab(FormDesigner* designer) {
     }
     const int index = tabs_->addTab(designer, designer->displayTitle());
     designerTabs_.insert(designer, designer);
+    attachDocumentPanels(designer, designer->structurePanel());
+    // Окно формы раскрывается на всю рабочую область, как документ в
+    // Конфигураторе 1С: панели живут в доках, и окно формы — это полотно.
+    if (QMdiSubWindow* sub = tabs_->subWindowFor(designer)) {
+        sub->showMaximized();
+    }
     tabs_->setTabToolTip(index, designer->filePath().isEmpty() ? QStringLiteral("Новая форма")
                                                                : designer->filePath());
 
@@ -7138,6 +7397,7 @@ void MainWindow::addDesignerTab(FormDesigner* designer) {
     updateDesignerActions();
     updatePageChrome();
     updateCommandHint();
+    updateDocumentPanels();
 }
 
 void MainWindow::updateDesignerTabTitle(FormDesigner* designer) {
@@ -7166,10 +7426,12 @@ void MainWindow::closeDesigner(FormDesigner* designer) {
     if (!path.isEmpty()) {
         designerPaths_.remove(QFileInfo(path).absoluteFilePath());
     }
+    detachDocumentPanels(designer);
     designer->deleteLater();
     updateDesignerActions();
     updatePageChrome();
     updateCommandHint();
+    updateDocumentPanels();
 }
 
 void MainWindow::closeCurrentForm() {
@@ -7282,7 +7544,7 @@ bool MainWindow::openFormDesignFile(const QString& path, FailureReport report) {
         return true;
     }
 
-    auto* designer = new FormDesigner(tabs_);
+    auto* designer = new FormDesigner(tabs_, true);
     QString error;
     if (!designer->load(path, &error)) {
         if (report == FailureReport::Dialog) {
@@ -7306,8 +7568,8 @@ void MainWindow::updatePageChrome() {
         return;
     }
     if (FormDesigner* designer = currentDesigner()) {
-        // Дерево метаданных живёт в отдельном доке; не скрываем его при
-        // переключении на конструктор, чтобы панель оставалась управляемой.
+        // Панели конструктора живут в доках оболочки (ADR-0143), а командная
+        // панель переключается на действия формы: сохранение, undo/redo.
         commandStack_->setCurrentWidget(designerCommands_);
         if (designerHint_ != nullptr) {
             designerHint_->setText(designer->isDirty() ? QStringLiteral("Форма · не сохранена")
@@ -7375,6 +7637,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
             return;
         }
     }
+    saveUiState();
     QMainWindow::closeEvent(event);
 }
 
@@ -8664,14 +8927,20 @@ bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
         directory.cdUp();
     }
     const QString title = form.title.empty() ? directory.dirName() : toQString(form.title);
-    auto* view = new FormView(tabs_, objectInspector_);
+    auto* view = new FormView(tabs_, objectInspector_, true);
     // Картинки общих картинок 1С лежат в той же выгрузке, что и форма.
     const QString dumpRoot = dumpRootForForm(path);
     view->setPictureResolver([dumpRoot](const std::u16string& reference) {
         return dumpPicturePixmap(dumpRoot, toQString(reference));
     });
     view->setForm(form, title, path);
+    view->setSelectionHandler([this] { updateDocumentPanels(); });
     addContentTab(path, title, view);
+    attachDocumentPanels(view, view->structurePanel());
+    if (QMdiSubWindow* sub = tabs_->subWindowFor(view)) {
+        sub->showMaximized();
+    }
+    updateDocumentPanels();
     view->selectFormPage(pageIndex);
     if (!itemName.isEmpty()) {
         view->selectFormItem(itemName);
@@ -8724,7 +8993,7 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
     // конфигурация, и командная панель получает пиктограмму команды (ADR-0135).
     v8::form::applyPictureNames(pictureNames_, &form);
 
-    auto* view = new FormView(tabs_, objectInspector_);
+    auto* view = new FormView(tabs_, objectInspector_, true);
     if (objectInfo != nullptr) {
         view->setObjectInfo(*objectInfo);
     }
@@ -8748,7 +9017,13 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
         });
     }
     view->setForm(form, title, elementName);
+    view->setSelectionHandler([this] { updateDocumentPanels(); });
     addContentTab(elementName, title, view);
+    attachDocumentPanels(view, view->structurePanel());
+    if (QMdiSubWindow* sub = tabs_->subWindowFor(view)) {
+        sub->showMaximized();
+    }
+    updateDocumentPanels();
 }
 
 void MainWindow::openTemplateTab(const QString& title, const QString& elementName,

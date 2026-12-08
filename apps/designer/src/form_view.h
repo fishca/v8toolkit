@@ -33,8 +33,29 @@ class QVBoxLayout;
 /// модель (ADR-0019).
 class FormView : public QWidget {
 public:
+    /// `externalPanels` — панель «Элементы» (дерево + кнопки правки) не входит
+    /// в раскладку окна формы, а живёт в док-панели MainWindow: в MDI-окне
+    /// остаётся только макет, и форма из базы не оказывается обрезанной.
     explicit FormView(QWidget* parent = nullptr,
-                      ObjectInspector* sharedInspector = nullptr);
+                      ObjectInspector* sharedInspector = nullptr,
+                      bool externalPanels = false);
+
+    /// Панель «Элементы формы»: дерево и кнопки добавления/перемещения.
+    /// Владелец — FormView, раскладкой распоряжается MainWindow.
+    QWidget* structurePanel() const {
+        return structurePanel_;
+    }
+
+    /// Выбран ли элемент (в дереве или кликом по макету).  По этому признаку
+    /// оболочка показывает правый док свойств: без выделения он только
+    /// отнимал бы ширину у формы (ADR-0143).
+    bool hasSelectedItem() const {
+        return selectedItem_ != nullptr;
+    }
+    /// Уведомление о выборе элемента: MainWindow открывает по нему инспектор.
+    void setSelectionHandler(std::function<void()> handler) {
+        selectionHandler_ = std::move(handler);
+    }
 
     /// Показывает разобранную форму.  `title` — имя вкладки/заголовок,
     /// `elementName` — элемент базы, из которого прочитаны данные.
@@ -211,4 +232,8 @@ private:
     int captionWidth_ = 0;
     int activePage_ = 0;
     QPlainTextEdit* module_ = nullptr;
+    /// Левая панель «Элементы»; в док-режиме её забирает MainWindow.
+    QWidget* structurePanel_ = nullptr;
+    /// Реакция оболочки на выбор элемента (показ инспектора).
+    std::function<void()> selectionHandler_;
 };
