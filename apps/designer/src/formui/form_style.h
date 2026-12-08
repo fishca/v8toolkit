@@ -97,11 +97,17 @@ inline const QColor& kTableGrid = activePalette().tableGrid;
 inline const QColor& kTableBorder = activePalette().tableBorder;
 inline const QColor& kTableAlternate = activePalette().tableAlternate;
 
-// Метрики 1С 8.3, в логических пикселях.  Кегль подобран под метрики:
-// у платформы подпись формы 13 px классическим Segoe UI, поэтому поля 25 px
-// и строки таблицы 26 px остаются эталонными.
-inline constexpr int kFontPixels = 13;
-inline constexpr int kFontSmallPixels = 13;
+// Метрики 1С 8.3, в логических пикселях.  Кегль — 12 px: это 9 pt Segoe UI,
+// шрифт управляемых форм платформы по умолчанию.  Замер ink-ширин подписей
+// на снимке клиента 8.3.27 при 100 % (`designer-form-avans-platform-osnovnoe.png`)
+// против превью: «Подотчетное лицо:» 111 против 123, «Организация:» 80 против
+// 86, «Подразделение:» 97 против 104, «Закупка под деятельность:» 162 против
+// 173, «Комментарий:» 83 против 91 — отношения 0,90…0,94, среднее 0,923, то
+// есть ровно 12/13.  Прежние 13 px брались из собственного превью, а не со
+// снимка платформы (ADR-0147, ADR-0153); высоты полей 25 px, кнопок 26 px,
+// флажка 15 px и строк таблицы 26 px от кегля не зависят и остались прежними.
+inline constexpr int kFontPixels = 12;
+inline constexpr int kFontSmallPixels = 12;
 inline constexpr int kFontTitlePixels = 20;
 inline constexpr int kFieldHeight = 25;
 inline constexpr int kButtonHeight = 26;
@@ -146,9 +152,9 @@ inline constexpr qreal kCheckRadius = 3.0;
 /// пикселях.
 ///
 /// Семейство выбрано по замеру окна платформы 8.3.27: классическим Segoe UI
-/// 13 px все восемь подписей закладок формы «АвансовыйОтчет» совпадают с
-/// эталоном до пикселя («Основное» 62×9, «Закупки» 44×12, «Оплата поставщикам»
-/// 41+78), а у Variable Text те же подписи на 4–10 % уже, и форма расходится
+/// подписи закладок формы «АвансовыйОтчет» совпадают с эталоном до 1–2 px
+/// («Основное»: у клиента 58 px ink, у превью 63 px при 13 px и 58 px при
+/// 12 px), а у Variable Text те же подписи на 4–10 % уже, и форма расходится
 /// с 1С.  Variable Text остаётся первым запасным вариантом.
 inline QFont font(int pixels = kFontPixels, bool bold = false) {
     QFont value;

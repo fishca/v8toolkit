@@ -50,9 +50,10 @@ V8_TEST(form_layout_fields_stretch_only_when_asked) {
     CHECK(!v8::formui::layout::stretchesVertically(field));
     CHECK_EQ(v8::formui::layout::horizontalWeight(field), 0);
 
-    // Width без растяжения — явный размер в единицах формы.
+    // Width без растяжения — явный размер в единицах формы.  Единица — 9,25 px:
+    // у клиента 8.3.27 поле с MaxWidth=28 заняло 259 px (ADR-0153).
     field.widthUnits = 12;
-    CHECK_EQ(v8::formui::layout::fixedWidth(field), 120);
+    CHECK_EQ(v8::formui::layout::fixedWidth(field), 111);
     CHECK_EQ(v8::formui::layout::fixedHeight(field), -1);
 
     // При растяжении Width становится весом, а не размером.
@@ -89,14 +90,15 @@ V8_TEST(form_layout_fixed_max_width_is_a_size) {
     field.maxWidthUnits = 28;
     field.hasAutoMaxWidth = true;
     field.autoMaxWidth = false;
-    // AutoMaxWidth=false + MaxWidth=28 — это и есть ширина поля (280 px).
+    // AutoMaxWidth=false + MaxWidth=28 — это и есть ширина поля: 28 × 9,25 =
+    // 259 px, ровно как «Подотчетное лицо» у клиента 8.3.27 (ADR-0153).
     CHECK_EQ(v8::formui::layout::widthUnits(field), 28);
-    CHECK_EQ(v8::formui::layout::fixedWidth(field), 280);
+    CHECK_EQ(v8::formui::layout::fixedWidth(field), 259);
 
     // Явная Width главнее MaxWidth: это размер, а MaxWidth — ограничение.
     field.widthUnits = 10;
     CHECK_EQ(v8::formui::layout::widthUnits(field), 10);
-    CHECK_EQ(v8::formui::layout::fixedWidth(field), 100);
+    CHECK_EQ(v8::formui::layout::fixedWidth(field), 93);
 
     // При растяжении Width — вес, а не размер; фиксированной ширины нет.
     field.hasHorizontalStretch = true;

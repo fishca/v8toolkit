@@ -10,6 +10,7 @@
 #include "object_inspector.h"
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
 
 #include <QAbstractItemView>
@@ -2419,9 +2420,10 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
         hasChildren = layoutGroupChildren(item, contentLayout);
         scroller->setWidget(content);
         const int height = v8::formui::layout::fixedHeight(item);
-        scroller->setFixedHeight(height > 0 ? height
-                                            : std::max(60, item.heightUnits *
-                                                               v8::formui::layout::kUnitPx));
+        // Группа без явной высоты ограничивается по Height в единицах формы.
+        const int unitsHeight =
+            int(std::lround(item.heightUnits * v8::formui::layout::kUnitPx));
+        scroller->setFixedHeight(height > 0 ? height : std::max(60, unitsHeight));
         body->addWidget(scroller);
     } else {
         hasChildren = layoutGroupChildren(item, body);

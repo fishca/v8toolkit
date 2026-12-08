@@ -1,13 +1,14 @@
 #include "form_layout.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace v8::formui::layout {
 
 namespace {
 
 int unitsToPx(int units, int minimum, int maximum) {
-    return std::clamp(units * kUnitPx, minimum, maximum);
+    return std::clamp(int(std::lround(units * kUnitPx)), minimum, maximum);
 }
 
 /// Есть ли в контейнере таблица, заполняющая высоту.  Вложенная всплывающая
