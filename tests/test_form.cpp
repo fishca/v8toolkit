@@ -71,11 +71,14 @@ std::u16string itemRef(int id) {
 /// поля после TitleLocation, видимость — через 37 полей после имени.
 /// `extra` — дополнительные записи в конце узла (запись макета {36,…},
 /// блок картинки и т.п.): именно среди них двоичная форма хранит размеры,
-/// цвета и пределы ширины поля.
+/// цвета и пределы ширины поля.  `horizontalAlign` — выравнивание значения
+/// (`<HorizontalAlign>`): двадцать третье поле узла, -1 — значение по
+/// умолчанию (3), которое платформа тегом не пишет.
 std::u16string fieldItem(int id, std::u16string_view name, int fieldKind,
                          std::u16string_view title, int titleLocation, bool visible,
                          std::u16string_view choice = {}, std::u16string_view dataPath = {},
-                         const std::vector<std::u16string>& extra = {}) {
+                         const std::vector<std::u16string>& extra = {},
+                         int horizontalAlign = -1) {
     std::vector<std::u16string> fields(44, u"0");
     fields[0] = u"37";
     fields[1] = itemRef(id);
@@ -83,6 +86,7 @@ std::u16string fieldItem(int id, std::u16string_view name, int fieldKind,
     fields[6] = std::u16string(name);
     fields[7] = number(titleLocation);
     fields[9] = localized(title);
+    fields[23] = number(horizontalAlign >= 0 ? horizontalAlign : 3);
     fields[43] = visible ? u"1" : u"0";
     if (!choice.empty()) {
         fields[39] = std::u16string(choice);
@@ -487,6 +491,32 @@ V8_TEST(form_parse_version4) {
     CHECK_EQ(form.commands.size(), std::size_t{1});
     CHECK_EQ(form.commands[0].name, u"КомандаПервая");
     CHECK_EQ(form.commands[0].synonym, u"Первая");
+}
+
+V8_TEST(form_parse_field_horizontal_align) {
+    // Выравнивание значения поля (`HorizontalAlign`) — семнадцатое поле после
+    // имени (двадцать третье в узле): 0 — Left, 1 — Center, 2 — Right, 3 —
+    // значение по умолчанию, тег в XML не пишется.  Сверено с Form.xml: суммы
+    // панели итогов «Авансового отчёта» — Right, «Отклонено» — по умолчанию.
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"СуммаВправо", 2, u"Сумма", 1, true, {}, {}, {}, 2),
+        fieldItem(2, u"ФлажокЦентр", 3, u"Флажок", 0, true, {}, {}, {}, 1),
+        fieldItem(3, u"ПолеВлево", 2, u"Поле", 1, true, {}, {}, {}, 0),
+        fieldItem(4, u"ПолеАвто", 2, u"Поле", 1, true),
+    };
+    const std::u16string text = formPayload(4, formHeader(u"", true, 1, items), u"",
+                                            listSection(4, {}), listSection(0, {}));
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK_EQ(form.items.size(), std::size_t{4});
+    CHECK_EQ(form.items[0].horizontalAlign, 2);
+    CHECK_EQ(form.items[1].horizontalAlign, 1);
+    CHECK_EQ(form.items[2].horizontalAlign, 0);
+    // В форме значение по умолчанию — «не задано», а не «влево»: иначе
+    // рендерер выравнивал бы по левому краю всё, что платформа не указала.
+    CHECK_EQ(form.items[3].horizontalAlign, -1);
 }
 
 V8_TEST(form_parse_version3) {

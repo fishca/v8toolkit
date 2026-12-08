@@ -1560,6 +1560,13 @@ void printFormItems(const std::vector<v8::form::Item>& items, int depth) {
             line += u" · выравнивание " +
                     u16Number(static_cast<std::uint32_t>(item.groupHorizontalAlign));
         }
+        // Выравнивание значения поля (`HorizontalAlign`): суммы в 1С прижаты
+        // вправо, подписи и красное «Отклонено» — влево (ADR-0138).
+        if (item.type == v8::form::ItemType::Field && item.horizontalAlign >= 0) {
+            line += item.horizontalAlign == 0   ? u" · значение влево"
+                    : item.horizontalAlign == 1 ? u" · значение по центру"
+                                                : u" · значение вправо";
+        }
         printLine(line);
         printFormItems(item.children, depth + 1);
     }

@@ -1911,16 +1911,20 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
             weight = 1;
         }
         anyStretch = anyStretch || weight > 0;
-        // Выравнивание по горизонтали внутри вертикального контейнера:
-        // ссылка «Итого» прижата вправо, серая панель итогов без явной ширины
-        // занимает всю строку (в 1С она тянется до правого края страницы),
-        // панель с явной шириной — по своему GroupHorizontalAlign.
+        // Выравнивание по горизонтали внутри вертикального контейнера: 1С
+        // выравнивает элемент по GroupHorizontalAlign, только когда у элемента
+        // есть своя ширина — ссылка «Итого» подвала (`Width` 40) прижата
+        // вправо.  У группы с фоном ширины нет, и панель занимает ширину
+        // своего содержимого: серая полоса итогов «Авансового отчёта» — 704 px
+        // при странице 948 и стоит слева, хотя её GroupHorizontalAlign —
+        // Right (ADR-0138).
         Qt::Alignment alignment;
-        const bool fullWidthPanel =
-            !child.backColor.empty() && child.widthUnits <= 0;
+        const bool autoWidthPanel = !child.backColor.empty() && child.widthUnits <= 0;
         const bool alignedPanel = child.behavior == v8::form::GroupBehavior::PopUp ||
                                   !child.backColor.empty();
-        if (!fullWidthPanel && alignedPanel) {
+        if (autoWidthPanel) {
+            alignment = Qt::AlignLeft;
+        } else if (alignedPanel) {
             if (child.groupHorizontalAlign == 2) {
                 alignment = Qt::AlignRight;
             } else if (child.groupHorizontalAlign == 1) {
@@ -2459,9 +2463,17 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
                                            : 210);
             }
             input->setReadOnly(item.readOnly);
-            if (item.readOnly && (item.horizontalAlign == 2 ||
-                                  valueKind == v8::form::ValueKind::Number)) {
-                // Пустая числовая сумма в 1С показывает 0, а не пустую строку.
+            // Пустая сумма в 1С показывает 0, а не пустую строку: так выглядят
+            // прочитанные из документа «Получен аванс», «Израсходовано» и
+            // «Отклонено».  Тип суммы известен из реквизита формы или из пути
+            // к данным; у XML-выгрузки его нет у части полей, поэтому для
+            // прочитанного поля с выравниванием вправо ноль ставится и при
+            // неизвестном типе — это прежний признак суммы, который сам по
+            // себе (ADR-0138) больше ничего не решает.
+            const bool numericValue = valueKind == v8::form::ValueKind::Number;
+            const bool unknownRightAligned = valueKind == v8::form::ValueKind::Unknown &&
+                                             item.horizontalAlign == 2;
+            if (item.readOnly && (numericValue || unknownRightAligned)) {
                 input->setText(QStringLiteral("0"));
             }
             editor = input;
