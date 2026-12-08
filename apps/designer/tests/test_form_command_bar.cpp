@@ -1,10 +1,11 @@
 // Панель команд и лента закладок формы: метрики окна платформы.
 //
-// Сверка ведётся по снимку окна 1С 8.3.27 с формой «АвансовыйОтчет»
-// (ADR-0145, ADR-0146): панель команд — белая полоса листа с линией снизу,
-// кнопки с полями подписи по 12 px; подпись открытой закладки садится на
-// 1 px выше подписи соседних.  Проверки не зависят от конкретного шрифта:
-// ожидаемые ширины считаются теми же QFontMetrics, что и в коде.
+// Сверка ведётся по снимку клиентской области окна 1С 8.3.27 при 100 % с
+// формой «АвансовыйОтчет» (ADR-0148): панель команд — белая полоса листа с
+// линией снизу, кнопки с полями подписи по 12 px; закладка страницы — коробка
+// с рамкой, неоткрытая залита #EBEBEB, открытая — листом страницы, подписи
+// всех закладок стоят на одной строке.  Проверки не зависят от конкретного
+// шрифта: ожидаемые ширины считаются теми же QFontMetrics, что и в коде.
 
 #include <QCoreApplication>
 #include <QFontMetrics>
@@ -138,28 +139,36 @@ V8_TEST(form_command_bar_label_padding_is_twelve) {
     CHECK_EQ(plain.sizeHint().width(), advance(plain, false) + 24);
 }
 
-V8_TEST(form_page_tab_caption_sits_one_pixel_higher_when_open) {
+V8_TEST(form_page_tabs_are_boxes_with_white_open_tab) {
     ThemeGuard guard;
     v8::formui::TabBar bar;
     bar.addTab(QStringLiteral("Основное"));
     bar.addTab(QStringLiteral("Закупки"));
     bar.resize(400, v8::formui::style::kTabHeight);
-    bar.setCurrentIndex(0);
+    bar.setCurrentIndex(1);
 
-    // Ячейка закладки — подпись полужирным плюс 28 px (по 14 px на сторону).
-    const QFontMetrics bold(v8::formui::style::font(v8::formui::style::kFontPixels, true));
-    CHECK_EQ(bar.tabRect(0).width(), bold.horizontalAdvance(QStringLiteral("Основное")) + 28);
-    CHECK_EQ(bar.tabRect(1).width(), bold.horizontalAdvance(QStringLiteral("Закупки")) + 28);
+    // Ячейка закладки — подпись обычным начертанием плюс 28 px (по 14 px на
+    // сторону): у платформы «Основное» занимает 80 px при подписи 52 px.
+    const QFontMetrics regular(v8::formui::style::font(v8::formui::style::kFontPixels));
+    CHECK_EQ(bar.tabRect(0).width(), regular.horizontalAdvance(QStringLiteral("Основное")) + 28);
+    CHECK_EQ(bar.tabRect(1).width(), regular.horizontalAdvance(QStringLiteral("Закупки")) + 28);
 
     const QImage image = render(bar);
-    const QRect open = bar.tabRect(0);
-    const QRect closed = bar.tabRect(1);
-    // Строки над акцентной полосой (последние 2 px ячейки) — только подпись.
-    const int openTop = inkTop(image, open.left() + 4, open.right() - 4, 0, bar.height() - 4);
-    const int closedTop = inkTop(image, closed.left() + 4, closed.right() - 4, 0, bar.height() - 4);
+    const QRect open = bar.tabRect(1);
+    const QRect closed = bar.tabRect(0);
+    // Открытая закладка залита листом страницы, соседние — цветом ленты: у
+    // окна платформы 8.3.27 это #FFFFFF и #EBEBEB (ADR-0148).
+    const QColor openFill = image.pixelColor(open.left() + open.width() / 2, open.top() + 3);
+    const QColor closedFill = image.pixelColor(closed.left() + closed.width() / 2, closed.top() + 3);
+    CHECK_EQ(openFill.name(), v8::formui::style::pageBackground().name());
+    CHECK_EQ(closedFill.name(), v8::formui::style::kTabBackground.name());
+
+    // Подписи обеих закладок на одной строке: у платформы чернила подписи
+    // начинаются на восьмой строке ленты у всех закладок, полужирного
+    // начертания и полутонов у открытой закладки нет.
+    const int openTop = inkTop(image, open.left() + 4, open.right() - 4, 0, bar.height());
+    const int closedTop = inkTop(image, closed.left() + 4, closed.right() - 4, 0, bar.height());
     CHECK(openTop >= 0);
     CHECK(closedTop >= 0);
-    // У платформы капитель открытой закладки на 1 px выше соседних: 97…105
-    // против 98…106 при одной высоте капители.
-    CHECK_EQ(closedTop - openTop, 1);
+    CHECK_EQ(closedTop, openTop);
 }

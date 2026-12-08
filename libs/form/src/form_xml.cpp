@@ -149,48 +149,68 @@ GroupRepresentation representationOf(const Node* node) {
 }
 
 std::u16string standardCommandTitle(std::u16string_view command) {
-    if (command == u"Form.StandardCommand.WriteAndClose") {
+    // Стандартная команда приходит в двух видах: командой формы
+    // (`Form.StandardCommand.WriteAndClose`) и командой элемента-таблицы
+    // (`Form.Item.ПрочиеРасходы.StandardCommand.Add`).  Подпись у неё одна,
+    // различается только префикс, поэтому сравнение идёт по хвосту после
+    // `StandardCommand.` — иначе кнопки панели таблицы оставались английскими
+    // именами («Add», «MoveUp») вместо «Добавить», «Переместить вверх»
+    // (ADR-0148).
+    constexpr std::u16string_view kStandardMarker = u"StandardCommand.";
+    std::u16string_view name = command;
+    if (const std::size_t marker = command.rfind(kStandardMarker);
+        marker != std::u16string_view::npos) {
+        name = command.substr(marker + kStandardMarker.size());
+    }
+    if (name == u"WriteAndClose") {
         return u"Записать и закрыть";
     }
-    if (command == u"Form.StandardCommand.Write") {
+    if (name == u"Write") {
         return u"Записать";
     }
-    if (command == u"Form.StandardCommand.Undo") {
+    if (name == u"Undo") {
         return u"Отменить";
     }
-    if (command == u"Form.StandardCommand.Redo") {
+    if (name == u"Redo") {
         return u"Повторить";
     }
-    if (command == u"Form.StandardCommand.Create") {
+    if (name == u"Create") {
         return u"Создать";
     }
-    if (command == u"Form.StandardCommand.Copy") {
+    if (name == u"Add") {
+        return u"Добавить";
+    }
+    if (name == u"Copy") {
         return u"Скопировать";
     }
-    if (command == u"Form.StandardCommand.Delete") {
+    if (name == u"Delete") {
         return u"Удалить";
     }
-    if (command == u"Form.StandardCommand.CustomizeForm" ||
-        command == u"CustomizeForm") {
+    if (name == u"MoveUp") {
+        return u"Переместить вверх";
+    }
+    if (name == u"MoveDown") {
+        return u"Переместить вниз";
+    }
+    if (name == u"CustomizeForm") {
         return u"Изменить форму";
     }
-    if (command == u"Form.StandardCommand.Help" || command == u"Help") {
+    if (name == u"Help") {
         return u"Справка";
     }
-    if (command == u"Form.StandardCommand.Print" || command == u"Print") {
+    if (name == u"Print") {
         return u"Печать";
     }
-    if (command == u"Form.StandardCommand.CreateBasedOn" ||
-        command == u"CreateBasedOn") {
+    if (name == u"CreateBasedOn") {
         return u"Создать на основании";
     }
-    if (command == u"Form.StandardCommand.GoTo" || command == u"GoTo") {
+    if (name == u"GoTo") {
         return u"Перейти";
     }
-    if (command == u"Form.StandardCommand.Close" || command == u"Close") {
+    if (name == u"Close") {
         return u"Закрыть";
     }
-    if (command == u"Form.StandardCommand.Refresh" || command == u"Refresh") {
+    if (name == u"Refresh") {
         return u"Обновить";
     }
     return {};
@@ -219,6 +239,24 @@ void parseItems(const Node* container, std::vector<Item>* out);
 Item parseItem(const Node* node);
 
 void parseChildItems(const Node* node, std::vector<Item>* out) {
+    // Платформа кладёт `<AutoCommandBar>` и `<CommandBar>` рядом с
+    // `<ChildItems>`, до него: панель таблицы («Создать», «Подобрать…»,
+    // «Удалить») — дочерний узел таблицы, а не элемент страницы.  Без этого
+    // обхода панель не попадала в модель, и над шапкой колонок ничего не
+    // рисовалось (ADR-0148).
+    for (const std::unique_ptr<Node>& child : node->children()) {
+        if (child->kind() != xml::NodeKind::Element) {
+            continue;
+        }
+        const std::u16string local = child->localName();
+        if (local != u"AutoCommandBar" && local != u"CommandBar") {
+            continue;
+        }
+        Item item = parseItem(child.get());
+        if (item.type != ItemType::Other) {
+            out->push_back(std::move(item));
+        }
+    }
     parseItems(elementChild(node, u"ChildItems"), out);
 }
 
@@ -444,6 +482,12 @@ Item parseItem(const Node* node) {
     }
     if (local == u"Table") {
         item.type = ItemType::Table;
+        // Дополнения таблицы (`<SearchStringAddition>`,
+        // `<SearchControlAddition>`) стоят соседями `<ChildItems>`: платформа
+        // выводит их в панели таблицы, поэтому в модели это признак, а не
+        // элемент дерева (ADR-0148).
+        item.hasSearchString = elementChild(node, u"SearchStringAddition") != nullptr;
+        item.hasSearchControl = elementChild(node, u"SearchControlAddition") != nullptr;
         parseChildItems(node, &item.children);
         return item;
     }

@@ -92,13 +92,20 @@ inline constexpr int kButtonHeight = 26;
 inline constexpr int kFlatButtonHeight = 25;
 inline constexpr int kCheckSize = 15;
 inline constexpr int kRowGap = 9;
-inline constexpr int kTableHeaderHeight = 24;
+/// Шапка таблицы в окне платформы 8.3.27 при 100 %: полоса заголовка группы
+/// (`ColumnGroup`) 297..325 и строка заголовков колонок 327..355 — по 29 px
+/// (#F2F2F2, линии #CCCCCC).  Прежние 24/20 были сняты с собственного превью,
+/// а не с платформы (ADR-0147, ADR-0148).
+inline constexpr int kTableHeaderHeight = 29;
 inline constexpr int kTableRowHeight = 20;
 /// Полоса заголовка группы колонок таблицы (`ColumnGroup`): 1С ставит её над
 /// обычной шапкой, поэтому шапка с группами выше на эту строку.
-inline constexpr int kTableGroupHeaderHeight = 20;
+inline constexpr int kTableGroupHeaderHeight = 29;
+/// Панель команд листа: 24 px у кнопки по умолчанию (154..177 в окне
+/// платформы), 34 px у полосы с полями.  Высота ленты закладок — 28 px
+/// (224..251), а не 26 (ADR-0148).
 inline constexpr int kCommandBarHeight = 27;
-inline constexpr int kTabHeight = 26;
+inline constexpr int kTabHeight = 28;
 
 // Fluent-геометрия внутри метрик 1С: поля, кнопки и флажки получают радиус
 // 4 px, но высоты остаются эталонными (25/26/15 px), поэтому координаты

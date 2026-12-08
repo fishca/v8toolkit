@@ -196,6 +196,14 @@ void CommandBar::addStretch() {
     layout_->addStretch(1);
 }
 
+void CommandBar::addWidget(QWidget* widget) {
+    layout_->addWidget(widget);
+}
+
+void CommandBar::addSpacing(int pixels) {
+    layout_->addSpacing(pixels);
+}
+
 void CommandBar::paintEvent(QPaintEvent*) {
     QPainter painter(this);
     // Панель команд — белая полоса листа, как у платформы: у окна 1С 8.3.27
@@ -218,12 +226,10 @@ TabBar::TabBar(QWidget* parent) : QTabBar(parent) {
 }
 
 QSize TabBar::tabSizeHint(int index) const {
-    // Ширина считается по полужирному начертанию: активная закладка рисуется
-    // DemiBold, и её подпись не должна обрезаться при переключении.  28 px —
-    // поля подписи по 14 px на сторону, как обмерено у платформы: у окна 1С
-    // закладка «Основное» (advance 64 px) занимает 92 px, а подписи соседних
-    // закладок отстоят на 34 px (14 + 14 + зазор 6).
-    const QFontMetrics metrics(style::font(style::kFontPixels, true));
+    // Поля подписи по 14 px на сторону, как у закладки «Основное» окна
+    // платформы 8.3.27 при 100 %: подпись 52 px, ячейка 80 px.  Подпись
+    // рисуется обычным начертанием, поэтому и метрики обычные (ADR-0148).
+    const QFontMetrics metrics(style::font(style::kFontPixels));
     const int width = metrics.horizontalAdvance(tabText(index)) + 28;
     return QSize(std::max(width, 40), style::kTabHeight);
 }
@@ -233,57 +239,47 @@ void TabBar::paintEvent(QPaintEvent*) {
         return;
     }
     QPainter painter(this);
-    const int barHeight = height();
-    // Лента закладок — верх «листа» страницы, поэтому залита цветом листа, а не
-    // фоном формы: у 1С лента и поле страницы белые, а полосу от поля отделяет
-    // одна линия-стык.  Гаммы без своего листа заливаются фоном формы, и там
-    // закладки читаются по линии, полужирной подписи и акцентной полосе.
-    painter.fillRect(rect(), style::pageBackground());
-    // Линия-стык — целыми пикселями и без сглаживания: под закладками она
-    // должна читаться линией, а не полутоном.
     painter.setRenderHint(QPainter::Antialiasing, false);
-    painter.fillRect(QRectF(0.0, barHeight - 1, width(), 1.0), style::kTabBorder);
-    painter.setRenderHint(QPainter::Antialiasing, true);
+    const int barHeight = height();
+    // Лента закладок — верх «листа» страницы: у платформы 8.3.27 она белая, а
+    // закладки — коробочки с рамкой: неоткрытая залита #EBEBEB, открытая белая
+    // и сливается с листом страницы (ADR-0148).  Верхняя линия ленты и
+    // линия-стык снизу идут во всю ширину и цветом рамки.
+    painter.fillRect(rect(), style::pageBackground());
+    painter.fillRect(QRect(0, 0, width(), 1), style::kTabBorder);
+    painter.fillRect(QRect(0, barHeight - 1, width(), 1), style::kTabBorder);
 
     const int active = currentIndex();
     const auto paintTab = [&](int index, bool selected) {
-        const QRect raw = tabRect(index);
-        if (!raw.isValid() || raw.width() < 8) {
+        QRect cell = tabRect(index);
+        if (!cell.isValid() || cell.width() < 8) {
             return;
         }
-        const QRectF cell(raw);
-        if (!selected && index == hovered_) {
-            // Наведение: плоскую подпись без лёгкой заливки не читать как
-            // кликабельный элемент.
-            painter.fillRect(cell, style::kHover);
-        }
-        if (selected) {
-            // Акцентная полоса внизу, как у 1С: шириной в подпись плюс 10 px,
-            // поэтому от ячейки (подпись плюс 28 px) отступает по 8 px, и
-            // накрывает линию-стык двумя пикселями.
-            const qreal inset = 8.0;
-            painter.fillRect(QRectF(cell.left() + inset, barHeight - 2.0,
-                                    cell.width() - 2.0 * inset, 2.0),
-                             style::kFocus);
-        }
+        // Ячейка занимает всю высоту ленты: открытая закладка доходит до
+        // линии-стыка и закрашивает её листом страницы.
+        cell.setTop(1);
+        cell.setBottom(selected ? barHeight : barHeight - 2);
+        const QColor fill = selected ? style::pageBackground()
+                                     : (index == hovered_ ? style::kHover : style::kTabBackground);
+        painter.fillRect(cell, fill);
+        painter.setPen(style::kTabBorder);
+        // Рамка с трёх сторон: снизу у открытой закладки её нет — она
+        // сливается с листом.
+        painter.drawLine(cell.left(), cell.top(), cell.left(), cell.bottom());
+        painter.drawLine(cell.left(), cell.top(), cell.right(), cell.top());
+        painter.drawLine(cell.right(), cell.top(), cell.right(), cell.bottom());
 
-        const QFont labelFont = selected ? style::font(style::kFontPixels, true) : font();
+        const QFont labelFont = style::font(style::kFontPixels);
         const QFontMetrics metrics(labelFont);
-        // Подпись центрируется по всей высоте ячейки, а открытая закладка
-        // садится на 1 px выше соседних — как у платформы: у окна 1С капитель
-        // «Основное» стоит в строках 97…105, у «Закупок» и «Расходов» — в
-        // 98…106 при одинаковой высоте капители 9 px.  Наш расчёт по центру
-        // ставил обе подписи на 96 (замер 08.12.2026, ADR-0146).
         const int lineHeight = metrics.ascent() + metrics.descent();
-        const int lineTop = (raw.height() - lineHeight) / 2 + (selected ? 0 : 1);
-        const QRectF textFrame(cell.left() + 6.0, cell.top() + lineTop,
-                               cell.width() - 12.0, lineHeight);
-        const QString label =
-            metrics.elidedText(tabText(index), Qt::ElideRight,
-                               std::max(10, int(textFrame.width())));
+        const int lineTop = cell.top() + (cell.height() - lineHeight) / 2;
+        const QRectF textFrame(cell.left() + 6.0, lineTop, cell.width() - 12.0, lineHeight);
+        const QString label = metrics.elidedText(tabText(index), Qt::ElideRight,
+                                                std::max(10, int(textFrame.width())));
         painter.setFont(labelFont);
-        painter.setPen(selected ? style::kHeading
-                                : (index == hovered_ ? style::kText : style::kMuted));
+        // Подпись закладки у платформы одного цвета и начертания для открытой
+        // и соседних: #333333, обычный шрифт.
+        painter.setPen(QColor(0x33, 0x33, 0x33));
         painter.drawText(textFrame, Qt::AlignHCenter | Qt::AlignTop, label);
     };
 

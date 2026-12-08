@@ -91,6 +91,12 @@ v8::formui::Glyph buttonGlyph(const v8::form::Item& item) {
     if (has("на основан") || has("createbasedon")) {
         return v8::formui::Glyph::CreateBasedOn;
     }
+    // `StdPicture.CreateListItem` — зелёный плюс «Создать», а не список:
+    // подстрока «list» в имени картинки сбивала вид кнопки, и панель таблицы
+    // рисовала значок списка (ADR-0148).
+    if (has("createlistitem")) {
+        return v8::formui::Glyph::Create;
+    }
     if (has("запис") || has("save")) {
         return v8::formui::Glyph::Save;
     }
@@ -2008,7 +2014,8 @@ bool autofilledSubmenu(const v8::form::Item& item) {
     return true;
 }
 
-QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
+QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
+                                         const v8::form::Item* table) {
     auto* bar = new v8::formui::CommandBar(previewContent_);
     int buttons = 0;
     bool hasMore = false;
@@ -2048,18 +2055,22 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
                 //
                 // У стандартных групп («Создать на основании», «Печать»,
                 // «Отчеты», «Заполнение») платформа достраивает состав на ходу,
-                // а картинку и представление берёт у самой группы: «Отчеты» —
-                // список, «Заполнение» — зелёный плюс, «Печать» — принтер,
-                // «Создать на основании» — подпись.  Запись формы хранит снимок
-                // автозаполнения прежней версии платформы, поэтому для них
-                // картинка из записи не используется (ADR-0139).
+                // У стандартных групп вид задаёт платформа, а не запись формы:
+                // «Отчеты» — список, «Заполнение» — зелёный плюс, «Печать» —
+                // принтер, «Создать на основании» — документ с зелёным плюсом.
+                // Запись формы хранит снимок автозаполнения прежней версии
+                // платформы, поэтому для них картинка из записи не
+                // используется (ADR-0139, ADR-0148).
                 const v8::formui::StandardSubmenu standard =
                     autofilledSubmenu(child)
                         ? v8::formui::standardSubmenuLook(toQString(child.title))
                         : v8::formui::StandardSubmenu{};
-                const bool iconOnly = standard.known
-                                          ? !standard.textOnly
-                                          : v8::formui::layout::showsPicture(child);
+                // `Representation` решает вид: `Picture` — без подписи, `Auto`
+                // и `PictureAndText` — с подписью, как у платформы (ADR-0148).
+                const bool iconOnly = child.buttonRepresentation == u"Picture";
+                const bool hasIcon =
+                    standard.known ? standard.glyph != v8::formui::Glyph::None
+                                   : v8::formui::layout::showsPicture(child);
                 auto* submenu = new v8::formui::Button(
                     iconOnly ? QString() : toQString(child.title), bar);
                 submenu->setKind(v8::formui::Button::Kind::Normal);
@@ -2075,6 +2086,13 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
                     submenu->setMinimumWidth(38);
                     submenu->setMaximumWidth(38);
                 } else {
+                    if (hasIcon) {
+                        if (standard.known && standard.glyph != v8::formui::Glyph::None) {
+                            submenu->setGlyph(standard.glyph);
+                        } else {
+                            applyIcon(submenu, child);
+                        }
+                    }
                     // Поля подписи 1С: по 12 px на сторону плюс место под
                     // стрелку подменю.  Замер по окну платформы: «Создать на
                     // основании» (advance 134) занимает 170 px, «ЭДО»
@@ -2128,21 +2146,25 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
             //
             // У стандартных групп вид задаёт платформа, а не запись формы: у
             // «Отчетов» — список, у «Заполнения» — зелёный плюс, у «Печати» —
-            // принтер, «Создать на основании» — подпись (ADR-0139).
+            // принтер, у «Создать на основании» — документ с зелёным плюсом
+            // (ADR-0139, ADR-0148).
             const v8::formui::StandardSubmenu standard =
                 child.popup && autofilledSubmenu(child)
                     ? v8::formui::standardSubmenuLook(toQString(child.title))
                     : v8::formui::StandardSubmenu{};
-            const bool popupIcon =
-                child.popup && (standard.known
-                                    ? !standard.textOnly
-                                    : (!child.picture.empty() &&
-                                       child.buttonRepresentation != u"Text"));
+            // `Representation` решает вид подменю: `Picture` — пиктограмма без
+            // подписи («Создать на основании» в форме авансового отчёта), а
+            // `Auto` в 1С — пиктограмма с подписью: так в окне платформы
+            // выглядят «Создать», «ЭДО», «Печать», «Отчеты» (ADR-0148).
+            const bool popupIcon = child.popup && child.buttonRepresentation == u"Picture";
             const bool iconOnly = (child.buttonRepresentation == u"Picture" &&
                                    !child.popup && !child.defaultButton) ||
                                   popupIcon;
-            const bool pictureAndText = child.buttonRepresentation == u"PictureAndText" &&
-                                        !child.popup;
+            const bool pictureAndText =
+                (!child.popup && child.buttonRepresentation == u"PictureAndText") ||
+                (child.popup && !popupIcon &&
+                 (!child.picture.empty() ||
+                  (standard.known && standard.glyph != v8::formui::Glyph::None)));
             if (iconOnly) {
                 if (standard.known && standard.glyph != v8::formui::Glyph::None) {
                     button->setGlyph(standard.glyph);
@@ -2160,7 +2182,11 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
                 // (advance 127, ширина 151) в окне платформы (ADR-0145).
                 button->setPadding(12);
                 if (pictureAndText) {
-                    applyIcon(button, child);
+                    if (standard.known && standard.glyph != v8::formui::Glyph::None) {
+                        button->setGlyph(standard.glyph);
+                    } else {
+                        applyIcon(button, child);
+                    }
                 }
                 button->setMinimumWidth(
                     button->fontMetrics().horizontalAdvance(toQString(child.title)) + 24 +
@@ -2173,7 +2199,9 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
     for (const v8::form::Item& child : item.children) {
         addChild(child);
     }
-    if (buttons == 0) {
+    const bool tableExtras =
+        table != nullptr && (table->hasSearchString || table->hasSearchControl);
+    if (buttons == 0 && !tableExtras) {
         delete bar;
         return nullptr;
     }
@@ -2181,7 +2209,38 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
     // (обновить, справка) в XML не перечислены — их добавляет платформа.
     // Если форма уже описала «Еще»/«Справку», второй раз не добавляем.
     bar->addStretch();
+    // «Дополнения» таблицы стоят справа от кнопок и левее «Еще»: строка
+    // поиска с очисткой и кнопка управления поиском (лупа с подменю).  Замер
+    // окна платформы 8.3.27 при 100 %: поле 248 px и 26 px высотой, зазор до
+    // лупы 15 px, лупа 36 px, зазор до «Еще» 20 px (ADR-0148).
+    if (tableExtras) {
+        if (table->hasSearchString) {
+            auto* search = new v8::formui::LineEdit(bar);
+            search->setPlaceholderText(QStringLiteral("Поиск (Ctrl+F)"));
+            search->setClearButtonEnabled(true);
+            search->setFixedWidth(248);
+            search->setToolTip(QStringLiteral("Поиск (Ctrl+F)"));
+            bar->addWidget(search);
+        }
+        if (table->hasSearchControl) {
+            if (table->hasSearchString) {
+                bar->addSpacing(15);
+            }
+            auto* control = new v8::formui::Button(QString(), bar);
+            control->setKind(v8::formui::Button::Kind::Normal);
+            control->setGlyph(v8::formui::Glyph::Search);
+            control->setIconOnly(true);
+            control->setDropDown(true);
+            control->setMinimumWidth(36);
+            control->setMaximumWidth(36);
+            control->setToolTip(QStringLiteral("Управление поиском"));
+            bar->addButton(control, false);
+        }
+    }
     if (!hasMore) {
+        if (tableExtras) {
+            bar->addSpacing(20);
+        }
         auto* more = new v8::formui::Button(QStringLiteral("Еще"), bar);
         more->setKind(v8::formui::Button::Kind::Normal);
         more->setDropDown(true);
@@ -2189,7 +2248,9 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
         more->setToolTip(QStringLiteral("Дополнительные команды"));
         bar->addButton(more, false);
     }
-    if (!hasHelp) {
+    // «?» есть только у панели формы: панель таблицы у платформы его не
+    // выводит — справка живёт в «Еще».
+    if (table == nullptr && !hasHelp) {
         auto* help = new v8::formui::Button(QStringLiteral("?"), bar);
         help->setKind(v8::formui::Button::Kind::Normal);
         help->setMinimumWidth(28);
@@ -2670,6 +2731,14 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
         if (!column.title.empty()) {
             return toQString(column.title);
         }
+        // Стандартный реквизит строки табличной части: платформа подписывает
+        // колонку «N», а не именем поля.  В XML-выгрузке путь —
+        // `Объект.ПрочиеРасходы.LineNumber`, и без этой ветки в шапке стояло
+        // «ПрочиеРасходыНомерСтроки» (ADR-0148).
+        if (const std::size_t dot = column.dataPath.find_last_of(u'.');
+            dot != std::u16string::npos && column.dataPath.substr(dot + 1) == u"LineNumber") {
+            return QStringLiteral("N");
+        }
         // Синоним колонки из метаданных табличной части (applyObjectInfo).
         if (!column.synonym.empty()) {
             return toQString(column.synonym);
@@ -2789,7 +2858,14 @@ QWidget* FormView::buildTableCommandBarWidget(const v8::form::Item& item) {
             return nullptr;
         };
     const v8::form::Item* bar = find(item);
-    return bar == nullptr ? nullptr : buildCommandBarWidget(*bar);
+    if (bar == nullptr) {
+        // Панели в записи нет, но «дополнения» есть: платформа всё равно
+        // рисует полосу со строкой поиска.
+        return (item.hasSearchString || item.hasSearchControl)
+                   ? buildCommandBarWidget(v8::form::Item{}, &item)
+                   : nullptr;
+    }
+    return buildCommandBarWidget(*bar, &item);
 }
 
 QWidget* FormView::buildDecorationWidget(const v8::form::Item& item) {

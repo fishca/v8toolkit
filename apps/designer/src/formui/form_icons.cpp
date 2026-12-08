@@ -297,8 +297,11 @@ StandardSubmenu standardSubmenuLook(const QString& title) {
     StandardSubmenu look;
     const QString caption = title.trimmed();
     if (caption == QStringLiteral("Создать на основании")) {
+        // В окне платформы 8.3.27 это документ с зелёным плюсом и стрелкой, а
+        // не подпись: прежнее решение «подписью» было снято с собственного
+        // превью (ADR-0148).
         look.known = true;
-        look.textOnly = true;
+        look.glyph = Glyph::CreateBasedOn;
     } else if (caption == QStringLiteral("Отчеты") || caption == QStringLiteral("Отчёты")) {
         look.known = true;
         look.glyph = Glyph::List;

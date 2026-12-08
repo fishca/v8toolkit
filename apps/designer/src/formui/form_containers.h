@@ -67,6 +67,13 @@ public:
     void addButton(Button* button, bool flat = true);
     void addSeparator();
     void addStretch();
+    /// Произвольный виджет в панели.  Нужен для «дополнений» таблицы: строки
+    /// поиска «Поиск (Ctrl+F)» и кнопки управления поиском, которые платформа
+    /// ставит справа от кнопок (ADR-0148).
+    void addWidget(QWidget* widget);
+    /// Промежуток между виджетами: у платформы строка поиска отстоит от кнопки
+    /// поиска на 15 px, а та от «Еще» — на 20 px.
+    void addSpacing(int pixels);
 
 protected:
     void paintEvent(QPaintEvent* event) override;

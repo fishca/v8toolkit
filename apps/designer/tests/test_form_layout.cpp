@@ -208,11 +208,14 @@ V8_TEST(form_layout_standard_submenu_look) {
     CHECK(print.known);
     CHECK(print.glyph == v8::formui::Glyph::Print);
 
+    // «Создать на основании» в окне платформы 8.3.27 — документ с зелёным
+    // плюсом и стрелкой, а не подпись: прежнее ожидание было снято с
+    // собственного превью, а не со снимка платформы (ADR-0148).
     const v8::formui::StandardSubmenu basedOn =
         v8::formui::standardSubmenuLook(QStringLiteral("Создать на основании"));
     CHECK(basedOn.known);
-    CHECK(basedOn.textOnly);
-    CHECK(basedOn.glyph == v8::formui::Glyph::None);
+    CHECK(!basedOn.textOnly);
+    CHECK(basedOn.glyph == v8::formui::Glyph::CreateBasedOn);
 
     // Своё подменю конфигурации остаётся как в записи формы: подпись и
     // картинка из неё.

@@ -145,7 +145,8 @@ private:
     /// Группа с `Behavior=PopUp`: подпись-ссылка («Итого»), по нажатию
     /// раскрывающая содержимое во всплывающей панели, как таблица итогов 1С.
     QWidget* buildPopupGroupWidget(const v8::form::Item& item);
-    QWidget* buildCommandBarWidget(const v8::form::Item& item);
+    QWidget* buildCommandBarWidget(const v8::form::Item& item,
+                                   const v8::form::Item* table = nullptr);
     QWidget* buildFieldWidget(const v8::form::Item& item);
     QWidget* buildButtonWidget(const v8::form::Item& item);
     QWidget* buildTableWidget(const v8::form::Item& item);

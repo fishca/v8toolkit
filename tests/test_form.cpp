@@ -819,6 +819,60 @@ V8_TEST(form_xml_parses_titles_data_paths_and_tables) {
 }
 
 
+V8_TEST(form_xml_parses_table_command_bar_and_search_additions) {
+    // Панель таблицы лежит в `<AutoCommandBar>` рядом с `<ChildItems>`, а
+    // строка поиска и кнопка управления поиском — в «дополнениях» таблицы.
+    // Без разбора этих узлов превью рисовало таблицу без панели команд и без
+    // «Поиск (Ctrl+F)» (ADR-0148).
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <ChildItems>
+        <Table name="Список" id="5">
+            <DataPath>Список</DataPath>
+            <AutoCommandBar name="СписокКоманднаяПанель" id="-1">
+                <ChildItems>
+                    <Button name="Добавить" id="7">
+                        <Type>CommandBarButton</Type>
+                        <CommandName>Form.Item.Список.StandardCommand.Add</CommandName>
+                    </Button>
+                    <Button name="ПереместитьВверх" id="8">
+                        <Type>CommandBarButton</Type>
+                        <CommandName>Form.Item.Список.StandardCommand.MoveUp</CommandName>
+                    </Button>
+                </ChildItems>
+            </AutoCommandBar>
+            <SearchStringAddition name="СписокСтрокаПоиска" id="9">
+                <AdditionalSource><Item>Список</Item></AdditionalSource>
+            </SearchStringAddition>
+            <SearchControlAddition name="СписокУправлениеПоиском" id="10"/>
+            <ChildItems>
+                <InputField name="СписокСсылка" id="6">
+                    <DataPath>Список.Ссылка</DataPath>
+                </InputField>
+            </ChildItems>
+        </Table>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK_EQ(form.items.size(), 1u);
+    const v8::form::Item& table = form.items[0];
+    CHECK(table.type == v8::form::ItemType::Table);
+    CHECK(table.hasSearchString);
+    CHECK(table.hasSearchControl);
+    // Панель идёт первой — так её и рисует 1С: полосой над шапкой колонок.
+    CHECK_EQ(table.children.size(), 2u);
+    CHECK(table.children[0].type == v8::form::ItemType::AutoCommandBar);
+    CHECK_EQ(table.children[0].children.size(), 2u);
+    // Подпись стандартной команды элемента-таблицы берётся из словаря
+    // платформы, а не из хвоста имени: «Add» иначе попадал в панель как есть.
+    CHECK_EQ(table.children[0].children[0].title, u"Добавить");
+    CHECK_EQ(table.children[0].children[1].title, u"Переместить вверх");
+    CHECK_EQ(table.children[1].dataPath, u"Список.Ссылка");
+}
+
+
 V8_TEST(form_xml_parses_stretch_grid_and_scroll) {
     const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
 <Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">

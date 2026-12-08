@@ -27,7 +27,10 @@ int deepestGroup(const std::vector<ColumnGroupSpan>& groups) {
 
 TableHeader::TableHeader(Qt::Orientation orientation, QWidget* parent)
     : QHeaderView(orientation, parent) {
-    setFont(style::font(style::kFontPixels, true));
+    // Шапка 1С — тем же шрифтом, что и вся форма: надписи «Номер» и
+    // «Документ, подтверждающий расходы» не жирные (окно платформы 8.3.27 при
+    // 100 %, ADR-0148).
+    setFont(style::font(style::kFontPixels));
     setSectionsClickable(false);
     setHighlightSections(false);
 }
@@ -51,7 +54,18 @@ void TableHeader::setColumnGroups(std::vector<ColumnGroupSpan> groups) {
 void TableHeader::paintSection(QPainter* painter, const QRect& rect, int logicalIndex) const {
     // Колонки рисуются под полосами групп: 1С ставит заголовок группы над
     // заголовками колонок, а не вместо них.
-    const QRect area = rect.adjusted(0, bandHeight(), 0, 0);
+    //
+    // Колонка вне группы занимает по высоте обе полосы, а подпись несёт в
+    // верхней — на одной линии с заголовками групп.  Так шапка страницы
+    // «Закупки» выглядит в окне платформы: «Контрагент», «Сумма», «Валюта»
+    // стоят на строке «Документ, подтверждающий расходы», а «Номер», «Дата»
+    // и «Наименование» — под своей группой (ADR-0148).
+    const bool covered =
+        std::any_of(groups_.begin(), groups_.end(), [logicalIndex](const ColumnGroupSpan& group) {
+            return logicalIndex >= group.first && logicalIndex < group.first + group.count;
+        });
+    const int band = bandHeight();
+    const QRect area = covered ? rect.adjusted(0, band, 0, 0) : rect;
     if (area.height() <= 0) {
         return;
     }
@@ -72,9 +86,13 @@ void TableHeader::paintSection(QPainter* painter, const QRect& rect, int logical
             : QString();
     painter->setPen(style::kHeading);
     painter->setFont(font());
-    const QString label =
-        QFontMetrics(font()).elidedText(title, Qt::ElideRight, std::max(10, area.width() - 10));
-    painter->drawText(area.adjusted(6, 0, -4, 0), Qt::AlignLeft | Qt::AlignVCenter, label);
+    // Поля подписи — 10 px, как у платформы: «Номер» стоит в 11 px от левой
+    // границы своей ячейки.
+    const QRect textArea =
+        covered ? area : QRect(area.left(), area.top(), area.width(), band);
+    const QString label = QFontMetrics(font()).elidedText(
+        title, Qt::ElideRight, std::max(10, textArea.width() - 20));
+    painter->drawText(textArea.adjusted(10, 0, -4, 0), Qt::AlignLeft | Qt::AlignVCenter, label);
     painter->restore();
 }
 
@@ -87,10 +105,16 @@ void TableHeader::paintEvent(QPaintEvent* event) {
     painter.setRenderHint(QPainter::Antialiasing, false);
     const int rows = deepestGroup(groups_) + 1;
     const int rowHeight = style::kTableGroupHeaderHeight;
-    // Пустые места в полосах тоже цвет шапки: иначе справа от последней
-    // колонки остаётся белая полоса.
+    // Пустое место справа от последней колонки — тоже цвет шапки.  Заливать
+    // полосы целиком нельзя: колонки вне группы рисуют свою подпись в верхней
+    // полосе, и сплошная заливка закрашивала её (ADR-0148).
+    const int usedWidth = count() > 0
+                              ? sectionViewportPosition(count() - 1) + sectionSize(count() - 1)
+                              : 0;
+    const int fillerLeft = std::clamp(usedWidth, 0, viewport()->width());
     for (int row = 0; row < rows; ++row) {
-        painter.fillRect(QRect(0, row * rowHeight, viewport()->width(), rowHeight),
+        painter.fillRect(QRect(fillerLeft, row * rowHeight, viewport()->width() - fillerLeft,
+                               rowHeight),
                          style::kTableHeader);
     }
     painter.setPen(style::kTableGrid);
@@ -119,8 +143,12 @@ void TableHeader::paintEvent(QPaintEvent* event) {
             painter.drawLine(band.right(), band.top(), band.right(), band.bottom());
             painter.setPen(style::kHeading);
             const QString label = metrics.elidedText(group.title, Qt::ElideRight,
-                                                     std::max(10, band.width() - 10));
-            painter.drawText(band.adjusted(4, 0, -4, 0), Qt::AlignCenter, label);
+                                                     std::max(10, band.width() - 20));
+            // Заголовок группы 1С выводит слева, а не по центру полосы: в окне
+            // платформы «Документ, подтверждающий расходы» стоит над «Номер»
+            // с тем же полем 10 px (ADR-0148).
+            painter.drawText(band.adjusted(10, 0, -4, 0),
+                             Qt::AlignLeft | Qt::AlignVCenter, label);
         }
     }
 }

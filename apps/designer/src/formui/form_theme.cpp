@@ -166,17 +166,25 @@ Palette oneCPalette() {
         .buttonDownTop = rgb(0xD6E8F7),
         .buttonDownBottom = rgb(0xC5DDF2),
         .buttonDownBorder = rgb(0x3E7CB5),
-        .buttonPrimaryTop = rgb(0xFFF0A8),
-        .buttonPrimaryBottom = rgb(0xFFE27A),
-        .buttonPrimaryBorder = rgb(0xD6A400),
-        .buttonPrimaryBorderBottom = rgb(0xB88E00),
+        // Кнопка по умолчанию — насыщенный жёлтый градиент платформы:
+        // замер окна 8.3.27 при 100 % даёт #FFE83C сверху, #EDD100 снизу и
+        // 1 px рамку #AA9600.  Прежние бледные #FFF0A8/#FFE27A были сняты с
+        // собственного превью (ADR-0147, ADR-0148).
+        .buttonPrimaryTop = rgb(0xFFE83C),
+        .buttonPrimaryBottom = rgb(0xEDD100),
+        .buttonPrimaryBorder = rgb(0xAA9600),
+        .buttonPrimaryBorderBottom = rgb(0x968400),
         .primaryText = rgb(0x1A1A1A),
         .buttonDisabledFace = rgb(0xF0F0F0),
         .buttonDisabledBorder = rgb(0xD0D0D0),
-        .tabBackground = rgb(0xE4E4E4),
-        .tabBorder = rgb(0xB8B8B8),
-        .tableHeader = rgb(0xE8E8E8),
-        .tableGrid = rgb(0xD0D0D0),
+        // Лента закладок и шапка таблицы — цвета окна платформы 8.3.27 при
+        // 100 %: фон неоткрытой закладки #EBEBEB с линией #B3B3B3, шапка
+        // таблицы #F2F2F2 с линиями #CCCCCC и внешней рамкой #A0A0A0
+        // (ADR-0148).
+        .tabBackground = rgb(0xEBEBEB),
+        .tabBorder = rgb(0xB3B3B3),
+        .tableHeader = rgb(0xF2F2F2),
+        .tableGrid = rgb(0xCCCCCC),
         .tableBorder = rgb(0xA0A0A0),
         .tableAlternate = rgb(0xF7F7F7),
     };
