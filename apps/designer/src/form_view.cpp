@@ -2020,6 +2020,7 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
     int buttons = 0;
     bool hasMore = false;
     bool hasHelp = false;
+    v8::formui::Button* moreButton = nullptr;
     // Группы кнопок («Добавить», «Переместить вверх/вниз») 1С раскрывает в
     // саму панель: рамки и заголовка у них нет.  Подменю («Создать на
     // основании», «ЭДО», «Печать») рисуется выпадающей кнопкой с заголовком, а
@@ -2041,6 +2042,42 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                 return;
             }
             if (child.type == v8::form::ItemType::Group && child.groupKind == 6) {
+                // `<Representation>Compact</Representation>` — кнопки группы
+                // платформа рисует пиктограммами без подписи и вплотную: так в
+                // панели таблицы выглядят стрелки «Переместить вверх/вниз»
+                // (472…531 окна 8.3.27 — две кнопки по 30 px без зазора, в
+                // подписи у них только подсказки) (ADR-0150).
+                if (v8::formui::layout::isCompactButtonGroup(child)) {
+                    auto* cluster = new QWidget(bar);
+                    auto* row = new QHBoxLayout(cluster);
+                    row->setContentsMargins(0, 0, 0, 0);
+                    row->setSpacing(0);
+                    std::vector<std::pair<const v8::form::Item*, v8::formui::Button*>> made;
+                    for (const v8::form::Item& nested : child.children) {
+                        if (!nested.visible || nested.type != v8::form::ItemType::Button) {
+                            continue;
+                        }
+                        auto* button = new v8::formui::Button(QString(), cluster);
+                        button->setKind(v8::formui::Button::Kind::Normal);
+                        button->setToolTip(toQString(nested.title));
+                        applyIcon(button, nested);
+                        button->setIconOnly(true);
+                        button->setMinimumWidth(30);
+                        button->setMaximumWidth(30);
+                        row->addWidget(button);
+                        ++buttons;
+                        made.emplace_back(&nested, button);
+                    }
+                    if (row->count() == 0) {
+                        delete cluster;
+                        return;
+                    }
+                    for (const auto& [nested, button] : made) {
+                        registerWidget(*nested, button);
+                    }
+                    bar->addWidget(cluster);
+                    return;
+                }
                 for (const v8::form::Item& nested : child.children) {
                     addChild(nested);
                 }
@@ -2194,6 +2231,9 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
             }
             registerWidget(child, button);
             bar->addButton(button, false);
+            if (child.popup && child.title == u"Еще") {
+                moreButton = button;
+            }
             ++buttons;
         };
     for (const v8::form::Item& child : item.children) {
@@ -2247,6 +2287,7 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
         more->setMinimumWidth(58);
         more->setToolTip(QStringLiteral("Дополнительные команды"));
         bar->addButton(more, false);
+        moreButton = more;
     }
     // «?» есть только у панели формы: панель таблицы у платформы его не
     // выводит — справка живёт в «Еще».
@@ -2258,6 +2299,10 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
         help->setToolTip(QStringLiteral("Справка"));
         bar->addButton(help, false);
     }
+    // Панель уносит в «Еще» команды, которым не хватило места (ADR-0150):
+    // у платформы в окне 981 px панель таблицы показывает четыре команды, а
+    // «Заполнить полученными авансами и билетами» уходит в подменю.
+    bar->setOverflowButton(moreButton);
     return bar;
 }
 

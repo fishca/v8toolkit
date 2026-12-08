@@ -1,9 +1,12 @@
 #pragma once
 
 #include <QColor>
+#include <QStringList>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QWidget>
+
+#include <vector>
 
 class QHBoxLayout;
 class QVBoxLayout;
@@ -60,6 +63,11 @@ private:
 /// Командная панель формы: белая полоса высотой 27 px с нижней линией и
 /// плоскими кнопками команд.  Кнопки добавляются методом addButton, он же
 /// переводит их в плоский вид, как это делает 1С.
+///
+/// Переполнение — как у платформы (ADR-0150).  Кнопки стоят с зазором 9 px
+/// (замер окна 8.3.27: «Добавить» 238…315, «Добавить билет» 331…445, то есть
+/// между рамками 9 px).  Когда команды не помещаются, последние скрываются, а
+/// «Еще» остаётся всегда: платформа уносит их в своё меню.
 class CommandBar : public QWidget {
 public:
     explicit CommandBar(QWidget* parent = nullptr);
@@ -75,11 +83,35 @@ public:
     /// поиска на 15 px, а та от «Еще» — на 20 px.
     void addSpacing(int pixels);
 
+    /// Кнопка «Еще» панели.  После её назначения панель считает минимальной
+    /// шириной одну первую команду с хвостом, а всё, что не помещается, прячет:
+    /// так же поступает платформа в узком окне, где часть команд уходит в
+    /// «Еще» (ADR-0150).
+    void setOverflowButton(Button* button);
+
+    /// Подписи спрятанных в «Еще» команд — в порядке добавления.  У компактной
+    /// группы стрелок подписи берутся из подсказок её кнопок.
+    QStringList overflowTitles() const;
+
+    QSize minimumSizeHint() const override;
+
 protected:
     void paintEvent(QPaintEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
 
 private:
+    void updateOverflow();
+    void setCommandVisible(QWidget* widget, bool visible);
+    bool commandVisible(QWidget* widget) const;
+
     QHBoxLayout* layout_ = nullptr;
+    /// Команды левой части панели — кнопки и компактные группы кнопок, то
+    /// есть всё, что добавлено до растяжения.
+    std::vector<QWidget*> commands_;
+    Button* overflow_ = nullptr;
+    /// Правая часть панели после растяжения: «Еще», «?», дополнения таблицы.
+    /// Она не прячется никогда, иначе «Еще» исчезло бы вместе с командами.
+    bool tail_ = false;
 };
 
 /// Полоса закладок страниц формы: плоская лента, как у платформы 1С.

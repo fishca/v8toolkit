@@ -180,6 +180,25 @@ V8_TEST(form_layout_pages_fill_free_height) {
     CHECK(v8::formui::layout::growsVertically(field));
 }
 
+V8_TEST(form_layout_compact_button_group_is_icons_only) {
+    // `<ButtonGroup><Representation>Compact</Representation>` — стрелки
+    // «Переместить вверх/вниз» панели таблицы: 1С рисует их пиктограммами без
+    // подписи и вплотную (472…531 в окне 8.3.27) (ADR-0150).
+    v8::form::Item group = item(v8::form::ItemType::Group);
+    group.groupKind = 6;
+    CHECK(!v8::formui::layout::isCompactButtonGroup(group));
+    group.buttonRepresentation = u"Compact";
+    CHECK(v8::formui::layout::isCompactButtonGroup(group));
+
+    // У отдельной кнопки и у обычной группы `Compact` не встречается: панель
+    // показывает их подписями.
+    v8::form::Item button = item(v8::form::ItemType::Button);
+    button.buttonRepresentation = u"Compact";
+    CHECK(!v8::formui::layout::isCompactButtonGroup(button));
+    group.groupKind = 5;
+    CHECK(!v8::formui::layout::isCompactButtonGroup(group));
+}
+
 V8_TEST(form_layout_standard_submenu_look) {
     // Состав подменю стандартных групп платформа достраивает на ходу, а их вид
     // берёт у себя: «Отчеты» — список, «Заполнение» — зелёный плюс, «Печать» —

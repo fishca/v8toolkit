@@ -65,6 +65,13 @@ bool showsPicture(const v8::form::Item& item) {
     return !item.picture.empty() && item.buttonRepresentation != u"Text";
 }
 
+bool isCompactButtonGroup(const v8::form::Item& item) {
+    // Группа кнопок (`ButtonGroup`) в модели — вид 6; `Compact` платформа
+    // пишет только ей, а не отдельной кнопке.
+    return item.type == v8::form::ItemType::Group && item.groupKind == 6 &&
+           item.buttonRepresentation == u"Compact";
+}
+
 bool isHorizontal(const v8::form::Item& item) {
     // «Горизонтально, если помещается» (`Group` в XML не пишется): 1С решает
     // по содержимому, а двоичная форма пишет в поле ориентации 1, поэтому

@@ -177,13 +177,21 @@ CommandBar::CommandBar(QWidget* parent) : QWidget(parent) {
     setFont(style::font());
     layout_ = new QHBoxLayout(this);
     layout_->setContentsMargins(3, 1, 3, 1);
-    // Плоские командные кнопки без зазора сливаются в одну строку.
-    layout_->setSpacing(3);
+    // Зазор между кнопками — 9 px, как у платформы: в окне 8.3.27 при 100 %
+    // «Добавить» занимает 238…315, «Добавить билет» — 331…445 (между рамками
+    // 9 px), а между группами команд — 20 px (ADR-0150).
+    layout_->setSpacing(9);
 }
 
 void CommandBar::addButton(Button* button, bool flat) {
     if (flat) {
         button->setKind(Button::Kind::Flat);
+    }
+    // Команды — только левая часть панели; всё, что стоит после растяжения
+    // («Еще», «?», лупа поиска), в «Еще» не уносится: это хвост платформенной
+    // панели (ADR-0150).
+    if (!tail_) {
+        commands_.push_back(button);
     }
     layout_->addWidget(button);
 }
@@ -193,15 +201,124 @@ void CommandBar::addSeparator() {
 }
 
 void CommandBar::addStretch() {
+    tail_ = true;
     layout_->addStretch(1);
 }
 
 void CommandBar::addWidget(QWidget* widget) {
+    // Виджет до растяжения — такая же команда панели: компактная группа
+    // стрелок «Переместить вверх/вниз» уходит в «Еще» вместе с кнопками.
+    if (!tail_) {
+        commands_.push_back(widget);
+    }
     layout_->addWidget(widget);
 }
 
 void CommandBar::addSpacing(int pixels) {
     layout_->addSpacing(pixels);
+}
+
+void CommandBar::setOverflowButton(Button* button) {
+    overflow_ = button;
+    updateOverflow();
+}
+
+void CommandBar::setCommandVisible(QWidget* widget, bool visible) {
+    if (widget != nullptr) {
+        widget->setVisible(visible);
+    }
+}
+
+bool CommandBar::commandVisible(QWidget* widget) const {
+    return widget != nullptr && !widget->isHidden();
+}
+
+QStringList CommandBar::overflowTitles() const {
+    const auto titleOf = [](const Button* button) {
+        return button->text().isEmpty() ? button->toolTip() : button->text();
+    };
+    QStringList titles;
+    for (QWidget* widget : commands_) {
+        if (commandVisible(widget)) {
+            continue;
+        }
+        if (auto* button = dynamic_cast<Button*>(widget)) {
+            titles << titleOf(button);
+            continue;
+        }
+        // Компактная группа: подписи её кнопок — в подсказках.
+        for (QObject* child : widget->children()) {
+            if (auto* nested = dynamic_cast<Button*>(child)) {
+                titles << titleOf(nested);
+            }
+        }
+    }
+    return titles;
+}
+
+QSize CommandBar::minimumSizeHint() const {
+    if (layout_ == nullptr || overflow_ == nullptr) {
+        // Кнопки прятать некуда: панель без «Еще» требует ширину под все
+        // команды (так её показывает галерея контролов).
+        return QWidget::minimumSizeHint();
+    }
+    // Командная панель не задаёт ширину формы: у платформы команды, которым не
+    // хватило места, уходят в «Еще», а окно шире панели не становится.  В
+    // минимуме остаются первая команда и хвост («Еще», «?», дополнения
+    // таблицы), остальные кнопки скрыты (ADR-0150).
+    int width = 0;
+    int items = 0;
+    for (int index = 0; index < layout_->count(); ++index) {
+        QLayoutItem* item = layout_->itemAt(index);
+        if (QWidget* widget = item->widget()) {
+            const bool command = std::find(commands_.begin(), commands_.end(), widget) !=
+                                 commands_.end();
+            if (command && !commands_.empty() && widget != commands_.front()) {
+                continue;
+            }
+            width += widget->minimumWidth() > 0 ? widget->minimumWidth()
+                                                : widget->sizeHint().width();
+        } else {
+            width += item->minimumSize().width();
+        }
+        ++items;
+    }
+    if (items > 1) {
+        width += layout_->spacing() * (items - 1);
+    }
+    return QSize(width, QWidget::minimumSizeHint().height());
+}
+
+void CommandBar::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    updateOverflow();
+}
+
+void CommandBar::updateOverflow() {
+    if (commands_.empty()) {
+        return;
+    }
+    for (QWidget* widget : commands_) {
+        setCommandVisible(widget, true);
+    }
+    if (overflow_ == nullptr || layout_ == nullptr) {
+        return;
+    }
+    // Прячем последние команды, пока панель не помещается: 1С уносит в «Еще»
+    // хвост списка, а первую команду («Провести и закрыть», «Добавить»)
+    // оставляет всегда.
+    while (layout_->sizeHint().width() > width()) {
+        QWidget* last = nullptr;
+        for (QWidget* widget : commands_) {
+            if (commandVisible(widget)) {
+                last = widget;
+            }
+        }
+        if (last == nullptr || last == commands_.front()) {
+            break;
+        }
+        setCommandVisible(last, false);
+    }
 }
 
 void CommandBar::paintEvent(QPaintEvent*) {

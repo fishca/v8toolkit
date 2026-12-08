@@ -16,6 +16,7 @@
 #include <QWidget>
 
 #include <cstdlib>
+#include <vector>
 
 #include "formui/form_buttons.h"
 #include "formui/form_containers.h"
@@ -140,6 +141,87 @@ V8_TEST(form_command_bar_label_padding_is_twelve) {
     v8::formui::Button plain(QStringLiteral("ЕДО"));
     plain.setPadding(12);
     CHECK_EQ(plain.sizeHint().width(), advance(plain, false) + 24);
+}
+
+V8_TEST(form_command_bar_spacing_matches_client) {
+    // Зазор между кнопками панели — 9 px: в окне платформы 8.3.27 при 100 %
+    // «Добавить» занимает 238…315, «Добавить билет» — 331…445, то есть между
+    // рамками 9 px (ADR-0150).  Прежние 3 px брались из собственного превью.
+    ThemeGuard guard;
+    QWidget outer;
+    outer.resize(600, 60);
+    auto* outerLayout = new QVBoxLayout(&outer);
+    outerLayout->setContentsMargins(0, 0, 0, 0);
+    auto* bar = new v8::formui::CommandBar(&outer);
+    outerLayout->addWidget(bar);
+    auto* first = new v8::formui::Button(QStringLiteral("Добавить"), bar);
+    first->setMinimumWidth(78);
+    first->setMaximumWidth(78);
+    bar->addButton(first, false);
+    auto* second = new v8::formui::Button(QStringLiteral("Добавить билет"), bar);
+    second->setMinimumWidth(115);
+    second->setMaximumWidth(115);
+    bar->addButton(second, false);
+    bar->addStretch();
+    outer.show();
+    QCoreApplication::processEvents();
+
+    CHECK_EQ(second->x() - (first->x() + first->width()), 9);
+}
+
+V8_TEST(form_command_bar_overflow_goes_to_more) {
+    // Панель не помещается — последние команды уходят в «Еще», как у платформы
+    // в узком окне (ADR-0150).  Панель при этом не задаёт ширину формы: её
+    // минимум — первая команда с хвостом.
+    ThemeGuard guard;
+    QWidget outer;
+    outer.resize(400, 60);
+    auto* outerLayout = new QVBoxLayout(&outer);
+    outerLayout->setContentsMargins(0, 0, 0, 0);
+    auto* bar = new v8::formui::CommandBar(&outer);
+    outerLayout->addWidget(bar);
+    std::vector<v8::formui::Button*> commands;
+    for (int index = 0; index < 6; ++index) {
+        auto* button = new v8::formui::Button(QStringLiteral("Команда %1").arg(index), bar);
+        button->setMinimumWidth(100);
+        button->setMaximumWidth(100);
+        bar->addButton(button, false);
+        commands.push_back(button);
+    }
+    bar->addStretch();
+    auto* more = new v8::formui::Button(QStringLiteral("Еще"), bar);
+    more->setMinimumWidth(58);
+    bar->addButton(more, false);
+    bar->setOverflowButton(more);
+    outer.show();
+    QCoreApplication::processEvents();
+
+    // Первая команда остаётся всегда, «Еще» тоже.
+    CHECK(!commands.front()->isHidden());
+    CHECK(!more->isHidden());
+    const QStringList hidden = bar->overflowTitles();
+    CHECK(!hidden.isEmpty());
+    CHECK_EQ(hidden.size(), 6 - 3);
+    // Спрятан именно хвост: если команда скрыта, то и все следующие за ней.
+    bool seenHidden = false;
+    for (v8::formui::Button* command : commands) {
+        if (command->isHidden()) {
+            seenHidden = true;
+        } else {
+            CHECK(!seenHidden);
+        }
+    }
+    // Минимум панели — первая команда плюс «Еще» с зазорами, а не все шесть
+    // кнопок: иначе панель задавала бы ширину формы (1590 px вместо 1007).
+    CHECK(bar->minimumSizeHint().width() < 6 * 100);
+
+    // Широкая панель возвращает команды на место.
+    outer.resize(1200, 60);
+    QCoreApplication::processEvents();
+    CHECK(bar->overflowTitles().isEmpty());
+    for (v8::formui::Button* command : commands) {
+        CHECK(!command->isHidden());
+    }
 }
 
 V8_TEST(form_button_face_is_platform_gradient) {

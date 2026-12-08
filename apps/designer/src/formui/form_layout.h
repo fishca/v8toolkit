@@ -45,6 +45,13 @@ bool isHorizontal(const v8::form::Item& item);
 /// «Заполнение» — значками (ADR-0135).
 bool showsPicture(const v8::form::Item& item);
 
+/// Компактная группа кнопок (`<ButtonGroup>` с
+/// `<Representation>Compact</Representation>`): платформа рисует её кнопки
+/// пиктограммами без подписи и вплотную друг к другу — так в панели таблицы
+/// стоят стрелки «Переместить вверх/вниз» (60 px на две кнопки в окне 8.3.27,
+/// ADR-0150).
+bool isCompactButtonGroup(const v8::form::Item& item);
+
 /// Вес распределения свободного места; 0 — элемент не растягивается.
 /// При включённом растяжении `Width`/`Height` задаёт вес, иначе — 1.
 int horizontalWeight(const v8::form::Item& item);
