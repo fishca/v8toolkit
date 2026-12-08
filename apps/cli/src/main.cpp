@@ -369,7 +369,7 @@ void printUsage() {
     printLine(u"                                                (--form <имя|GUID>): элементы, "
               u"реквизиты, команды;");
     printLine(u"                                                (--form <имя> --node <элемент>): "
-              u"узел сериализации;");
+              u"узел сериализации (ALL — вся форма);");
     printLine(u"                                                (--attribute <реквизит>): узел "
               u"реквизита формы");
     printLine(u"  v8tool cf mxl <файл.cf|.1CD> <объект>       макеты объекта или сводка MXL");
@@ -1667,6 +1667,13 @@ int runCfForm(const std::filesystem::path& path, const std::string& objectQuery,
         if (!text.has_value() || !v8::metadata::cf::parseText(*text, root)) {
             printError(u"Сериализация формы не разобрана");
             return 1;
+        }
+        if (wanted == u"ALL") {
+            // Вся сериализация формы: для разбора недокументированных записей
+            // (командная панель, стандартные команды) полезно видеть узлы
+            // рядом, а не только один элемент.
+            printRawNodes(root, u"", 0);
+            return 0;
         }
         const v8::metadata::cf::TextNode* node = nullptr;
         if (!attrQuery.empty()) {

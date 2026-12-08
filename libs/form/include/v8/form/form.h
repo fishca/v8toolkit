@@ -124,6 +124,11 @@ struct Item {
     /// Команда кнопки (`Form.StandardCommand.WriteAndClose`) и ссылка на
     /// картинку из XML-выгрузки.
     std::u16string commandName;
+    /// Номер команды формы из двоичной записи кнопки: `{12, GUID коллекции}`.
+    /// Подписи у кнопки командной панели в форме нет — 1С берёт её из
+    /// синонима команды, поэтому без ссылки панель остаётся пустой; -1 —
+    /// ссылки нет или команда взята из XML по имени.
+    int commandId = -1;
     std::u16string picture;
     /// `<Representation>` кнопки: Picture, PictureAndText, Text, …
     std::u16string buttonRepresentation;
@@ -259,8 +264,16 @@ ValueKind valueKindFromTypeName(std::u16string_view typeName, int stringLength =
 
 /// Form command (команда формы).
 struct Command {
+    /// Номер команды в коллекции формы: на него ссылаются кнопки
+    /// (`{12, GUID}`); -1 — номер не прочитан.
+    int id = -1;
     std::u16string name;
     std::u16string synonym;
+    /// Стандартная команда платформы, которую исполняет команда формы:
+    /// `WriteAndClose`, `Write`, `Post`, `Add`, `MoveUp`, …  В двоичной форме
+    /// отдельного поля нет — вид выводится из имени, у XML-выгрузки команда
+    /// приходит путём `Form.StandardCommand.<вид>`.
+    std::u16string standardCommand;
 };
 
 /// One attribute of the metadata object the form belongs to.  `Form.xml`

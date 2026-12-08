@@ -121,11 +121,14 @@ v8::formui::Glyph buttonGlyph(const v8::form::Item& item) {
     if (has("список") || has("list") || has("отчёт") || has("отчет")) {
         return v8::formui::Glyph::List;
     }
+    // «Переместить вверх» и «Переместить вниз» отличаются только последним
+    // словом, а «перемест» есть в обоих: направление проверяется первым,
+    // иначе обе кнопки получали стрелку вверх.
+    if (has("вниз") || has("movedown") || has("down")) {
+        return v8::formui::Glyph::Down;
+    }
     if (has("вверх") || has("moveup") || has("перемест") || has("up")) {
         return v8::formui::Glyph::Up;
-    }
-    if (has("вниз") || has("down")) {
-        return v8::formui::Glyph::Down;
     }
     if (has("добав") || has("создат") || has("заполн") || has("add") ||
         has("create") || has("fill")) {
@@ -1654,6 +1657,14 @@ void FormView::addItemsToLayout(QVBoxLayout* layout,
         if (!item.visible) {
             continue;
         }
+        // Командная панель таблицы («Добавить», «Добавить билет», «Разбить
+        // строку») — полосой над шапкой, как в 1С: в форме она лежит дочерним
+        // узлом таблицы, а не отдельным элементом страницы.
+        if (item.type == v8::form::ItemType::Table) {
+            if (QWidget* tableBar = buildTableCommandBarWidget(item)) {
+                layout->addWidget(tableBar);
+            }
+        }
         QWidget* widget = buildItemWidget(item);
         if (widget == nullptr) {
             continue;
@@ -1833,6 +1844,14 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
         if (!child.visible) {
             continue;
         }
+        // Командная панель таблицы («Добавить», «Добавить билет», «Разбить
+        // строку») — полосой над шапкой, как в 1С: в форме она лежит дочерним
+        // узлом таблицы, поэтому рисуется отдельно от неё.
+        if (child.type == v8::form::ItemType::Table) {
+            if (QWidget* tableBar = buildTableCommandBarWidget(child)) {
+                body->addWidget(tableBar);
+            }
+        }
         QWidget* widget = buildItemWidget(child);
         if (widget == nullptr) {
             continue;
@@ -1906,66 +1925,99 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
     int buttons = 0;
     bool hasMore = false;
     bool hasHelp = false;
-    for (const v8::form::Item& child : item.children) {
-        if (!child.visible || child.type != v8::form::ItemType::Button ||
-            child.title.empty()) {
-            continue;
-        }
-        if (child.popup && child.title == u"Еще") {
-            hasMore = true;
-            // «Справка» живёт внутри «Еще» — тогда отдельная кнопка «?»
-            // не нужна, как в форме элемента справочника 1С.
-            for (const v8::form::Item& submenu : child.children) {
-                if (submenu.title == u"Справка" ||
-                    submenu.commandName.find(u"Help") != std::u16string::npos) {
-                    hasHelp = true;
+    // Группы кнопок («Добавить», «Переместить вверх/вниз») 1С раскрывает в
+    // саму панель: рамки и заголовка у них нет.  Подменю («Создать на
+    // основании», «ЭДО», «Печать») рисуется выпадающей кнопкой с заголовком, а
+    // состав его команд платформа достраивает на ходу — в форме лежат только
+    // группы-заготовки, поэтому обход вложенный, а не по прямым детям.
+    std::function<void(const v8::form::Item&)> addChild =
+        [&](const v8::form::Item& child) {
+            if (!child.visible) {
+                return;
+            }
+            if (child.type == v8::form::ItemType::Group && child.groupKind == 6) {
+                for (const v8::form::Item& nested : child.children) {
+                    addChild(nested);
+                }
+                return;
+            }
+            if (child.type == v8::form::ItemType::Group && child.groupKind == 1 &&
+                !child.title.empty()) {
+                auto* submenu = new v8::formui::Button(toQString(child.title), bar);
+                submenu->setKind(nestedBar ? v8::formui::Button::Kind::Flat
+                                           : v8::formui::Button::Kind::Normal);
+                submenu->setToolTip(toQString(child.title));
+                submenu->setDropDown(true);
+                submenu->setGlyph(buttonGlyph(child));
+                submenu->setMinimumWidth(submenu->fontMetrics().horizontalAdvance(
+                                             toQString(child.title)) +
+                                         24 + 12 + 20);
+                registerWidget(child, submenu);
+                bar->addButton(submenu, false);
+                ++buttons;
+                return;
+            }
+            if (child.type != v8::form::ItemType::Button || child.title.empty()) {
+                return;
+            }
+            if (child.popup && child.title == u"Еще") {
+                hasMore = true;
+                // «Справка» живёт внутри «Еще» — тогда отдельная кнопка «?»
+                // не нужна, как в форме элемента справочника 1С.
+                for (const v8::form::Item& submenu : child.children) {
+                    if (submenu.title == u"Справка" ||
+                        submenu.commandName.find(u"Help") != std::u16string::npos) {
+                        hasHelp = true;
+                    }
                 }
             }
-        }
-        if (child.title == u"?" || child.title == u"Справка" ||
-            child.commandName.find(u"Help") != std::u16string::npos) {
-            hasHelp = true;
-        }
-        // Команда с `<LocationInCommandBar>InAdditionalSubmenu</...>` в 1С
-        // не стоит на панели, а прячется в «Еще»: «Проверить контрагентов»
-        // в форме авансового отчёта.
-        if (child.locationInCommandBar == u"InAdditionalSubmenu") {
-            continue;
-        }
-        auto* button = new v8::formui::Button(toQString(child.title), bar);
-        button->setKind(child.defaultButton ? v8::formui::Button::Kind::Primary
-                         : nestedBar      ? v8::formui::Button::Kind::Flat
-                                          : v8::formui::Button::Kind::Normal);
-        button->setToolTip(toQString(child.title));
-        // `Representation=Picture` — кнопка-пиктограмма («Записать»,
-        // «Провести»).  Подменю с картинкой 1С тоже рисует пиктограммой
-        // («Печать», «Отчеты», «Заполнение»), но «Создать на основании»
-        // оставляет подписью: это главное действие шапки.
-        const bool popupIcon = child.popup && !child.picture.empty() &&
-                               child.title != u"Создать на основании";
-        const bool iconOnly = (child.buttonRepresentation == u"Picture" &&
-                               !child.popup && !child.defaultButton) ||
-                              popupIcon;
-        const bool pictureAndText = child.buttonRepresentation == u"PictureAndText" &&
-                                    !child.popup;
-        if (iconOnly) {
-            button->setGlyph(buttonGlyph(child));
-            button->setIconOnly(true);
-            button->setDropDown(child.popup);
-            button->setMinimumWidth(child.popup ? 38 : 30);
-            button->setMaximumWidth(child.popup ? 40 : 32);
-        } else {
-            button->setDropDown(child.popup);
-            if (pictureAndText) {
-                button->setGlyph(buttonGlyph(child));
+            if (child.title == u"?" || child.title == u"Справка" ||
+                child.commandName.find(u"Help") != std::u16string::npos) {
+                hasHelp = true;
             }
-            button->setMinimumWidth(
-                button->fontMetrics().horizontalAdvance(toQString(child.title)) + 24 +
-                (child.popup ? 12 : 0) + (pictureAndText ? 20 : 0));
-        }
-        registerWidget(child, button);
-        bar->addButton(button, false);
-        ++buttons;
+            // Команда с `<LocationInCommandBar>InAdditionalSubmenu</...>` в 1С
+            // не стоит на панели, а прячется в «Еще»: «Проверить контрагентов»
+            // в форме авансового отчёта.
+            if (child.locationInCommandBar == u"InAdditionalSubmenu") {
+                return;
+            }
+            auto* button = new v8::formui::Button(toQString(child.title), bar);
+            button->setKind(child.defaultButton ? v8::formui::Button::Kind::Primary
+                             : nestedBar      ? v8::formui::Button::Kind::Flat
+                                              : v8::formui::Button::Kind::Normal);
+            button->setToolTip(toQString(child.title));
+            // `Representation=Picture` — кнопка-пиктограмма («Записать»,
+            // «Провести»).  Подменю с картинкой 1С тоже рисует пиктограммой
+            // («Печать», «Отчеты», «Заполнение»), но «Создать на основании»
+            // оставляет подписью: это главное действие шапки.
+            const bool popupIcon = child.popup && !child.picture.empty() &&
+                                   child.title != u"Создать на основании";
+            const bool iconOnly = (child.buttonRepresentation == u"Picture" &&
+                                   !child.popup && !child.defaultButton) ||
+                                  popupIcon;
+            const bool pictureAndText = child.buttonRepresentation == u"PictureAndText" &&
+                                        !child.popup;
+            if (iconOnly) {
+                button->setGlyph(buttonGlyph(child));
+                button->setIconOnly(true);
+                button->setDropDown(child.popup);
+                button->setMinimumWidth(child.popup ? 38 : 30);
+                button->setMaximumWidth(child.popup ? 40 : 32);
+            } else {
+                button->setDropDown(child.popup);
+                if (pictureAndText) {
+                    button->setGlyph(buttonGlyph(child));
+                }
+                button->setMinimumWidth(
+                    button->fontMetrics().horizontalAdvance(toQString(child.title)) + 24 +
+                    (child.popup ? 12 : 0) + (pictureAndText ? 20 : 0));
+            }
+            registerWidget(child, button);
+            bar->addButton(button, false);
+            ++buttons;
+        };
+    for (const v8::form::Item& child : item.children) {
+        addChild(child);
     }
     if (buttons == 0) {
         delete bar;
@@ -2528,11 +2580,33 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
     } else {
         table->setFixedHeight(160);
     }
+
     return table;
 }
 
-QWidget* FormView::buildDecorationWidget(const v8::form::Item& item) {
-    auto* label = new v8::formui::Label(itemLabel(item), previewContent_);
+QWidget* FormView::buildTableCommandBarWidget(const v8::form::Item& item) {
+    // Панель лежит дочерним узлом таблицы (группа вида 9 или автоматическая
+    // панель), иногда внутри группы; контекстное меню (вид 8) — не панель.
+    const std::function<const v8::form::Item*(const v8::form::Item&)> find =
+        [&find](const v8::form::Item& node) -> const v8::form::Item* {
+            for (const v8::form::Item& child : node.children) {
+                if (child.type == v8::form::ItemType::AutoCommandBar ||
+                    (child.type == v8::form::ItemType::Group && child.groupKind == 9)) {
+                    return &child;
+                }
+                if (child.type == v8::form::ItemType::Group && child.groupKind != 8) {
+                    if (const v8::form::Item* found = find(child)) {
+                        return found;
+                    }
+                }
+            }
+            return nullptr;
+        };
+    const v8::form::Item* bar = find(item);
+    return bar == nullptr ? nullptr : buildCommandBarWidget(*bar);
+}
+
+QWidget* FormView::buildDecorationWidget(const v8::form::Item& item) {    auto* label = new v8::formui::Label(itemLabel(item), previewContent_);
     label->setWordWrap(true);
     if (!item.title.empty()) {
         label->setBold(true);

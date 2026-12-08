@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -928,6 +929,19 @@ int pathRecordId(const TextNode* record) {
     return toInt(value->toInteger());
 }
 
+/// Номер из ссылки на объект формы: `{12, GUID}` — команда формы (кнопка
+/// хранит не имя команды, а ссылку); -1 — ссылка другого вида.
+int referenceId(const TextNode* record) {
+    if (record == nullptr || !record->isList() || record->children.empty()) {
+        return -1;
+    }
+    const TextNode* value = record->child(0);
+    if (value == nullptr || !value->isInteger()) {
+        return -1;
+    }
+    return toInt(value->toInteger());
+}
+
 /// Номера реквизита формы и колонки таблицы значений из двоичного DataPath:
 /// `{1,{12}}` — поле реквизита формы, `{2,{16},{52}}` — колонка таблицы
 /// (16 — реквизит-таблица значений, 52 — колонка).  Ссылку на реквизит
@@ -1093,6 +1107,15 @@ Item parseItem(const TextNode& node) {
                 break;
             }
         }
+    }
+
+    // Кнопка командной панели своей подписи не хранит: сразу после имени идут
+    // запись заголовка, флаг и ссылка на команду формы `{номер, GUID}`.
+    // Сверено по форме «АвансовыйОтчет»: `.8.0 = 12` — команда
+    // «ПровестиИЗакрыть», `.8.0 = 13` — «ЗаписатьДокумент».  Без ссылки
+    // кнопки остаются безымянными, и панель не рисуется вовсе.
+    if (isButtonCode(item.typeCode) && nameIndex != kNoIndex) {
+        item.commandId = referenceId(node.child(nameIndex + 3));
     }
 
     // Вид поля (InputField, LabelField, CheckBoxField, PictureField, ...)
@@ -1383,6 +1406,128 @@ void applyFormAttributesToItems(const Form& form, std::vector<Item>* items, bool
     }
 }
 
+// ------------------------------------------------ команды кнопок ----
+
+/// Вид стандартной команды платформы по имени команды формы.  Отдельного
+/// поля у двоичной формы нет, а имена стандартных команд постоянны:
+/// «ПровестиИЗакрыть», «ЗаписатьДокумент», «Добавить».  Пусто — команда
+/// формы, а не платформы; у XML-выгрузки это же видно по пути
+/// `Form.StandardCommand.<вид>`.
+std::u16string standardCommandFromName(std::u16string_view name) {
+    const std::u16string folded = v8::base::foldCase(name);
+    struct Entry {
+        const char16_t* name;
+        const char16_t* standard;
+    };
+    static const Entry kNames[] = {
+        {u"провестиизкрыть", u"PostAndClose"},
+        {u"провестиизакрыть", u"PostAndClose"},
+        {u"записатьизкрыть", u"WriteAndClose"},
+        {u"записатьизакрыть", u"WriteAndClose"},
+        {u"провестидокумент", u"Post"},
+        {u"провести", u"Post"},
+        {u"записатьдокумент", u"Write"},
+        {u"записать", u"Write"},
+        {u"добавить", u"Add"},
+        {u"переместитьвверх", u"MoveUp"},
+        {u"переместитьвниз", u"MoveDown"},
+        {u"копировать", u"Copy"},
+        {u"удалить", u"Delete"},
+        {u"обновить", u"Refresh"},
+    };
+    for (const Entry& entry : kNames) {
+        if (folded == entry.name) {
+            return entry.standard;
+        }
+    }
+    return std::u16string();
+}
+
+/// Представление кнопки, которое 1С выводит для стандартной команды:
+/// «Записать», «Провести», «Добавить» и перемещение строк стоят на панели
+/// пиктограммами, «Провести и закрыть» — подписью (так их пишет и
+/// XML-выгрузка тегом <Representation>Picture</Representation>).
+std::u16string representationForStandardCommand(std::u16string_view standard) {
+    if (standard == u"Write" || standard == u"Post" || standard == u"Add" ||
+        standard == u"MoveUp" || standard == u"MoveDown") {
+        return u"Picture";
+    }
+    return std::u16string();
+}
+
+/// Подпись по имени команды, если синонима нет: «Переместить вверх» из
+/// «ПереместитьВверх».  Так подписываются стандартные команды таблиц —
+/// у них записи в разделе команд формы нет.
+std::u16string humanTitleFromName(std::u16string_view name) {
+    std::u16string result;
+    result.reserve(name.size() + 8);
+    for (const char16_t ch : name) {
+        if (ch >= u'A' && ch <= u'Z' && !result.empty()) {
+            result += u' ';
+        }
+        result += ch;
+    }
+    return result;
+}
+
+/// Ссылки кнопок на команды формы: двоичная кнопка хранит номер команды и
+/// своей подписи не имеет, поэтому до этого шага панель остаётся безымянной
+/// (1С же подписывает кнопки синонимами команд).  Стандартные команды таблиц
+/// записи в форме не имеют — для них подпись собирается из имени кнопки.
+void applyCommandReferences(Form* form) {
+    for (Command& command : form->commands) {
+        if (command.standardCommand.empty()) {
+            command.standardCommand = standardCommandFromName(command.name);
+        }
+    }
+    const auto findCommand = [form](int id) -> const Command* {
+        if (id < 0) {
+            return nullptr;
+        }
+        for (const Command& command : form->commands) {
+            if (command.id == id) {
+                return &command;
+            }
+        }
+        return nullptr;
+    };
+    std::function<void(std::vector<Item>*)> walk = [&](std::vector<Item>* items) {
+        for (Item& item : *items) {
+            if (item.type == ItemType::Button && item.commandId >= 0) {
+                if (const Command* command = findCommand(item.commandId)) {
+                    item.synonym = command->synonym;
+                    item.commandName = u"Form.Command." + command->name;
+                    if (item.title.empty()) {
+                        item.title = command->synonym.empty()
+                                         ? humanTitleFromName(command->name)
+                                         : command->synonym;
+                    }
+                    if (item.tooltip.empty() && !command->synonym.empty()) {
+                        item.tooltip = command->synonym;
+                    }
+                    if (item.buttonRepresentation.empty()) {
+                        item.buttonRepresentation =
+                            representationForStandardCommand(command->standardCommand);
+                    }
+                    if (item.buttonRepresentation == u"Picture") {
+                        item.commandBarButton = true;
+                    }
+                } else if (item.title.empty()) {
+                    // Стандартная команда таблицы: записи в форме нет, 1С
+                    // подписывает её по виду команды.
+                    item.title = humanTitleFromName(item.name);
+                    if (item.buttonRepresentation.empty()) {
+                        item.buttonRepresentation = representationForStandardCommand(
+                            standardCommandFromName(item.name));
+                    }
+                }
+            }
+            walk(&item.children);
+        }
+    };
+    walk(&form->items);
+}
+
 } // namespace
 
 bool looksLikeForm(std::span<const std::uint8_t> payload) {
@@ -1577,6 +1722,7 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
                     continue;
                 }
                 Command command;
+                command.id = referenceId(entry->child(1));
                 command.name = findName(*entry, 2);
                 if (command.name.empty()) {
                     continue;
@@ -1590,6 +1736,9 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
     // Подписи полей и заголовки колонок таблиц значений берутся из реквизитов
     // формы — их записи прочитаны выше.
     applyFormAttributesToItems(*form, &form->items, false);
+    // Подписи кнопок — из команд формы: кнопка хранит номер команды, а не
+    // текст, поэтому без разрешения ссылок командная панель пуста.
+    applyCommandReferences(form);
 
     if (form->items.empty() && form->moduleText.empty()) {
         return fail(u"Форма не содержит элементов.");

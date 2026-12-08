@@ -131,6 +131,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0130](0130-tree-expansion-and-form-open-outside-qt-handlers.md) | Дерево и форма открываются вне обработчиков Qt — падение QList::at | implemented |
 | [0131](0131-binary-form-attributes-and-popup.md) | Двоичная форма: реквизиты формы, колонки таблиц значений и всплывающие группы | implemented, геометрия и цвета — в [0132](0132-binary-form-geometry-and-styles.md) |
 | [0132](0132-binary-form-geometry-and-styles.md) | Двоичная форма: ширины полей, фон панелей, выравнивания и имена стилей | implemented |
+| [0133](0133-binary-form-command-bar.md) | Двоичная форма: командная панель — кнопка ссылается на команду | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

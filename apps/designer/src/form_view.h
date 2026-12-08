@@ -142,6 +142,10 @@ private:
     QWidget* buildFieldWidget(const v8::form::Item& item);
     QWidget* buildButtonWidget(const v8::form::Item& item);
     QWidget* buildTableWidget(const v8::form::Item& item);
+    /// Командная панель таблицы: в форме она лежит дочерним узлом таблицы, а
+    /// 1С рисует её полосой над шапкой.  `nullptr` — панели нет или в ней нет
+    /// ни одной кнопки.
+    QWidget* buildTableCommandBarWidget(const v8::form::Item& item);
     QWidget* buildDecorationWidget(const v8::form::Item& item);
 
     v8::form::Form form_;

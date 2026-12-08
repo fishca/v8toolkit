@@ -226,6 +226,19 @@ std::u16string buttonItem(int id, std::u16string_view name, std::u16string_view 
     return joinSlots(fields);
 }
 
+/// Кнопка командной панели двоичной формы: своей подписи она не хранит, а
+/// ссылается на команду формы `{номер, GUID}` — четвёртой записью после имени.
+std::u16string commandBarButtonItem(int id, std::u16string_view name, int commandId) {
+    std::vector<std::u16string> fields(23, u"0");
+    fields[0] = u"31";
+    fields[1] = itemRef(id);
+    fields[5] = std::u16string(name);
+    fields[6] = localized(u"");
+    fields[7] = u"1";
+    fields[8] = u"{" + number(commandId) + u"," + kItemGuid + u"}";
+    return joinSlots(fields);
+}
+
 std::u16string tableItem(int id, std::u16string_view name, std::u16string_view title,
                          const std::vector<std::u16string>& children) {
     std::vector<std::u16string> fields = {
@@ -1878,4 +1891,59 @@ V8_TEST(form_binary_defined_type_attribute_becomes_number) {
              u"ОпределяемыйТип.ДенежнаяСуммаЛюбогоЗнака");
     // Поле с тем же номером пути получает вид значения реквизита.
     CHECK(form.items[0].valueKind == v8::form::ValueKind::Number);
+}
+
+V8_TEST(form_binary_command_bar_buttons_take_titles_and_pictures_from_commands) {
+    // Кнопка командной панели двоичной формы хранит не подпись, а ссылку на
+    // команду формы `{12, GUID}`.  Пока ссылка не разрешена, подписи пусты и
+    // панель «Провести и закрыть / Записать / Провести» не рисуется вовсе.
+    const std::vector<std::u16string> children = {
+        commandBarButtonItem(2, u"ФормаПровестиИЗакрыть", 12),
+        commandBarButtonItem(3, u"ФормаЗаписать", 13),
+        commandBarButtonItem(4, u"ФормаПровести", 14),
+        commandBarButtonItem(5, u"Добавить", 83),
+    };
+    const std::vector<std::u16string> items = {
+        groupItem(1, u"ФормаКоманднаяПанель", 9, u"", children),
+    };
+    const std::vector<std::u16string> commands = {
+        commandEntry(12, u"ПровестиИЗакрыть", u"Провести и закрыть"),
+        commandEntry(13, u"ЗаписатьДокумент", u"Записать"),
+        commandEntry(14, u"ПровестиДокумент", u"Провести"),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, commands));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.commands.size(), 3u);
+    CHECK_EQ(form.items.size(), 1u);
+    if (form.commands.size() != 3u || form.items.size() != 1u) {
+        return;
+    }
+    CHECK_EQ(form.commands[0].id, 12);
+    CHECK_EQ(form.commands[0].standardCommand, u"PostAndClose");
+    CHECK_EQ(form.commands[1].standardCommand, u"Write");
+    CHECK_EQ(form.commands[2].standardCommand, u"Post");
+
+    const v8::form::Item& bar = form.items[0];
+    CHECK_EQ(bar.children.size(), 4u);
+    if (bar.children.size() != 4u) {
+        return;
+    }
+    CHECK_EQ(bar.children[0].commandId, 12);
+    CHECK_EQ(bar.children[0].title, u"Провести и закрыть");
+    CHECK_EQ(bar.children[0].commandName, u"Form.Command.ПровестиИЗакрыть");
+    // «Провести и закрыть» 1С подписывает, а «Записать» и «Провести» —
+    // пиктограммы (у XML-выгрузки у них <Representation>Picture</…>).
+    CHECK(bar.children[0].buttonRepresentation.empty());
+    CHECK_EQ(bar.children[1].title, u"Записать");
+    CHECK_EQ(bar.children[1].buttonRepresentation, u"Picture");
+    CHECK_EQ(bar.children[2].buttonRepresentation, u"Picture");
+    // Стандартная команда таблицы записи в форме не имеет: подпись и
+    // пиктограмма выводятся из имени кнопки.
+    CHECK_EQ(bar.children[3].title, u"Добавить");
+    CHECK_EQ(bar.children[3].buttonRepresentation, u"Picture");
 }
