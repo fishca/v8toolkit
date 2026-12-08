@@ -302,7 +302,12 @@ StandardSubmenu standardSubmenuLook(const QString& title) {
     } else if (caption == QStringLiteral("Отчеты") || caption == QStringLiteral("Отчёты")) {
         look.known = true;
         look.glyph = Glyph::List;
-    } else if (caption == QStringLiteral("Заполнение")) {
+    } else if (caption == QStringLiteral("Заполнение") ||
+               caption == QStringLiteral("Заполнить")) {
+        // Подпись группы зависит от версии платформы, которая писала форму:
+        // в двоичной форме 8.3.27 это «Заполнение», в XML-выгрузке БП —
+        // «Заполнить».  Вид группы платформа задаёт один и тот же — зелёный
+        // плюс (ADR-0139, ADR-0140).
         look.known = true;
         look.glyph = Glyph::Create;
     } else if (caption == QStringLiteral("Печать")) {

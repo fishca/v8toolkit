@@ -24,9 +24,11 @@ add_executable(v8_designer_tests
     test_scheduled_job_dialog.cpp
     test_object_dialog.cpp
     test_form_layout.cpp
+    test_form_pictures.cpp
     test_form_table.cpp
     ../src/formui/form_layout.cpp
     ../src/formui/form_icons.cpp
+    ../src/formui/form_pictures.cpp
     ../src/formui/form_table.cpp)
 
 target_include_directories(v8_designer_tests PRIVATE

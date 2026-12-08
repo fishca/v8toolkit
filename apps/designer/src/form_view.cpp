@@ -355,7 +355,12 @@ bool isServiceItem(const v8::form::Item& item) {
     if (endsWith(item.name, u"РасширеннаяПодсказка") || endsWith(item.name, u"ExtendedTooltip")) {
         return true;
     }
-    return item.type == v8::form::ItemType::Decoration && item.title.empty();
+    // Декорация без подписи — обычно служебная запись («РасширеннаяПодсказка»
+    // подсказки поля), но у декорации-картинки подписи нет по природе: значок
+    // «Внимание», «Документ проведен» 1С рисует именно ею, и рисунок у него из
+    // конфигурации.  Такую декорацию показываем (ADR-0141).
+    return item.type == v8::form::ItemType::Decoration && item.title.empty() &&
+           item.picture.empty();
 }
 
 /// Рамка вокруг выбранного в дереве элемента.  Отдельный прозрачный виджет
@@ -2796,7 +2801,11 @@ QWidget* FormView::buildDecorationWidget(const v8::form::Item& item) {
                                            Qt::SmoothTransformation));
             icon->setFixedSize(16, 16);
         } else if (const v8::formui::Glyph glyph = buttonGlyph(item);
-                   glyph != v8::formui::Glyph::None) {
+                   glyph != v8::formui::Glyph::None && glyph != v8::formui::Glyph::More) {
+            // `More` — заглушка «неизвестная команда» для кнопок; у
+            // декорации команды нет, и многоточие вместо значка было бы
+            // выдумкой: место остаётся пустым, как у картинки, которой нет в
+            // выгрузке.
             icon->setPixmap(v8::formui::glyphPixmap(glyph, 16));
             icon->setFixedSize(16, 16);
         }

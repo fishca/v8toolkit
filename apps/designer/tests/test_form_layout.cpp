@@ -195,6 +195,14 @@ V8_TEST(form_layout_standard_submenu_look) {
     CHECK(fill.known);
     CHECK(fill.glyph == v8::formui::Glyph::Create);
 
+    // Подпись той же стандартной группы зависит от версии платформы, которая
+    // писала форму: в XML-выгрузке БП группа называется «Заполнить», а вид у неё
+    // тот же — зелёный плюс (ADR-0140).
+    const v8::formui::StandardSubmenu fillImperative =
+        v8::formui::standardSubmenuLook(QStringLiteral("Заполнить"));
+    CHECK(fillImperative.known);
+    CHECK(fillImperative.glyph == v8::formui::Glyph::Create);
+
     const v8::formui::StandardSubmenu print =
         v8::formui::standardSubmenuLook(QStringLiteral("Печать"));
     CHECK(print.known);
