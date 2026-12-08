@@ -157,6 +157,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0156](0156-form-table-columns-and-value-labels.md) | Колонки таблиц в таблице раскладки, поле-картинка и надпись значения | implemented, дополняет [0155](0155-form-zero-width-and-date-autowidth.md) |
 | [0157](0157-form-column-header-picture.md) | Пиктограмма в шапке колонки таблицы | implemented, дополняет [0156](0156-form-table-columns-and-value-labels.md) |
 | [0158](0158-form-field-buttons-and-white-surface.md) | Кнопки поля полосами внутри рамки, белая поверхность формы и лента закладок | implemented, дополняет [0157](0157-form-column-header-picture.md) |
+| [0159](0159-form-tab-strip-seam-and-caption-row.md) | Лента закладок: стык в одну строку, поля подписи 11 px и общая строка подписи | implemented, дополняет [0158](0158-form-field-buttons-and-white-surface.md) |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
