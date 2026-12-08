@@ -62,7 +62,10 @@ bool growsVertically(const v8::form::Item& item) {
 }
 
 bool isHorizontal(const v8::form::Item& item) {
-    if (item.orientation == 1) {
+    // «Горизонтально, если помещается» (`Group` в XML не пишется): 1С решает
+    // по содержимому, а двоичная форма пишет в поле ориентации 1, поэтому
+    // режим главнее — иначе подвал «Итоги / Состояние ЭДО» вставал в строку.
+    if (item.groupMode != 2 && item.orientation == 1) {
         return true;
     }
     if (item.orientation == 0) {

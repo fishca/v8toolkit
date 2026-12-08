@@ -139,6 +139,18 @@ V8_TEST(form_layout_group_without_orientation_follows_1c) {
     nested.children.push_back(item(v8::form::ItemType::Group));
     CHECK(!v8::formui::layout::isHorizontal(nested));
 
+    // Двоичная форма пишет в поле ориентации 1 даже для «горизонтально, если
+    // помещается» (режим 2): режим главнее, поэтому подвал «Итоги /
+    // Состояние ЭДО» остаётся столбцом, а преамбула из полей — строкой.
+    v8::form::Item binaryNested = nested;
+    binaryNested.orientation = 1;
+    binaryNested.groupMode = 2;
+    CHECK(!v8::formui::layout::isHorizontal(binaryNested));
+    v8::form::Item binaryFields = fields;
+    binaryFields.orientation = 1;
+    binaryFields.groupMode = 2;
+    CHECK(v8::formui::layout::isHorizontal(binaryFields));
+
     // Явная ориентация главнее: Vertical остаётся столбцом даже из полей.
     v8::form::Item vertical = fields;
     vertical.orientation = 0;
