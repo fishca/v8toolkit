@@ -891,27 +891,57 @@ void readElementAlignment(const TextNode& node, Item* item) {
     }
 }
 
+/// Имя одного отрезка двоичного пути: `{0,guid}` — реквизит объекта по UUID,
+/// `{1,0,guid}` — вложенный реквизит, `{-2}` — стандартный реквизит (номер
+/// строки табличной части), `{12}` — номер реквизита формы.  Пустая строка —
+/// отрезок записан не ссылкой на метаданные.
+std::u16string pathSegmentName(const TextNode& record) {
+    if (!record.isList() || record.children.empty()) {
+        return {};
+    }
+    const std::u16string first = record.children[0].scalar();
+    if (first == u"0" && record.children.size() > 1 && record.children[1].isGuid()) {
+        return record.children[1].scalar();
+    }
+    if (first == u"1" && record.children.size() > 2 && record.children[2].isGuid()) {
+        return record.children[2].scalar();
+    }
+    if (first.starts_with(u'-') && record.children.size() == 1) {
+        return first;
+    }
+    return {};
+}
+
 std::u16string binaryDataPath(const TextNode& node) {
-    if (!node.isList() || node.children.size() < 3 ||
-        node.children[0].scalar() != u"2") {
+    if (!node.isList() || node.children.size() < 3) {
         return {};
     }
-    const TextNode& leaf = node.children[2];
-    if (!leaf.isList() || leaf.children.empty()) {
-        return {};
+    const std::u16string kind = node.children[0].scalar();
+    if (kind == u"2") {
+        const TextNode& leaf = node.children[2];
+        if (!leaf.isList() || leaf.children.empty()) {
+            return {};
+        }
+        const std::u16string first = leaf.children[0].scalar();
+        if (first == u"-2") {
+            return u"Объект.Code";
+        }
+        if (first == u"-3") {
+            return u"Объект.Description";
+        }
+        const std::u16string segment = pathSegmentName(leaf);
+        return segment.empty() ? std::u16string() : u"Объект." + segment;
     }
-    const std::u16string first = leaf.children[0].scalar();
-    if (first == u"-2") {
-        return u"Объект.Code";
-    }
-    if (first == u"-3") {
-        return u"Объект.Description";
-    }
-    if (first == u"0" && leaf.children.size() > 1 && leaf.children[1].isGuid()) {
-        return u"Объект." + leaf.children[1].scalar();
-    }
-    if (first == u"1" && leaf.children.size() > 2 && leaf.children[2].isGuid()) {
-        return u"Объект." + leaf.children[2].scalar();
+    // Три отрезка — поле табличной части документа: `{3,{1},{0,guid ТЧ},
+    // {0,guid колонки}}`, у стандартной колонки последний отрезок `{-2}`
+    // (номер строки).  Метрика снята по форме «АвансовыйОтчет» УТ 11.5.
+    if (kind == u"3" && node.children.size() > 3) {
+        const std::u16string section = pathSegmentName(node.children[2]);
+        const std::u16string column = pathSegmentName(node.children[3]);
+        if (section.empty() || column.empty()) {
+            return {};
+        }
+        return u"Объект." + section + u"." + column;
     }
     return {};
 }
@@ -1234,7 +1264,11 @@ Item parseItem(const TextNode& node) {
     // стоит на поле раньше, чем у поля, поэтому и путь сдвинут на поле позже.
     if (isTableCode(item.typeCode) && nameIndex != kNoIndex) {
         if (const TextNode* path = node.child(nameIndex + 6)) {
-            if (binaryDataPath(*path).empty()) {
+            // У таблицы путь читается так же, как у поля: ссылка на
+            // табличную часть объекта (`{2,{1},{0,guid}}`) нужна, чтобы
+            // колонки получили синонимы из описания объекта (ADR-0134).
+            item.dataPath = binaryDataPath(*path);
+            if (item.dataPath.empty()) {
                 parsePathIds(*path, &item);
             }
         }
@@ -1818,6 +1852,8 @@ std::u16string groupKindTitle(int groupKind) {
         return u"Группа кнопок";
     case 8:
         return u"Контекстное меню";
+    case 2:
+        return u"Группа колонок";
     case 1:
         return u"Подменю";
     case 3:

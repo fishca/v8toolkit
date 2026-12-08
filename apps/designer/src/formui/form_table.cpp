@@ -5,11 +5,25 @@
 #include <QAbstractItemView>
 #include <QFontMetrics>
 #include <QPainter>
+#include <QPaintEvent>
+#include <QResizeEvent>
 #include <QStyle>
 
 #include <algorithm>
 
 namespace v8::formui {
+
+namespace {
+
+int deepestGroup(const std::vector<ColumnGroupSpan>& groups) {
+    int depth = -1;
+    for (const ColumnGroupSpan& group : groups) {
+        depth = std::max(depth, group.depth);
+    }
+    return depth;
+}
+
+} // namespace
 
 TableHeader::TableHeader(Qt::Orientation orientation, QWidget* parent)
     : QHeaderView(orientation, parent) {
@@ -18,16 +32,38 @@ TableHeader::TableHeader(Qt::Orientation orientation, QWidget* parent)
     setHighlightSections(false);
 }
 
+int TableHeader::bandHeight() const {
+    if (groups_.empty()) {
+        return 0;
+    }
+    return (deepestGroup(groups_) + 1) * style::kTableGroupHeaderHeight;
+}
+
+void TableHeader::setColumnGroups(std::vector<ColumnGroupSpan> groups) {
+    groups_ = std::move(groups);
+    setFixedHeight(style::kTableHeaderHeight + bandHeight());
+    updateGeometry();
+    if (viewport() != nullptr) {
+        viewport()->update();
+    }
+}
+
 void TableHeader::paintSection(QPainter* painter, const QRect& rect, int logicalIndex) const {
+    // Колонки рисуются под полосами групп: 1С ставит заголовок группы над
+    // заголовками колонок, а не вместо них.
+    const QRect area = rect.adjusted(0, bandHeight(), 0, 0);
+    if (area.height() <= 0) {
+        return;
+    }
     painter->save();
     painter->setRenderHint(QPainter::Antialiasing, false);
-    painter->fillRect(rect, style::kTableHeader);
+    painter->fillRect(area, style::kTableHeader);
 
     // Плоская шапка: одна нижняя линия вместо светлых 3D-кантов.
     painter->setPen(style::kTableGrid);
-    painter->drawLine(rect.left(), rect.bottom(), rect.right(), rect.bottom());
+    painter->drawLine(area.left(), area.bottom(), area.right(), area.bottom());
     if (count() > 1 && logicalIndex < count() - 1) {
-        painter->drawLine(rect.right(), rect.top(), rect.right(), rect.bottom());
+        painter->drawLine(area.right(), area.top(), area.right(), area.bottom());
     }
 
     const QString title =
@@ -37,9 +73,56 @@ void TableHeader::paintSection(QPainter* painter, const QRect& rect, int logical
     painter->setPen(style::kHeading);
     painter->setFont(font());
     const QString label =
-        QFontMetrics(font()).elidedText(title, Qt::ElideRight, std::max(10, rect.width() - 10));
-    painter->drawText(rect.adjusted(6, 0, -4, 0), Qt::AlignLeft | Qt::AlignVCenter, label);
+        QFontMetrics(font()).elidedText(title, Qt::ElideRight, std::max(10, area.width() - 10));
+    painter->drawText(area.adjusted(6, 0, -4, 0), Qt::AlignLeft | Qt::AlignVCenter, label);
     painter->restore();
+}
+
+void TableHeader::paintEvent(QPaintEvent* event) {
+    QHeaderView::paintEvent(event);
+    if (groups_.empty() || orientation() != Qt::Horizontal) {
+        return;
+    }
+    QPainter painter(viewport());
+    painter.setRenderHint(QPainter::Antialiasing, false);
+    const int rows = deepestGroup(groups_) + 1;
+    const int rowHeight = style::kTableGroupHeaderHeight;
+    // Пустые места в полосах тоже цвет шапки: иначе справа от последней
+    // колонки остаётся белая полоса.
+    for (int row = 0; row < rows; ++row) {
+        painter.fillRect(QRect(0, row * rowHeight, viewport()->width(), rowHeight),
+                         style::kTableHeader);
+    }
+    painter.setPen(style::kTableGrid);
+    painter.drawLine(0, rows * rowHeight, viewport()->width(), rows * rowHeight);
+
+    painter.setFont(font());
+    const QFontMetrics metrics(font());
+    for (const ColumnGroupSpan& group : groups_) {
+        if (group.count <= 0 || group.first < 0 || group.first >= count()) {
+            continue;
+        }
+        int width = 0;
+        for (int index = group.first; index < group.first + group.count && index < count();
+             ++index) {
+            width += sectionSize(index);
+        }
+        if (width <= 0) {
+            continue;
+        }
+        // Верхняя полоса — внешняя группа: 1С ставит её над вложенными.
+        const QRect band(sectionViewportPosition(group.first), group.depth * rowHeight, width,
+                         rowHeight);
+        if (band.intersects(viewport()->rect())) {
+            painter.setPen(style::kTableGrid);
+            painter.drawLine(band.left(), band.top(), band.left(), band.bottom());
+            painter.drawLine(band.right(), band.top(), band.right(), band.bottom());
+            painter.setPen(style::kHeading);
+            const QString label = metrics.elidedText(group.title, Qt::ElideRight,
+                                                     std::max(10, band.width() - 10));
+            painter.drawText(band.adjusted(4, 0, -4, 0), Qt::AlignCenter, label);
+        }
+    }
 }
 
 TableItemDelegate::TableItemDelegate(QObject* parent) : QStyledItemDelegate(parent) {}
@@ -128,9 +211,87 @@ Table::Table(QWidget* parent) : QTableWidget(parent) {
     setMinimumHeight(style::kTableHeaderHeight + style::kTableRowHeight + 2);
 }
 
+void Table::setColumnGroups(std::vector<ColumnGroupSpan> groups) {
+    auto* header = static_cast<TableHeader*>(horizontalHeader());
+    header->setColumnGroups(std::move(groups));
+    setMinimumHeight(style::kTableHeaderHeight + header->bandHeight() +
+                     style::kTableRowHeight + 2);
+    updateGeometry();
+}
+
+void Table::setColumnSizes(std::vector<ColumnSize> sizes) {
+    sizes_ = std::move(sizes);
+    applyColumnSizes();
+}
+
+void Table::applyColumnSizes() {
+    if (sizes_.empty()) {
+        return;
+    }
+    auto* header = horizontalHeader();
+    const QFontMetrics metrics(header->font());
+    // Автоширина: текст заголовка плюс отступы, но не уже 90 px — иначе
+    // «Наименование» превращается в «Наиме…», как только колонок много.
+    // Раскладка считается заново на каждый размер окна, поэтому базовые
+    // ширины не запоминаются: иначе столбцы только росли бы.
+    std::vector<int> widths(sizes_.size(), 0);
+    int total = 0;
+    int autoCount = 0;
+    for (std::size_t index = 0; index < sizes_.size(); ++index) {
+        int width = sizes_[index].width;
+        if (width <= 0) {
+            const QString title =
+                model() != nullptr
+                    ? model()
+                          ->headerData(static_cast<int>(index), Qt::Horizontal, Qt::DisplayRole)
+                          .toString()
+                    : QString();
+            width = std::clamp(metrics.horizontalAdvance(title) + 28, 90, 240);
+        }
+        widths[index] = width;
+        total += width;
+        if (sizes_[index].autoWidth) {
+            ++autoCount;
+        }
+    }
+    // Свободное место делят колонки без Width в форме: так таблица с
+    // несколькими колонками занимает всю ширину страницы, а с десятком
+    // колонок уходит в горизонтальную прокрутку, как в 1С.
+    const int available = viewport()->width();
+    if (autoCount > 0 && available > total) {
+        const int extra = (available - total) / autoCount;
+        if (extra > 0) {
+            for (std::size_t index = 0; index < widths.size(); ++index) {
+                if (sizes_[index].autoWidth) {
+                    widths[index] += extra;
+                }
+            }
+            total += extra * autoCount;
+        }
+        for (std::size_t index = 0; index < widths.size() && available > total; ++index) {
+            if (sizes_[index].autoWidth) {
+                ++widths[index];
+                ++total;
+            }
+        }
+    }
+    header->setSectionResizeMode(QHeaderView::Fixed);
+    for (std::size_t index = 0; index < widths.size(); ++index) {
+        if (static_cast<int>(index) < columnCount()) {
+            setColumnWidth(static_cast<int>(index), widths[index]);
+        }
+    }
+}
+
+void Table::resizeEvent(QResizeEvent* event) {
+    QTableWidget::resizeEvent(event);
+    applyColumnSizes();
+}
+
 QSize Table::sizeHint() const {
     const int rows = rowCount() > 0 ? rowCount() : 3;
-    return QSize(420, style::kTableHeaderHeight + rows * style::kTableRowHeight + 2);
+    const int band = static_cast<TableHeader*>(horizontalHeader())->bandHeight();
+    return QSize(420, style::kTableHeaderHeight + band + rows * style::kTableRowHeight + 2);
 }
 
 } // namespace v8::formui

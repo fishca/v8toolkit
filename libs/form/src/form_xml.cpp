@@ -414,7 +414,11 @@ Item parseItem(const Node* node) {
     }
     if (local == u"ColumnGroup") {
         item.type = ItemType::Group;
-        item.groupKind = 8;
+        // Вид группы колонок тот же, что у двоичной формы (ADR-0134): по нему
+        // рендерер рисует полосу заголовка над колонками таблицы.  Раньше
+        // здесь стоял код 8 — вид контекстного меню, и колонки группы
+        // выглядели вложенными в меню.
+        item.groupKind = 2;
         item.orientation = 0;
         parseChildItems(node, &item.children);
         return item;

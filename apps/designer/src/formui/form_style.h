@@ -87,6 +87,9 @@ inline constexpr int kCheckSize = 15;
 inline constexpr int kRowGap = 9;
 inline constexpr int kTableHeaderHeight = 24;
 inline constexpr int kTableRowHeight = 20;
+/// Полоса заголовка группы колонок таблицы (`ColumnGroup`): 1С ставит её над
+/// обычной шапкой, поэтому шапка с группами выше на эту строку.
+inline constexpr int kTableGroupHeaderHeight = 20;
 inline constexpr int kCommandBarHeight = 27;
 inline constexpr int kTabHeight = 26;
 

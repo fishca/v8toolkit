@@ -1774,6 +1774,71 @@ V8_TEST(object_info_resolves_binary_guid_data_paths) {
     CHECK(form.items[2].children[0].valueKind == v8::form::ValueKind::Number);
 }
 
+V8_TEST(form_binary_tabular_column_paths_take_titles_from_object) {
+    using v8::form::ItemType;
+    using v8::form::ValueKind;
+
+    // Поле табличной части адресуется тремя отрезками пути: реквизит формы,
+    // UUID табличной части и UUID колонки; у стандартной колонки вместо второго
+    // UUID стоит `{-2}` — номер строки.  Метрика снята по форме
+    // «АвансовыйОтчет» УТ 11.5, страница «Расходы» (ADR-0134).
+    const std::u16string section = u"a6e2d8f7-0f1d-47c8-8396-c51464740b97";
+    const std::u16string column = u"1f3195ed-4a13-4c7b-b94d-8037360be86a";
+    const std::vector<std::u16string> items = {
+        tableItemWithPath(
+            2, u"ПрочиеРасходы", u"{2,{1},{0," + section + u"}}",
+            {fieldItem(
+                 3, u"ПрочиеРасходыСумма", 2, u"", 1, true, {},
+                 u"{3,{1},{0," + section + u"},{0," + column + u"}}"),
+             fieldItem(4, u"ПрочиеРасходыНомерСтроки", 2, u"", 1, true, {},
+                       u"{3,{1},{0," + section + u"},{-2}}")}),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK_EQ(form.items.size(), std::size_t{1});
+    if (form.items.size() != 1) {
+        return;
+    }
+    const v8::form::Item& table = form.items[0];
+    CHECK(table.type == ItemType::Table);
+    CHECK_EQ(table.dataPath, u"Объект." + section);
+    CHECK_EQ(table.children.size(), std::size_t{2});
+    if (table.children.size() != 2) {
+        return;
+    }
+    CHECK_EQ(table.children[0].dataPath, u"Объект." + section + u"." + column);
+    // Номер строки записан отрицательным номером стандартного реквизита.
+    CHECK_EQ(table.children[1].dataPath, u"Объект." + section + u".-2");
+
+    // Описание объекта: синоним колонки берётся из табличной части, а у
+    // стандартной колонки — платформенный синоним номера строки.
+    v8::form::ObjectInfo info;
+    info.kind = u"Document";
+    info.name = u"АвансовыйОтчет";
+    v8::form::ObjectAttribute tabular;
+    tabular.guid = section;
+    tabular.name = u"ПрочиеРасходы";
+    tabular.synonym = u"Расходы";
+    v8::form::ObjectAttribute amount;
+    amount.guid = column;
+    amount.name = u"Сумма";
+    amount.synonym = u"Сумма расхода";
+    amount.kind = ValueKind::Number;
+    tabular.columns.push_back(amount);
+    info.tabularSections.push_back(tabular);
+
+    v8::form::applyObjectInfo(info, &form);
+    CHECK_EQ(form.items[0].children[0].synonym, u"Сумма расхода");
+    CHECK(form.items[0].children[0].valueKind == ValueKind::Number);
+    CHECK_EQ(form.items[0].children[1].synonym, u"Номер строки");
+    CHECK_EQ(form.items[0].children[1].standardColumn, -2);
+}
+
 V8_TEST(form_binary_field_layout_sizes_stretch_and_colors) {
     // Двоичная форма не пишет у поля Width/Height и цвета тегами: они лежат в
     // записи макета {36,…}.  Без этого поля панели итогов выходили шире, чем

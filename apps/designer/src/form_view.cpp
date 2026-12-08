@@ -2521,13 +2521,22 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
                 return toQString(attribute.synonym);
             }
         }
+        // Поле-картинка без заголовка (значок «контрагент не проверен») 1С
+        // оставляет в шапке пустым: имени реквизита там не видно никогда.
+        if (column.fieldKind == v8::form::FieldKind::Picture) {
+            return QString();
+        }
         return column.name.empty() ? QStringLiteral("Колонка") : toQString(column.name);
     };
     QStringList headers;
     /// Ширина колонки в единицах формы 1С; 0 — автоширина.
     QVector<int> columnWidths;
-    const std::function<void(const v8::form::Item&)> collect =
-        [&headers, &columnWidths, &collect, &columnLabel](const v8::form::Item& node) {
+    /// Заголовки групп колонок (`ColumnGroup`): 1С рисует их полосой над
+    /// шапкой таблицы, а сами колонки остаются обычными.
+    std::vector<v8::formui::ColumnGroupSpan> columnGroups;
+    const std::function<void(const v8::form::Item&, int)> collect =
+        [&headers, &columnWidths, &columnGroups, &collect, &columnLabel](
+            const v8::form::Item& node, int depth) {
             for (const v8::form::Item& child : node.children) {
                 if (!child.visible || isServiceItem(child)) {
                     continue;
@@ -2539,13 +2548,23 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
                     // максимальная ширина (AutoMaxWidth=false + MaxWidth);
                     // 0 — колонка делит остаток.
                     columnWidths.append(v8::formui::layout::widthUnits(child));
+                } else if (child.type == v8::form::ItemType::Group && child.groupKind == 2) {
+                    // Группа колонок: её колонки идут подряд, а заголовок
+                    // 1С выводит отдельной полосой над ними.
+                    const int first = static_cast<int>(headers.size());
+                    collect(child, depth + 1);
+                    const int count = static_cast<int>(headers.size()) - first;
+                    if (count > 0 && !child.title.empty()) {
+                        columnGroups.push_back(
+                            {toQString(child.title), first, count, depth});
+                    }
                 } else if (child.type == v8::form::ItemType::Group &&
                            (child.groupKind == 8 || child.groupKind == 5 || child.groupKind == 3)) {
-                    collect(child);
+                    collect(child, depth);
                 }
             }
         };
-    collect(item);
+    collect(item, 0);
     if (headers.isEmpty()) {
         headers << QStringLiteral("Колонка 1") << QStringLiteral("Колонка 2");
         columnWidths << 0 << 0;
@@ -2554,18 +2573,23 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
     auto* table = new v8::formui::Table(previewContent_);
     table->setColumnCount(headers.size());
     table->setHorizontalHeaderLabels(headers);
+    table->setColumnGroups(std::move(columnGroups));
     table->verticalHeader()->setVisible(false);
     // Явная Width колонки — фиксированная ширина в тех же единицах, что и у
-    // остальных элементов (10 px на единицу); колонки без Width делят остаток.
-    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Fixed);
+    // остальных элементов (10 px на единицу); остальные колонки получают
+    // автоширину по заголовку и делят свободное место страницы.
+    std::vector<v8::formui::ColumnSize> sizes;
+    sizes.reserve(static_cast<std::size_t>(headers.size()));
     for (int index = 0; index < headers.size(); ++index) {
         const int units = columnWidths.value(index);
-        if (units > 0) {
-            table->setColumnWidth(index, std::clamp(units * 10, 40, 400));
-        } else {
-            table->horizontalHeader()->setSectionResizeMode(index, QHeaderView::Stretch);
-        }
+        const bool explicitWidth = units > 0;
+        // Колонка без заголовка — значок: узкая и не растягивается.
+        const bool iconColumn = !explicitWidth && headers.at(index).isEmpty();
+        sizes.push_back({explicitWidth ? std::clamp(units * 10, 40, 400)
+                                       : (iconColumn ? 30 : 0),
+                         !explicitWidth && !iconColumn});
     }
+    table->setColumnSizes(std::move(sizes));
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table->setSelectionMode(QAbstractItemView::NoSelection);
     // Пустая таблица 1С показывает только шапку и белое поле: фиктивные

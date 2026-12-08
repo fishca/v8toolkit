@@ -196,6 +196,17 @@ void applyItem(const ObjectInfo& info, Item* item) {
             }
             if (attribute != nullptr) {
                 applyToItem(*attribute, item);
+            } else if (!column.empty() && column.starts_with(u'-')) {
+                // Стандартный реквизит табличной части: в описании объекта
+                // его нет, но 1С подписывает колонку его синонимом.  Метрика
+                // по форме «АвансовыйОтчет» УТ 11.5: путь `{3,{1},{0,guid ТЧ},
+                // {-2}}` — колонка номера строки, заголовок «Номер строки».
+                if (column == u"-2") {
+                    item->standardColumn = -2;
+                    if (item->synonym.empty()) {
+                        item->synonym = u"Номер строки";
+                    }
+                }
             } else if (column.empty()) {
                 // «Объект.Дата» и «Объект.Номер» — стандартные реквизиты
                 // документа; в списке реквизитов их нет, но платформа рисует
