@@ -3188,9 +3188,7 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
                           valueKind == v8::form::ValueKind::UnlimitedString;
         if (text) {
             auto* edit = new v8::formui::TextEdit(previewContent_);
-            const int height = item.heightUnits > 0
-                                   ? std::clamp(item.heightUnits * 10, 56, 360)
-                                   : 88;
+            const int height = v8::formui::layout::multiLineFieldHeight(item);
             edit->setMinimumHeight(height);
             edit->setFixedHeight(height);
             if (editorWidth > 0) {

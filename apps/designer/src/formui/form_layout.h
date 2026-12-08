@@ -42,6 +42,12 @@ inline constexpr int kMinFieldWidth = 60;
 /// задаёт поле ввода, а кнопка календаря прибавляется отдельно.
 inline constexpr int kDateAutoWidth = 123;
 
+/// Высота многострочного поля, у которого высота не объявлена: у клиента
+/// 8.3.27 «Комментарий» формы авансового отчёта (`MaxWidth` 75, без
+/// `<Height>`, `<Wrap>false</Wrap>`) занимает 85 px — рамка 388…472 при листе
+/// с 224.  В превью стояли 88 px: число никто не мерил (ADR-0160).
+inline constexpr int kMultiLineHeight = 85;
+
 /// Зазор между колонками-группами горизонтального ряда: у клиента левая
 /// колонка шапки кончается на 610, правая начинается с 621, то есть 6 px
 /// (поля внутри ряда стоят через 4 px, ADR-0154).
@@ -93,6 +99,10 @@ int verticalWeight(const v8::form::Item& item);
 /// Для растягиваемого элемента размер не фиксируется.
 int fixedWidth(const v8::form::Item& item);
 int fixedHeight(const v8::form::Item& item);
+
+/// Высота поля ввода с переносом: объявленная `<Height>` (10 px на единицу,
+/// 56…360) или `kMultiLineHeight`, когда высоты нет.
+int multiLineFieldHeight(const v8::form::Item& item);
 
 /// Ширина элемента в единицах формы: явный `Width`, а при его отсутствии —
 /// фиксированная максимальная ширина (`AutoMaxWidth=false` вместе с

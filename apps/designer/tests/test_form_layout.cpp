@@ -309,6 +309,22 @@ V8_TEST(form_layout_picture_replaces_popup_caption) {
     CHECK(v8::formui::layout::showsPicture(plain));
 }
 
+V8_TEST(form_multiline_field_height_matches_client) {
+    // Клиент 8.3.27 при 100 %: «Комментарий» авансового отчёта — `InputField`
+    // с `MaxWidth=75` и без `<Height>` — занимает 85 px (рамка 388…472 при
+    // листе с 224).  Превью держало 88 px ниоткуда (ADR-0160).
+    v8::form::Item comment = item(v8::form::ItemType::Field);
+    CHECK_EQ(v8::formui::layout::multiLineFieldHeight(comment), 85);
+
+    // Объявленная высота задаёт поле сама: 10 px на единицу, 56…360.
+    comment.heightUnits = 12;
+    CHECK_EQ(v8::formui::layout::multiLineFieldHeight(comment), 120);
+    comment.heightUnits = 2;
+    CHECK_EQ(v8::formui::layout::multiLineFieldHeight(comment), 56);
+    comment.heightUnits = 60;
+    CHECK_EQ(v8::formui::layout::multiLineFieldHeight(comment), 360);
+}
+
 V8_TEST(form_field_row_heights_match_platform) {
     // Ряд однострочного поля — 25 px, ряд флажка — 17 px: по этим двум
     // высотам превью и держит шаг строк платформы 34 = 25 + 9 (замер клиента

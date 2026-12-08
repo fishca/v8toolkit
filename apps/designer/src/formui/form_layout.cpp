@@ -193,6 +193,17 @@ int fixedHeight(const v8::form::Item& item) {
     return unitsToPx(item.heightUnits, 20, 900);
 }
 
+int multiLineFieldHeight(const v8::form::Item& item) {
+    // Объявленная высота: шаг 10 px на единицу с прежних ревизий.  Замеров
+    // объявленной высоты у клиента нет, поэтому правило не пересматривалось —
+    // в единицах ширины (9,25 px) та же высота вышла бы другой.
+    if (item.heightUnits > 0) {
+        return std::clamp(item.heightUnits * 10, 56, 360);
+    }
+    // Высоты нет — платформа берёт своё умолчание: 85 px, а не 88.
+    return kMultiLineHeight;
+}
+
 void squeezeRow(std::vector<int>& widths, const std::vector<int>& minimums,
                 int available, int spacing) {
     if (widths.empty() || available <= 0) {
