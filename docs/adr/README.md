@@ -160,6 +160,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0159](0159-form-tab-strip-seam-and-caption-row.md) | Лента закладок: стык в одну строку, поля подписи 11 px и общая строка подписи | implemented, дополняет [0158](0158-form-field-buttons-and-white-surface.md) |
 | [0160](0160-form-multiline-height-and-footer-settings.md) | Высота многострочного поля 85 px и вид подвала из настроек полей формы | implemented, дополняет [0159](0159-form-tab-strip-seam-and-caption-row.md) |
 | [0161](0161-form-field-strips-and-column-separator.md) | Полосы кнопок вне объявленной ширины поля и цвет пунктира колонок | implemented, дополняет [0160](0160-form-multiline-height-and-footer-settings.md) |
+| [0162](0162-form-platform-font-and-insets.md) | Шрифт формы — Arial 13 px по умолчанию платформы, поля листа и ленты закладок | implemented, дополняет [0161](0161-form-field-strips-and-column-separator.md), пересматривает кегль [0153](0153-form-font-and-size-unit.md) |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

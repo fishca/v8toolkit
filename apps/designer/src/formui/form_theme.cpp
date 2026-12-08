@@ -1,6 +1,10 @@
 #include "form_theme.h"
+#include "form_style.h"
 
 #include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QSettings>
 #include <QStyleHints>
@@ -731,5 +735,34 @@ void saveAppearance(Appearance mode) {
     portable.setValue(QStringLiteral("appearance/mode"), value);
     portable.sync();
 }
+
+namespace style {
+
+void ensureFormFonts() {
+    static const bool registered = []() {
+        // База шрифтов offscreen-платформы — только приложенные к приложению
+        // файлы, а рисовать форму нужно тем же шрифтом, что и окно клиента.
+        const QStringList families = QFontDatabase::families();
+        if (families.contains(QStringLiteral("Arial"))) {
+            return true;
+        }
+        // Arial лежит в каталоге шрифтов Windows: обычное, полужирное, курсив
+        // и полужирный курсив.
+        const QDir fontsDir(
+            qEnvironmentVariable("WINDIR", QStringLiteral("C:/Windows")) +
+            QStringLiteral("/Fonts"));
+        for (const char* file : {"arial.ttf", "arialbd.ttf", "ariali.ttf",
+                                 "arialbi.ttf"}) {
+            const QString path = fontsDir.filePath(QString::fromLatin1(file));
+            if (QFile::exists(path)) {
+                QFontDatabase::addApplicationFont(path);
+            }
+        }
+        return true;
+    }();
+    (void)registered;
+}
+
+} // namespace style
 
 } // namespace v8::formui

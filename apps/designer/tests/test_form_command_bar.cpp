@@ -288,7 +288,9 @@ V8_TEST(form_page_tabs_are_boxes_with_white_open_tab) {
     // Ячейка закладки — подпись обычным начертанием плюс 22 px (по 11 px на
     // сторону): у клиента «Основное» занимает 80 px при подписи 57 px
     // (столбцы 225..304), а «Закупки» — 69 px при подписи 47 (305..373).
-    const QFontMetrics regular(v8::formui::style::font(v8::formui::style::kFontPixels));
+    // Кегль подписи ленты — интерфейсные 12 px, а не шрифт полей 13 px
+    // (ADR-0162).
+    const QFontMetrics regular(v8::formui::style::font(v8::formui::style::kTabFontPixels));
     CHECK_EQ(bar.tabRect(0).width(), regular.horizontalAdvance(QStringLiteral("Основное")) + 22);
     CHECK_EQ(bar.tabRect(1).width(), regular.horizontalAdvance(QStringLiteral("Закупки")) + 22);
 

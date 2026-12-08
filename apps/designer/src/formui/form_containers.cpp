@@ -332,7 +332,7 @@ void CommandBar::paintEvent(QPaintEvent*) {
 }
 
 TabBar::TabBar(QWidget* parent) : QTabBar(parent) {
-    setFont(style::font());
+    setFont(style::font(style::kTabFontPixels));
     setExpanding(false);
     setDrawBase(false);
     setUsesScrollButtons(false);
@@ -347,7 +347,7 @@ QSize TabBar::tabSizeHint(int index) const {
     // платформы 8.3.27 при 100 %: подпись 57 px, ячейка 80 px (225..304).
     // Подпись рисуется обычным начертанием, поэтому и метрики обычные
     // (ADR-0148); 28 px превью брало с собственного снимка (ADR-0159).
-    const QFontMetrics metrics(style::font(style::kFontPixels));
+    const QFontMetrics metrics(style::font(style::kTabFontPixels));
     const int width = metrics.horizontalAdvance(tabText(index)) + 22;
     return QSize(std::max(width, 40), style::kTabHeight);
 }
@@ -396,7 +396,7 @@ void TabBar::paintEvent(QPaintEvent*) {
             painter.drawLine(cell.left(), borderTop, cell.left(), cell.bottom());
         }
 
-        const QFont labelFont = style::font(style::kFontPixels);
+        const QFont labelFont = style::font(style::kTabFontPixels);
         const QFontMetrics metrics(labelFont);
         const int lineHeight = metrics.ascent() + metrics.descent();
         // Строка подписи считается по полосе подписи ленты, а не по высоте
@@ -449,13 +449,14 @@ TabWidget::TabWidget(QWidget* parent) : QTabWidget(parent) {
     // Панель страницы — белый «лист» (у гаммы «1С»); у остальных гамм это
     // прежний фон формы.  Рамку листа рисует системный paintEvent по этому
     // стилю, поэтому paintEvent панели только дописывает линию-стык ленты
-    // закладок и не перекрывает лист и рамку.  Лента закладок стоит в поле
-    // страницы 8 px, как у клиента 8.3.27: лист начинается на 224, а закладки —
-    // на 232 (ADR-0154).
+    // закладок и не перекрывает лист и рамку.  Лента закладок стоит вплотную к
+    // рамке листа: у клиента 8.3.27 первая закладка занимает 224…304, то есть
+    // начинается столбцом рамки, а подпись отстоит от кромки на 12 px
+    // (ADR-0162); прежние 8 px сдвигали всю ленту вправо.
     setStyleSheet(QStringLiteral("QTabWidget::pane { border-left: 1px solid %1;"
                                  " border-right: 1px solid %1; border-bottom: 1px solid %1;"
                                  " background: %2; }"
-                                 " QTabWidget::tab-bar { left: 8px; }")
+                                 " QTabWidget::tab-bar { left: 0px; }")
                       .arg(style::kTabBorder.name(), style::pageBackground().name()));
 }
 

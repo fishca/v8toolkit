@@ -3,6 +3,8 @@
 #include <vector>
 
 #include <QCoreApplication>
+#include <QFontInfo>
+#include <QFontMetrics>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -505,4 +507,47 @@ V8_TEST(form_layout_date_auto_width_matches_client) {
     const int presentation = 10;  // «26.09.2025»
     const int input = int(std::lround(presentation * v8::formui::layout::kUnitPx)) + 8;
     CHECK_EQ(v8::formui::layout::kDateAutoWidth, input + 22);
+}
+
+V8_TEST(form_layout_form_and_page_insets_are_platform_ones) {
+    // Поле содержимого страницы — 8 px: у клиента 8.3.27 лист 224…960, а
+    // содержимое страницы 232…950 (ADR-0152, ADR-0154).  Панель команд, строка
+    // «Статус» и подвал стоят вплотную к листу: лист 224, «Статус:» 225
+    // (ADR-0162).
+    // Значения читаются через переменные, иначе сравнение двух констант
+    // вырождается в постоянное условие.
+    int page = v8::formui::style::kPageInset;
+    int form = v8::formui::style::kFormInset;
+    CHECK_EQ(page, 8);
+    CHECK_EQ(form, 1);
+}
+
+V8_TEST(form_layout_caption_gap_matches_client) {
+    // Колонка подписей добавляет 1 px к тексту, а поле стоит через 5 px от
+    // подписи: 4 px зазора `FieldRow` и 1 px колонки.
+    int gap = v8::formui::layout::kCaptionGap;
+    int extra = v8::formui::layout::kCaptionColumnExtra;
+    CHECK_EQ(extra, 1);
+    CHECK_EQ(gap, 5);
+
+    const QFontMetrics metrics(v8::formui::style::font());
+    const int advance = metrics.horizontalAdvance(QStringLiteral("Номер:"));
+    auto* editor = new v8::formui::LineEdit(nullptr);
+    v8::formui::FieldRow row(QStringLiteral("Номер"), editor);
+    row.setCaptionWidth(advance + v8::formui::layout::kCaptionColumnExtra);
+    row.resize(400, v8::formui::style::kFieldHeight);
+    row.show();
+    QCoreApplication::processEvents();
+    // У клиента подпись «Номер:» начинается на 236, поле — на 352, то есть
+    // через advance + 9 (ADR-0162).
+    CHECK_EQ(row.fieldWidget()->x(), advance + v8::formui::layout::kCaptionGap);
+}
+
+V8_TEST(form_style_form_font_is_platform_font_not_fallback) {
+    // Headless-платформа Qt не читает каталог шрифтов Windows: без
+    // ensureFormFonts форма рисовалась бы Inter из Qlementine, и подписи
+    // выходили на 15 % шире снимка клиента (ADR-0162).
+    v8::formui::style::ensureFormFonts();
+    const QString family = QFontInfo(v8::formui::style::font()).family();
+    CHECK_EQ(family, QStringLiteral("Arial"));
 }

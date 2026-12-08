@@ -1662,6 +1662,9 @@ bool FormView::eventFilter(QObject* watched, QEvent* event) {
 }
 
 void FormView::fillPreview() {
+    // Системный шрифт платформы: под offscreen-платформой база шрифтов пуста,
+    // и форма рисовалась бы Inter из Qlementine (ADR-0162).
+    v8::formui::style::ensureFormFonts();
     if (formPages_ != nullptr) {
         activePage_ = formPages_->currentIndex();
     }
@@ -1728,11 +1731,10 @@ void FormView::fillPreview() {
     const int surfaceWidth = v8::formui::layout::kPageContentWidth +
                              2 * v8::formui::style::kPageInset + 2 * kSheetBorder +
                              2 * kPreviewMargin;
-    // Верх и подвал формы стоят в поле страницы 8 px: у клиента «Статус:»
-    // начинается на 232 при листе с 224, а страницы — сам лист (закладки от
-    // 232 до 950).  Ширина их содержимого — 718 px.
+    // Верх и подвал формы стоят у самой рамки листа (1 px), страницы — в поле
+    // страницы 8 px; ширина содержимого страницы — 718 px, как у клиента.
     const int savedContentWidth = contentWidth_;
-    contentWidth_ = surfaceWidth - 2 * kPreviewMargin - 2 * v8::formui::style::kPageInset;
+    contentWidth_ = surfaceWidth - 2 * kPreviewMargin - 2 * v8::formui::style::kFormInset;
     addItemsToLayout(previewLayout_, form_.items, true);
     contentWidth_ = savedContentWidth;
 
@@ -1809,10 +1811,13 @@ int FormView::captionColumnWidth(const std::vector<v8::form::Item>& items) const
         }
         if (item.type == v8::form::ItemType::Field) {
             if (usesColumnCaption(item)) {
-                // Подпись с двоеточием плюс 4 px: столько FieldRow оставляет
-                // до поля.  У клиента «Подотчетное лицо:» занимает 112 px и
-                // поле начинается на 352: 232 + 112 + 4 + 4 (ADR-0154).
-                width = std::max(width, captionAdvance(item) + 4);
+                // Колонка подписей: у платформы от левой кромки подписи до
+                // поля 9 px, а FieldRow кладёт между подписью и полем ещё
+                // 4 px зазора, поэтому здесь 5.  У клиента 8.3.27 «Номер:»
+                // 236…275 при поле 352 (содержимое страницы 232), у
+                // «Подотчетного лица» 111 px подписи и то же поле 352, а у
+                // «Статуса» преамбулы — 38 и 273 при листе 224 (ADR-0162).
+                width = std::max(width, captionAdvance(item) + v8::formui::layout::kCaptionColumnExtra);
             }
             continue;
         }
@@ -1982,7 +1987,7 @@ int FormView::preferredItemWidth(const v8::form::Item& item, int captionLabel) c
     if (item.type == v8::form::ItemType::Field) {
         int width = preferredFieldWidth(item);
         if (usesColumnCaption(item)) {
-            const int label = captionLabel > 0 ? captionLabel : captionAdvance(item) + 4;
+            const int label = captionLabel > 0 ? captionLabel : captionAdvance(item) + v8::formui::layout::kCaptionColumnExtra;
             width += label + 4;
         }
         return width;
@@ -2136,14 +2141,14 @@ void FormView::addItemsToLayout(QVBoxLayout* layout,
         }
         registerWidget(item, widget);
         applyItemGeometry(widget, item);
-        // Верх и подвал формы стоят в поле страницы 8 px, а страницы — сам лист
-        // формы: у клиента «Статус:» начинается на 232 при листе с 224, а
-        // закладки идут от того же 232 (ADR-0154).
+        // Верх и подвал формы стоят вплотную к листу (1 px у его рамки), а
+        // страницы — в поле страницы 8 px: у клиента «Статус:» начинается на
+        // 225 при листе с 224, а содержимое страницы — на 232 (ADR-0162).
         if (inset && !isPages(item)) {
             auto* holder = new QWidget(previewContent_);
             auto* holderLayout = new QHBoxLayout(holder);
-            holderLayout->setContentsMargins(v8::formui::style::kPageInset, 0,
-                                             v8::formui::style::kPageInset, 0);
+            holderLayout->setContentsMargins(v8::formui::style::kFormInset, 0,
+                                             v8::formui::style::kFormInset, 0);
             holderLayout->setSpacing(0);
             holderLayout->addWidget(widget);
             widget = holder;

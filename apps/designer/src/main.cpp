@@ -30,6 +30,7 @@
 #include "form_field_dialog.h"
 #include "formdesign/form_designer.h"
 #include "formdesign/form_inspector.h"
+#include "formui/form_style.h"
 #include "formui/form_theme.h"
 #include "formui/gallery.h"
 #include "main_window.h"
@@ -145,6 +146,10 @@ int main(int argc, char** argv) {
         qWarning("v8designer: стили Qt больше не переключаются, интерфейс собран на Qlementine");
     }
     v8::shell::apply();
+    // Шрифт управляемой формы — системный Segoe UI: под offscreen-платформой
+    // (снимки превью, таблица раскладки, тесты) Qt не видит каталог шрифтов
+    // Windows и подставляет Inter из Qlementine (ADR-0162).
+    v8::formui::style::ensureFormFonts();
     // Диагностика для smoke-прогонов: какой стиль реально создан.  Без этого
     // проверить сборку можно только глазами по скриншоту.
     if (arguments.contains(QStringLiteral("--print-style"))) {
