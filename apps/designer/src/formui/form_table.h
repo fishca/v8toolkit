@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHeaderView>
+#include <QPixmap>
 #include <QStyledItemDelegate>
 #include <QTableWidget>
 
@@ -32,6 +33,11 @@ public:
     /// Полосы групп колонок; пустой список — обычная шапка в одну строку.
     void setColumnGroups(std::vector<ColumnGroupSpan> groups);
 
+    /// Картинки шапки в порядке колонок (пустая — колонка подписана текстом).
+    /// У поля-картинки (`<HeaderPicture>`) 1С ставит в шапку пиктограмму, а
+    /// подписи не выводит вовсе.
+    void setHeaderPictures(std::vector<QPixmap> pictures);
+
     /// Высота полос групп в пикселях: 0, когда групп нет.
     int bandHeight() const;
 
@@ -41,6 +47,7 @@ protected:
 
 private:
     std::vector<ColumnGroupSpan> groups_;
+    std::vector<QPixmap> pictures_;
 };
 
 /// Ячейка таблицы: белый фон, чередующиеся строки, сетка #cccccc, выделение
@@ -89,6 +96,9 @@ public:
     /// их не заменяет (у колонки без `<Title>` он берётся из синонима, а у
     /// значковой колонки пуст — сверить такую колонку с выгрузкой нечем).
     void setColumnNames(std::vector<std::u16string> names);
+
+    /// Картинки шапки в порядке колонок: пустая — обычная подпись текстом.
+    void setColumnHeaderPictures(std::vector<QPixmap> pictures);
 
     /// Рамки колонок в координатах таблицы, в порядке шапки.
     std::vector<ColumnFrame> columnFrames() const;

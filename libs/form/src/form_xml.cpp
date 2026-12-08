@@ -364,6 +364,16 @@ Item parseItem(const Node* node) {
         // прозрачность пиктограммы на кнопке командной панели.
         item.pictureTransparent = boolOf(picture, u"LoadTransparent", false);
     }
+    // `<HeaderPicture>` — картинка шапки колонки таблицы: 1С не выводит у
+    // поля-картинки подпись (`<TitleLocation>None</TitleLocation>`), а ставит
+    // на её место пиктограмму («состояние проверки контрагента» в «Оплате
+    // поставщикам»).  Без разбора шапка такой колонки оставалась пустой.
+    if (const Node* header = elementChild(node, u"HeaderPicture")) {
+        item.headerPicture = header->textContent();
+        if (const Node* ref = elementChild(header, u"Ref")) {
+            item.headerPicture = ref->textContent();
+        }
+    }
     // Шрифт элемента: либо ссылка на элемент стиля (`ref="style:…"
     // kind="StyleItem"`), либо собственный шрифт с атрибутами.  Ссылка на
     // элемент стиля не несёт начертаний, поэтому их раскрывает

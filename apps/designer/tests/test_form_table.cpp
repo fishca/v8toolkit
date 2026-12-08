@@ -1,3 +1,7 @@
+#include <QColor>
+#include <QImage>
+#include <QPixmap>
+#include <QPoint>
 #include <QString>
 #include <QStringList>
 
@@ -115,6 +119,31 @@ V8_TEST(form_table_narrow_columns_keep_their_width) {
 
     CHECK_EQ(table.columnWidth(1), v8::formui::style::kIconColumnWidth);
     CHECK_EQ(table.columnWidth(2), 40);
+}
+
+V8_TEST(form_table_header_picture_is_drawn_instead_of_title) {
+    // Картинка шапки поля-картинки (`<HeaderPicture>`): 1С ставит пиктограмму
+    // по центру ячейки, а подписи у такой колонки нет.  Проверяется цветом
+    // пикселя в центре первой ячейки шапки (ADR-0157).
+    v8::formui::Table table;
+    table.setColumnCount(2);
+    table.setHorizontalHeaderLabels({QString(), QStringLiteral("Поставщик")});
+    table.setColumnSizes({{v8::formui::style::kIconColumnWidth, false}, {120, false}});
+    QPixmap icon(16, 16);
+    icon.fill(QColor(Qt::magenta));
+    table.setColumnHeaderPictures({icon, QPixmap()});
+    table.resize(400, 200);
+
+    const QImage shot = headerOf(table)->grab().toImage();
+    CHECK(!shot.isNull());
+    if (shot.isNull()) {
+        return;
+    }
+    const QPoint center(table.columnWidth(0) / 2, shot.height() / 2);
+    const QColor painted = shot.pixelColor(center);
+    CHECK(painted.red() > 200);
+    CHECK(painted.green() < 80);
+    CHECK(painted.blue() > 200);
 }
 
 V8_TEST(form_table_column_frames_follow_header) {

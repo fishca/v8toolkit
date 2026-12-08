@@ -162,6 +162,11 @@ struct Item {
     /// `LoadTransparent` картинки: у пиктограмм команд платформа ставит его,
     /// чтобы фон кнопки просвечивал через белые поля значка.
     bool pictureTransparent = false;
+    /// `<HeaderPicture>` колонки таблицы: у поля-картинки
+    /// (`<TitleLocation>None</TitleLocation>`) платформа рисует в шапке
+    /// пиктограмму, а не подпись.  В «Оплате поставщикам» так подписана
+    /// колонка-значок «ЭтоНекорректныйКонтрагент».
+    std::u16string headerPicture;
     /// `<Representation>` кнопки: Picture, PictureAndText, Text, …
     std::u16string buttonRepresentation;
     /// Шрифт элемента (`<Font>`); `defined` ложно, если шрифт наследуется.

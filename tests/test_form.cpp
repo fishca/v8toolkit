@@ -945,6 +945,54 @@ V8_TEST(form_xml_parses_stretch_grid_and_scroll) {
 }
 
 
+V8_TEST(form_xml_parses_column_header_picture) {
+    // Колонка-значок: `<PictureField>` без подписи с `<HeaderPicture>`.
+    // Платформа рисует в шапке пиктограмму общей картинки конфигурации
+    // («состояние проверки контрагента» в «Оплате поставщикам»), а подписи не
+    // выводит вовсе; без разбора этого узла шапка колонки оставалась пустой
+    // (ADR-0157).
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core"
+      xmlns:xr="http://v8.1c.ru/8.3/xcf/readable">
+    <ChildItems>
+        <Table name="ОплатаПоставщикам" id="1">
+            <DataPath>Объект.ОплатаПоставщикам</DataPath>
+            <ChildItems>
+                <PictureField name="ЭтоНекорректныйКонтрагент" id="2">
+                    <DataPath>Объект.ОплатаПоставщикам.ЭтоНекорректныйКонтрагент</DataPath>
+                    <TitleLocation>None</TitleLocation>
+                    <HeaderPicture>
+                        <xr:Ref>CommonPicture.СостояниеПроверкиКонтрагента</xr:Ref>
+                        <xr:LoadTransparent>false</xr:LoadTransparent>
+                    </HeaderPicture>
+                </PictureField>
+                <InputField name="Поставщик" id="3">
+                    <DataPath>Объект.ОплатаПоставщикам.Поставщик</DataPath>
+                </InputField>
+            </ChildItems>
+        </Table>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK_EQ(form.items.size(), 1u);
+    if (form.items.size() != 1u) {
+        return;
+    }
+    const v8::form::Item& table = form.items[0];
+    CHECK(table.type == v8::form::ItemType::Table);
+    CHECK_EQ(table.children.size(), 2u);
+    if (table.children.size() != 2u) {
+        return;
+    }
+    CHECK(table.children[0].fieldKind == v8::form::FieldKind::Picture);
+    CHECK_EQ(table.children[0].headerPicture, u"CommonPicture.СостояниеПроверкиКонтрагента");
+    // У обычной колонки картинки в шапке нет: она подписана текстом.
+    CHECK(table.children[1].headerPicture.empty());
+}
+
+
 V8_TEST(form_xml_writer_updates_extended_properties) {
     const auto path = std::filesystem::temp_directory_path() / "v8_form_writer_props_test.xml";
     std::filesystem::remove(path);

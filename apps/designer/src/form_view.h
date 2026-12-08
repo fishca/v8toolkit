@@ -203,6 +203,10 @@ private:
     /// Пиктограмма элемента: растровая картинка конфигурации, если её отдал
     /// источник; пусто — вызывающий рисует значок палитры.
     QPixmap itemPicture(const v8::form::Item& item) const;
+    /// Пиктограмма по ссылке (`CommonPicture.СостояниеПроверкиКонтрагента`):
+    /// картинка шапки колонки выбирается ссылкой `<HeaderPicture>`, а не
+    /// полем `picture` элемента.
+    QPixmap pictureFor(const std::u16string& reference) const;
 
     QWidget* buildDecorationWidget(const v8::form::Item& item);
 

@@ -51,6 +51,13 @@ void TableHeader::setColumnGroups(std::vector<ColumnGroupSpan> groups) {
     }
 }
 
+void TableHeader::setHeaderPictures(std::vector<QPixmap> pictures) {
+    pictures_ = std::move(pictures);
+    if (viewport() != nullptr) {
+        viewport()->update();
+    }
+}
+
 void TableHeader::paintSection(QPainter* painter, const QRect& rect, int logicalIndex) const {
     // Колонки рисуются под полосами групп: 1С ставит заголовок группы над
     // заголовками колонок, а не вместо них.
@@ -84,12 +91,33 @@ void TableHeader::paintSection(QPainter* painter, const QRect& rect, int logical
         model() != nullptr
             ? model()->headerData(logicalIndex, orientation(), Qt::DisplayRole).toString()
             : QString();
+    // Поля подписи — 10 px, как у платформы: «Номер» стоит в 11 px от левой
+    // границы своей ячейки.  Полоса подписи есть только у шапки с группами:
+    // без них ячейка подписана по всей высоте (иначе область подписи получалась
+    // нулевой и картинка шапки ужималась в точку).
+    const QRect textArea =
+        covered ? area
+                : QRect(area.left(), area.top(), area.width(),
+                        band > 0 ? band : area.height());
+    if (logicalIndex >= 0 && logicalIndex < static_cast<int>(pictures_.size()) &&
+        !pictures_[std::size_t(logicalIndex)].isNull()) {
+        // Картинка шапки поля-картинки (`<HeaderPicture>`): 1С ставит
+        // пиктограмму по центру ячейки — при 100 % она 16 px, — а подписи у
+        // такой колонки нет вовсе.
+        QPixmap shown = pictures_[std::size_t(logicalIndex)];
+        if (shown.width() > textArea.width() - 2 || shown.height() > textArea.height() - 2) {
+            shown = shown.scaled(std::max(1, textArea.width() - 2),
+                                 std::max(1, textArea.height() - 2), Qt::KeepAspectRatio,
+                                 Qt::SmoothTransformation);
+        }
+        painter->drawPixmap(QPoint(textArea.center().x() - shown.width() / 2,
+                                   textArea.center().y() - shown.height() / 2),
+                            shown);
+        painter->restore();
+        return;
+    }
     painter->setPen(style::kHeading);
     painter->setFont(font());
-    // Поля подписи — 10 px, как у платформы: «Номер» стоит в 11 px от левой
-    // границы своей ячейки.
-    const QRect textArea =
-        covered ? area : QRect(area.left(), area.top(), area.width(), band);
     const QString label = QFontMetrics(font()).elidedText(
         title, Qt::ElideRight, std::max(10, textArea.width() - 20));
     painter->drawText(textArea.adjusted(10, 0, -4, 0), Qt::AlignLeft | Qt::AlignVCenter, label);
@@ -259,6 +287,10 @@ void Table::setColumnSizes(std::vector<ColumnSize> sizes) {
 
 void Table::setColumnNames(std::vector<std::u16string> names) {
     names_ = std::move(names);
+}
+
+void Table::setColumnHeaderPictures(std::vector<QPixmap> pictures) {
+    static_cast<TableHeader*>(horizontalHeader())->setHeaderPictures(std::move(pictures));
 }
 
 std::vector<ColumnFrame> Table::columnFrames() const {

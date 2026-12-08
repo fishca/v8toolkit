@@ -710,10 +710,14 @@ void FormView::setPictureResolver(std::function<QPixmap(const std::u16string&)> 
 }
 
 QPixmap FormView::itemPicture(const v8::form::Item& item) const {
-    if (pictureResolver_ == nullptr || item.picture.empty()) {
+    return pictureFor(item.picture);
+}
+
+QPixmap FormView::pictureFor(const std::u16string& reference) const {
+    if (pictureResolver_ == nullptr || reference.empty()) {
         return {};
     }
-    return pictureResolver_(item.picture);
+    return pictureResolver_(reference);
 }
 
 void FormView::selectFormPage(int index) {
@@ -1076,6 +1080,14 @@ void FormView::updateInspector(const v8::form::Item* item) {
         readOnlyProperty(QStringLiteral("buttonRepresentation"),
                          QStringLiteral("Представление"), categoryAppearance,
                          toQString(item->buttonRepresentation));
+    }
+
+    // Картинка шапки колонки таблицы (`<HeaderPicture>` поля-картинки): в
+    // превью её видно, а в инспекторе значения не было — только по нему и
+    // сверить, что разбор XML нашёл объявленную пиктограмму.
+    if (!item->headerPicture.empty()) {
+        readOnlyProperty(QStringLiteral("headerPicture"), QStringLiteral("Картинка шапки"),
+                         categoryAppearance, toQString(item->headerPicture));
     }
 
     objectInspector_->setObject(
@@ -3412,12 +3424,15 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
     std::vector<std::u16string> columnNames;
     /// Ширина колонки в единицах формы 1С; 0 — автоширина.
     QVector<int> columnWidths;
+    /// Пиктограмма шапки колонки (`<HeaderPicture>` поля-картинки): пустая —
+    /// колонка подписана текстом.
+    std::vector<QPixmap> columnPictures;
     /// Заголовки групп колонок (`ColumnGroup`): 1С рисует их полосой над
     /// шапкой таблицы, а сами колонки остаются обычными.
     std::vector<v8::formui::ColumnGroupSpan> columnGroups;
     const std::function<void(const v8::form::Item&, int)> collect =
-        [&headers, &columnNames, &columnWidths, &columnGroups, &collect, &columnLabel](
-            const v8::form::Item& node, int depth) {
+        [this, &headers, &columnNames, &columnWidths, &columnPictures, &columnGroups,
+         &collect, &columnLabel](const v8::form::Item& node, int depth) {
             for (const v8::form::Item& child : node.children) {
                 if (!child.visible || isServiceItem(child)) {
                     continue;
@@ -3426,6 +3441,9 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
                     child.type == v8::form::ItemType::Column) {
                     headers << columnLabel(child);
                     columnNames.push_back(child.name);
+                    columnPictures.push_back(child.headerPicture.empty()
+                                                ? QPixmap()
+                                                : pictureFor(child.headerPicture));
                     // Ширина колонки: явный Width или фиксированная
                     // максимальная ширина (AutoMaxWidth=false + MaxWidth);
                     // 0 — колонка делит остаток.
@@ -3451,12 +3469,14 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
         headers << QStringLiteral("Колонка 1") << QStringLiteral("Колонка 2");
         columnWidths << 0 << 0;
         columnNames.clear();
+        columnPictures.clear();
     }
 
     auto* table = new v8::formui::Table(previewContent_);
     table->setColumnCount(headers.size());
     table->setHorizontalHeaderLabels(headers);
     table->setColumnNames(columnNames);
+    table->setColumnHeaderPictures(std::move(columnPictures));
     table->setColumnGroups(std::move(columnGroups));
     table->verticalHeader()->setVisible(false);
     // Явная Width колонки — фиксированная ширина в тех же единицах, что и у
