@@ -2,12 +2,19 @@
 
 ## Сборка и тесты
 
-Минимальный цикл перед коммитом:
+Минимальный цикл перед коммитом — обе конфигурации, Debug и Release:
 
 ```powershell
 cmake --build build --config Debug
+cmake --build build --config Release
 ctest --test-dir build -C Debug --output-on-failure
+ctest --test-dir build -C Release --output-on-failure
 ```
+
+Пересобирайте обе копии всегда: в рабочем дереве их несколько, а заголовок
+окна и `--version` печатают коммит и время своей сборки (ADR-0128). Если
+собрана только одна конфигурация, запущенный из второй файл молча остаётся
+старым и проверка идёт не по тому коду.
 
 Для UI дополнительно:
 
