@@ -981,6 +981,28 @@ ValueKind typePatternKind(const TextNode* type) {
     return ValueKind::Unknown;
 }
 
+/// GUID типа из записи `{"#", guid}`: так записан определяемый тип или
+/// ссылка.  Имя типа по GUID знает конфигурация, поэтому оно сохраняется и
+/// раскрывается позже (applyAttributeTypeNames).
+std::u16string typePatternGuid(const TextNode* type) {
+    if (type == nullptr || !type->isList() || type->children.size() < 2) {
+        return {};
+    }
+    const TextNode* parts = type->child(1);
+    if (parts == nullptr || !parts->isList() || parts->children.size() < 2) {
+        return {};
+    }
+    const TextNode* letter = parts->child(0);
+    if (letter == nullptr || !letter->isScalar() || letter->scalar() != u"#") {
+        return {};
+    }
+    const TextNode* guid = parts->child(1);
+    if (guid == nullptr || !guid->isGuid()) {
+        return {};
+    }
+    return guid->normalizedGuid();
+}
+
 Item parseItem(const TextNode& node) {
     Item item;
     item.typeCode = integerChild(node, 0);
@@ -1029,7 +1051,12 @@ Item parseItem(const TextNode& node) {
         }
         if (const TextNode* path = node.child(nameIndex + 5)) {
             item.dataPath = binaryDataPath(*path);
-            parsePathIds(*path, &item);
+            // Номера реквизита формы и колонки читаются только из путей вида
+            // `{1,{12}}`/`{2,{16},{52}}`: в пути реквизита объекта
+            // (`{2,{1},{0,guid}}`) второе число — признак, а не номер.
+            if (item.dataPath.empty()) {
+                parsePathIds(*path, &item);
+            }
         }
         if (const TextNode* enabled = node.child(nameIndex + 7)) {
             if (enabled->isInteger()) {
@@ -1184,7 +1211,9 @@ Item parseItem(const TextNode& node) {
     // стоит на поле раньше, чем у поля, поэтому и путь сдвинут на поле позже.
     if (isTableCode(item.typeCode) && nameIndex != kNoIndex) {
         if (const TextNode* path = node.child(nameIndex + 6)) {
-            parsePathIds(*path, &item);
+            if (binaryDataPath(*path).empty()) {
+                parsePathIds(*path, &item);
+            }
         }
         readTableGeometry(node, nameIndex, &item);
     }
@@ -1488,6 +1517,7 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
                 // ссылаются поля и таблицы (`{1,{12}}`).
                 attribute.id = pathRecordId(entry->child(1));
                 attribute.kind = typePatternKind(entry->child(5));
+                attribute.typeGuid = typePatternGuid(entry->child(5));
                 // Колонки реквизита-таблицы значений: счётчик — тринадцатое
                 // поле записи, сами колонки идут следом.  Подписи колонок 1С
                 // выводит по их синонимам, а не по именам.
@@ -1514,6 +1544,7 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
                             }
                         }
                         column.kind = typePatternKind(columnEntry->child(5));
+                        column.typeGuid = typePatternGuid(columnEntry->child(5));
                         attribute.columns.push_back(std::move(column));
                     }
                 }

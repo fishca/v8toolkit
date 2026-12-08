@@ -8,6 +8,7 @@
 #include "v8/form/form.h"
 #include "v8/form/form_dump_create.h"
 #include "v8/form/form_styles.h"
+#include "v8/form/form_types.h"
 #include "v8/form/form_xml_writer.h"
 #include "v8/metadata/cf_configuration.h"
 #include "v8/xml/document.h"
@@ -1835,4 +1836,46 @@ V8_TEST(form_binary_group_width_alignment_and_style) {
     configuration.categories.push_back(category);
     v8::form::applyStyleNames(v8::form::styleNamesFromConfiguration(configuration), &form);
     CHECK_EQ(form.items[0].backColor, u"style:ИтогиФон");
+}
+
+V8_TEST(form_binary_defined_type_attribute_becomes_number) {
+    // Реквизит формы записан определяемым типом `{"#",guid}`: вида значения в
+    // форме нет, его знает конфигурация.  Без уточнения «Получен аванс» и
+    // «Остаток / Перерасход» остаются пустыми, а 1С показывает в них «0».
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"СуммаПолучено", 2, u"", 0, true, {}, u"{1,{12}}"),
+    };
+    const std::vector<std::u16string> attributes = {
+        u"{9,{12},0," + quoted(u"СуммаПолучено") + u"," + localized(u"Получен аванс")
+            + u",{\"Pattern\",{\"#\",48fa9d68-ae46-4d76-988a-88927f7a0ca6}},{0,0}}",
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, attributes),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 1u);
+    CHECK_EQ(form.items[0].attributeId, 12);
+    CHECK(form.items[0].valueKind == v8::form::ValueKind::Unknown);
+    CHECK_EQ(form.attributes.size(), 1u);
+    if (form.attributes.size() != 1u) {
+        return;
+    }
+    CHECK(form.attributes[0].kind == v8::form::ValueKind::Unknown);
+    CHECK_EQ(form.attributes[0].typeGuid, u"48fa9d68-ae46-4d76-988a-88927f7a0ca6");
+
+    v8::form::applyAttributeTypeNames(
+        [](const std::u16string& guid) {
+            return guid == u"48fa9d68-ae46-4d76-988a-88927f7a0ca6"
+                       ? std::u16string(u"ОпределяемыйТип.ДенежнаяСуммаЛюбогоЗнака")
+                       : std::u16string();
+        },
+        &form);
+    CHECK(form.attributes[0].kind == v8::form::ValueKind::Number);
+    CHECK_EQ(form.attributes[0].typeHint,
+             u"ОпределяемыйТип.ДенежнаяСуммаЛюбогоЗнака");
+    // Поле с тем же номером пути получает вид значения реквизита.
+    CHECK(form.items[0].valueKind == v8::form::ValueKind::Number);
 }

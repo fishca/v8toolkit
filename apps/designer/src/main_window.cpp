@@ -8579,6 +8579,11 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
         view->setObjectInfo(*objectInfo);
     }
     view->setStyleNames(styleNames_);
+    // Определяемый тип реквизита формы записан GUID-ом: имя типа («Денежная
+    // сумма») отдаёт конфигурация, и поле-итог получает вид числа.
+    view->setTypeNameResolver([this](const std::u16string& guid) {
+        return cfReader_ != nullptr ? cfReader_->typeNameForGuid(guid) : std::u16string();
+    });
     if (!catalogName.isEmpty() && !formName.isEmpty()) {
         view->setAddFieldHandler([this, catalogName, formName](const QString& group) {
             addFieldToFormInDatabase(catalogName, formName, group);

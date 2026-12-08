@@ -1,6 +1,7 @@
 #include "form_view.h"
 
 #include "v8/form/form_styles.h"
+#include "v8/form/form_types.h"
 #include "v8/form/form_xml_writer.h"
 
 #include "form_field_dialog.h"
@@ -553,6 +554,9 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
     // Двоичная форма ссылается на стиль GUID-ом; имя элемента стиля знает
     // конфигурация, и без него серых панелей и служебных цветов не видно.
     v8::form::applyStyleNames(styleNames_, &next);
+    // Определяемый тип (`{"#",guid}`) раскрывается в имя типа: денежные суммы
+    // становятся числами и показывают «0», как в 1С.
+    v8::form::applyAttributeTypeNames(typeNameResolver_, &next);
     form_ = next;
     savedForm_ = next;
     title_ = title;
@@ -591,6 +595,17 @@ void FormView::setStyleNames(
     if (!form_.items.empty() && previewContent_ != nullptr) {
         // Форма могла быть показана до того, как база отдала таблицу стилей.
         v8::form::applyStyleNames(styleNames_, &form_);
+        savedForm_ = form_;
+        fillPreview();
+    }
+}
+
+void FormView::setTypeNameResolver(
+    std::function<std::u16string(const std::u16string&)> resolver) {
+    typeNameResolver_ = std::move(resolver);
+    if (!form_.items.empty() && previewContent_ != nullptr) {
+        // Форма могла быть показана до того, как база отдала имена типов.
+        v8::form::applyAttributeTypeNames(typeNameResolver_, &form_);
         savedForm_ = form_;
         fillPreview();
     }

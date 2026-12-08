@@ -24,6 +24,7 @@
 #include "v8/form/form.h"
 #include "v8/form/form_dump_create.h"
 #include "v8/form/form_styles.h"
+#include "v8/form/form_types.h"
 #include "v8/form/form_xml_writer.h"
 #include "v8/metadata/cf_catalog.h"
 #include "v8/metadata/cf_configuration.h"
@@ -1699,6 +1700,11 @@ int runCfForm(const std::filesystem::path& path, const std::string& objectQuery,
     v8::form::applyStyleNames(v8::form::styleNamesFromConfiguration(
                                   reader->configuration()),
                               &form);
+    // Определяемый тип реквизита формы (`{"#",guid}`) тоже раскрывается по
+    // конфигурации: по имени типа видно, почему поле-итог числовое.
+    v8::form::applyAttributeTypeNames(
+        [&reader](const std::u16string& guid) { return reader->typeNameForGuid(guid); },
+        &form);
 
     printLine(u"Объект:     " + object->displayName());
     printLine(u"Форма:      " + entry->displayName());

@@ -52,6 +52,10 @@ public:
     void setStyleNames(
         std::vector<std::pair<std::u16string, std::u16string>> names);
 
+    /// Имена типов конфигурации по GUID: определяемый тип (`{"#",guid}`)
+    /// раскрывается в `ДенежнаяСумма…`, и поле-итог показывает «0», как в 1С.
+    void setTypeNameResolver(std::function<std::u16string(const std::u16string&)> resolver);
+
     /// Открывает страницу формы по индексу — для снимков и проверки
     /// отрисовки конкретной вкладки без кликов мышью.
     void selectFormPage(int index);
@@ -148,6 +152,8 @@ private:
     v8::form::ObjectInfo objectInfo_;
     /// Имена элементов стиля конфигурации: GUID → имя (style-guid → style:имя).
     std::vector<std::pair<std::u16string, std::u16string>> styleNames_;
+    /// Имя типа конфигурации по GUID: определяемый тип → «ДенежнаяСумма…».
+    std::function<std::u16string(const std::u16string&)> typeNameResolver_;
     QString title_;
     QString elementName_;
     QLabel* hint_ = nullptr;

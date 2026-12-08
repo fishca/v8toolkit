@@ -206,6 +206,12 @@ void applyItem(const ObjectInfo& info, Item* item) {
                 if (v8::base::equalsIgnoreCase(name, u"Date") ||
                     v8::base::equalsIgnoreCase(name, u"Дата")) {
                     item->valueKind = ValueKind::Date;
+                } else if (document &&
+                           v8::base::equalsIgnoreCase(name, u"Description")) {
+                    // Двоичный путь -3 у документа — это дата, а не
+                    // «Наименование»: имя стандартного реквизита зависит от
+                    // вида объекта, а разбор пути вида объекта не знает.
+                    item->valueKind = ValueKind::Date;
                 } else if (v8::base::equalsIgnoreCase(name, u"Number") ||
                            v8::base::equalsIgnoreCase(name, u"Номер")) {
                     item->valueKind = ValueKind::String;
@@ -247,15 +253,21 @@ ValueKind valueKindFromTypeName(std::u16string_view typeName, int stringLength) 
         typeName == u"xs:long") {
         return ValueKind::Number;
     }
-    if (typeName.find(u"EnumRef.") != std::u16string_view::npos) {
+    if (typeName.find(u"EnumRef.") != std::u16string_view::npos ||
+        typeName.find(u"ПеречислениеСсылка.") != std::u16string_view::npos) {
         return ValueKind::Enum;
     }
-    if (typeName.find(u"Ref.") != std::u16string_view::npos) {
+    // Русские имена видов приходят из `Reader::typeNameForGuid`: там типы
+    // названы так, как их пишет Конфигуратор, а не схемой выгрузки.
+    if (typeName.find(u"Ref.") != std::u16string_view::npos ||
+        typeName.find(u"Ссылка.") != std::u16string_view::npos) {
         return ValueKind::Reference;
     }
     // `cfg:DefinedType.ДенежнаяСумма` — составной тип, но денежные суммы 1С
     // всегда показывает числом: пустая сумма — «0», отклонённая — красным.
-    if (typeName.find(u"DefinedType.") != std::u16string_view::npos &&
+    const bool definedType = typeName.find(u"DefinedType.") != std::u16string_view::npos ||
+                             typeName.find(u"ОпределяемыйТип.") != std::u16string_view::npos;
+    if (definedType &&
         (typeName.find(u"Сумма") != std::u16string_view::npos ||
          typeName.find(u"Денеж") != std::u16string_view::npos ||
          typeName.find(u"Деньг") != std::u16string_view::npos)) {
