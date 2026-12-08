@@ -152,6 +152,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0151](0151-form-checkbox-and-radio-platform-look.md) | Флажок и переключатель платформы: серая рамка и зелёная отметка | implemented, дополняет [0149](0149-form-preview-theme-and-button-face.md) |
 | [0152](0152-form-row-step-and-page-insets.md) | Шаг строк формы 34 px, поля страницы 8 px и высоты рядов по платформе | implemented, дополняет [0150](0150-form-command-bar-overflow.md) |
 | [0153](0153-form-font-and-size-unit.md) | Кегль подписей формы 12 px и единица ширины 9,25 px | implemented, дополняет [0152](0152-form-row-step-and-page-insets.md) |
+| [0154](0154-form-page-squeeze.md) | Страница формы по поверхности клиента, ужатие последней колонки | implemented, дополняет [0153](0153-form-font-and-size-unit.md) |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

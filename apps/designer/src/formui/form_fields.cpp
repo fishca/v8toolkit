@@ -232,7 +232,10 @@ void FieldRow::setFieldExpanding(bool expanding) {
 }
 
 int FieldRow::captionNaturalWidth() const {
-    return caption_->fontMetrics().horizontalAdvance(caption_->text()) + 8;
+    // Ширина самой подписи: 4 px до поля добавляет раскладка строки.  У клиента
+    // 8.3.27 «от:» (15 px) и поле «Даты» начинаются через 19 px, а подпись
+    // колонки — на 4 px шире, чтобы поле стояло на одной вертикали (ADR-0154).
+    return caption_->fontMetrics().horizontalAdvance(caption_->text());
 }
 
 LineEdit::LineEdit(QWidget* parent) : QLineEdit(parent) {

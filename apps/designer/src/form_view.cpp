@@ -270,6 +270,21 @@ QString fieldCaption(const v8::form::Form& form, const v8::form::Item& item) {
     return key.empty() ? QStringLiteral("Поле") : humanizeName(key);
 }
 
+/// Кнопка «перейти» справа от ссылочного поля: 24 px и 2 px зазора.  Ширина
+/// поля 1С считается вместе с ней: «Организация» занимает 259 px, а в ужатом
+/// виде 161 px вместе с кнопкой (снимок 8.3.27, ADR-0154).
+constexpr int kOpenButtonWidth = 24;
+constexpr int kOpenButtonGap = 2;
+
+/// Кнопка календаря справа от поля даты: у клиента 8.3.27 поле «Дата»
+/// (`MaxWidth=14`) занимает 460…589, а кнопка календаря — 589…610, то есть
+/// 22 px сверх объявленной ширины поля (ADR-0154).
+constexpr int kDateButtonWidth = 22;
+
+/// Зазор между полями ряда: у клиента «Номер» кончается на 434, подпись «от:»
+/// начинается через 5 px (232 + 202 = 434), а поля шапки стоят через 4 px.
+constexpr int kFieldRowGap = 4;
+
 /// Кнопка «перейти» справа от ссылочного поля.  В XML она включается
 /// `<OpenButton>`, а при отсутствии тега платформа показывает её для ссылок:
 /// у «Организации» и «Подразделения» кнопка есть, у «Валюты» выключена явно,
@@ -369,6 +384,37 @@ bool isServiceItem(const v8::form::Item& item) {
     return item.type == v8::form::ItemType::Decoration && item.title.empty() &&
            item.picture.empty();
 }
+
+/// Ряд формы с вертикальным пунктиром между колонками-группами.  Клиент
+/// 8.3.27 рисует линию цвета рамки штрихами 4/2 px на границе левой и правой
+/// колонок шапки (x = 615 при листе 224…960, то есть 383 px от левого края
+/// содержимого и 4 px после правого края левой колонки).  В `Form.xml` такого
+/// элемента нет — линию рисует раскладка (ADR-0154).
+class FormRow final : public QWidget {
+public:
+    explicit FormRow(QWidget* parent) : QWidget(parent) {}
+
+    void setColumnSeparator(int x) {
+        separatorX_ = x;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        if (separatorX_ < 0) {
+            return;
+        }
+        QPainter painter(this);
+        QPen pen(v8::formui::style::kBorder);
+        pen.setStyle(Qt::CustomDashLine);
+        pen.setDashPattern({4.0, 2.0});
+        painter.setPen(pen);
+        painter.drawLine(separatorX_, 0, separatorX_, height() - 1);
+    }
+
+private:
+    int separatorX_ = -1;
+};
 
 /// Рамка вокруг выбранного в дереве элемента.  Отдельный прозрачный виджет
 /// поверх области прокрутки: собственного «выделения» у произвольных
@@ -1604,36 +1650,25 @@ void FormView::fillPreview() {
             }
         }
     }
-    addItemsToLayout(previewLayout_, form_.items);
+    // Ширина поверхности формы — как у окна клиента 8.3.27 (981×620): лист
+    // формы 736 px и поля формы по 16 px, то есть 768 px.  Превью не растёт
+    // по содержимому: платформа тоже не расширяет окно под форму, а ужимает
+    // последнюю колонку (у клиента поле 259 -> 161 px, ADR-0154).
+    constexpr int kPreviewMargin = 16;   // фон формы вокруг листа
+    constexpr int kSheetBorder = 1;      // рамка листа
+    const int surfaceWidth = v8::formui::layout::kPageContentWidth +
+                             2 * v8::formui::style::kPageInset + 2 * kSheetBorder +
+                             2 * kPreviewMargin;
+    // Верх и подвал формы стоят в поле страницы 8 px: у клиента «Статус:»
+    // начинается на 232 при листе с 224, а страницы — сам лист (закладки от
+    // 232 до 950).  Ширина их содержимого — 718 px.
+    const int savedContentWidth = contentWidth_;
+    contentWidth_ = surfaceWidth - 2 * kPreviewMargin - 2 * v8::formui::style::kPageInset;
+    addItemsToLayout(previewLayout_, form_.items, true);
+    contentWidth_ = savedContentWidth;
 
-    // Сложные формы с группами/таблицами при сжатии до ширины панели
-    // превращаются в микроколонки; простой форме полей хватает ширины
-    // панели, и растягивать её до 900 px не нужно.
-    const auto hasComplexLayout = [](const auto& self,
-                                     const std::vector<v8::form::Item>& items) -> bool {
-        for (const v8::form::Item& item : items) {
-            if (item.type == v8::form::ItemType::Group ||
-                item.type == v8::form::ItemType::Table) {
-                return true;
-            }
-            if (self(self, item.children)) {
-                return true;
-            }
-        }
-        return false;
-    };
-    // Ширина поверхности — как у окна 1С: сложная форма открывается в
-    // естественной ширине содержимого, а не сжимается до 900 px и не режет
-    // командную панель и правую колонку шапки.  Простой форме по-прежнему
-    // хватает ширины панели.  Высота — как у окна формы 1С: белая область
-    // закладок занимает свободное место, а не обрывается под последним полем.
-    if (hasComplexLayout(hasComplexLayout, form_.items)) {
-        const QSize natural = previewContent_->minimumSizeHint();
-        previewContent_->setMinimumWidth(std::max(980, natural.width()));
-        previewContent_->setMinimumHeight(std::max(620, natural.height()));
-    } else {
-        previewContent_->setMinimumWidth(600);
-    }
+    previewContent_->setMinimumWidth(surfaceWidth);
+    previewContent_->setMinimumHeight(620);
 
     // `<VerticalScroll>` — свойство формы 1С.  У групп своей прокрутки в
     // формате нет; группу с явной высотой прокручивает QScrollArea, которую
@@ -1670,50 +1705,340 @@ void FormView::fillPreview() {
     }
 }
 
-int FormView::captionColumnWidth(const std::vector<v8::form::Item>& items) const {
+int FormView::captionAdvance(const v8::form::Item& item) const {
     const QFontMetrics metrics(v8::formui::style::font());
+    return metrics.horizontalAdvance(fieldCaption(form_, item) + QStringLiteral(":"));
+}
+
+bool FormView::usesColumnCaption(const v8::form::Item& item) const {
+    return item.type == v8::form::ItemType::Field && item.showTitle &&
+           item.titleLocation != v8::form::TitleLocation::None &&
+           (item.titleLocation == v8::form::TitleLocation::Auto ||
+            item.titleLocation == v8::form::TitleLocation::Left) &&
+           !fieldCaption(form_, item).isEmpty();
+}
+
+int FormView::captionColumnWidth(const std::vector<v8::form::Item>& items) const {
     int width = 0;
     for (const v8::form::Item& item : items) {
         if (!item.visible) {
             continue;
         }
         if (item.type == v8::form::ItemType::Field) {
-            if (!item.showTitle ||
-                item.titleLocation == v8::form::TitleLocation::None ||
-                (item.titleLocation != v8::form::TitleLocation::Auto &&
-                 item.titleLocation != v8::form::TitleLocation::Left)) {
-                continue;
+            if (usesColumnCaption(item)) {
+                // Подпись с двоеточием плюс 4 px: столько FieldRow оставляет
+                // до поля.  У клиента «Подотчетное лицо:» занимает 112 px и
+                // поле начинается на 352: 232 + 112 + 4 + 4 (ADR-0154).
+                width = std::max(width, captionAdvance(item) + 4);
             }
-            const QString caption = fieldCaption(form_, item);
-            if (caption.isEmpty()) {
-                continue;
-            }
-            width = std::max(
-                width, metrics.horizontalAdvance(caption + QStringLiteral(":")) + 8);
-        } else if (item.type == v8::form::ItemType::Group) {
-            // Страницы, командные панели и группы-колонки таблиц — отдельные
-            // контейнеры; вложенная вертикальная группа считает колонку сама
-            // (в 1С у неё свой ThroughAlign).  Горизонтальный ряд наследует
-            // колонку контейнера, поэтому его поля тоже участвуют в расчёте.
-            const bool ownContainer = item.groupKind == 3 || item.groupKind == 4 ||
-                                      item.groupKind == 6 || item.groupKind == 8 ||
-                                      item.groupKind == 9;
-            if (ownContainer) {
-                continue;
-            }
-            if (v8::formui::layout::isHorizontal(item)) {
-                width = std::max(width, captionColumnWidth(item.children));
-            }
+            continue;
         }
+        if (item.type != v8::form::ItemType::Group) {
+            continue;
+        }
+        // Страницы, командные панели и группы-колонки таблиц — отдельные
+        // контейнеры; вложенная вертикальная группа считает колонку сама
+        // (в 1С у неё свой ThroughAlign).
+        const bool ownContainer = item.groupKind == 3 || item.groupKind == 4 ||
+                                  item.groupKind == 6 || item.groupKind == 8 ||
+                                  item.groupKind == 9;
+        if (ownContainer) {
+            continue;
+        }
+        if (v8::formui::layout::isHorizontal(item)) {
+            // У горизонтального ряда в колонку родителя входит только первая
+            // колонка: у клиента «Комментарий» страницы начинается на 352, как
+            // и поля шапки, а не на 621, где стоят подписи правой колонки
+            // (ADR-0154).
+            for (const v8::form::Item& first : item.children) {
+                if (!first.visible) {
+                    continue;
+                }
+                if (first.type == v8::form::ItemType::Group) {
+                    width = std::max(width, captionColumnWidth(first.children));
+                } else if (usesColumnCaption(first)) {
+                    width = std::max(width, captionAdvance(first) + 4);
+                }
+                break;
+            }
+            continue;
+        }
+        // Вложенная вертикальная группа считает колонку сама: у подвала формы
+        // «Состояние ЭДО» (110 px) не сдвигает «Статус» преамбулы, который у
+        // клиента стоит через 41 px (ADR-0154).
     }
     return std::clamp(width, 0, 260);
 }
 
+v8::form::ValueKind FormView::fieldValueKind(const v8::form::Item& item) const {
+    v8::form::ValueKind valueKind = item.valueKind;
+    if (valueKind != v8::form::ValueKind::Unknown || item.dataPath.empty()) {
+        return valueKind;
+    }
+    // Вид значения может прийти из описания объекта (`applyObjectInfo`), а у
+    // реквизитов самой формы («НачальныйОстатокПерерасход») тип записан в
+    // `<Attributes>` формы: без него поля-итоги не получают числовой вид.
+    std::u16string key = item.dataPath;
+    const std::size_t dot = key.find_last_of(u'.');
+    if (dot != std::u16string::npos) {
+        key = key.substr(dot + 1);
+    }
+    for (const v8::form::Attribute& attribute : form_.attributes) {
+        if (v8::base::equalsIgnoreCase(attribute.name, key)) {
+            return attribute.kind;
+        }
+    }
+    return valueKind;
+}
+
+bool FormView::fieldMultiLine(const v8::form::Item& item) const {
+    if (item.multiLine) {
+        return true;
+    }
+    if (item.dataPath.empty()) {
+        return false;
+    }
+    std::u16string key = item.dataPath;
+    const std::size_t dot = key.find_last_of(u'.');
+    if (dot != std::u16string::npos) {
+        key = key.substr(dot + 1);
+    }
+    for (const v8::form::Attribute& attribute : form_.attributes) {
+        if (v8::base::equalsIgnoreCase(attribute.name, key)) {
+            return attribute.multiLine;
+        }
+    }
+    return false;
+}
+
+bool FormView::isDateField(const v8::form::Item& item) const {
+    return item.fieldKind == v8::form::FieldKind::Calendar ||
+           (item.fieldKind != v8::form::FieldKind::CheckBox &&
+            item.fieldKind != v8::form::FieldKind::RadioButton &&
+            fieldValueKind(item) == v8::form::ValueKind::Date);
+}
+
+int FormView::preferredEditorWidth(const v8::form::Item& item) const {
+    // Объявленная ширина поля (`Width` или `MaxWidth` с выключенной
+    // автомаксимальной) — это и есть ширина редактора.
+    if (const int declared = v8::formui::layout::fixedWidth(item); declared > 0) {
+        return declared;
+    }
+    const v8::form::ValueKind kind = fieldValueKind(item);
+    const bool reference = kind == v8::form::ValueKind::Reference;
+    const QFontMetrics metrics(v8::formui::style::font());
+    switch (item.fieldKind) {
+    case v8::form::FieldKind::CheckBox:
+        return v8::formui::style::kCheckSize;
+    case v8::form::FieldKind::RadioButton: {
+        int widest = 0;
+        if (item.choiceItems.empty()) {
+            widest = metrics.horizontalAdvance(fieldCaption(form_, item));
+        } else {
+            for (const std::u16string& choice : item.choiceItems) {
+                widest = std::max(widest, metrics.horizontalAdvance(toQString(choice)));
+            }
+        }
+        return v8::formui::style::kCheckSize + 4 + widest;
+    }
+    case v8::form::FieldKind::Calendar:
+        return 140;
+    case v8::form::FieldKind::SpreadSheetDocument:
+        return 320;
+    case v8::form::FieldKind::Label:
+        return 0;
+    case v8::form::FieldKind::Input:
+    case v8::form::FieldKind::Unknown:
+    default:
+        break;
+    }
+    if (fieldMultiLine(item) || kind == v8::form::ValueKind::UnlimitedString) {
+        return 240;
+    }
+    if (kind == v8::form::ValueKind::Date) {
+        return 140;
+    }
+    if (wantsDropDown(item, kind)) {
+        return reference ? 280 : 150;
+    }
+    return reference ? 280 : 210;
+}
+
+int FormView::preferredFieldWidth(const v8::form::Item& item) const {
+    const int declared = v8::formui::layout::fixedWidth(item);
+    int width = preferredEditorWidth(item);
+    // Кнопка календаря стоит рядом с полем даты и в объявленную ширину не
+    // входит: у клиента поле 130 px и кнопка 22 px (ADR-0154).
+    if (declared > 0 && isDateField(item)) {
+        width += kDateButtonWidth;
+    }
+    // Кнопка «перейти» входит в объявленную ширину 1С; у поля без ширины она
+    // добавляется к редактору.
+    if (declared <= 0 && wantsOpenButton(item, fieldValueKind(item))) {
+        width += kOpenButtonWidth + kOpenButtonGap;
+    }
+    return width;
+}
+
+int FormView::rowSpacing(const std::vector<v8::form::Item>& items) const {
+    bool any = false;
+    bool columnsOnly = true;
+    for (const v8::form::Item& child : items) {
+        if (!child.visible) {
+            continue;
+        }
+        any = true;
+        if (child.type != v8::form::ItemType::Group) {
+            columnsOnly = false;
+        }
+    }
+    // Между колонками-группами у клиента 6 px (левая колонка шапки 232…610,
+    // правая начинается с 621), между полями ряда — 4 px.
+    return any && columnsOnly ? v8::formui::layout::kColumnGap : kFieldRowGap;
+}
+
+int FormView::preferredItemWidth(const v8::form::Item& item, int captionLabel) const {
+    if (item.type == v8::form::ItemType::Field) {
+        int width = preferredFieldWidth(item);
+        if (usesColumnCaption(item)) {
+            const int label = captionLabel > 0 ? captionLabel : captionAdvance(item) + 4;
+            width += label + 4;
+        }
+        return width;
+    }
+    if (item.type != v8::form::ItemType::Group) {
+        return 0;
+    }
+    if (v8::formui::layout::isHorizontal(item)) {
+        return preferredRowWidth(item.children, captionLabel);
+    }
+    return preferredColumnWidth(item.children);
+}
+
+int FormView::preferredColumnWidth(const std::vector<v8::form::Item>& items) const {
+    const int label = captionColumnWidth(items);
+    const int captionPart = label > 0 ? label + 4 : 0;
+    int widest = 0;
+    for (const v8::form::Item& child : items) {
+        if (!child.visible) {
+            continue;
+        }
+        if (child.type == v8::form::ItemType::Field) {
+            // Строка поля — колонка подписей и редактор.
+            widest = std::max(widest, captionPart + preferredFieldWidth(child));
+        } else {
+            // Ряд внутри столбца наследует колонку подписей, поэтому его
+            // ширина уже включает её.
+            widest = std::max(widest, preferredItemWidth(child, label));
+        }
+    }
+    return widest;
+}
+
+int FormView::preferredRowWidth(const std::vector<v8::form::Item>& items,
+                                int captionLabel) const {
+    const int spacing = rowSpacing(items);
+    int width = 0;
+    int count = 0;
+    bool firstField = true;
+    for (const v8::form::Item& child : items) {
+        if (!child.visible) {
+            continue;
+        }
+        int childWidth = 0;
+        if (child.type == v8::form::ItemType::Field) {
+            childWidth = preferredFieldWidth(child);
+            if (usesColumnCaption(child)) {
+                // Первое поле ряда стоит в колонке родителя, остальные — со
+                // своей подписью без лишнего поля: у клиента «от:» (15 px) и
+                // поле начинаются через 19 px (ADR-0154).
+                const int label =
+                    firstField && captionLabel > 0 ? captionLabel : captionAdvance(child);
+                childWidth += label + 4;
+            }
+            firstField = false;
+        } else {
+            childWidth = preferredItemWidth(child, 0);
+        }
+        width += childWidth + (count > 0 ? spacing : 0);
+        ++count;
+    }
+    return width;
+}
+
+int FormView::minimumItemWidth(const v8::form::Item& item, int captionLabel) const {
+    using namespace v8::formui::layout;
+    if (item.type == v8::form::ItemType::Field) {
+        const int label = usesColumnCaption(item)
+                              ? (captionLabel > 0 ? captionLabel : captionAdvance(item))
+                              : 0;
+        return (label > 0 ? label + 4 : 0) + kMinFieldWidth;
+    }
+    if (item.type != v8::form::ItemType::Group) {
+        return 0;
+    }
+    if (isHorizontal(item)) {
+        const int spacing = rowSpacing(item.children);
+        int width = 0;
+        int count = 0;
+        bool firstField = true;
+        for (const v8::form::Item& child : item.children) {
+            if (!child.visible) {
+                continue;
+            }
+            int childWidth = 0;
+            if (child.type == v8::form::ItemType::Field) {
+                const int label = usesColumnCaption(child)
+                                      ? (firstField && captionLabel > 0
+                                             ? captionLabel
+                                             : captionAdvance(child))
+                                      : 0;
+                childWidth = (label > 0 ? label + 4 : 0) + kMinFieldWidth;
+                firstField = false;
+            } else {
+                childWidth = minimumItemWidth(child, 0);
+            }
+            width += childWidth + (count > 0 ? spacing : 0);
+            ++count;
+        }
+        return width;
+    }
+    const int label = captionColumnWidth(item.children);
+    return (label > 0 ? label + 4 : 0) + kMinFieldWidth;
+}
+
+int FormView::fieldWidth(const v8::form::Item& item) const {
+    int declared = v8::formui::layout::fixedWidth(item);
+    if (declared <= 0) {
+        return -1;
+    }
+    // Бюджет полосы значений — про поля: у группы явная `Width` остаётся
+    // размером, её раскладывает ряд.
+    const bool field = item.type == v8::form::ItemType::Field;
+    // Кнопка календаря рисуется рядом с полем даты и в объявленную ширину не
+    // входит: у клиента поле 130 px и кнопка 22 px (ADR-0154).
+    if (field && isDateField(item)) {
+        declared += kDateButtonWidth;
+    }
+    if (field && editorBudget_ > 0) {
+        declared = std::min(declared, editorBudget_);
+    }
+    return std::max(v8::formui::layout::kMinFieldWidth, declared);
+}
+
 void FormView::addItemsToLayout(QVBoxLayout* layout,
-                                const std::vector<v8::form::Item>& items) {
+                                const std::vector<v8::form::Item>& items,
+                                bool inset) {
     using namespace v8::formui::layout;
     const int savedCaptionWidth = captionWidth_;
+    const int savedEditorBudget = editorBudget_;
     captionWidth_ = captionColumnWidth(items);
+    // Полоса значений контейнера: из ширины содержимого вычитаются колонка
+    // подписей и 4 px до поля.  У страницы «Комментарий» получает 718 − 120 =
+    // 598 px вместо объявленных 694 (снимок 8.3.27, ADR-0154).
+    editorBudget_ = contentWidth_ > 0
+                        ? std::max(kMinFieldWidth, contentWidth_ - captionWidth_ - 4)
+                        : 0;
     for (const v8::form::Item& item : items) {
         if (!item.visible) {
             continue;
@@ -1732,6 +2057,18 @@ void FormView::addItemsToLayout(QVBoxLayout* layout,
         }
         registerWidget(item, widget);
         applyItemGeometry(widget, item);
+        // Верх и подвал формы стоят в поле страницы 8 px, а страницы — сам лист
+        // формы: у клиента «Статус:» начинается на 232 при листе с 224, а
+        // закладки идут от того же 232 (ADR-0154).
+        if (inset && !isPages(item)) {
+            auto* holder = new QWidget(previewContent_);
+            auto* holderLayout = new QHBoxLayout(holder);
+            holderLayout->setContentsMargins(v8::formui::style::kPageInset, 0,
+                                             v8::formui::style::kPageInset, 0);
+            holderLayout->setSpacing(0);
+            holderLayout->addWidget(widget);
+            widget = holder;
+        }
         // Всплывающая группа с выравниванием вправо (ссылка «Итого» подвала):
         // её ширина — явный Width, поэтому ссылка стоит там же, где её рисует
         // 1С, а не растягивается на всю форму.
@@ -1761,6 +2098,7 @@ void FormView::addItemsToLayout(QVBoxLayout* layout,
         layout->addWidget(widget, weight);
     }
     captionWidth_ = savedCaptionWidth;
+    editorBudget_ = savedEditorBudget;
 }
 
 void FormView::applyItemGeometry(QWidget* widget, const v8::form::Item& item) {
@@ -1773,7 +2111,7 @@ void FormView::applyItemGeometry(QWidget* widget, const v8::form::Item& item) {
         item.type == v8::form::ItemType::Field &&
         (item.titleLocation == v8::form::TitleLocation::Auto ||
          item.titleLocation == v8::form::TitleLocation::Left);
-    if (const int width = fixedWidth(item); width > 0 && !rowCaption) {
+    if (const int width = fieldWidth(item); width > 0 && !rowCaption) {
         widget->setFixedWidth(width);
     }
     if (const int height = fixedHeight(item); height > 0) {
@@ -1840,21 +2178,68 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
             return hasChildren;
         }
 
-        auto* row = new QWidget(previewContent_);
+        auto* row = new FormRow(previewContent_);
         auto* rowLayout = new QHBoxLayout(row);
         rowLayout->setContentsMargins(0, 0, 0, 0);
-        rowLayout->setSpacing(8);
+        const int spacing = rowSpacing(item.children);
+        rowLayout->setSpacing(spacing);
         // Подпись первого поля ряда остаётся в колонке родителя: у платформы
         // «Номер» и «Подотчетное лицо» начинают строку с одной вертикали
         // (снимок 8.3.27: поле «Номера» и поля ниже — 352), а «от:» стоит
         // вплотную к своему полю, то есть у остальных полей ряда колонки нет.
         const int savedRowCaption = captionWidth_;
-        bool firstField = true;
-        bool anyStretch = false;
+
+        // Ширины колонок считаются до сборки: если ряд не помещается в ширину
+        // контейнера, излишек отдаёт последняя колонка — у клиента правая
+        // колонка шапки получила 329 px вместо 431, поле — 161 вместо 259
+        // (ADR-0154).
+        std::vector<const v8::form::Item*> children;
+        children.reserve(item.children.size());
         for (const v8::form::Item& child : item.children) {
-            if (!child.visible) {
+            if (child.visible) {
+                children.push_back(&child);
+            }
+        }
+        std::vector<int> widths;
+        widths.reserve(children.size());
+        bool firstField = true;
+        for (const v8::form::Item* child : children) {
+            if (child->type != v8::form::ItemType::Field) {
+                widths.push_back(preferredItemWidth(*child, 0));
                 continue;
             }
+            int width = preferredFieldWidth(*child);
+            if (usesColumnCaption(*child)) {
+                const bool columnCaption = firstField && savedRowCaption > 0;
+                width += columnCaption ? savedRowCaption + 4 : captionAdvance(*child) + 4;
+            }
+            firstField = false;
+            widths.push_back(width);
+        }
+        std::vector<int> minimums;
+        minimums.reserve(children.size());
+        for (const v8::form::Item* child : children) {
+            minimums.push_back(minimumItemWidth(*child, savedRowCaption));
+        }
+        squeezeRow(widths, minimums, contentWidth_, spacing);
+        // Пунктир на границе колонок-групп: у клиента 8.3.27 он стоит только
+        // между столбцами (левая колонка шапки — столбец, правая — тоже), а у
+        // ряда из полей и у подвала с горизонтальной группой его нет.
+        const bool columnSeparator =
+            children.size() > 1 &&
+            std::all_of(children.begin(), children.end(), [](const v8::form::Item* child) {
+                return child->type == v8::form::ItemType::Group &&
+                       !v8::formui::layout::isHorizontal(*child);
+            });
+        if (columnSeparator) {
+            row->setColumnSeparator(widths[0] + 4);
+        }
+
+        firstField = true;
+        bool anyStretch = false;
+        bool rightAligned = false;
+        for (std::size_t index = 0; index < children.size(); ++index) {
+            const v8::form::Item& child = *children[index];
             bool usesRowCaption = false;
             if (child.type == v8::form::ItemType::Field) {
                 const bool captionOnLeft =
@@ -1867,12 +2252,38 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
                 firstField = false;
             }
             captionWidth_ = usesRowCaption ? savedRowCaption : 0;
+            // Бюджет контейнера: колонка-группа получает ширину своей колонки
+            // и считает поля сама, полю остаётся его ширина без подписи.
+            const int savedContentWidth = contentWidth_;
+            const int savedEditorBudget = editorBudget_;
+            if (child.type == v8::form::ItemType::Field) {
+                const int label = usesRowCaption
+                                      ? savedRowCaption
+                                      : (usesColumnCaption(child) ? captionAdvance(child) : 0);
+                editorBudget_ = std::max(v8::formui::layout::kMinFieldWidth,
+                                         widths[index] - (label > 0 ? label + 4 : 0));
+            } else {
+                contentWidth_ = widths[index];
+                editorBudget_ = 0;
+            }
             QWidget* widget = buildItemWidget(child);
+            contentWidth_ = savedContentWidth;
+            editorBudget_ = savedEditorBudget;
             if (widget == nullptr) {
                 continue;
             }
             registerWidget(child, widget);
             applyItemGeometry(widget, child);
+            // Правая группа прижимается к правому краю ряда: «Суммы» подвала
+            // стоят у клиента на 950 при полосе 232…950, а «Состояние ЭДО» —
+            // слева (ADR-0154).
+            const int childAlign = child.type == v8::form::ItemType::Group
+                                       ? child.groupHorizontalAlign
+                                       : -1;
+            if (!rightAligned && index > 0 && childAlign == 2) {
+                rowLayout->addStretch(1);
+                rightAligned = true;
+            }
             // При HorizontalStretch=true ширина — вес, а не размер; при
             // выключенном растяжении Width фиксирует ширину.
             const int weight = horizontalWeight(child);
@@ -1892,7 +2303,7 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
             anyStretch = anyStretch || weight > 0;
             hasChildren = true;
         }
-        if (!anyStretch) {
+        if (!anyStretch && !rightAligned) {
             rowLayout->addStretch(1);
         }
         captionWidth_ = savedRowCaption;
@@ -1905,7 +2316,14 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
     }
 
     const int savedCaptionWidth = captionWidth_;
+    const int savedEditorBudget = editorBudget_;
     captionWidth_ = captionColumnWidth(item.children);
+    // Полоса значений столбца: ширина контейнера без колонки подписей и 4 px
+    // до поля.  У клиента правая колонка шапки шириной 329 px оставляет полю
+    // 161 px вместо объявленных 259 (ADR-0154).
+    editorBudget_ = contentWidth_ > 0
+                        ? std::max(kMinFieldWidth, contentWidth_ - captionWidth_ - 4)
+                        : 0;
     bool anyStretch = false;
     // Выравнивание содержимого группы по вертикали (`VerticalAlign` в XML,
     // 18-е поле узла макета): низ оставляет пустое место сверху, поэтому
@@ -1944,24 +2362,32 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
         // вправо.  У группы с фоном ширины нет, и панель занимает ширину
         // своего содержимого: серая полоса итогов «Авансового отчёта» — 704 px
         // при странице 948 и стоит слева, хотя её GroupHorizontalAlign —
-        // Right (ADR-0138).
+        // Right (ADR-0138).  Группа без растяжения с явным выравниванием тоже
+        // занимает ширину содержимого: «ГруппаВалюты» шапки прижата к правому
+        // краю колонки — её правый край 610 совпадает с краем поля, а кнопки
+        // «Одна валюта» начинаются на 324 (снимок 8.3.27, ADR-0154).
         Qt::Alignment alignment;
         const bool autoWidthPanel = !child.backColor.empty() && child.widthUnits <= 0;
         const bool alignedPanel = child.behavior == v8::form::GroupBehavior::PopUp ||
                                   !child.backColor.empty();
+        const bool alignedGroup = child.type == v8::form::ItemType::Group &&
+                                  child.groupHorizontalAlign >= 0 && horizontalWeight(child) == 0;
         if (autoWidthPanel) {
             alignment = Qt::AlignLeft;
-        } else if (alignedPanel) {
+        } else if ((alignedPanel || alignedGroup) && child.groupHorizontalAlign >= 0) {
             if (child.groupHorizontalAlign == 2) {
                 alignment = Qt::AlignRight;
             } else if (child.groupHorizontalAlign == 1) {
                 alignment = Qt::AlignHCenter;
+            } else {
+                alignment = Qt::AlignLeft;
             }
         }
         body->addWidget(widget, weight, alignment);
         hasChildren = true;
     }
     captionWidth_ = savedCaptionWidth;
+    editorBudget_ = savedEditorBudget;
     if (!alignBottom && (!anyStretch || alignCenter)) {
         body->addStretch(1);
     }
@@ -2356,9 +2782,17 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
             auto* pageLayout = new QVBoxLayout(pageWidget);
             // Поля страницы: платформа держит первую строку в 8 px под лентой
             // закладок (252 -> 260, снимок 8.3.27) и столько же слева.
-            pageLayout->setContentsMargins(8, 8, 8, 8);
+            pageLayout->setContentsMargins(v8::formui::style::kPageInset,
+                                           v8::formui::style::kPageInset,
+                                           v8::formui::style::kPageInset,
+                                           v8::formui::style::kPageInset);
             pageLayout->setSpacing(v8::formui::style::kRowGap);
+            // Ширина содержимого страницы — как у клиента (718 px): колонки
+            // шапки ужимаются в неё, а не задают ширину поверхности.
+            const int savedContentWidth = contentWidth_;
+            contentWidth_ = v8::formui::layout::kPageContentWidth;
             addItemsToLayout(pageLayout, page.children);
+            contentWidth_ = savedContentWidth;
             // Таблица внутри страницы забирает свободную высоту; если её нет,
             // страница прижимает содержимое к верху, как в 1С.
             const bool pageGrows =
@@ -2496,26 +2930,18 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     // реквизитов самой формы («НачальныйОстатокПерерасход», «Получен аванс»)
     // тип записан в `<Attributes>` формы: без него поля-итоги не получают
     // числовой вид и не показывают «0», как в 1С.
-    v8::form::ValueKind valueKind = item.valueKind;
-    bool attributeMultiLine = item.multiLine;
-    if ((valueKind == v8::form::ValueKind::Unknown || !attributeMultiLine) &&
-        !item.dataPath.empty()) {
-        std::u16string key = item.dataPath;
-        const std::size_t dot = key.find_last_of(u'.');
-        if (dot != std::u16string::npos) {
-            key = key.substr(dot + 1);
-        }
-        for (const v8::form::Attribute& attribute : form_.attributes) {
-            if (!v8::base::equalsIgnoreCase(attribute.name, key)) {
-                continue;
-            }
-            if (valueKind == v8::form::ValueKind::Unknown) {
-                valueKind = attribute.kind;
-            }
-            attributeMultiLine = attributeMultiLine || attribute.multiLine;
-            break;
-        }
-    }
+    const v8::form::ValueKind valueKind = fieldValueKind(item);
+    const bool attributeMultiLine = fieldMultiLine(item);
+    // Ширина контрола: объявленная в форме, урезанная остатком полосы значений
+    // контейнера (у клиента правая колонка шапки оставила полю 161 px).
+    const int controlWidth = fieldWidth(item);
+    // Кнопка «перейти» входит в объявленную ширину 1С: редактору остаётся
+    // остальное.  Без объявленной ширины кнопка прибавляется к редактору.
+    const bool openButton = wantsOpenButton(item, valueKind);
+    const int editorWidth =
+        controlWidth > 0 ? std::max(v8::formui::layout::kMinFieldWidth,
+                                    controlWidth - (openButton ? kOpenButtonWidth + kOpenButtonGap : 0))
+                         : -1;
 
     // Поле-надпись: «Основание:», ссылка «Состояние ЭДО:».  Подпись-ссылка
     // рисуется цветом ссылки, значение — отдельный элемент формы.
@@ -2544,15 +2970,16 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
             return box;
         }
         auto* row = new v8::formui::FieldRow(caption, box, previewContent_);
-        const int columnWidth = captionWidth_ > 0 ? captionWidth_
-                                                  : std::max(80, row->captionNaturalWidth());
+        const int columnWidth = captionWidth_ > 0 ? captionWidth_ : row->captionNaturalWidth();
         row->setCaptionWidth(columnWidth);
         // Строка флажка — 17 px, как у платформы: на снимке 8.3.27 коробка
         // 789..803 × 363..377 внутри ряда 361..377 (ADR-0152).  Фиксируем
         // высоту, иначе раскладка договорит лишний пиксель и шаг строк
         // разъедется с 34 px.
         row->setFixedHeight(v8::formui::style::kCheckSize + 2);
-        row->setMinimumWidth(columnWidth + box->minimumSizeHint().width() + 8);
+        // Зазор ряда FieldRow — 4 px: минимум не должен быть больше
+        // естественной ширины, иначе колонка шапки шире расчётной.
+        row->setMinimumWidth(columnWidth + box->minimumSizeHint().width() + 4);
         return row;
     }
     case v8::form::FieldKind::RadioButton: {
@@ -2585,8 +3012,8 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
         date->setMinimumWidth(140);
         // `MaxWidth` с выключенной автомаксимальной шириной — фактическая
         // ширина поля даты; у «Даты» документа она равна 14 единицам.
-        if (const int width = v8::formui::layout::fixedWidth(item); width > 0) {
-            date->setFixedWidth(width);
+        if (editorWidth > 0) {
+            date->setFixedWidth(editorWidth);
         }
         editor = date;
         break;
@@ -2610,7 +3037,6 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     case v8::form::FieldKind::Input:
     case v8::form::FieldKind::Unknown:
     default: {
-        const int fixedWidth = v8::formui::layout::fixedWidth(item);
         const bool text = attributeMultiLine ||
                           valueKind == v8::form::ValueKind::UnlimitedString;
         if (text) {
@@ -2620,8 +3046,8 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
                                    : 88;
             edit->setMinimumHeight(height);
             edit->setFixedHeight(height);
-            if (fixedWidth > 0) {
-                edit->setFixedWidth(fixedWidth);
+            if (editorWidth > 0) {
+                edit->setFixedWidth(editorWidth);
             } else {
                 edit->setMinimumWidth(240);
             }
@@ -2629,8 +3055,8 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
             editor = edit;
         } else if (valueKind == v8::form::ValueKind::Date) {
             auto* date = new v8::formui::DateField(previewContent_);
-            if (fixedWidth > 0) {
-                date->setFixedWidth(fixedWidth);
+            if (editorWidth > 0) {
+                date->setFixedWidth(editorWidth);
             } else {
                 date->setMinimumWidth(140);
             }
@@ -2639,8 +3065,8 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
             // «Статус», «Валюта», «Закупка под деятельность»: поле со
             // стрелкой списка, текст не редактируется.
             auto* combo = new v8::formui::ComboField(previewContent_);
-            if (fixedWidth > 0) {
-                combo->setFixedWidth(fixedWidth);
+            if (editorWidth > 0) {
+                combo->setFixedWidth(editorWidth);
             } else {
                 combo->setMinimumWidth(valueKind == v8::form::ValueKind::Reference
                                            ? 280
@@ -2655,8 +3081,8 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
             } else {
                 input = new v8::formui::LineEdit(previewContent_);
             }
-            if (fixedWidth > 0) {
-                input->setFixedWidth(fixedWidth);
+            if (editorWidth > 0) {
+                input->setFixedWidth(editorWidth);
             } else {
                 // Автоширина поля в 1С зависит от типа данных.  При известном
                 // типе берём типовую ширину 1С: ссылочное поле — 280 px,
@@ -2715,14 +3141,14 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
         auto* box = new QWidget(previewContent_);
         auto* layout = new QHBoxLayout(box);
         layout->setContentsMargins(0, 0, 0, 0);
-        layout->setSpacing(2);
+        layout->setSpacing(kOpenButtonGap);
         editor->setParent(box);
         layout->addWidget(editor);
         auto* open = new v8::formui::Button(QString(), box);
         open->setGlyph(v8::formui::Glyph::Open);
         open->setIconOnly(true);
-        open->setMinimumWidth(24);
-        open->setMaximumWidth(24);
+        open->setMinimumWidth(kOpenButtonWidth);
+        open->setMaximumWidth(kOpenButtonWidth);
         // Кнопка живёт в строке поля, а строка у платформы 25 px; прежние
         // 26 px растягивали ряд и сбивали шаг строк (ADR-0152).
         open->setFixedHeight(v8::formui::style::kFieldHeight);
@@ -2744,15 +3170,17 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
         // стоят на одной вертикали (в 1С — ThroughAlign), а горизонтальный
         // ряд наследует её у родителя.  Без контейнера подпись прилегает к
         // полю, как у одиночного элемента формы.
-        const int columnWidth = captionWidth_ > 0
-                                    ? captionWidth_
-                                    : std::max(80, row->captionNaturalWidth());
+        const int columnWidth = captionWidth_ > 0 ? captionWidth_
+                                                  : row->captionNaturalWidth();
         row->setCaptionWidth(columnWidth);
         row->setFieldExpanding(v8::formui::layout::stretchesHorizontally(item));
-        const int editorWidth = editor->minimumWidth() > 0
-                                    ? editor->minimumWidth()
-                                    : std::max(60, editor->sizeHint().width());
-        row->setMinimumWidth(columnWidth + editorWidth + 8);
+        const int fieldSpanWidth = editor->minimumWidth() > 0
+                                       ? editor->minimumWidth()
+                                       : std::max(60, editor->sizeHint().width());
+        // Минимум строки — подпись, зазор FieldRow 4 px и поле: иначе минимум
+        // строки больше её естественной ширины, и колонка шапки получается
+        // шире расчётной (у клиента 379 px, ADR-0154).
+        row->setMinimumWidth(columnWidth + fieldSpanWidth + 4);
         // Однострочное поле — ровно 25 px, как у платформы: шаг строк 34 =
         // 25 + зазор 9 (замер 8.3.27, ADR-0152).  Без фиксации раскладка
         // отдавала строке лишний пиксель, и шаг становился 35.
@@ -2893,8 +3321,8 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
     table->setColumnGroups(std::move(columnGroups));
     table->verticalHeader()->setVisible(false);
     // Явная Width колонки — фиксированная ширина в тех же единицах, что и у
-    // остальных элементов (10 px на единицу); остальные колонки получают
-    // автоширину по заголовку и делят свободное место страницы.
+    // остальных элементов (9,25 px на единицу, ADR-0153); остальные колонки
+    // получают автоширину по заголовку и делят свободное место страницы.
     std::vector<v8::formui::ColumnSize> sizes;
     sizes.reserve(static_cast<std::size_t>(headers.size()));
     for (int index = 0; index < headers.size(); ++index) {
@@ -2902,9 +3330,11 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
         const bool explicitWidth = units > 0;
         // Колонка без заголовка — значок: узкая и не растягивается.
         const bool iconColumn = !explicitWidth && headers.at(index).isEmpty();
-        sizes.push_back({explicitWidth ? std::clamp(units * 10, 40, 400)
-                                       : (iconColumn ? 30 : 0),
-                         !explicitWidth && !iconColumn});
+        sizes.push_back(
+            {explicitWidth
+                 ? std::clamp(int(std::lround(units * v8::formui::layout::kUnitPx)), 40, 400)
+                 : (iconColumn ? 30 : 0),
+             !explicitWidth && !iconColumn});
     }
     table->setColumnSizes(std::move(sizes));
     table->setEditTriggers(QAbstractItemView::NoEditTriggers);

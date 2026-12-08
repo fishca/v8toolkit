@@ -124,7 +124,8 @@ private:
     bool reloadFromXml(const QString& selectName = QString());
     void highlightWidget(QWidget* widget);
     void clearHighlight();
-    void addItemsToLayout(QVBoxLayout* layout, const std::vector<v8::form::Item>& items);
+    void addItemsToLayout(QVBoxLayout* layout, const std::vector<v8::form::Item>& items,
+                          bool inset = false);
     /// Раскладывает дочерние элементы группы в `body` по правилам 1С:
     /// горизонтальный ряд, сетка `ColumnsCount` или вертикальный стек с
     /// растяжениями (см. formui/form_layout.h).  Возвращает true, если в
@@ -135,7 +136,41 @@ private:
     /// вертикальная группа считает свою колонку сама, страницы — тоже.
     /// Горизонтальный ряд наследует колонку родителя, поэтому подписи
     /// «Номер:» и «от:» стоят на одной вертикали с соседними строками.
+    /// У горизонтальной группы в колонку входит только её первая колонка:
+    /// «Комментарий» страницы выравнивается по полям шапки, а не по подписям
+    /// правой колонки (у клиента поле 352 при шапке 352, ADR-0154).
     int captionColumnWidth(const std::vector<v8::form::Item>& items) const;
+    /// Ширина подписи поля в пикселях: метрики строки с двоеточием.
+    int captionAdvance(const v8::form::Item& item) const;
+    /// Стоит ли подпись поля в колонке контейнера (слева от поля).
+    bool usesColumnCaption(const v8::form::Item& item) const;
+    /// Вид значения поля с учётом реквизитов формы — как в buildFieldWidget.
+    v8::form::ValueKind fieldValueKind(const v8::form::Item& item) const;
+    /// Многострочное ли поле: `<MultiLine>` формы или реквизита.
+    bool fieldMultiLine(const v8::form::Item& item) const;
+    /// Поле даты с кнопкой календаря: её ширина в 1С в объявленную не входит.
+    bool isDateField(const v8::form::Item& item) const;
+    /// Ширина редактора по объявленным размерам формы, px: `Width`/`MaxWidth`
+    /// или типовая ширина по виду значения.  Без ужатия контейнера.
+    int preferredEditorWidth(const v8::form::Item& item) const;
+    /// Ширина всего контрола поля по содержимому: редактор и кнопка
+    /// «перейти».  У 1С объявленная ширина поля — это весь контрол, поэтому
+    /// у «Организации» 259 px вместе с кнопкой (ADR-0154).
+    int preferredFieldWidth(const v8::form::Item& item) const;
+    /// Ширина элемента по содержимому без ужатия: поле, ряд (`captionLabel` —
+    /// колонка подписей родителя) или столбец.
+    int preferredItemWidth(const v8::form::Item& item, int captionLabel) const;
+    /// Ширина вертикального контейнера по содержимому.
+    int preferredColumnWidth(const std::vector<v8::form::Item>& items) const;
+    /// Ширина горизонтального ряда по содержимому.
+    int preferredRowWidth(const std::vector<v8::form::Item>& items, int captionLabel) const;
+    /// Предел ужатия элемента: колонка подписей и минимальное поле.
+    int minimumItemWidth(const v8::form::Item& item, int captionLabel) const;
+    /// Зазор ряда: 6 px между колонками-группами, 8 px между полями ряда.
+    int rowSpacing(const std::vector<v8::form::Item>& items) const;
+    /// Ширина поля, которую оно получит в контейнере: объявленная, урезанная
+    /// остатком полосы значений (`editorBudget_`).
+    int fieldWidth(const v8::form::Item& item) const;
     /// Применяет к готовому виджету явные размеры и растяжение элемента.
     void applyItemGeometry(QWidget* widget, const v8::form::Item& item);
     QWidget* buildItemWidget(const v8::form::Item& item);
@@ -211,6 +246,13 @@ private:
     /// Горизонтальные ряды читают её у родителя; вертикальные контейнеры
     /// пересчитывают её по своим полям (см. captionColumnWidth).
     int captionWidth_ = 0;
+    /// Ширина содержимого контейнера, который раскладывается сейчас, px; 0 —
+    /// ширина не ограничена (галерея, всплывающая группа).  Страница берёт её
+    /// из формы (`kPageContentWidth`), колонка — из ужатия ряда (ADR-0154).
+    int contentWidth_ = 0;
+    /// Сколько пикселей полоса значений контейнера оставила полю: редактор не
+    /// шире этого значения, а 0 — ширина по объявленным размерам формы.
+    int editorBudget_ = 0;
     /// DataPath переключателей, уже отмеченных в этой пересборке превью.
     /// У платформы несколько `RadioButtonField` с общим DataPath — одна
     /// группа: значение реквизита одно, и отмечена в ней одна кнопка.  Без

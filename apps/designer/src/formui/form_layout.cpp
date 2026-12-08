@@ -155,4 +155,24 @@ int fixedHeight(const v8::form::Item& item) {
     return unitsToPx(item.heightUnits, 20, 900);
 }
 
+void squeezeRow(std::vector<int>& widths, const std::vector<int>& minimums,
+                int available, int spacing) {
+    if (widths.empty() || available <= 0) {
+        return;
+    }
+    int total = int(widths.size() - 1) * spacing;
+    for (int value : widths) {
+        total += value;
+    }
+    int excess = total - available;
+    // Излишек снимается с последней колонки: у клиента шапка ужимается справа,
+    // а левая колонка с «Подотчетным лицом» остаётся 259 px.
+    for (std::size_t index = widths.size(); index-- > 0 && excess > 0;) {
+        const int floor = index < minimums.size() ? minimums[index] : 0;
+        const int cut = std::min(excess, std::max(0, widths[index] - floor));
+        widths[index] -= cut;
+        excess -= cut;
+    }
+}
+
 } // namespace v8::formui::layout

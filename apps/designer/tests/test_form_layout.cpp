@@ -1,4 +1,5 @@
 #include <string>
+#include <vector>
 
 #include <QCoreApplication>
 #include <QVBoxLayout>
@@ -186,6 +187,42 @@ V8_TEST(form_layout_pages_fill_free_height) {
     sums.children.push_back(field);
     CHECK(!v8::formui::layout::growsVertically(sums));
     CHECK(v8::formui::layout::growsVertically(field));
+}
+
+V8_TEST(form_layout_row_squeeze_gives_excess_to_last_column) {
+    // Замер клиента 8.3.27, страница «Основное»: содержимое страницы 718 px,
+    // левая колонка шапки 379 px (подпись 116 и 4 px до поля 259), правая —
+    // 431 (168 и 4 до поля 259).  Ряд из них — 379 + 6 + 431 = 816 px, поэтому
+    // излишек 98 px отдаёт правая колонка: 333 px, а её поле — 161.
+    std::vector<int> widths{379, 431};
+    std::vector<int> minimums{180, 168 + 4 + 60};
+    v8::formui::layout::squeezeRow(widths, minimums, 718, 6);
+    CHECK_EQ(widths[0], 379);
+    CHECK_EQ(widths[1], 333);
+    CHECK_EQ(widths[1] - (168 + 4), 161);
+
+    // Ряд, который помещается, не меняется.
+    std::vector<int> fits{300, 300};
+    v8::formui::layout::squeezeRow(fits, {0, 0}, 700, 6);
+    CHECK_EQ(fits[0], 300);
+    CHECK_EQ(fits[1], 300);
+
+    // Ниже минимума колонка не сжимается: излишек берёт предыдущая.
+    std::vector<int> tight{100, 100};
+    v8::formui::layout::squeezeRow(tight, {70, 80}, 120, 6);
+    CHECK_EQ(tight[0], 70);
+    CHECK_EQ(tight[1], 80);
+}
+
+V8_TEST(form_layout_page_geometry_matches_client) {
+    // Ширина содержимого страницы — 718 px: у клиента 8.3.27 лист формы
+    // 224…960, поля страницы 232…950 (ADR-0154).  Зазор между колонками-
+    // группами — 6 px (левая колонка кончается на 610, правая начинается с
+    // 621), минимальное поле при ужатии — 60 px.
+    CHECK_EQ(v8::formui::layout::kPageContentWidth, 718);
+    CHECK_EQ(v8::formui::layout::kColumnGap, 6);
+    CHECK_EQ(v8::formui::layout::kMinFieldWidth, 60);
+    CHECK_EQ(v8::formui::style::kPageInset, 8);
 }
 
 V8_TEST(form_layout_compact_button_group_is_icons_only) {

@@ -433,10 +433,12 @@ TabWidget::TabWidget(QWidget* parent) : QTabWidget(parent) {
     // Панель страницы — белый «лист» (у гаммы «1С»); у остальных гамм это
     // прежний фон формы.  Рамку листа рисует системный paintEvent по этому
     // стилю, поэтому своего paintEvent у панели нет: перекрыв его, панель
-    // теряет и лист, и рамку.
+    // теряет и лист, и рамку.  Лента закладок стоит в поле страницы 8 px, как
+    // у клиента 8.3.27: лист начинается на 224, а закладки — на 232 (ADR-0154).
     setStyleSheet(QStringLiteral("QTabWidget::pane { border-left: 1px solid %1;"
                                  " border-right: 1px solid %1; border-bottom: 1px solid %1;"
-                                 " background: %2; }")
+                                 " background: %2; }"
+                                 " QTabWidget::tab-bar { left: 8px; }")
                       .arg(style::kTabBorder.name(), style::pageBackground().name()));
 }
 
