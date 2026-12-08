@@ -881,6 +881,12 @@ void readFieldGeometry(const TextNode& node, Item* item) {
     } else if (code == u"11" || code == u"6") {
         item->textColor = colorAt(*layout, 8);
         item->backColor = colorAt(*layout, 9);
+        // `<Hiperlink>true</Hiperlink>` поля-надписи: седьмое поле записи
+        // макета `{11,…}`.  Сверено с Form.xml: «Состояние ЭДО» и «Основание»
+        // — ссылки (1), «Строка исправление» с `TitleLocation=None` — нет (0).
+        if (code == u"11") {
+            item->hyperlink = slotInteger(*layout, 7) == 1;
+        }
     } else if (code == u"10") {
         item->textColor = colorAt(*layout, 10);
         item->backColor = colorAt(*layout, 11);
@@ -1275,6 +1281,43 @@ Item parseItem(const TextNode& node) {
     // кнопки остаются безымянными, и панель не рисуется вовсе.
     if (isButtonCode(item.typeCode) && nameIndex != kNoIndex) {
         item.commandId = referenceId(node.child(nameIndex + 3));
+        // Свойства кнопки стоят сразу после ссылки на команду.  Отображение:
+        // 0 — подпись, 1 — пиктограмма, 2 — пиктограмма с подписью, 3 —
+        // значение по умолчанию (платформа тег `<Representation>` не пишет и
+        // представление выводится из вида стандартной команды).  Сверено с
+        // Form.xml формы «АвансовыйОтчет»: «Провести и закрыть» — Text (0),
+        // «Записать» и «Провести» — Picture (1), «Проверить контрагентов» и
+        // кнопки таблиц — 3.
+        switch (integerChild(node, nameIndex + 5)) {
+        case 0:
+            item.buttonRepresentation = u"Text";
+            break;
+        case 1:
+            item.buttonRepresentation = u"Picture";
+            break;
+        case 2:
+            item.buttonRepresentation = u"PictureAndText";
+            break;
+        default:
+            break;
+        }
+        // Кнопка по умолчанию: 1С подсвечивает её жёлтым и нажимает по Enter.
+        // В XML это `<DefaultButton>true</DefaultButton>` у «Провести и
+        // закрыть» (`ФормаПровестиИЗакрыть`) и «Закрыть» формы справочника.
+        item.defaultButton = integerChild(node, nameIndex + 6) == 1;
+        // Положение в командной панели (`LocationInCommandBar`): 1 — только в
+        // дополнительном подменю «Еще» («Проверить контрагентов»), 3 — и на
+        // панели, и в «Еще» («Справка»).  0 — по умолчанию на панели.
+        switch (integerChild(node, nameIndex + 44)) {
+        case 1:
+            item.locationInCommandBar = u"InAdditionalSubmenu";
+            break;
+        case 3:
+            item.locationInCommandBar = u"InCommandBarAndInAdditionalSubmenu";
+            break;
+        default:
+            break;
+        }
     }
 
     // Вид поля (InputField, LabelField, CheckBoxField, PictureField, ...)

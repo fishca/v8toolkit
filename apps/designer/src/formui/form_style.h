@@ -22,6 +22,13 @@ namespace v8::formui::style {
 
 // Поверхность формы и текст.
 inline const QColor& kFormBackground = activePalette().formBackground;
+/// Поверхность страницы формы: белый лист у гаммы «1С», иначе — фон формы.
+/// Функция, а не ссылка: у гамм без отдельной «бумаги» цвет выводится из
+/// `formBackground`, а палитра может смениться между вызовами.
+inline QColor pageBackground() {
+    const QColor& page = activePalette().pageBackground;
+    return page.isValid() ? page : activePalette().formBackground;
+}
 inline const QColor& kText = activePalette().text;
 inline const QColor& kMuted = activePalette().muted;
 inline const QColor& kHeading = activePalette().headingText;

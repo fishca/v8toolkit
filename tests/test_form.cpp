@@ -228,14 +228,18 @@ std::u16string buttonItem(int id, std::u16string_view name, std::u16string_view 
 
 /// Кнопка командной панели двоичной формы: своей подписи она не хранит, а
 /// ссылается на команду формы `{номер, GUID}` — четвёртой записью после имени.
+/// Отображение (`<Representation>`) выключено значением 3 — так платформа
+/// пишет кнопку без явного представления; кнопка по умолчанию и положение в
+/// панели не заданы.
 std::u16string commandBarButtonItem(int id, std::u16string_view name, int commandId) {
-    std::vector<std::u16string> fields(23, u"0");
+    std::vector<std::u16string> fields(52, u"0");
     fields[0] = u"31";
     fields[1] = itemRef(id);
     fields[5] = std::u16string(name);
     fields[6] = localized(u"");
     fields[7] = u"1";
     fields[8] = u"{" + number(commandId) + u"," + kItemGuid + u"}";
+    fields[10] = u"3";
     return joinSlots(fields);
 }
 
@@ -2156,4 +2160,113 @@ V8_TEST(form_style_item_font_and_resolution) {
     CHECK(!form.items[0].font.bold);
     CHECK(form.items[0].font.styleRef.empty());
     CHECK_EQ(form.items[0].font.heightTenths, -1);
+}
+
+V8_TEST(form_binary_button_representation_default_and_location) {
+    // Свойства кнопки командной панели лежат сразу после ссылки на команду:
+    // `.10` — отображение (0 подпись, 1 пиктограмма, 2 пиктограмма с
+    // подписью, 3 не задано), `.11` — кнопка по умолчанию, `.49` — положение
+    // в панели (1 — только в «Еще», 3 — и в панели, и в «Еще»).  Сверено с
+    // Form.xml формы «АвансовыйОтчет» (ADR-0137).
+    std::vector<std::u16string> fields(52, u"0");
+    fields[0] = u"31";
+    fields[1] = itemRef(305);
+    fields[5] = u"ФормаПровестиИЗакрыть";
+    fields[6] = localized(u"");
+    fields[7] = u"1";
+    fields[8] = u"{12," + std::u16string(kItemGuid) + u"}";
+    fields[10] = u"0";
+    fields[11] = u"1";
+    const std::u16string defaultButton = joinSlots(fields);
+
+    std::vector<std::u16string> pictureFields = fields;
+    pictureFields[5] = u"ФормаЗаписать";
+    pictureFields[8] = u"{13," + std::u16string(kItemGuid) + u"}";
+    pictureFields[10] = u"1";
+    pictureFields[11] = u"0";
+    const std::u16string pictureButton = joinSlots(pictureFields);
+
+    std::vector<std::u16string> hiddenFields = fields;
+    hiddenFields[5] = u"ФормаПроверитьКонтрагентов";
+    hiddenFields[8] = u"{2," + std::u16string(kItemGuid) + u"}";
+    hiddenFields[10] = u"3";
+    hiddenFields[11] = u"0";
+    hiddenFields[49] = u"1";
+    const std::u16string hiddenButton = joinSlots(hiddenFields);
+
+    const std::vector<std::u16string> items = {
+        groupItem(1, u"ФормаКоманднаяПанель", 9, u"",
+                  {defaultButton, pictureButton, hiddenButton}),
+    };
+    const std::vector<std::u16string> commands = {
+        commandEntry(12, u"ПровестиИЗакрыть", u"Провести и закрыть"),
+        commandEntry(13, u"ЗаписатьДокумент", u"Записать"),
+        commandEntry(2, u"ПроверитьКонтрагентов", u"Проверить контрагентов"),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, commands));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 1u);
+    if (form.items.size() != 1u) {
+        return;
+    }
+    const std::vector<v8::form::Item>& buttons = form.items[0].children;
+    CHECK_EQ(buttons.size(), 3u);
+    if (buttons.size() != 3u) {
+        return;
+    }
+    CHECK_EQ(buttons[0].title, u"Провести и закрыть");
+    CHECK_EQ(buttons[0].buttonRepresentation, u"Text");
+    CHECK(buttons[0].defaultButton);
+    CHECK(buttons[0].locationInCommandBar.empty());
+    CHECK_EQ(buttons[1].title, u"Записать");
+    CHECK_EQ(buttons[1].buttonRepresentation, u"Picture");
+    CHECK(!buttons[1].defaultButton);
+    CHECK_EQ(buttons[2].title, u"Проверить контрагентов");
+    // Отображение не задано: представление выводится из вида команды.
+    CHECK(buttons[2].buttonRepresentation.empty());
+    CHECK(!buttons[2].defaultButton);
+    CHECK_EQ(buttons[2].locationInCommandBar, u"InAdditionalSubmenu");
+}
+
+V8_TEST(form_binary_label_hyperlink_from_layout) {
+    // `<Hiperlink>true</Hiperlink>` поля-надписи лежит седьмым полем записи
+    // макета {11,…}: «Состояние ЭДО» и «Основание» — ссылки, «Строка
+    // исправление» — обычная надпись (ADR-0137).
+    const auto labelLayout = [](int hyperlink) {
+        std::vector<std::u16string> fields(20, u"0");
+        fields[0] = u"11";
+        fields[7] = number(hyperlink);
+        fields[8] = u"{3,4,{0}}";
+        fields[9] = u"{3,4,{0}}";
+        return joinSlots(fields);
+    };
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"ДекорацияСостояниеЭДО", 1, u"Состояние ЭДО", 0, true, {}, u"{1,{12}}",
+                  {labelLayout(1)}),
+        fieldItem(2, u"СтрокаИсправление", 1, u"", 0, true, {}, u"{1,{13}}",
+                  {labelLayout(0)}),
+    };
+    const std::vector<std::u16string> attributes = {
+        attributeEntry(12, u"СостояниеЭДО", u"Состояние ЭДО"),
+        attributeEntry(13, u"СтрокаИсправление", u"Строка исправление"),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, attributes),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 2u);
+    if (form.items.size() != 2u) {
+        return;
+    }
+    CHECK_EQ(v8::form::fieldKindTitle(form.items[0].fieldKind), u"Надпись");
+    CHECK(form.items[0].hyperlink);
+    CHECK(!form.items[1].hyperlink);
 }

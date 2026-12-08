@@ -135,6 +135,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0134](0134-tabular-column-titles-and-groups.md) | Колонки табличных частей и группы колонок — как в 1С | implemented |
 | [0135](0135-form-pictures-and-fonts.md) | Картинки и шрифты элементов формы | implemented |
 | [0136](0136-form-pictures-from-configuration.md) | Пиктограммы из конфигурации растром — ZIP картинки 1С | implemented |
+| [0137](0137-form-look-of-configurator.md) | Вид формы как в Конфигураторе — кнопки панели, закладки, фон | implemented |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

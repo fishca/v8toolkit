@@ -72,9 +72,13 @@ Palette darkVariant(const Palette& light) {
     const QColor fieldBackground = tint(34, 42);
     const QColor accent = light.focus;
     const QColor primaryTop = mix(accent, white, 0.18);
+    // «Бумага» страницы есть только у гамм, где фон формы — отдельная
+    // поверхность; в тёмной половине она на два шага светлее фона.
+    const QColor page = light.pageBackground.isValid() ? tint(34, 36) : QColor();
 
     return {
         .formBackground = background,
+        .pageBackground = page,
         .text = text,
         .muted = mix(text, background, 0.47),
         .headingText = mix(accent, white, 0.55),
@@ -129,7 +133,11 @@ Palette darkVariant(const Palette& light) {
 /// копия скина платформы, а база для сравнения макета с 1С.
 Palette oneCPalette() {
     return {
-        .formBackground = rgb(0xFFFFFF),
+        // Фон формы — серый, как у окна Конфигуратора: на нём лежат
+        // командная панель, лента закладок и панель итогов, а страница формы
+        // остаётся белым листом (pageBackground).
+        .formBackground = rgb(0xF3F3F3),
+        .pageBackground = rgb(0xFFFFFF),
         .text = rgb(0x1A1A1A),
         .muted = rgb(0x555555),
         .headingText = rgb(0x1A1A1A),

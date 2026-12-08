@@ -45,6 +45,14 @@ public:
         return iconOnly_;
     }
 
+    /// Горизонтальные поля подписи внутри кнопки.  1С в командной панели
+    /// оставляет по 10 px с каждой стороны, у кнопок диалогов — по 12.
+    /// -1 — поля по виду кнопки (умолчанию).
+    void setPadding(int padding);
+    int padding() const {
+        return padding_;
+    }
+
     void setDropDown(bool dropDown);
     bool hasDropDown() const {
         return dropDown_;
@@ -66,6 +74,7 @@ private:
     QPixmap pixmap_;
     bool iconOnly_ = false;
     bool dropDown_ = false;
+    int padding_ = -1;
 };
 
 } // namespace v8::formui

@@ -1566,17 +1566,21 @@ void FormView::fillPreview() {
         // 1С: тогда таблица с растяжением забирает свободную высоту, а не
         // рисуется высотой в три демонстрационные строки.
         previewContent_->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
-        // Это не оболочка, а граница самой управляемой формы: цвет берётся из
-        // гаммы формы (formui), поэтому на тёмной гамме рамка не остаётся
-        // светло-голубой.
-        previewContent_->setStyleSheet(
-            QStringLiteral("QWidget#formPreviewContent { border: 1px solid %1; }")
-                .arg(v8::formui::style::kBorder.name()));
         previewLayout_ = new QVBoxLayout(previewContent_);
         previewLayout_->setContentsMargins(16, 12, 16, 16);
         previewLayout_->setSpacing(8);
         previewArea_->setWidget(previewContent_);
     }
+    // Рамка и фон поверхности формы: это не оболочка, а сама управляемая
+    // форма, поэтому цвета берутся из гаммы формы (formui).  У гаммы «1С» фон
+    // серый, как в Конфигураторе, а страница поверх него — белая.  Строка
+    // обновляется при каждой пересборке превью: смена гаммы пересоздаёт
+    // контролы, но не сам `previewContent_`.
+    previewContent_->setStyleSheet(
+        QStringLiteral("QWidget#formPreviewContent { border: 1px solid %1;"
+                       " background: %2; }")
+            .arg(v8::formui::style::kBorder.name(),
+                 v8::formui::style::kFormBackground.name()));
 
     // Автоматическая командная панель формы в дереве скрыта (как в
     // Конфигураторе), но в макете она должна быть сверху.
@@ -1975,7 +1979,6 @@ QWidget* FormView::buildItemWidgetBody(const v8::form::Item& item) {
 
 QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
     auto* bar = new v8::formui::CommandBar(previewContent_);
-    const bool nestedBar = item.type != v8::form::ItemType::AutoCommandBar;
     int buttons = 0;
     bool hasMore = false;
     bool hasHelp = false;
@@ -2014,19 +2017,21 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
                 const bool iconOnly = v8::formui::layout::showsPicture(child);
                 auto* submenu = new v8::formui::Button(
                     iconOnly ? QString() : toQString(child.title), bar);
-                submenu->setKind(nestedBar ? v8::formui::Button::Kind::Flat
-                                           : v8::formui::Button::Kind::Normal);
+                submenu->setKind(v8::formui::Button::Kind::Normal);
                 submenu->setToolTip(toQString(child.title));
                 submenu->setDropDown(true);
                 if (iconOnly) {
                     applyIcon(submenu, child);
                     submenu->setIconOnly(true);
                     submenu->setMinimumWidth(38);
-                    submenu->setMaximumWidth(40);
+                    submenu->setMaximumWidth(38);
                 } else {
+                    // Поля подписи 1С: по 10 px на сторону плюс место под
+                    // стрелку подменю.
+                    submenu->setPadding(10);
                     submenu->setMinimumWidth(submenu->fontMetrics().horizontalAdvance(
                                                  toQString(child.title)) +
-                                             24 + 12 + 20);
+                                             20 + 12);
                 }
                 registerWidget(child, submenu);
                 bar->addButton(submenu, false);
@@ -2058,9 +2063,10 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
                 return;
             }
             auto* button = new v8::formui::Button(toQString(child.title), bar);
+            // Кнопки командной панели 1С рисует с рамкой; жёлтая подсветка —
+            // только у кнопки по умолчанию (`DefaultButton` в записи формы).
             button->setKind(child.defaultButton ? v8::formui::Button::Kind::Primary
-                             : nestedBar      ? v8::formui::Button::Kind::Flat
-                                              : v8::formui::Button::Kind::Normal);
+                                                : v8::formui::Button::Kind::Normal);
             button->setToolTip(toQString(child.title));
             // `Representation=Picture` — кнопка-пиктограмма («Записать»,
             // «Провести»).  Подменю с картинкой 1С тоже рисует пиктограммой
@@ -2079,14 +2085,15 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item) {
                 button->setIconOnly(true);
                 button->setDropDown(child.popup);
                 button->setMinimumWidth(child.popup ? 38 : 30);
-                button->setMaximumWidth(child.popup ? 40 : 32);
+                button->setMaximumWidth(child.popup ? 38 : 30);
             } else {
                 button->setDropDown(child.popup);
+                button->setPadding(10);
                 if (pictureAndText) {
                     applyIcon(button, child);
                 }
                 button->setMinimumWidth(
-                    button->fontMetrics().horizontalAdvance(toQString(child.title)) + 24 +
+                    button->fontMetrics().horizontalAdvance(toQString(child.title)) + 20 +
                     (child.popup ? 12 : 0) + (pictureAndText ? 20 : 0));
             }
             registerWidget(child, button);

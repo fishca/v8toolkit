@@ -48,6 +48,12 @@ void Button::setDropDown(bool dropDown) {
     update();
 }
 
+void Button::setPadding(int padding) {
+    padding_ = padding;
+    updateGeometry();
+    update();
+}
+
 QSize Button::sizeHint() const {
     QFont textFont = font();
     if (kind_ == Kind::Primary) {
@@ -58,7 +64,8 @@ QSize Button::sizeHint() const {
     if (iconOnly_) {
         width = kind_ == Kind::Flat ? 25 : 30;
     } else {
-        width = metrics.horizontalAdvance(text()) + (kind_ == Kind::Flat ? 14 : 24);
+        const int padding = padding_ >= 0 ? padding_ * 2 : (kind_ == Kind::Flat ? 14 : 24);
+        width = metrics.horizontalAdvance(text()) + padding;
         if (glyph_ != Glyph::None || hasPixmap()) {
             width += 16 + (text().isEmpty() ? 0 : 4);
         }
