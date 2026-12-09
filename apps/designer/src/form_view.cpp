@@ -457,17 +457,15 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     auto* leftLayout = new QVBoxLayout(leftPanel);
     leftLayout->setContentsMargins(0, 0, 0, 0);
     leftLayout->setSpacing(6);
-    // Дерево элементов и инспектор — закладки одного окна, как в
-    // Конфигураторе 1С; вкладки снизу, чтобы не отнимать высоту у списка.
-    // Рисует их Qlementine: своих таблиц стилей у закладок больше нет.
-    leftTabs_ = new QTabWidget(leftPanel);
-    leftTabs_->setObjectName(QStringLiteral("formLeftTabs"));
-    leftTabs_->setTabPosition(QTabWidget::South);
-    leftTabs_->setDocumentMode(true);
-    leftTabs_->setUsesScrollButtons(true);
-    leftTabs_->setElideMode(Qt::ElideRight);
-
-    auto* elementsPage = new QWidget(leftTabs_);
+    // Панель «Элементы» — одна страница.  В док-режиме её забирает оболочка,
+    // и заголовок дока «Структура формы» уже называет содержимое: закладка
+    // с единственной страницей ничего не переключает и только дублировала бы
+    // заголовок.  Вдобавок Qlementine рисует подписи нижних закладок
+    // зеркально (та же причина, по которой закладки вертикальных доков
+    // переведены наверх, ADR-0167).  Поэтому закладки остаются только у
+    // одиночного вида формы: «Элементы» и «Свойства» — два разных окна,
+    // как в Конфигураторе 1С.
+    auto* elementsPage = new QWidget(leftPanel);
     auto* elementsLayout = new QVBoxLayout(elementsPage);
     elementsLayout->setContentsMargins(0, 0, 0, 0);
     elementsLayout->setSpacing(2);
@@ -488,15 +486,33 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     tree_->installEventFilter(this);
     elementsLayout->addWidget(structureFilter_);
     elementsLayout->addWidget(tree_, 1);
-    leftTabs_->addTab(elementsPage, QStringLiteral("Элементы"));
 
     objectInspector_ = sharedInspector;
     if (objectInspector_ == nullptr) {
-        objectInspector_ = new ObjectInspector(leftTabs_);
+        objectInspector_ = new ObjectInspector(leftPanel);
         objectInspector_->setObjectName(QStringLiteral("objectInspector"));
-        leftTabs_->addTab(objectInspector_, QStringLiteral("Свойства"));
     }
-    leftLayout->addWidget(leftTabs_, 1);
+
+    if (externalPanels) {
+        // Док-режим: дерево живёт прямо в панели, своей закладки у него нет.
+        leftLayout->addWidget(elementsPage, 1);
+    } else {
+        // Одиночный вид формы: дерево и инспектор — закладки одного окна,
+        // как в Конфигураторе 1С; вкладки снизу, чтобы не отнимать высоту
+        // у списка.  Рисует их Qlementine: своих таблиц стилей у закладок
+        // больше нет.
+        leftTabs_ = new QTabWidget(leftPanel);
+        leftTabs_->setObjectName(QStringLiteral("formLeftTabs"));
+        leftTabs_->setTabPosition(QTabWidget::South);
+        leftTabs_->setDocumentMode(true);
+        leftTabs_->setUsesScrollButtons(true);
+        leftTabs_->setElideMode(Qt::ElideRight);
+        leftTabs_->addTab(elementsPage, QStringLiteral("Элементы"));
+        if (sharedInspector == nullptr) {
+            leftTabs_->addTab(objectInspector_, QStringLiteral("Свойства"));
+        }
+        leftLayout->addWidget(leftTabs_, 1);
+    }
 
     previewPanel_ = new QWidget(splitter);
     previewPanel_->setMinimumWidth(280);
