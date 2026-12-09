@@ -1,9 +1,11 @@
 #pragma once
 
+#include <QLineEdit>
 #include <QPushButton>
 #include <QWidget>
 
 class QLabel;
+class QKeyEvent;
 class QPaintEvent;
 
 /// Собственные виджеты оболочки, которые рисуются темой Qlementine.
@@ -34,6 +36,17 @@ QLabel* label(const QString& text, LabelRole role, QWidget* parent = nullptr);
 /// Пояснение второго плана — то, что в диалогах и панелях раньше красил
 /// селектор `#contentHint`: мелкий шрифт цвета Secondary темы Qlementine.
 QLabel* hintLabel(const QString& text, QWidget* parent = nullptr);
+
+/// Поле поиска по дереву: ищет по мере ввода, очищается по Esc.  Enter и
+/// textChanged обрабатывает владелец дерева — виджет только единообразно
+/// оформлен и не оставляет в поле фокус после Esc.
+class TreeFilterEdit : public QLineEdit {
+public:
+    explicit TreeFilterEdit(const QString& placeholder, QWidget* parent = nullptr);
+
+protected:
+    void keyPressEvent(QKeyEvent* event) override;
+};
 
 /// Главная кнопка командной строки: заливка акцентом темы Qlementine.
 class AccentButton : public QPushButton {

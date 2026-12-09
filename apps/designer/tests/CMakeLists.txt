@@ -20,7 +20,13 @@ add_executable(v8_designer_tests
     ../src/shell/build_info.cpp
     ../src/shell/theme.cpp
     ../src/shell/chrome.cpp
+    ../src/metadata_icons.cpp
     ../src/formdesign/form_document_json.cpp
+    ../src/formdesign/element_palette.cpp
+    ../src/formdesign/element_tree.cpp
+    ../src/formdesign/form_canvas.cpp
+    ../src/formdesign/form_inspector.cpp
+    ../src/formdesign/form_designer.cpp
     test_scheduled_job_dialog.cpp
     test_object_dialog.cpp
     test_form_layout.cpp
@@ -28,13 +34,15 @@ add_executable(v8_designer_tests
     test_form_checks.cpp
     test_form_pictures.cpp
     test_form_table.cpp
+    test_form_editor.cpp
     ../src/formui/form_layout.cpp
     ../src/formui/form_icons.cpp
     ../src/formui/form_pictures.cpp
+    ../src/formui/form_table.cpp
+    ../src/formui/form_fields.cpp
     ../src/formui/form_buttons.cpp
     ../src/formui/form_containers.cpp
-    ../src/formui/form_fields.cpp
-    ../src/formui/form_table.cpp)
+    ../src/formui/form_indicators.cpp)
 
 target_include_directories(v8_designer_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/tests

@@ -102,6 +102,31 @@ V8_TEST(formdesign_json_save_and_load) {
     QDir(directory).removeRecursively();
 }
 
+V8_TEST(formdesign_json_elements_roundtrip) {
+    const FormDocument source = sampleDocument();
+    const QJsonArray array = v8::formdesign::elementsToJson(source.items);
+    CHECK_EQ(static_cast<std::size_t>(array.size()), source.items.size());
+
+    std::vector<v8::formdesign::Element> loaded;
+    QString error;
+    CHECK(v8::formdesign::elementsFromJson(array, &loaded, &error));
+    CHECK(error.isEmpty());
+    CHECK_EQ(loaded.size(), source.items.size());
+    CHECK_EQ(loaded[0].name, source.items[0].name);
+    CHECK_EQ(loaded[0].children.size(), source.items[0].children.size());
+    CHECK_EQ(loaded[0].children[0].dataPath, source.items[0].children[0].dataPath);
+    CHECK_EQ(loaded[1].children[0].title, source.items[1].children[0].title);
+    CHECK_EQ(loaded[2].buttonKind, ButtonKind::Primary);
+
+    // Полезная нагрузка без идентификатора не должна молча превращаться в
+    // элемент с пустым GUID: вставка такого элемента невозможна.
+    QJsonObject broken = array[0].toObject();
+    broken.remove(QStringLiteral("id"));
+    std::vector<v8::formdesign::Element> rejected;
+    CHECK(!v8::formdesign::elementsFromJson(QJsonArray{broken}, &rejected, &error));
+    CHECK(!error.isEmpty());
+}
+
 V8_TEST(formdesign_json_rejects_wrong_format_and_version) {
     FormDocument source;
     source.title = u"Тест";

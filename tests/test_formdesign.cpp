@@ -105,6 +105,41 @@ V8_TEST(formdesign_duplicate_renames_and_new_ids) {
     CHECK(document.validate());
 }
 
+V8_TEST(formdesign_insert_copy_names_and_new_ids) {
+    FormDocument document;
+    const Guid sourceGroup = insertElement(document, Guid{}, makeElement(ItemType::Group));
+    insertElement(document, sourceGroup, makeElement(ItemType::Field, FieldKind::Input));
+
+    const Guid targetGroup = insertElement(document, Guid{}, makeElement(ItemType::Group));
+    insertElement(document, targetGroup, makeElement(ItemType::Field, FieldKind::Input));
+    // Исходный документ должен быть согласован: имена у двух групп и полей
+    // совпадают, пока их не разведёт normalizeNames.
+    document.normalizeNames();
+    CHECK(document.validate());
+
+    const Element* source = document.find(sourceGroup);
+    CHECK(source != nullptr);
+    const Guid copyId = document.insertCopy(targetGroup, 1, *source);
+    CHECK(!copyId.isNull());
+    CHECK(copyId != sourceGroup);
+
+    const Element* copy = document.find(copyId);
+    CHECK(copy != nullptr);
+    CHECK(document.parentOf(copyId) != nullptr);
+    CHECK_EQ(document.parentOf(copyId)->id, targetGroup);
+    CHECK_EQ(document.find(targetGroup)->children.size(), std::size_t{2});
+    CHECK_EQ(copy->children.size(), std::size_t{1});
+    CHECK(copy->children[0].id != source->children[0].id);
+    CHECK(copy->name != source->name);
+    CHECK(copy->children[0].name != source->children[0].name);
+    CHECK(document.validate());
+
+    // Контейнер проверяется так же, как при обычной вставке: колонку в
+    // группу не положить.
+    const Element column = makeElement(ItemType::Column);
+    CHECK(document.insertCopy(targetGroup, 0, column).isNull());
+}
+
 V8_TEST(formdesign_move_into_self_is_rejected) {
     FormDocument document;
     const Guid outer = insertElement(document, Guid{}, makeElement(ItemType::Group));

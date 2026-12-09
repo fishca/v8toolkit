@@ -43,6 +43,7 @@ struct ObjectInfo;
 }
 
 class FormDesigner;
+class FormInspector;
 class FormView;
 class ObjectInspector;
 class ObjectPalette;
@@ -51,6 +52,10 @@ class DocumentArea;
 class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(QWidget* parent = nullptr);
+    /// Гасит сигналы рабочей области и доков на время разрушения окна: при
+    /// уничтожении дочерних окон MDI шлёт `currentChanged(-1)`, а обработчики
+    /// ходят в уже разрушенные поля `MainWindow` (ADR-0167).
+    ~MainWindow() override;
 
     /// Opens a configuration container or a file infobase.  Returns false and
     /// shows a message when the file cannot be read.
@@ -78,6 +83,9 @@ public:
     /// Переключает страницу формы в открытой вкладке (`--form-page`): у форм
     /// из `.1CD` страницы тоже есть, а снимки вкладок нужны для сверки с 1С.
     bool selectOpenFormPage(int index);
+    /// Задаёт фильтр дерева элементов открытой формы (`--form-filter`): тем
+    /// же полем, что Ctrl+F, но без ручного ввода — для снимков.
+    bool setOpenFormStructureFilter(const QString& text);
     /// Открывает управляемую форму из XML-выгрузки платформы (`Ext/Form.xml`).
     bool openFormXmlFile(const QString& path, int pageIndex = -1,
                          const QString& itemName = QString(),
@@ -362,6 +370,25 @@ private:
     bool maybeCloseDesigner(FormDesigner* designer);
     void updateDesignerActions();
     void createObjectInspectorDock();
+    /// Левая док-панель «Структура формы»: дерево элементов активной формы,
+    /// палитра конструктора и кнопки правки формы из базы (ADR-0167).
+    void createFormStructureDock();
+    /// Переводит доки на панели активного документа: у окна формы слева
+    /// «Структура формы», справа свойства её элемента; у остальных документов
+    /// наверх поднимается дерево метаданных, а панели формы остаются их
+    /// закладкой.
+    void updateDocumentPanels();
+    /// Регистрирует панели документа в стеках доков и в карте для закрытия.
+    void attachDocumentPanels(QWidget* document, QWidget* structure);
+    void detachDocumentPanels(QWidget* document);
+    /// Прячет правый док, не снимая галочку «Вид → Инспектор объектов»: док
+    /// вернётся сам, когда пользователь выберет элемент формы.  Без этого
+    /// пустой инспектор отнимал у формы треть ширины.
+    void hideInspectorDockTemporarily();
+    /// Раскладка доков между запусками: отстыкованная «Структура формы» или
+    /// «Свойства» остаются там, где их оставили (ADR-0167).
+    void saveUiState();
+    void restoreUiState();
     FormView* currentFormView() const;
     void updateObjectInspectorForCurrentTab();
     void showMessagesDock();
@@ -566,8 +593,18 @@ private:
     QString commandHintText_;
     QWidget* navPanel_ = nullptr;
     QDockWidget* metadataDock_ = nullptr;
+    QDockWidget* structureDock_ = nullptr;
     QDockWidget* objectInspectorDock_ = nullptr;
     QDockWidget* outputDock_ = nullptr;
+    QAction* structureDockAction_ = nullptr;
+    /// Восстановлена ли раскладка доков из QSettings: тогда стартовый показ
+    /// «Сообщений» не должен сбрасывать сохранённую высоту панели.
+    bool uiStateRestored_ = false;
+    /// Стек доков: по странице на документ, чтобы при переключении окон
+    /// показывать панели именно активной формы.  Документ → страница.
+    QStackedWidget* structureStack_ = nullptr;
+    QHash<QWidget*, QWidget*> structurePages_;
+    QHash<QWidget*, QWidget*> documentInspectorPages_;
     ObjectInspector* objectInspector_ = nullptr;
     QAction* inspectorDockAction_ = nullptr;
     QAction* metadataDockAction_ = nullptr;

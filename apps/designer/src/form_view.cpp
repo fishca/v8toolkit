@@ -14,11 +14,13 @@
 #include <functional>
 
 #include <QAbstractItemView>
+#include <QAction>
 #include <QBoxLayout>
 #include <QCheckBox>
 #include <QFormLayout>
-#include <QGroupBox>
+#include <QKeyEvent>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPainter>
 #include <QScrollBar>
 #include <QSpinBox>
@@ -44,6 +46,7 @@
 #include <QTabWidget>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
+#include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
 
 #include <filesystem>
@@ -420,7 +423,8 @@ protected:
 
 } // namespace
 
-FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(parent) {
+FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool externalPanels)
+    : QWidget(parent) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 10, 12, 10);
     layout->setSpacing(v8::shell::spacing());
@@ -439,7 +443,12 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
 
     auto* splitter = new QSplitter(Qt::Horizontal, formPage);
 
-    auto* leftPanel = new QWidget(splitter);
+    // Панель элементов по умолчанию живёт в доке оболочки: в MDI-окне формы
+    // (а оно на 1280 px шириной ~570 px) боковая колонка оставляла макету
+    // меньше трети ширины.  Без доков (одиночное использование вида) панель
+    // остаётся слева, как раньше.
+    structurePanel_ = new QWidget(this);
+    auto* leftPanel = structurePanel_;
     // 260, а не 460: в окне 1280 конфигуратор отдаёт форме подокно ~560 px, и
     // жёсткие 460 оставляли предпросмотру 90 px — форма из базы выглядела
     // обрезанной, хотя сетка считалась верно.  Панель элементов уступает
@@ -462,6 +471,10 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
     auto* elementsLayout = new QVBoxLayout(elementsPage);
     elementsLayout->setContentsMargins(0, 0, 0, 0);
     elementsLayout->setSpacing(2);
+    structureFilter_ =
+        new v8::shell::TreeFilterEdit(QStringLiteral("Поиск по элементам формы…"),
+                                      elementsPage);
+    structureFilter_->setObjectName(QStringLiteral("formViewStructureSearch"));
     tree_ = new QTreeWidget(elementsPage);
     tree_->setHeaderLabels({QStringLiteral("Элемент"), QStringLiteral("Вид")});
     tree_->setColumnWidth(0, 200);
@@ -471,6 +484,9 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
     tree_->setUniformRowHeights(true);
     tree_->setAlternatingRowColors(true);
     tree_->setMinimumHeight(150);
+    tree_->setContextMenuPolicy(Qt::CustomContextMenu);
+    tree_->installEventFilter(this);
+    elementsLayout->addWidget(structureFilter_);
     elementsLayout->addWidget(tree_, 1);
     leftTabs_->addTab(elementsPage, QStringLiteral("Элементы"));
 
@@ -482,27 +498,6 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
     }
     leftLayout->addWidget(leftTabs_, 1);
 
-    auto* actions = new QGroupBox(QStringLiteral("Элементы формы"), leftPanel);
-    auto* actionsLayout = new QGridLayout(actions);
-    actionsLayout->setContentsMargins(6, 6, 6, 6);
-    actionsLayout->setSpacing(4);
-    addFieldButton_ = new QPushButton(QStringLiteral("Добавить поле…"), actions);
-    addGroupButton_ = new QPushButton(QStringLiteral("Группа…"), actions);
-    addGroupButton_->setToolTip(QStringLiteral("Добавить обычную группу"));
-    addFormButton_ = new QPushButton(QStringLiteral("Кнопка…"), actions);
-    addFormButton_->setToolTip(QStringLiteral("Добавить кнопку со стандартной командой"));
-    removeButton_ = new QPushButton(QStringLiteral("Удалить"), actions);
-    upButton_ = new QPushButton(QStringLiteral("Вверх"), actions);
-    downButton_ = new QPushButton(QStringLiteral("Вниз"), actions);
-    actionsLayout->addWidget(addFieldButton_, 0, 0);
-    actionsLayout->addWidget(addGroupButton_, 0, 1);
-    actionsLayout->addWidget(addFormButton_, 0, 2);
-    actionsLayout->addWidget(removeButton_, 1, 0);
-    actionsLayout->addWidget(upButton_, 1, 1);
-    actionsLayout->addWidget(downButton_, 1, 2);
-    actionsLayout->setColumnStretch(3, 1);
-    leftLayout->addWidget(actions, 0);
-
     previewPanel_ = new QWidget(splitter);
     previewPanel_->setMinimumWidth(280);
     auto* previewPanelLayout = new QVBoxLayout(previewPanel_);
@@ -513,11 +508,18 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
     previewPanelLayout->addWidget(previewArea_);
     selectionOverlay_ = new FormSelectionOverlay(previewArea_->viewport());
 
-    splitter->addWidget(leftPanel);
-    splitter->addWidget(previewPanel_);
-    splitter->setStretchFactor(0, 0);
-    splitter->setStretchFactor(1, 1);
-    splitter->setSizes({320, 960});
+    if (externalPanels) {
+        // Панель уходит в левый док MainWindow; в окне формы — только макет.
+        leftPanel->hide();
+        splitter->addWidget(previewPanel_);
+        splitter->setStretchFactor(0, 1);
+    } else {
+        splitter->addWidget(leftPanel);
+        splitter->addWidget(previewPanel_);
+        splitter->setStretchFactor(0, 0);
+        splitter->setStretchFactor(1, 1);
+        splitter->setSizes({320, 960});
+    }
     formLayout->addWidget(splitter);
     tabs_->addTab(formPage, QStringLiteral("Форма"));
 
@@ -541,18 +543,15 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(
         connect(objectInspector_, &ObjectInspector::revertRequested, this,
                 [this] { revertInspector(); });
     }
-    connect(addFieldButton_, &QPushButton::clicked, this,
-            [this] { addFieldToForm(); });
-    connect(addGroupButton_, &QPushButton::clicked, this,
-            [this] { addGroupToForm(); });
-    connect(addFormButton_, &QPushButton::clicked, this,
-            [this] { addButtonToForm(); });
-    connect(removeButton_, &QPushButton::clicked, this,
-            [this] { removeSelectedItem(); });
-    connect(upButton_, &QPushButton::clicked, this,
-            [this] { moveSelectedItem(-1); });
-    connect(downButton_, &QPushButton::clicked, this,
-            [this] { moveSelectedItem(1); });
+    connect(tree_, &QTreeWidget::customContextMenuRequested, this,
+            [this](const QPoint& position) { showStructureMenu(position); });
+    connect(structureFilter_, &QLineEdit::textChanged, this,
+            [this](const QString& text) { applyStructureFilter(text); });
+    connect(structureFilter_, &QLineEdit::returnPressed, this, [this] {
+        if (!selectFirstVisibleItem()) {
+            hint_->setText(QStringLiteral("В структуре формы ничего не найдено."));
+        }
+    });
     connect(previewArea_->verticalScrollBar(), &QScrollBar::valueChanged, this,
             [this](int) {
                 if (selectedItem_ != nullptr) {
@@ -632,17 +631,32 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
     elementName_ = elementName;
     selectedItem_ = nullptr;
 
-    QString hint =
-        addFieldHandler_ != nullptr || addGroupHandler_ != nullptr
-            ? QStringLiteral("Управляемая форма из базы · можно добавлять поля и группы")
-            : QStringLiteral("Просмотр · управляемая форма из базы · правки в превью");
+    const bool xmlSource =
+        elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
+    // Форма из базы правится, когда оболочка дала писатели полей и групп:
+    // у справочника и документа они общие (ADR-0067, ADR-0165).
+    const bool canEditDatabaseForm =
+        addFieldHandler_ != nullptr || addGroupHandler_ != nullptr;
+    QString hint = xmlSource ? QStringLiteral("Форма из выгрузки")
+                   : canEditDatabaseForm
+                       ? QStringLiteral("Управляемая форма из базы · можно добавлять поля и группы")
+                       : QStringLiteral("Просмотр · управляемая форма из базы · правки в превью");
     if (!elementName_.isEmpty()) {
         hint += QStringLiteral(" · элемент ") + elementName_;
+    }
+    if (xmlSource) {
+        hint += QStringLiteral(" · правка: правая кнопка мыши в дереве");
     }
     if (form_.formatVersion > 0) {
         hint += QStringLiteral(" · версия формы %1").arg(form_.formatVersion);
     }
     hint_->setText(hint);
+    hint_->setToolTip(hint);
+    tree_->setToolTip(xmlSource
+                          ? QStringLiteral("Правка: F2 — свойства, Del — удалить, "
+                                           "Ctrl+Up/Down — порядок, правая кнопка "
+                                           "мыши — добавление")
+                          : QStringLiteral("Элементы формы"));
 
     fillTree();
     fillPreview();
@@ -813,6 +827,7 @@ void FormView::fillTree() {
         }
     }
     tree_->expandAll();
+    applyStructureFilter(structureFilter_ != nullptr ? structureFilter_->text() : QString());
 }
 
 void FormView::addTreeItem(QTreeWidgetItem* parent, const v8::form::Item& item) {
@@ -885,12 +900,21 @@ void FormView::selectItem(const v8::form::Item* item) {
         const QSignalBlocker blocker(tree_);
         tree_->setCurrentItem(node);
     }
+    if (node != nullptr && structureFilter_ != nullptr &&
+        !structureFilter_->text().trimmed().isEmpty() && node->isHidden()) {
+        // Элемент выбран кликом по макету, а фильтр его прячет: показываем
+        // строку, иначе дерево и макет расходятся по выделению.
+        structureFilter_->clear();
+    }
     updateInspector(item);
     auto it = widgets_.constFind(key);
     if (it != widgets_.constEnd()) {
         highlightWidget(it.value());
     } else {
         clearHighlight();
+    }
+    if (selectionHandler_) {
+        selectionHandler_();
     }
 }
 
@@ -1088,50 +1112,9 @@ void FormView::updateInspector(const v8::form::Item* item) {
         }
     }
 
-    const bool canAddField =
-        (xmlSource || addFieldHandler_ != nullptr) &&
-        item->type == v8::form::ItemType::Group;
-    // У формы из базы группа пишется в бинарный payload своим писателем: у
-    // справочника и документа он общий (ADR-0067, ADR-0165).
-    const bool canAddGroup =
-        (xmlSource || addGroupHandler_ != nullptr) &&
-        item->type == v8::form::ItemType::Group;
-    const bool canAddButton =
-        xmlSource && (item->type == v8::form::ItemType::Group ||
-                      item->type == v8::form::ItemType::AutoCommandBar);
-    if (addFieldButton_ != nullptr) {
-        addFieldButton_->setEnabled(canAddField);
-        addFieldButton_->setToolTip(
-            xmlSource || addFieldHandler_ != nullptr
-                ? QStringLiteral("Добавить поле ввода в выбранную группу")
-                : QStringLiteral("Выберите группу или страницу, в которую добавить поле"));
-    }
-    if (addGroupButton_ != nullptr) {
-        addGroupButton_->setEnabled(canAddGroup);
-        addGroupButton_->setToolTip(
-            xmlSource
-                ? QStringLiteral("Добавить обычную группу")
-                : addGroupHandler_ != nullptr
-                      ? QStringLiteral("Добавить обычную группу в выбранную группу")
-                      : QStringLiteral("Добавлять группы можно только в форму из выгрузки "
-                                       "или в форму объекта базы"));
-    }
-    if (addFormButton_ != nullptr) {
-        addFormButton_->setEnabled(canAddButton);
-        addFormButton_->setToolTip(
-            xmlSource
-                ? QStringLiteral("Добавить кнопку со стандартной командой")
-                : QStringLiteral("Кнопки добавляются только в форму из выгрузки"));
-    }
-    if (removeButton_ != nullptr) {
-        removeButton_->setEnabled(xmlSource);
-    }
-    if (upButton_ != nullptr) {
-        upButton_->setEnabled(xmlSource);
-    }
-    if (downButton_ != nullptr) {
-        downButton_->setEnabled(xmlSource);
-    }
+    // Возможности правки (добавить/удалить/переместить) теперь определяются
+    // при открытии контекстного меню: отдельной панели кнопок у формы из базы
+    // больше нет, как и в Конфигураторе 1С.
 }
 
 void FormView::refreshTreeItem(const v8::form::Item& item) {
@@ -1627,6 +1610,149 @@ void FormView::moveSelectedItem(int offset) {
                               QFileInfo(QString::fromStdString(result.backup)).fileName()));
 }
 
+void FormView::showStructureMenu(const QPoint& position) {
+    QTreeWidgetItem* node = tree_->itemAt(position);
+    if (node == nullptr) {
+        node = tree_->currentItem();
+    }
+    if (node == nullptr) {
+        return;
+    }
+    if (node != tree_->currentItem()) {
+        tree_->setCurrentItem(node);
+    }
+    const auto pointer = node->data(0, Qt::UserRole).value<qulonglong>();
+    const auto* item = pointer != 0 ? reinterpret_cast<const v8::form::Item*>(pointer)
+                                    : nullptr;
+    if (item == nullptr) {
+        return;
+    }
+    const bool xmlSource =
+        elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
+    const bool group = item->type == v8::form::ItemType::Group;
+    const bool commandBar = item->type == v8::form::ItemType::AutoCommandBar;
+    const bool canAddField = group && (xmlSource || addFieldHandler_ != nullptr);
+    // Группа у формы из базы пишется своим писателем: у справочника и
+    // документа он общий (ADR-0067, ADR-0165), поэтому группа добавляется и
+    // в форму объекта, открытую из базы.
+    const bool canAddGroup = group && (xmlSource || addGroupHandler_ != nullptr);
+    const bool canAddButton = (group || commandBar) && xmlSource;
+
+    QMenu menu(this);
+    QAction* addField = menu.addAction(QStringLiteral("Добавить поле…"));
+    addField->setEnabled(canAddField);
+    connect(addField, &QAction::triggered, this, [this] { addFieldToForm(); });
+    QAction* addGroup = menu.addAction(QStringLiteral("Добавить группу…"));
+    addGroup->setEnabled(canAddGroup);
+    connect(addGroup, &QAction::triggered, this, [this] { addGroupToForm(); });
+    QAction* addButton = menu.addAction(QStringLiteral("Добавить кнопку…"));
+    addButton->setEnabled(canAddButton);
+    connect(addButton, &QAction::triggered, this, [this] { addButtonToForm(); });
+    menu.addSeparator();
+
+    QAction* properties = menu.addAction(QStringLiteral("Свойства"));
+    properties->setShortcut(QKeySequence(Qt::Key_F2));
+    connect(properties, &QAction::triggered, this, [this] { editSelectedProperties(); });
+    menu.addSeparator();
+
+    QAction* remove = menu.addAction(QStringLiteral("Удалить"));
+    remove->setShortcut(QKeySequence::Delete);
+    remove->setEnabled(xmlSource);
+    connect(remove, &QAction::triggered, this, [this] { removeSelectedItem(); });
+    QAction* up = menu.addAction(QStringLiteral("Переместить вверх"));
+    up->setEnabled(xmlSource);
+    connect(up, &QAction::triggered, this, [this] { moveSelectedItem(-1); });
+    QAction* down = menu.addAction(QStringLiteral("Переместить вниз"));
+    down->setEnabled(xmlSource);
+    connect(down, &QAction::triggered, this, [this] { moveSelectedItem(1); });
+
+    menu.exec(tree_->viewport()->mapToGlobal(position));
+}
+
+void FormView::editSelectedProperties() {
+    // В одиночном режиме у вида есть своя закладка «Свойства»; в оболочке
+    // свойства показывает общий инспектор в правом доке (ADR-0167).
+    if (leftTabs_ != nullptr && leftTabs_->count() > 1) {
+        leftTabs_->setCurrentIndex(1);
+    }
+    if (selectionHandler_) {
+        selectionHandler_();
+    }
+    if (objectInspector_ != nullptr) {
+        objectInspector_->setFocus();
+    }
+}
+
+void FormView::applyStructureFilter(const QString& text) {
+    if (tree_ == nullptr) {
+        return;
+    }
+    const QString needle = text.trimmed();
+    const std::function<bool(QTreeWidgetItem*)> apply = [&](QTreeWidgetItem* item) {
+        const bool selfMatch =
+            needle.isEmpty() ||
+            item->text(0).contains(needle, Qt::CaseInsensitive) ||
+            item->text(1).contains(needle, Qt::CaseInsensitive) ||
+            item->toolTip(0).contains(needle, Qt::CaseInsensitive);
+        bool childMatch = false;
+        for (int index = 0; index < item->childCount(); ++index) {
+            if (apply(item->child(index))) {
+                childMatch = true;
+            }
+        }
+        const bool visible = selfMatch || childMatch;
+        item->setHidden(!visible);
+        if (!needle.isEmpty() && visible) {
+            item->setExpanded(true);
+        }
+        return visible;
+    };
+    for (int index = 0; index < tree_->topLevelItemCount(); ++index) {
+        apply(tree_->topLevelItem(index));
+    }
+}
+
+bool FormView::selectFirstVisibleItem() {
+    if (structureFilter_ == nullptr || structureFilter_->text().trimmed().isEmpty()) {
+        return false;
+    }
+    const QString needle = structureFilter_->text().trimmed();
+    QTreeWidgetItemIterator it(tree_);
+    while (*it != nullptr) {
+        QTreeWidgetItem* item = *it;
+        const bool matches = item->text(0).contains(needle, Qt::CaseInsensitive) ||
+                             item->text(1).contains(needle, Qt::CaseInsensitive) ||
+                             item->toolTip(0).contains(needle, Qt::CaseInsensitive);
+        if (!item->isHidden() &&
+            item->data(0, Qt::UserRole).value<qulonglong>() != 0 && matches) {
+            tree_->setCurrentItem(item);
+            tree_->scrollToItem(item);
+            return true;
+        }
+        ++it;
+    }
+    return false;
+}
+
+void FormView::focusStructureSearch() {
+    if (structureFilter_ != nullptr) {
+        structureFilter_->setFocus();
+        structureFilter_->selectAll();
+    }
+}
+
+void FormView::clearStructureFilter() {
+    if (structureFilter_ != nullptr) {
+        structureFilter_->clear();
+    }
+}
+
+void FormView::setStructureFilter(const QString& text) {
+    if (structureFilter_ != nullptr) {
+        structureFilter_->setText(text);
+    }
+}
+
 void FormView::highlightWidget(QWidget* widget) {
     if (widget == nullptr || selectionOverlay_ == nullptr ||
         !widget->isVisible() || widget->width() <= 0 || widget->height() <= 0) {
@@ -1676,6 +1802,35 @@ bool FormView::setFormItemTitle(const QString& name, const QString& title) {
 }
 
 bool FormView::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == tree_ && event->type() == QEvent::KeyPress) {
+        auto* key = static_cast<QKeyEvent*>(event);
+        const bool xmlSource =
+            elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
+        if (key->key() == Qt::Key_F2) {
+            editSelectedProperties();
+            return true;
+        }
+        if (key->key() == Qt::Key_Delete) {
+            // В бинарной форме удаление не реализовано: молча не делаем вид,
+            // что команда сработала.
+            if (xmlSource) {
+                removeSelectedItem();
+            }
+            return true;
+        }
+        if (key->modifiers() == Qt::ControlModifier &&
+            (key->key() == Qt::Key_Up || key->key() == Qt::Key_Down)) {
+            if (xmlSource) {
+                moveSelectedItem(key->key() == Qt::Key_Up ? -1 : 1);
+            }
+            return true;
+        }
+        if (key->key() == Qt::Key_Escape && structureFilter_ != nullptr &&
+            !structureFilter_->text().isEmpty()) {
+            clearStructureFilter();
+            return true;
+        }
+    }
     if (event->type() == QEvent::MouseButtonPress) {
         QWidget* widget = qobject_cast<QWidget*>(watched);
         while (widget != nullptr && !widget->property("v8FormItem").isValid()) {

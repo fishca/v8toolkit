@@ -388,6 +388,21 @@ v8::base::Guid FormDocument::duplicate(const v8::base::Guid& id) {
     return copyId;
 }
 
+v8::base::Guid FormDocument::insertCopy(const v8::base::Guid& parentId, std::size_t index,
+                                        const Element& source) {
+    Element copy = cloneWithNewIds(source);
+    const v8::base::Guid copyId = copy.id;
+    if (!insert(parentId, index, std::move(copy))) {
+        return {};
+    }
+    Element* inserted = find(copyId);
+    if (inserted == nullptr) {
+        return {};
+    }
+    assignUniqueNames(*this, *inserted);
+    return copyId;
+}
+
 std::u16string FormDocument::uniqueName(std::u16string_view base) const {
     std::set<std::u16string> names;
     collectNames(items, &names);

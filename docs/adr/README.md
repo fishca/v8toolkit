@@ -165,6 +165,8 @@ ADR фиксирует **почему** решение принято, каки�
 | [0164](0164-form-command-bar-button-widths.md) | Ширины кнопок командной панели: поля по виду кнопки и зазор перед стандартной группой | implemented, дополняет [0163](0163-form-command-bar-standard-groups.md) |
 | [0165](0165-document-forms.md) | Формы документа: создание в базе и в выгрузке, переименование и удаление; меню формы плана обмена стало достижимым | accepted, использует [0115](0115-document-attributes.md) и [0094](0094-exchange-plan-forms.md) |
 | [0166](0166-document-form-elements.md) | Элементы формы документа: поля и группы правятся без Конфигуратора, коды стандартных реквизитов документа в DataPath, шаблон первого поля | accepted, дополняет [0165](0165-document-forms.md), использует [0063](0063-form-add-field-in-database.md) и [0067](0067-form-add-group.md) |
+| [0167](0167-form-panels-in-docks.md) | Панели формы — в док-панелях оболочки | implemented, дополняет [0023](0023-form-designer.md), [0087](0087-mdi-workspace.md) и [0124](0124-qlementine-style.md) |
+| [0168](0168-form-structure-editing.md) | Правка формы из дерева структуры — жестами 1С | implemented, дополняет [0023](0023-form-designer.md), [0167](0167-form-panels-in-docks.md); меняет способ вызова команд [0053](0053-form-structure-edit.md), [0055](0055-form-group-create.md), [0075](0075-form-view-add-field-database.md) |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
