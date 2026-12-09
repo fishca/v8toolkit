@@ -5,6 +5,7 @@
 #include <QPalette>
 #include <QSettings>
 #include <QStyle>
+#include <QStyleOption>
 #include <QWidget>
 
 #include "formui/form_theme.h"
@@ -42,6 +43,35 @@ bool darkAppearance() {
 }
 
 #ifdef V8_WITH_QLEMENTINE
+
+/// Qlementine на Qt 6.11 оставляла виджеты в ячейках деревьев и таблиц без
+/// размера.  С 6.11 QStyledItemDelegate::updateEditorGeometry() вычисляет
+/// рамку редактора через subElementRect(SE_ItemViewItemText), а Qlementine
+/// возвращает для такой ячейки пустую рамку, если в ней нет текста — ровно
+/// так выглядит ячейка под QTreeWidget::setItemWidget() и
+/// QTableWidget::setCellWidget().  В инспекторе свойств от этого пропадали
+/// значения (QLineEdit, QCheckBox и QComboBox шириной 0), в диалогах
+/// регистров — колонка вида поля.
+///
+/// Ячейке без текста рисовать нечего, поэтому её полная рамка — верное место
+/// для редактора; делегат до 6.11 делал именно так.  На старых Qt правка
+/// ничего не меняет: тот же subElementRect там используется только для
+/// отрисовки, а пустой текст не рисуется.
+class V8QlementineStyle : public oclero::qlementine::QlementineStyle {
+public:
+    explicit V8QlementineStyle(QObject* parent = nullptr)
+        : oclero::qlementine::QlementineStyle(parent) {}
+
+    QRect subElementRect(SubElement element, const QStyleOption* option,
+                         const QWidget* widget) const override {
+        const QRect rect = oclero::qlementine::QlementineStyle::subElementRect(
+            element, option, widget);
+        if (element == SE_ItemViewItemText && rect.isNull() && option != nullptr) {
+            return option->rect;
+        }
+        return rect;
+    }
+};
 
 oclero::qlementine::Theme makeQlementineTheme() {
     auto theme = darkAppearance() ? oclero::qlementine::Theme::makeDark()
@@ -222,7 +252,7 @@ void apply() {
     if (style == nullptr) {
         // Стиль создаётся один раз: QApplication забирает его во владение, а
         // смена темы дальше только перекрашивает виджеты.
-        style = new oclero::qlementine::QlementineStyle(app);
+        style = new V8QlementineStyle(app);
         style->setAnimationsEnabled(true);
         style->setToolTipMatchesTheme(true);
         app->setStyle(style);

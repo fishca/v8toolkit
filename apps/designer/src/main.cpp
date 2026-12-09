@@ -16,6 +16,7 @@
 #include <QIcon>
 #include <QImageWriter>
 #include <QLibraryInfo>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMouseEvent>
@@ -25,6 +26,8 @@
 #include <QStringList>
 #include <QTimer>
 #include <QTranslator>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
 
 #include "catalog_attribute_dialog.h"
 #include "form_field_dialog.h"
@@ -1046,8 +1049,35 @@ int main(int argc, char** argv) {
             if (!commandMenu) {
                 qWarning("v8designer: в главном меню нет пункта «Конфигуратор»");
             }
-            application.exit(catalogFailed || !styleSheetFree || !qlementine || !commandMenu ? 1
-                                                                                           : 0);
+            // Qt 6.11 ставит редактор ячейки по рамке
+            // subElementRect(SE_ItemViewItemText), а Qlementine для ячейки без
+            // текста возвращала пустую рамку — ровно так выглядит ячейка под
+            // setItemWidget()/setCellWidget().  Без правки стиля (ADR-0124)
+            // значения инспектора свойств схлопывались в ноль, поэтому смоук
+            // проверяет ширину редактора на дереве, которого не видно.
+            bool cellEditorSized = false;
+            {
+                QTreeWidget probe;
+                probe.setAttribute(Qt::WA_DontShowOnScreen, true);
+                probe.setColumnCount(2);
+                probe.setUniformRowHeights(true);
+                auto* row = new QTreeWidgetItem(&probe);
+                row->setText(0, QStringLiteral("Свойство"));
+                probe.setItemWidget(row, 1, new QLineEdit(&probe));
+                probe.resize(320, 160);
+                probe.show();
+                QCoreApplication::processEvents();
+                QWidget* editor = probe.itemWidget(row, 1);
+                cellEditorSized = editor != nullptr && editor->width() > 0;
+                probe.hide();
+            }
+            if (!cellEditorSized) {
+                qWarning("v8designer: редактор в ячейке дерева схлопнулся в ноль");
+            }
+            application.exit(catalogFailed || !styleSheetFree || !qlementine || !commandMenu ||
+                                     !cellEditorSized
+                                 ? 1
+                                 : 0);
         });
     }
 
