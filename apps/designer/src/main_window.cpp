@@ -2529,6 +2529,13 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                 const QString objectName = toQString(object.name);
                 const QString formName = toQString(section.entries[formIndex].name);
                 menu.addSeparator();
+                if (object.typeTitle == u"Документ") {
+                    // Поля и группы формы документа правятся теми же
+                    // писателями, что у формы справочника: владелец формы
+                    // ищется по имени среди справочников и документов.
+                    addFormElementsMenu(menu, objectName, formName);
+                    menu.addSeparator();
+                }
                 QAction* rename = menu.addAction(QStringLiteral("Переименовать форму…"));
                 QAction* removeForm = menu.addAction(QStringLiteral("Удалить форму…"));
                 if (object.typeTitle == u"Документ") {
@@ -2977,78 +2984,7 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                         const QString formName =
                             toQString(object.sections[sectionIndex].entries[formIndex].name);
                         QMenu formMenu(this);
-                        QAction* addField =
-                            formMenu.addAction(QStringLiteral("Добавить поле…"));
-                        connect(addField, &QAction::triggered, this,
-                                [this, catalogName, formName] {
-                                    addFieldToFormInDatabase(catalogName, formName);
-                                });
-                        QAction* removeField =
-                            formMenu.addAction(QStringLiteral("Удалить поле…"));
-                        connect(removeField, &QAction::triggered, this,
-                                [this, catalogName, formName] {
-                                    removeFieldFromFormInDatabase(catalogName, formName);
-                                });
-                        QAction* addGroup =
-                            formMenu.addAction(QStringLiteral("Добавить группу…"));
-                        connect(addGroup, &QAction::triggered, this,
-                                [this, catalogName, formName] {
-                                    addGroupToFormInDatabase(catalogName, formName);
-                                });
-                        QAction* renameGroup =
-                            formMenu.addAction(QStringLiteral("Переименовать группу…"));
-                        connect(renameGroup, &QAction::triggered, this,
-                                [this, catalogName, formName] {
-                                    renameGroupInDatabase(catalogName, formName);
-                                });
-                        QAction* deleteGroup =
-                            formMenu.addAction(QStringLiteral("Удалить группу…"));
-                        connect(deleteGroup, &QAction::triggered, this,
-                                [this, catalogName, formName] {
-                                    deleteGroupInDatabase(catalogName, formName);
-                                });
-                        QAction* moveToGroup =
-                            formMenu.addAction(QStringLiteral("Поле в группу…"));
-                        connect(moveToGroup, &QAction::triggered, this,
-                                [this, catalogName, formName] {
-                                    moveFieldToGroupInDatabase(catalogName, formName);
-                                });
-                        QAction* groupUp =
-                            formMenu.addAction(QStringLiteral("Поле в группе выше…"));
-                        connect(groupUp, &QAction::triggered, this,
-                                [this, catalogName, formName] {
-                                    moveFieldInGroupInDatabase(catalogName, formName, true);
-                                });
-                        QAction* groupDown =
-                            formMenu.addAction(QStringLiteral("Поле в группе ниже…"));
-                        connect(groupDown, &QAction::triggered, this,
-                                [this, catalogName, formName] {
-                                    moveFieldInGroupInDatabase(catalogName, formName, false);
-                                });
-                        QAction* moveOutOfGroup =
-                            formMenu.addAction(QStringLiteral("Поле из группы…"));
-                        connect(moveOutOfGroup, &QAction::triggered, this,
-                                [this, catalogName, formName] {
-                                    moveFieldOutOfGroupInDatabase(catalogName, formName);
-                                });
-                        QAction* editField =
-                            formMenu.addAction(QStringLiteral("Свойства поля…"));
-                        connect(editField, &QAction::triggered, this,
-                                [this, catalogName, formName] {
-                                    editFieldInFormDatabase(catalogName, formName);
-                                });
-                        QAction* moveUp =
-                            formMenu.addAction(QStringLiteral("Поле выше…"));
-                        connect(moveUp, &QAction::triggered, this,
-                                [this, catalogName, formName] {
-                                    moveFieldInFormInDatabase(catalogName, formName, true);
-                                });
-                        QAction* moveDown =
-                            formMenu.addAction(QStringLiteral("Поле ниже…"));
-                        connect(moveDown, &QAction::triggered, this,
-                                [this, catalogName, formName] {
-                                    moveFieldInFormInDatabase(catalogName, formName, false);
-                                });
+                        addFormElementsMenu(formMenu, catalogName, formName);
                         formMenu.addSeparator();
                         QAction* rename = formMenu.addAction(QStringLiteral("Переименовать форму…"));
                         connect(rename, &QAction::triggered, this,
@@ -6674,8 +6610,11 @@ void MainWindow::openCfEntry(QTreeWidgetItem* item) {
     if (section.kind == v8::metadata::cf::SectionKind::Forms) {
         const QString formCatalog =
             category.typeTitle == u"Справочник" ? toQString(object.name) : QString();
+        const QString formDocument =
+            category.typeTitle == u"Документ" ? toQString(object.name) : QString();
         const v8::form::ObjectInfo objectInfo = formObjectInfo(object);
-        openFormTab(title, key, payload, formCatalog, toQString(entry.name), &objectInfo);
+        openFormTab(title, key, payload, formCatalog, toQString(entry.name), &objectInfo,
+                    formDocument);
     } else {
         openTemplateTab(title, key, payload);
     }
@@ -7046,8 +6985,11 @@ bool MainWindow::openContentByName(const QString& objectQuery, const QString& en
     if (kind == v8::metadata::cf::SectionKind::Forms) {
         const QString formCatalog =
             object->typeTitle == u"Справочник" ? toQString(object->name) : QString();
+        const QString formDocument =
+            object->typeTitle == u"Документ" ? toQString(object->name) : QString();
         const v8::form::ObjectInfo objectInfo = formObjectInfo(*object);
-        openFormTab(title, key, payload, formCatalog, toQString(entry->name), &objectInfo);
+        openFormTab(title, key, payload, formCatalog, toQString(entry->name), &objectInfo,
+                    formDocument);
     } else {
         openTemplateTab(title, key, payload);
     }
@@ -7419,9 +7361,33 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
     if (!ok || fieldName.trimmed().isEmpty()) {
         return;
     }
+    // Реквизит по умолчанию — первый реквизит владельца формы: у документа
+    // это его собственный реквизит, а не имя поля.  Список берётся из уже
+    // открытой конфигурации, базу второй раз не открываем.
+    QString defaultAttribute = fieldName.trimmed();
+    if (cfReader_ != nullptr) {
+        v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+        for (v8::metadata::cf::Category& category : configuration.categories) {
+            for (v8::metadata::cf::Object& object : category.objects) {
+                if (!v8::base::equalsIgnoreCase(object.name,
+                                                catalogName.toStdU16String())) {
+                    continue;
+                }
+                if (object.sections.empty()) {
+                    cfReader_->loadSections(object);
+                }
+                const v8::metadata::cf::Section* attributes =
+                    object.section(v8::metadata::cf::SectionKind::Attributes);
+                if (attributes != nullptr && !attributes->entries.empty()) {
+                    defaultAttribute = toQString(attributes->entries.front().name);
+                }
+            }
+        }
+    }
     const QString attribute = QInputDialog::getText(
-        this, QStringLiteral("Добавить поле формы"), QStringLiteral("Реквизит справочника:"),
-        QLineEdit::Normal, fieldName.trimmed(), &ok);
+        this, QStringLiteral("Добавить поле формы"),
+        QStringLiteral("Реквизит объекта (справочника или документа):"),
+        QLineEdit::Normal, defaultAttribute, &ok);
     if (!ok) {
         return;
     }
@@ -7439,10 +7405,33 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
     if (!ok) {
         return;
     }
+    QString writeError;
+    if (!writeFieldToFormInDatabase(catalogName, formName, fieldName, attribute, title,
+                                    groupName, &writeError)) {
+        QMessageBox::warning(this, QStringLiteral("Добавить поле формы"), writeError);
+    }
+}
+
+bool MainWindow::writeFieldToFormInDatabase(const QString& catalogName, const QString& formName,
+                                            const QString& fieldName, const QString& attribute,
+                                            const QString& title, const QString& groupName,
+                                            QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("База не открыта.");
+        }
+        return false;
+    }
     const std::filesystem::path database =
         CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
     if (database.empty()) {
-        return;
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось определить файл базы.");
+        }
+        return false;
     }
     cfReader_.reset();
     v8::storage::WriteOptions options;
@@ -7451,8 +7440,10 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
         v8::storage::DatabaseEditor::open(database, options, &failure);
     if (editor == nullptr) {
         reloadConfigurationSilently();
-        QMessageBox::warning(this, QStringLiteral("Добавить поле формы"), toQString(failure));
-        return;
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
     }
     v8::metadata::FormFieldDraft draft;
     draft.catalog = catalogName.toStdU16String();
@@ -7464,8 +7455,10 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
     if (!v8::metadata::addFormField(*editor, draft, &result, &failure)) {
         editor->discard();
         reloadConfigurationSilently();
-        QMessageBox::warning(this, QStringLiteral("Добавить поле формы"), toQString(failure));
-        return;
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
     }
     if (!groupName.trimmed().isEmpty()) {
         v8::metadata::FormFieldGroupMove move;
@@ -7476,9 +7469,10 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
         if (!v8::metadata::moveFormFieldToGroup(*editor, move, &result, &failure)) {
             editor->discard();
             reloadConfigurationSilently();
-            QMessageBox::warning(this, QStringLiteral("Добавить поле формы"),
-                                 toQString(failure));
-            return;
+            if (error != nullptr) {
+                *error = toQString(failure);
+            }
+            return false;
         }
     }
     v8::metadata::ApplyResult applied;
@@ -7486,10 +7480,11 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
         !editor->save(&failure)) {
         editor->discard();
         reloadConfigurationSilently();
-        QMessageBox::warning(this, QStringLiteral("Добавить поле формы"),
-                             QStringLiteral("Не удалось применить изменение:\n%1")
-                                 .arg(toQString(failure)));
-        return;
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось применить изменение:\n%1")
+                         .arg(toQString(failure));
+        }
+        return false;
     }
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
@@ -7516,6 +7511,25 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
                            .arg(formName, fieldName.trimmed())
                      : QStringLiteral("В группу «%1» формы «%2» добавлено поле «%3»")
                            .arg(groupName.trimmed(), formName, fieldName.trimmed()));
+    return true;
+}
+
+bool MainWindow::addFormFieldByName(const QString& objectName, const QString& formName,
+                                    const QString& fieldName, const QString& attribute,
+                                    const QString& title, const QString& group) {
+    const QString attributeName = attribute.isEmpty() ? fieldName : attribute;
+    const QString fieldTitle = title.isEmpty() ? attributeName : title;
+    QString error;
+    if (!writeFieldToFormInDatabase(objectName, formName, fieldName, attributeName, fieldTitle,
+                                    group, &error)) {
+        appendOutput(QStringLiteral("Не удалось добавить поле «%1»: %2")
+                         .arg(fieldName, error));
+        qWarning("v8designer: поле «%s» не добавлено в форму «%s»: %s",
+                 qUtf8Printable(fieldName), qUtf8Printable(formName),
+                 qUtf8Printable(error));
+        return false;
+    }
+    return true;
 }
 
 bool MainWindow::updateFormItemInDatabase(const QString& catalogName,
@@ -8192,6 +8206,58 @@ void MainWindow::addGroupToFormInDatabase(const QString& catalogName,
                      .arg(formName, name.trimmed()));
 }
 
+void MainWindow::addFormElementsMenu(QMenu& menu, const QString& catalogName,
+                                     const QString& formName) {
+    QAction* addField = menu.addAction(QStringLiteral("Добавить поле…"));
+    connect(addField, &QAction::triggered, this, [this, catalogName, formName] {
+        addFieldToFormInDatabase(catalogName, formName);
+    });
+    QAction* removeField = menu.addAction(QStringLiteral("Удалить поле…"));
+    connect(removeField, &QAction::triggered, this, [this, catalogName, formName] {
+        removeFieldFromFormInDatabase(catalogName, formName);
+    });
+    QAction* addGroup = menu.addAction(QStringLiteral("Добавить группу…"));
+    connect(addGroup, &QAction::triggered, this, [this, catalogName, formName] {
+        addGroupToFormInDatabase(catalogName, formName);
+    });
+    QAction* renameGroup = menu.addAction(QStringLiteral("Переименовать группу…"));
+    connect(renameGroup, &QAction::triggered, this, [this, catalogName, formName] {
+        renameGroupInDatabase(catalogName, formName);
+    });
+    QAction* deleteGroup = menu.addAction(QStringLiteral("Удалить группу…"));
+    connect(deleteGroup, &QAction::triggered, this, [this, catalogName, formName] {
+        deleteGroupInDatabase(catalogName, formName);
+    });
+    QAction* moveToGroup = menu.addAction(QStringLiteral("Поле в группу…"));
+    connect(moveToGroup, &QAction::triggered, this, [this, catalogName, formName] {
+        moveFieldToGroupInDatabase(catalogName, formName);
+    });
+    QAction* groupUp = menu.addAction(QStringLiteral("Поле в группе выше…"));
+    connect(groupUp, &QAction::triggered, this, [this, catalogName, formName] {
+        moveFieldInGroupInDatabase(catalogName, formName, true);
+    });
+    QAction* groupDown = menu.addAction(QStringLiteral("Поле в группе ниже…"));
+    connect(groupDown, &QAction::triggered, this, [this, catalogName, formName] {
+        moveFieldInGroupInDatabase(catalogName, formName, false);
+    });
+    QAction* moveOutOfGroup = menu.addAction(QStringLiteral("Поле из группы…"));
+    connect(moveOutOfGroup, &QAction::triggered, this, [this, catalogName, formName] {
+        moveFieldOutOfGroupInDatabase(catalogName, formName);
+    });
+    QAction* editField = menu.addAction(QStringLiteral("Свойства поля…"));
+    connect(editField, &QAction::triggered, this, [this, catalogName, formName] {
+        editFieldInFormDatabase(catalogName, formName);
+    });
+    QAction* moveUp = menu.addAction(QStringLiteral("Поле выше…"));
+    connect(moveUp, &QAction::triggered, this, [this, catalogName, formName] {
+        moveFieldInFormInDatabase(catalogName, formName, true);
+    });
+    QAction* moveDown = menu.addAction(QStringLiteral("Поле ниже…"));
+    connect(moveDown, &QAction::triggered, this, [this, catalogName, formName] {
+        moveFieldInFormInDatabase(catalogName, formName, false);
+    });
+}
+
 void MainWindow::renameFormInDatabase(const QString& catalogName, const QString& formName) {
     if (cfPath_.isEmpty()) {
         return;
@@ -8848,7 +8914,8 @@ bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
 void MainWindow::openFormTab(const QString& title, const QString& elementName,
                              const std::vector<std::uint8_t>& payload,
                              const QString& catalogName, const QString& formName,
-                             const v8::form::ObjectInfo* objectInfo) {
+                             const v8::form::ObjectInfo* objectInfo,
+                             const QString& documentName) {
     // Повторный двойной клик по уже открытой форме только активирует её
     // закладку: заново разбирать 470 КБ тела формы и строить второй
     // FormView незачем, а построение вида внутри обработчика двойного
@@ -8894,13 +8961,20 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
     view->setTypeNameResolver([this](const std::u16string& guid) {
         return cfReader_ != nullptr ? cfReader_->typeNameForGuid(guid) : std::u16string();
     });
-    if (!catalogName.isEmpty() && !formName.isEmpty()) {
-        view->setAddFieldHandler([this, catalogName, formName](const QString& group) {
-            addFieldToFormInDatabase(catalogName, formName, group);
+    // Владелец формы известен — значит, её элементы правятся в бинарном
+    // payload: у справочника и документа писатели одни и те же и находят
+    // владельца по имени (ADR-0063, ADR-0166).
+    const QString ownerName = !catalogName.isEmpty() ? catalogName : documentName;
+    if (!ownerName.isEmpty() && !formName.isEmpty()) {
+        view->setAddFieldHandler([this, ownerName, formName](const QString& group) {
+            addFieldToFormInDatabase(ownerName, formName, group);
         });
-        view->setSaveItemHandler([this, catalogName, formName](const v8::form::Item& item,
-                                                              QString* error) {
-            return updateFormItemInDatabase(catalogName, formName, item, error);
+        view->setAddGroupHandler([this, ownerName, formName](const QString&) {
+            addGroupToFormInDatabase(ownerName, formName);
+        });
+        view->setSaveItemHandler([this, ownerName, formName](const v8::form::Item& item,
+                                                            QString* error) {
+            return updateFormItemInDatabase(ownerName, formName, item, error);
         });
     }
     view->setForm(form, title, elementName);

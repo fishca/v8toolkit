@@ -20,6 +20,7 @@
 #include "configuration_template.h"
 #include "form_empty_common_template.h"
 #include "form_empty_template.h"
+#include "form_field_template.h"
 #include "v8/base/guid.h"
 #include "v8/base/string_utils.h"
 #include "v8/metadata/cf_catalog.h"
@@ -274,6 +275,41 @@ std::optional<std::u16string> catalogName(std::u16string_view text) {
     }
     return std::nullopt;
 }
+
+/// Владелец управляемой формы в базе.  У справочника и документа разные
+/// коллекции форм и реквизитов, а в двоичном DataPath поля — разные
+/// стандартные реквизиты (у справочника `-2`/`-3` — код и наименование, у
+/// документа — номер и дата), поэтому писатель элементов формы обязан знать
+/// вид владельца (ADR-0115, ADR-0165).
+enum class FormOwnerKind { None, Catalog, Document };
+
+/// Вид владельца по заголовку описателя: `{57,…}` — справочник, `{40,…}` —
+/// документ.  У формы, макета и прочих видов заголовок другой, поэтому они
+/// владельцами формы здесь не считаются.
+FormOwnerKind formOwnerKindOf(std::u16string_view text) {
+    v8::metadata::cf::TextNode root;
+    if (!v8::metadata::cf::parseText(text, root, nullptr) || root.children.size() < 2) {
+        return FormOwnerKind::None;
+    }
+    const v8::metadata::cf::TextNode& header = root.children[1];
+    if (!header.isList() || header.children.empty()) {
+        return FormOwnerKind::None;
+    }
+    const std::u16string kind = header.children[0].scalar();
+    if (kind == u"57") {
+        return FormOwnerKind::Catalog;
+    }
+    if (kind == u"40") {
+        return FormOwnerKind::Document;
+    }
+    return FormOwnerKind::None;
+}
+
+/// Коллекция форм справочника и документа (`{<guid>,<count>,<uuid>,…}`).
+constexpr std::u16string_view kCatalogFormsListMarker =
+    u"fdf816d2-1ead-11d5-b975-0050bae0a95d";
+constexpr std::u16string_view kDocumentFormsListMarker =
+    u"fb880e93-47d7-4127-9357-a20e69c17545";
 
 std::optional<std::u16string> addToClassList(std::u16string_view configText,
                                              std::u16string_view classId,
@@ -2519,41 +2555,58 @@ std::optional<std::u16string> addFormToList(std::u16string_view catalogText,
     return result;
 }
 
-/// UUIDs listed in the form collection of a catalog (without the marker and
-/// count).  The source form of a copy must belong to the same catalog: its
-/// binary payload embeds the catalog object type.
-std::vector<std::u16string> formUuidsOf(std::u16string_view catalogText) {
-    constexpr std::u16string_view marker = u"fdf816d2-1ead-11d5-b975-0050bae0a95d";
-    const std::size_t markerPos = catalogText.find(marker);
+/// UUIDs listed in the form collection of an object (without the marker and
+/// count).  The source form of a copy must belong to the same owner: its
+/// binary payload embeds the object type.
+std::vector<std::u16string> formUuidsWithCollection(std::u16string_view text,
+                                                    std::u16string_view marker) {
+    const std::size_t markerPos = text.find(marker);
     if (markerPos == std::u16string_view::npos) {
         return {};
     }
     std::size_t i = markerPos + marker.size();
-    if (i >= catalogText.size() || catalogText[i] != u',') {
+    if (i >= text.size() || text[i] != u',') {
         return {};
     }
     ++i;
-    while (i < catalogText.size() && catalogText[i] >= u'0' && catalogText[i] <= u'9') {
+    while (i < text.size() && text[i] >= u'0' && text[i] <= u'9') {
         ++i;
     }
-    const std::size_t end = catalogText.find(u'}', i);
+    const std::size_t end = text.find(u'}', i);
     if (end == std::u16string_view::npos) {
         return {};
     }
     std::vector<std::u16string> result;
     while (i < end) {
-        if (catalogText[i] == u',') {
+        if (text[i] == u',') {
             ++i;
         }
         const std::size_t start = i;
-        while (i < end && catalogText[i] != u',') {
+        while (i < end && text[i] != u',') {
             ++i;
         }
         if (i > start) {
-            result.emplace_back(catalogText.substr(start, i - start));
+            result.emplace_back(text.substr(start, i - start));
         }
     }
     return result;
+}
+
+std::vector<std::u16string> formUuidsOf(std::u16string_view catalogText) {
+    return formUuidsWithCollection(catalogText, kCatalogFormsListMarker);
+}
+
+/// Формы владельца любого поддерживаемого вида: у справочника коллекция
+/// `fdf816d2-…`, у документа — `fb880e93-…` (ADR-0165).
+std::vector<std::u16string> formUuidsOfKind(std::u16string_view text,
+                                            FormOwnerKind kind) {
+    if (kind == FormOwnerKind::Document) {
+        return formUuidsWithCollection(text, kDocumentFormsListMarker);
+    }
+    if (kind == FormOwnerKind::Catalog) {
+        return formUuidsOf(text);
+    }
+    return {};
 }
 
 /// Sets a file version in `versions`, adding a new entry when needed.
@@ -3152,67 +3205,156 @@ void collectElementIds(const TextNode& node, std::int64_t* maximum) {
     }
 }
 
-std::optional<std::pair<std::size_t, std::u16string>> findFormInCatalog(
-    const std::vector<FileRow>& rows, std::u16string_view catalogText,
-    std::u16string_view formWanted);
+/// Владелец формы и его форма, найденные по имени в текущей конфигурации.
+struct ObjectFormSelection {
+    std::size_t formIndex = 0;
+    /// Текст описателя владельца — из него берутся реквизиты и коллекции.
+    std::u16string objectText;
+    std::u16string formUuid;
+    FormOwnerKind kind = FormOwnerKind::None;
+};
 
-/// Находит форму по имени только среди форм указанного справочника.  Формы
-/// разных справочников могут называться одинаково, поэтому поиск по всей базе
-/// выбирает чужую форму.
-bool selectCatalogForm(const std::vector<FileRow>& rows, const std::u16string& catalogWanted,
-                       const std::u16string& formWanted, std::size_t* formIndex,
-                       std::u16string* formUuid, std::u16string* error) {
-    std::u16string catalogText;
-    bool catalogFound = false;
+std::u16string ownerKindTitle(FormOwnerKind kind) {
+    return kind == FormOwnerKind::Document ? u"документа" : u"справочника";
+}
+
+/// Находит форму по имени только среди форм объекта заданного вида.
+/// У справочника и документа могут быть формы с одинаковыми именами
+/// («ФормаЭлемента»), поэтому поиск по всей базе выбрал бы чужую форму.
+bool findObjectForm(const std::vector<FileRow>& rows, FormOwnerKind kindFilter,
+                    std::u16string_view objectWanted, std::u16string_view formWanted,
+                    ObjectFormSelection* selection, std::u16string* error) {
+    bool objectFound = false;
+    FormOwnerKind foundKind = FormOwnerKind::None;
     for (const FileRow& row : rows) {
+        if (row.name == kVersionsFile || row.name == kRootFile) {
+            continue;
+        }
         const std::optional<std::u16string> text = decodePayload(row.stored, nullptr);
         if (!text.has_value()) {
             continue;
         }
-        const std::optional<std::u16string> name = catalogName(*text);
-        if (name.has_value() && v8::base::equalsIgnoreCase(*name, catalogWanted)) {
-            catalogText = *text;
-            catalogFound = true;
-            break;
+        const FormOwnerKind kind = formOwnerKindOf(*text);
+        if (kind == FormOwnerKind::None) {
+            continue;
+        }
+        if (kindFilter != FormOwnerKind::None && kind != kindFilter) {
+            continue;
+        }
+        DescriptorSpans spans;
+        if (!locateDescriptor(*text, row.name, spans, nullptr)) {
+            continue;
+        }
+        if (!v8::base::equalsIgnoreCase(spans.name, objectWanted)) {
+            continue;
+        }
+        objectFound = true;
+        foundKind = kind;
+        const std::vector<std::u16string> forms = formUuidsOfKind(*text, kind);
+        for (const std::u16string& uuid : forms) {
+            const FileRow* form = findFile(rows, uuid);
+            if (form == nullptr) {
+                continue;
+            }
+            const std::optional<std::u16string> formText =
+                decodePayload(form->stored, nullptr);
+            if (!formText.has_value()) {
+                continue;
+            }
+            const std::optional<std::u16string> name = formDescriptorName(*formText);
+            if (!name.has_value() || !v8::base::equalsIgnoreCase(*name, formWanted)) {
+                continue;
+            }
+            for (std::size_t i = 0; i < rows.size(); ++i) {
+                if (rows[i].name == uuid) {
+                    selection->formIndex = i;
+                    break;
+                }
+            }
+            selection->objectText = *text;
+            selection->formUuid = uuid;
+            selection->kind = kind;
+            return true;
         }
     }
-    if (!catalogFound) {
-        setError(error, u"Справочник «" + catalogWanted + u"» не найден");
+    if (!objectFound) {
+        if (kindFilter == FormOwnerKind::Document) {
+            setError(error, u"Документ «" + std::u16string(objectWanted) + u"» не найден");
+        } else if (kindFilter == FormOwnerKind::Catalog) {
+            setError(error, u"Справочник «" + std::u16string(objectWanted) + u"» не найден");
+        } else {
+            setError(error, u"Объект «" + std::u16string(objectWanted) +
+                                u"» (справочник или документ) не найден");
+        }
         return false;
     }
-    const std::optional<std::pair<std::size_t, std::u16string>> form =
-        findFormInCatalog(rows, catalogText, formWanted);
-    if (!form.has_value()) {
-        setError(error, u"Форма «" + formWanted + u"» не найдена у справочника «" +
-                            catalogWanted + u"»");
+    setError(error, u"Форма «" + std::u16string(formWanted) + u"» не найдена у " +
+                        ownerKindTitle(foundKind) + u" «" + std::u16string(objectWanted) +
+                        u"»");
+    return false;
+}
+
+/// Снимает необязательный префикс вида с запроса владельца:
+/// `Документ.<имя>` / `Document.<имя>` / `Справочник.<имя>` /
+/// `Catalog.<имя>`.  Пустой вид — вид в запросе не указан.
+FormOwnerKind takeOwnerKindPrefix(std::u16string* query) {
+    const std::pair<std::u16string_view, FormOwnerKind> prefixes[] = {
+        {u"Документ.", FormOwnerKind::Document},
+        {u"Document.", FormOwnerKind::Document},
+        {u"Справочник.", FormOwnerKind::Catalog},
+        {u"Catalog.", FormOwnerKind::Catalog},
+    };
+    for (const auto& [prefix, kind] : prefixes) {
+        if (query->size() >= prefix.size() &&
+            v8::base::equalsIgnoreCase(std::u16string_view(*query).substr(0, prefix.size()),
+                                       prefix)) {
+            query->erase(0, prefix.size());
+            return kind;
+        }
+    }
+    return FormOwnerKind::None;
+}
+
+/// Находит форму по имени среди форм справочника или документа.  Запрос может
+/// начинаться с вида (`Документ.Заказ`), если у справочника и документа
+/// совпадает имя: без префикса побеждает тот, у кого форма нашлась, — обычно
+/// это и есть открытая в конфигураторе форма.
+bool selectObjectForm(const std::vector<FileRow>& rows, const std::u16string& objectQuery,
+                      const std::u16string& formWanted, std::size_t* formIndex,
+                      std::u16string* formUuid, std::u16string* error,
+                      std::u16string* objectText = nullptr,
+                      FormOwnerKind* kindOut = nullptr) {
+    std::u16string objectWanted = v8::base::trim(objectQuery);
+    const FormOwnerKind kindFilter = takeOwnerKindPrefix(&objectWanted);
+    ObjectFormSelection selection;
+    if (!findObjectForm(rows, kindFilter, objectWanted, v8::base::trim(formWanted),
+                        &selection, error)) {
         return false;
     }
-    *formIndex = form->first;
-    *formUuid = form->second;
+    *formIndex = selection.formIndex;
+    *formUuid = selection.formUuid;
+    if (objectText != nullptr) {
+        *objectText = selection.objectText;
+    }
+    if (kindOut != nullptr) {
+        *kindOut = selection.kind;
+    }
     return true;
 }
 
-/// Находит форму по имени только среди форм указанного справочника.
-/// Имена форм разных справочников могут совпадать, поэтому поиск по всей
-/// базе выбирал бы чужую форму (например, «ФормаЭлемента» у «Организаций»).
-std::optional<std::pair<std::size_t, std::u16string>> findFormInCatalog(
-    const std::vector<FileRow>& rows, std::u16string_view catalogText,
-    std::u16string_view formWanted) {
-    const std::vector<std::u16string> forms = formUuidsOf(catalogText);
-    for (std::size_t i = 0; i < rows.size(); ++i) {
-        if (std::find(forms.begin(), forms.end(), rows[i].name) == forms.end()) {
-            continue;
-        }
-        const std::optional<std::u16string> text = decodePayload(rows[i].stored, nullptr);
-        if (!text.has_value()) {
-            continue;
-        }
-        const std::optional<std::u16string> name = formDescriptorName(*text);
-        if (name.has_value() && v8::base::equalsIgnoreCase(*name, formWanted)) {
-            return std::make_pair(i, rows[i].name);
-        }
+/// Переименование и удаление формы справочника: документные формы правятся
+/// своими писателями (`updateDocumentForm`/`removeDocumentForm`, ADR-0165).
+bool selectCatalogForm(const std::vector<FileRow>& rows, const std::u16string& catalogWanted,
+                       const std::u16string& formWanted, std::size_t* formIndex,
+                       std::u16string* formUuid, std::u16string* error) {
+    ObjectFormSelection selection;
+    if (!findObjectForm(rows, FormOwnerKind::Catalog, v8::base::trim(catalogWanted),
+                        v8::base::trim(formWanted), &selection, error)) {
+        return false;
     }
-    return std::nullopt;
+    *formIndex = selection.formIndex;
+    *formUuid = selection.formUuid;
+    return true;
 }
 
 std::optional<std::size_t> groupIndex(const TextNode& header, std::u16string_view name) {
@@ -3228,49 +3370,93 @@ std::optional<std::size_t> groupIndex(const TextNode& header, std::u16string_vie
     return std::nullopt;
 }
 
-std::optional<std::u16string> catalogAttributeUuid(std::u16string_view catalogText,
-                                                   std::u16string_view name) {
-    // Реквизиты справочника лежат в коллекции cf4abea7-…, а не в первой
-    // попавшейся коллекции с такой же формой записи: у v8reader-форм в
-    // тексте есть и другие `{1,0,UUID}` (например, реквизиты формы/ТЧ).
-    const std::u16string_view attributesMarker =
-        u"cf4abea7-37b2-11d4-940f-008048da11f9";
-    const std::size_t attributesPos = catalogText.find(attributesMarker);
+/// UUID реквизита объекта по имени внутри его коллекции реквизитов.
+/// Справочник и документ хранят реквизиты в разных коллекциях, поэтому маркер
+/// передаётся снаружи: искать `{1,0,UUID}` по всему тексту нельзя — в тексте
+/// есть и другие записи той же формы (реквизиты формы, табличные части).
+std::optional<std::u16string> attributeUuidIn(std::u16string_view text,
+                                              std::u16string_view attributesMarker,
+                                              std::u16string_view name) {
+    const std::size_t attributesPos = text.find(attributesMarker);
     if (attributesPos == std::u16string_view::npos) {
         return std::nullopt;
     }
     const std::u16string marker = u"{1,0,";
     std::size_t pos = attributesPos;
-    while ((pos = catalogText.find(marker, pos)) != std::u16string_view::npos) {
+    while ((pos = text.find(marker, pos)) != std::u16string_view::npos) {
         std::size_t i = pos + marker.size();
         const std::size_t uuidStart = i;
-        while (i < catalogText.size() && catalogText[i] != u'}') {
+        while (i < text.size() && text[i] != u'}') {
             ++i;
         }
-        if (i >= catalogText.size() || i + 2 >= catalogText.size() ||
-            catalogText[i + 1] != u',' || catalogText[i + 2] != u'"') {
+        if (i >= text.size() || i + 2 >= text.size() ||
+            text[i + 1] != u',' || text[i + 2] != u'"') {
             pos += marker.size();
             continue;
         }
-        const std::u16string uuid(catalogText.substr(uuidStart, i - uuidStart));
+        const std::u16string uuid(text.substr(uuidStart, i - uuidStart));
         std::size_t p = i + 3;
         std::u16string value;
-        while (p < catalogText.size()) {
-            if (catalogText[p] == u'"') {
-                if (p + 1 < catalogText.size() && catalogText[p + 1] == u'"') {
+        while (p < text.size()) {
+            if (text[p] == u'"') {
+                if (p + 1 < text.size() && text[p + 1] == u'"') {
                     value.push_back(u'"');
                     p += 2;
                     continue;
                 }
                 break;
             }
-            value.push_back(catalogText[p]);
+            value.push_back(text[p]);
             ++p;
         }
-        if (p < catalogText.size() && value == name) {
+        if (p < text.size() && value == name) {
             return uuid;
         }
         pos += marker.size();
+    }
+    return std::nullopt;
+}
+
+/// Коллекция реквизитов справочника (ADR-0041).
+constexpr std::u16string_view kCatalogAttributesMarker =
+    u"cf4abea7-37b2-11d4-940f-008048da11f9";
+
+std::optional<std::u16string> catalogAttributeUuid(std::u16string_view catalogText,
+                                                   std::u16string_view name) {
+    return attributeUuidIn(catalogText, kCatalogAttributesMarker, name);
+}
+
+std::optional<std::u16string> documentAttributeUuid(std::u16string_view documentText,
+                                                    std::u16string_view name) {
+    // Коллекция реквизитов документа — 45e46cbc-… (ADR-0115).
+    return attributeUuidIn(documentText, u"45e46cbc-3e24-4165-8b7b-cc98a6f80211", name);
+}
+
+/// Код стандартного реквизита в двоичном DataPath поля документа.  Коды
+/// позиционные — слот в списке стандартных реквизитов вида; замер 8.3.27
+/// (УТ 11.5, формы «ПартияМатериаловВЭксплуатации» и «СверкаСДокументами…»):
+/// -2 номер, -3 дата, -4 пометка удаления, -5 ссылка, -6 версия данных,
+/// -7 проведен, -8 движения (поле ввода для движений не создаётся).  У
+/// справочника те же числа означают другое: -2/-3 — код и наименование.
+std::optional<std::u16string> documentStandardPathCode(std::u16string_view name) {
+    const std::pair<std::u16string_view, std::u16string_view> codes[] = {
+        {u"Номер", u"-2"},
+        {u"Number", u"-2"},
+        {u"Дата", u"-3"},
+        {u"Date", u"-3"},
+        {u"ПометкаУдаления", u"-4"},
+        {u"DeletionMark", u"-4"},
+        {u"Ссылка", u"-5"},
+        {u"Ref", u"-5"},
+        {u"ВерсияДанных", u"-6"},
+        {u"DataVersion", u"-6"},
+        {u"Проведен", u"-7"},
+        {u"Posted", u"-7"},
+    };
+    for (const auto& [attribute, code] : codes) {
+        if (v8::base::equalsIgnoreCase(name, attribute)) {
+            return std::u16string(code);
+        }
     }
     return std::nullopt;
 }
@@ -3326,40 +3512,14 @@ bool addFormField(DatabaseEditor& editor, const FormFieldDraft& draft, FormWrite
         return false;
     }
 
-    std::size_t catalogIndex = rows.size();
     std::size_t formIndex = rows.size();
     std::u16string formUuid;
     std::u16string catalogText;
-    for (std::size_t i = 0; i < rows.size(); ++i) {
-        const std::optional<std::u16string> text = decodePayload(rows[i].stored, nullptr);
-        if (!text.has_value()) {
-            continue;
-        }
-        const std::optional<std::u16string> value = catalogName(*text);
-        if (catalogIndex == rows.size() && value.has_value() &&
-            v8::base::equalsIgnoreCase(*value, catalogWanted)) {
-            catalogIndex = i;
-            catalogText = *text;
-        }
-        const std::optional<std::u16string> formName = formDescriptorName(*text);
-        if (formIndex == rows.size() && formName.has_value() &&
-            v8::base::equalsIgnoreCase(*formName, formWanted)) {
-            formIndex = i;
-            formUuid = rows[i].name;
-        }
-    }
-    if (catalogIndex == rows.size()) {
-        setError(error, u"Справочник «" + catalogWanted + u"» не найден");
+    FormOwnerKind ownerKind = FormOwnerKind::None;
+    if (!selectObjectForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error,
+                          &catalogText, &ownerKind)) {
         return false;
     }
-    const auto catalogForm = findFormInCatalog(rows, catalogText, formWanted);
-    if (!catalogForm.has_value()) {
-        setError(error, u"Форма «" + formWanted + u"» не найдена у справочника «" +
-                            catalogWanted + u"»");
-        return false;
-    }
-    formIndex = catalogForm->first;
-    formUuid = catalogForm->second;
     std::size_t payloadIndex = rows.size();
     for (std::size_t i = 0; i < rows.size(); ++i) {
         if (rows[i].name == formUuid + u".0") {
@@ -3437,8 +3597,22 @@ bool addFormField(DatabaseEditor& editor, const FormFieldDraft& draft, FormWrite
         break;
     }
     if (!sourceField.has_value()) {
-        setError(error, u"В базе нет формы с полем ввода для образца");
-        return false;
+        // В базе ещё нет ни одной формы с полем: берём платформенный шаблон
+        // поля, снятый с формы справочника 8.3.27.  Имя, заголовок, id и путь
+        // к данным всё равно заменяются, поэтому шаблон подходит любому виду.
+        TextNode templateRoot;
+        if (!v8::metadata::cf::parseText(
+                v8::base::fromUtf8(detail::kInputFieldTemplate), templateRoot, nullptr)) {
+            setError(error, u"Не удалось разобрать платформенный шаблон поля ввода");
+            return false;
+        }
+        const TextNode* field = findInputField(templateRoot);
+        if (field == nullptr) {
+            setError(error, u"В платформенном шаблоне нет поля ввода");
+            return false;
+        }
+        sourceField = *field;
+        sourceCollection = v8::base::fromUtf8(detail::kInputFieldCollection);
     }
 
     TextNode field = *sourceField;  // copy before modifying the target tree
@@ -3475,7 +3649,26 @@ bool addFormField(DatabaseEditor& editor, const FormFieldDraft& draft, FormWrite
 
     const std::u16string attribute = draft.attribute.empty() ? fieldName : draft.attribute;
     std::u16string pathCode;
-    if (attribute == u"Код" || attribute == u"Code") {
+    if (ownerKind == FormOwnerKind::Document) {
+        // У документа стандартные реквизиты другие: номер и дата.  Остальные
+        // ищутся в коллекции реквизитов документа, а не справочника.
+        if (const std::optional<std::u16string> standard =
+                documentStandardPathCode(attribute);
+            standard.has_value()) {
+            pathCode = *standard;
+        } else {
+            const std::optional<std::u16string> uuid =
+                documentAttributeUuid(catalogText, attribute);
+            if (!uuid.has_value()) {
+                setError(error, u"Реквизит «" + attribute +
+                                    u"» не найден у документа: доступны его реквизиты, "
+                                    u"а из стандартных — Номер, Дата, ПометкаУдаления, "
+                                    u"Ссылка, ВерсияДанных и Проведен");
+                return false;
+            }
+            pathCode = u"0," + *uuid;
+        }
+    } else if (attribute == u"Код" || attribute == u"Code") {
         pathCode = u"-2";
     } else if (attribute == u"Наименование" || attribute == u"Description") {
         pathCode = u"-3";
@@ -3627,7 +3820,7 @@ bool removeFormField(DatabaseEditor& editor, const FormFieldDelete& draft,
             break;
         }
     }
-    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+    if (!selectObjectForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
         return false;
     }
     if (formIndex == rows.size()) {
@@ -3865,7 +4058,7 @@ bool moveFormField(DatabaseEditor& editor, const FormFieldMove& draft, FormWrite
             break;
         }
     }
-    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+    if (!selectObjectForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
         return false;
     }
     if (formIndex == rows.size()) {
@@ -4047,7 +4240,7 @@ bool updateFormField(DatabaseEditor& editor, const FormFieldUpdate& draft,
             break;
         }
     }
-    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+    if (!selectObjectForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
         return false;
     }
     if (formIndex == rows.size()) {
@@ -4292,7 +4485,7 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
             break;
         }
     }
-    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+    if (!selectObjectForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
         return false;
     }
     if (formIndex == rows.size()) {
@@ -4506,7 +4699,7 @@ bool addFormGroup(DatabaseEditor& editor, const FormGroupDraft& draft, FormWrite
             break;
         }
     }
-    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+    if (!selectObjectForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
         return false;
     }
     if (formIndex == rows.size()) {
@@ -4650,7 +4843,7 @@ bool updateFormGroup(DatabaseEditor& editor, const FormGroupUpdate& draft,
             break;
         }
     }
-    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+    if (!selectObjectForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
         return false;
     }
     if (formIndex == rows.size()) {
@@ -4793,7 +4986,7 @@ bool removeFormGroup(DatabaseEditor& editor, const FormGroupDelete& draft,
             break;
         }
     }
-    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+    if (!selectObjectForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
         return false;
     }
     if (formIndex == rows.size()) {
@@ -4923,7 +5116,7 @@ bool moveFormFieldOutOfGroup(DatabaseEditor& editor, const FormFieldGroupOut& dr
             break;
         }
     }
-    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+    if (!selectObjectForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
         return false;
     }
     if (formIndex == rows.size()) {
@@ -5157,7 +5350,7 @@ bool moveFormFieldInGroup(DatabaseEditor& editor, const FormFieldGroupReorder& d
             break;
         }
     }
-    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+    if (!selectObjectForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
         return false;
     }
     if (formIndex == rows.size()) {
@@ -5326,7 +5519,7 @@ bool moveFormFieldToGroup(DatabaseEditor& editor, const FormFieldGroupMove& draf
             break;
         }
     }
-    if (!selectCatalogForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+    if (!selectObjectForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
         return false;
     }
     if (formIndex == rows.size()) {
@@ -6654,12 +6847,12 @@ bool collectAttributeItems(std::u16string_view text, std::vector<ValueSpan>* ite
 
 /// Коллекция реквизитов документа: `45e46cbc-…` (замер ADR-0115).  У
 /// справочника коллекция другая — `cf4abea7-…`, поэтому и разборщик свой.
-constexpr std::u16string_view kDocumentAttributesCollection =
+constexpr std::u16string_view kDocumentAttributesMarker =
     u"45e46cbc-3e24-4165-8b7b-cc98a6f80211";
 
 bool collectDocumentAttributeItems(std::u16string_view text,
                                    std::vector<ValueSpan>* items) {
-    return collectAttributeItemsWith(text, kDocumentAttributesCollection, items);
+    return collectAttributeItemsWith(text, kDocumentAttributesMarker, items);
 }
 
 /// Таблица текущей конфигурации: неприменённая `CONFIGSAVE`, если в ней есть

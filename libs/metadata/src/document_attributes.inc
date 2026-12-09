@@ -235,7 +235,7 @@ bool rewriteDocumentAttributeCollection(std::u16string* text, std::uint32_t coun
                                         ValueSpan countSpan, const std::u16string& replacement,
                                         bool remove, const ValueSpan& removed) {
     if (remove) {
-        std::u16string fresh = u"{" + std::u16string(kDocumentAttributesCollection) + u"," +
+        std::u16string fresh = u"{" + std::u16string(kDocumentAttributesMarker) + u"," +
                                numberText(count > 0 ? count - 1 : 0);
         std::vector<ValueSpan> items;
         if (!collectDocumentAttributeItems(*text, &items)) {
@@ -337,7 +337,7 @@ bool addDocumentAttribute(DatabaseEditor& editor, const DocumentAttributeDraft& 
     ValueSpan list;
     std::uint32_t count = 0;
     ValueSpan countSpan;
-    if (!findAttributeCollectionWith(objectText, kDocumentAttributesCollection, &list, &count,
+    if (!findAttributeCollectionWith(objectText, kDocumentAttributesMarker, &list, &count,
                                      &countSpan)) {
         setError(error, u"В тексте документа «" + spans.name + u"» нет коллекции реквизитов");
         return false;
@@ -520,7 +520,7 @@ bool removeDocumentAttribute(DatabaseEditor& editor, std::u16string_view documen
     ValueSpan list;
     std::uint32_t count = 0;
     ValueSpan countSpan;
-    if (!findAttributeCollectionWith(objectText, kDocumentAttributesCollection, &list, &count,
+    if (!findAttributeCollectionWith(objectText, kDocumentAttributesMarker, &list, &count,
                                      &countSpan)) {
         setError(error, u"В тексте документа «" + spans.name + u"» нет коллекции реквизитов");
         return false;

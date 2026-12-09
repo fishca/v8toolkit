@@ -8942,6 +8942,148 @@ V8_TEST(metadata_document_forms_round_trip) {
     }
 }
 
+V8_TEST(metadata_document_form_add_field) {
+    // Поля формы документа: владелец формы ищется по имени среди документов,
+    // реквизит — в коллекции реквизитов документа, стандартные реквизиты
+    // получают коды платформы (-2 номер, -3 дата), как у формы справочника.
+    TempFile file("document_form_add_field");
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    std::u16string error;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string formUuid;
+    std::u16string attributeUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft document;
+        document.kind = u"Document";
+        document.name = u"Заказ";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, document, &created, &error));
+        v8::metadata::DocumentAttributeDraft attribute;
+        attribute.document = u"Заказ";
+        attribute.name = u"Реквизит1";
+        attribute.kind = v8::metadata::AttributeKind::String;
+        attribute.length = 20;
+        v8::metadata::AttributeResult attributeResult;
+        CHECK(v8::metadata::addDocumentAttribute(*editor, attribute, &attributeResult, &error));
+        attributeUuid = attributeResult.uuid;
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::DocumentFormDraft form;
+        form.document = u"Заказ";
+        form.name = u"ФормаДокумента";
+        CHECK(v8::metadata::addDocumentForm(*editor, form, &formUuid, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::FormFieldDraft field;
+        field.catalog = u"Заказ";
+        field.form = u"ФормаДокумента";
+        field.name = u"ПолеРеквизит1";
+        field.attribute = u"Реквизит1";
+        field.title = u"Поле реквизит 1";
+        v8::metadata::FormWriteResult result;
+        CHECK(v8::metadata::addFormField(*editor, field, &result, &error));
+        CHECK_EQ(result.uuid, formUuid);
+        v8::metadata::FormFieldDraft number = field;
+        number.name = u"ПолеНомер";
+        number.attribute = u"Номер";
+        CHECK(v8::metadata::addFormField(*editor, number, &result, &error));
+        v8::metadata::FormFieldDraft date = field;
+        date.name = u"ПолеДата";
+        date.attribute = u"Дата";
+        CHECK(v8::metadata::addFormField(*editor, date, &result, &error));
+        v8::metadata::FormFieldDraft posted = field;
+        posted.name = u"ПолеПроведен";
+        posted.attribute = u"Проведен";
+        CHECK(v8::metadata::addFormField(*editor, posted, &result, &error));
+        v8::metadata::FormFieldDraft marked = field;
+        marked.name = u"ПолеПометка";
+        marked.attribute = u"ПометкаУдаления";
+        CHECK(v8::metadata::addFormField(*editor, marked, &result, &error));
+        // Реквизита документа нет — понятная ошибка, ничего не пишется.
+        v8::metadata::FormFieldDraft unknown = field;
+        unknown.name = u"ПолеБезРеквизита";
+        unknown.attribute = u"НетТакого";
+        CHECK(!v8::metadata::addFormField(*editor, unknown, &result, &error));
+        CHECK(error.find(u"не найден у документа") != std::u16string::npos);
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        if (staged == nullptr) {
+            return;
+        }
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        std::string text;
+        for (const FileRecord& row : rows) {
+            if (row.name == formUuid + u".0") {
+                text = textOf(row);
+            }
+        }
+        CHECK(!text.empty());
+        CHECK(text.find("\"ПолеРеквизит1\"") != std::string::npos);
+        CHECK(text.find("\"Поле реквизит 1\"") != std::string::npos);
+        CHECK(text.find("{0," + v8::base::toUtf8(attributeUuid) + "}") != std::string::npos);
+        CHECK(text.find("{-2}") != std::string::npos);
+        CHECK(text.find("{-3}") != std::string::npos);
+        // ПометкаУдаления — -4, Проведен — -7 (замер 8.3.27 по форме УТ).
+        CHECK(text.find("{-4}") != std::string::npos);
+        CHECK(text.find("{-7}") != std::string::npos);
+        CHECK(text.find("\"ПолеБезРеквизита\"") == std::string::npos);
+    }
+    // Применение без платформы переносит форму с полями в CONFIG и очищает
+    // неприменённую конфигурацию — как у формы документа (ADR-0165).
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ApplyResult applied;
+        CHECK(v8::metadata::applyStagedConfiguration(*editor, &applied, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* appliedTable = database->findTable(u"CONFIG");
+        CHECK(appliedTable != nullptr);
+        if (appliedTable == nullptr) {
+            return;
+        }
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*appliedTable, rows, &error));
+        std::string text;
+        for (const FileRecord& row : rows) {
+            if (row.name == formUuid + u".0") {
+                text = textOf(row);
+            }
+        }
+        CHECK(text.find("\"ПолеРеквизит1\"") != std::string::npos);
+        CHECK(text.find("{-3}") != std::string::npos);
+    }
+}
+
 V8_TEST(metadata_document_journal_columns_round_trip) {
     TempFile file("document_journal_columns");
     std::u16string error;

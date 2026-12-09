@@ -92,6 +92,10 @@ public:
     /// получает имя выбранной группы и вызывается вместо XML-редактора.
     void setAddFieldHandler(std::function<void(const QString&)> handler);
 
+    /// То же для кнопки «Группа…»: у формы из базы группа пишется в её
+    /// бинарный payload тем же писателем, что у справочника (ADR-0067).
+    void setAddGroupHandler(std::function<void(const QString&)> handler);
+
     /// Сохранение изменённых свойств выбранного элемента в бинарную форму
     /// базы.  Обработчик вызывается кнопкой инспектора; он получает копию
     /// элемента, чтобы MainWindow мог сформировать update-запрос.
@@ -244,6 +248,7 @@ private:
     QPushButton* saveXmlButton_ = nullptr;
     QPushButton* addFieldButton_ = nullptr;
     std::function<void(const QString&)> addFieldHandler_;
+    std::function<void(const QString&)> addGroupHandler_;
     std::function<bool(const v8::form::Item&, QString*)> saveItemHandler_;
     QPushButton* addGroupButton_ = nullptr;
     QPushButton* addFormButton_ = nullptr;

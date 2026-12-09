@@ -280,6 +280,10 @@ int main(int argc, char** argv) {
             i += 3;
             continue;
         }
+        if (argument == QStringLiteral("--add-form-field")) {
+            i += 3;
+            continue;
+        }
         if (argument == QStringLiteral("--add-journal-column")) {
             i += 3;
             continue;
@@ -433,6 +437,28 @@ int main(int argc, char** argv) {
         if (!window.addDocumentFormByName(arguments.at(addDocumentFormIndex + 1),
                                           arguments.at(addDocumentFormIndex + 2),
                                           arguments.at(addDocumentFormIndex + 3))) {
+            catalogFailed = true;
+        }
+    }
+
+    // `--add-form-field <объект> <форма> <поле> [<реквизит>] [<заголовок>]`:
+    // поле ввода в форму справочника или документа тем же путём, что кнопка
+    // «Добавить поле…» у формы из базы (ADR-0063, ADR-0165).
+    const int addFormFieldIndex = arguments.indexOf(QStringLiteral("--add-form-field"));
+    if (addFormFieldIndex >= 0 && addFormFieldIndex + 3 < arguments.size()) {
+        const auto optional = [&arguments, addFormFieldIndex](int offset) {
+            if (addFormFieldIndex + offset >= arguments.size()) {
+                return QString();
+            }
+            const QString value = arguments.at(addFormFieldIndex + offset);
+            // Дальше в командной строке идут флаги: их позиционными
+            // аргументами считать нельзя, иначе «--smoke-test» станет группой.
+            return value.startsWith(QStringLiteral("--")) ? QString() : value;
+        };
+        if (!window.addFormFieldByName(arguments.at(addFormFieldIndex + 1),
+                                       arguments.at(addFormFieldIndex + 2),
+                                       arguments.at(addFormFieldIndex + 3),
+                                       optional(4), optional(5), optional(6))) {
             catalogFailed = true;
         }
     }

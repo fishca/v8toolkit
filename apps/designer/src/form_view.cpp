@@ -632,9 +632,10 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
     elementName_ = elementName;
     selectedItem_ = nullptr;
 
-    QString hint = addFieldHandler_ != nullptr
-                       ? QStringLiteral("Управляемая форма из базы · можно добавлять поля")
-                       : QStringLiteral("Просмотр · управляемая форма из базы · правки в превью");
+    QString hint =
+        addFieldHandler_ != nullptr || addGroupHandler_ != nullptr
+            ? QStringLiteral("Управляемая форма из базы · можно добавлять поля и группы")
+            : QStringLiteral("Просмотр · управляемая форма из базы · правки в превью");
     if (!elementName_.isEmpty()) {
         hint += QStringLiteral(" · элемент ") + elementName_;
     }
@@ -1090,18 +1091,37 @@ void FormView::updateInspector(const v8::form::Item* item) {
     const bool canAddField =
         (xmlSource || addFieldHandler_ != nullptr) &&
         item->type == v8::form::ItemType::Group;
-    const bool canAddGroup = xmlSource && item->type == v8::form::ItemType::Group;
+    // У формы из базы группа пишется в бинарный payload своим писателем: у
+    // справочника и документа он общий (ADR-0067, ADR-0165).
+    const bool canAddGroup =
+        (xmlSource || addGroupHandler_ != nullptr) &&
+        item->type == v8::form::ItemType::Group;
     const bool canAddButton =
         xmlSource && (item->type == v8::form::ItemType::Group ||
                       item->type == v8::form::ItemType::AutoCommandBar);
     if (addFieldButton_ != nullptr) {
         addFieldButton_->setEnabled(canAddField);
+        addFieldButton_->setToolTip(
+            xmlSource || addFieldHandler_ != nullptr
+                ? QStringLiteral("Добавить поле ввода в выбранную группу")
+                : QStringLiteral("Выберите группу или страницу, в которую добавить поле"));
     }
     if (addGroupButton_ != nullptr) {
         addGroupButton_->setEnabled(canAddGroup);
+        addGroupButton_->setToolTip(
+            xmlSource
+                ? QStringLiteral("Добавить обычную группу")
+                : addGroupHandler_ != nullptr
+                      ? QStringLiteral("Добавить обычную группу в выбранную группу")
+                      : QStringLiteral("Добавлять группы можно только в форму из выгрузки "
+                                       "или в форму объекта базы"));
     }
     if (addFormButton_ != nullptr) {
         addFormButton_->setEnabled(canAddButton);
+        addFormButton_->setToolTip(
+            xmlSource
+                ? QStringLiteral("Добавить кнопку со стандартной командой")
+                : QStringLiteral("Кнопки добавляются только в форму из выгрузки"));
     }
     if (removeButton_ != nullptr) {
         removeButton_->setEnabled(xmlSource);
@@ -1365,6 +1385,10 @@ void FormView::setAddFieldHandler(std::function<void(const QString&)> handler) {
     addFieldHandler_ = std::move(handler);
 }
 
+void FormView::setAddGroupHandler(std::function<void(const QString&)> handler) {
+    addGroupHandler_ = std::move(handler);
+}
+
 void FormView::setSaveItemHandler(std::function<bool(const v8::form::Item&, QString*)> handler) {
     saveItemHandler_ = std::move(handler);
     if (selectedItem_ != nullptr) {
@@ -1444,6 +1468,12 @@ void FormView::addFieldToForm() {
 }
 
 void FormView::addGroupToForm() {
+    // Форма из базы: группа пишется в бинарный payload, как поле (ADR-0067).
+    if (addGroupHandler_ != nullptr && selectedItem_ != nullptr &&
+        selectedItem_->type == v8::form::ItemType::Group) {
+        addGroupHandler_(toQString(selectedItem_->name));
+        return;
+    }
     if (selectedItem_ == nullptr ||
         selectedItem_->type != v8::form::ItemType::Group ||
         selectedItem_->id.empty()) {

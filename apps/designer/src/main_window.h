@@ -170,6 +170,12 @@ public:
     /// Smoke-путь: создать пустую форму документа (`--add-document-form`).
     bool addDocumentFormByName(const QString& document, const QString& name,
                                const QString& synonym);
+    /// Smoke-путь правки элементов формы в базе (`--add-form-field`): поле
+    /// ввода в форму справочника или документа, владелец — по имени.
+    bool addFormFieldByName(const QString& objectName, const QString& formName,
+                            const QString& fieldName, const QString& attribute,
+                            const QString& title = QString(),
+                            const QString& group = QString());
 
     /// Smoke-путь: создать графу журнала (`--add-journal-column`).
     bool addDocumentJournalColumnByName(const QString& journal, const QString& name,
@@ -407,12 +413,15 @@ private:
     void selectCfObjectNode(const v8::metadata::cf::Object& object);
     /// Opens a parsed managed form in its own read-only tab.  `objectInfo`
     /// описывает объект метаданных: по нему двоичная форма из базы получает
-    /// подписи реквизитов вместо UUID.
+    /// подписи реквизитов вместо UUID.  `catalogName`/`documentName` называют
+    /// владельца формы: если он известен, форма из базы получает обработчики
+    /// правки элементов (поле, группа, свойства), как у формы справочника.
     void openFormTab(const QString& title, const QString& elementName,
                      const std::vector<std::uint8_t>& payload,
                      const QString& catalogName = QString(),
                      const QString& formName = QString(),
-                     const v8::form::ObjectInfo* objectInfo = nullptr);
+                     const v8::form::ObjectInfo* objectInfo = nullptr,
+                     const QString& documentName = QString());
     /// Opens a spreadsheet document (MXL) in its own read-only tab; binary
     /// templates are shown as a hex preview.
     void openTemplateTab(const QString& title, const QString& elementName,
@@ -457,23 +466,34 @@ private:
     void createDocumentFormFromDump(const QString& documentName);
     void renameDocumentForm(const QString& documentName, const QString& formName);
     void deleteDocumentForm(const QString& documentName, const QString& formName);
-    void addFieldToFormInDatabase(const QString& catalogName, const QString& formName,
+    void addFieldToFormInDatabase(const QString& objectName, const QString& formName,
                                   const QString& suggestedGroup = QString());
     /// Сохраняет свойства элемента формы, изменённые Object Inspector, в
     /// бинарный payload.  Возвращает false и текст ошибки для диалога.
-    bool updateFormItemInDatabase(const QString& catalogName, const QString& formName,
+    bool updateFormItemInDatabase(const QString& objectName, const QString& formName,
                                   const v8::form::Item& item, QString* error);
-    void removeFieldFromFormInDatabase(const QString& catalogName, const QString& formName);
-    void moveFieldInFormInDatabase(const QString& catalogName, const QString& formName,
+    void removeFieldFromFormInDatabase(const QString& objectName, const QString& formName);
+    void moveFieldInFormInDatabase(const QString& objectName, const QString& formName,
                                    bool up);
-    void editFieldInFormDatabase(const QString& catalogName, const QString& formName);
-    void addGroupToFormInDatabase(const QString& catalogName, const QString& formName);
-    void moveFieldToGroupInDatabase(const QString& catalogName, const QString& formName);
-    void moveFieldOutOfGroupInDatabase(const QString& catalogName, const QString& formName);
-    void moveFieldInGroupInDatabase(const QString& catalogName, const QString& formName,
+    void editFieldInFormDatabase(const QString& objectName, const QString& formName);
+    /// Общая запись поля формы (диалог и smoke-путь): staged-конфигурация,
+    /// применение без платформы и обновление открытой вкладки.  Ошибка
+    /// возвращается текстом, чтобы вызвать диалог или сообщение в «Сообщения».
+    bool writeFieldToFormInDatabase(const QString& objectName, const QString& formName,
+                                    const QString& fieldName, const QString& attribute,
+                                    const QString& title, const QString& groupName,
+                                    QString* error);
+    void addGroupToFormInDatabase(const QString& objectName, const QString& formName);
+    void moveFieldToGroupInDatabase(const QString& objectName, const QString& formName);
+    void moveFieldOutOfGroupInDatabase(const QString& objectName, const QString& formName);
+    void moveFieldInGroupInDatabase(const QString& objectName, const QString& formName,
                                     bool up);
-    void renameGroupInDatabase(const QString& catalogName, const QString& formName);
-    void deleteGroupInDatabase(const QString& catalogName, const QString& formName);
+    void renameGroupInDatabase(const QString& objectName, const QString& formName);
+    void deleteGroupInDatabase(const QString& objectName, const QString& formName);
+    /// Пункты правки элементов формы в контекстном меню её узла: общие для
+    /// формы справочника и документа — писатели ищут владельца по имени.
+    void addFormElementsMenu(QMenu& menu, const QString& objectName,
+                             const QString& formName);
     /// Ветка коллекции — «Справочники» по каталогу 1С, а не по подписи: у
     /// пустой конфигурации ветка есть, а коллекции в файле нет.
     bool isCatalogBranch(const QTreeWidgetItem* item) const;
