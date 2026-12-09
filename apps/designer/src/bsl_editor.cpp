@@ -26,7 +26,7 @@ int foldMarkerSize(const QFontMetrics& metrics) {
     return qBound(9, metrics.height() - 5, 13);
 }
 
-/// Ширина левой колонки под маркеры: квадратик и поля вокруг него.
+/// Ширина колонки под маркеры: квадратик и поля вокруг него.
 int foldLaneWidth(const QFontMetrics& metrics) {
     return foldMarkerSize(metrics) + 8;
 }
@@ -130,10 +130,10 @@ void BslEditor::paintGutter(QWidget* gutter, QPaintEvent* event) {
     const int viewportTop = event->rect().top();
     const int viewportBottom = event->rect().bottom();
     const QFontMetrics metrics(font());
-    // Слева — колонка маркеров сворачивания, справа от неё — номера строк.
+    // Слева — номера строк, правее, у самой линии, — маркеры сворачивания.
     const int foldLane = qMax(0, gutterWidth_ - lineNumberWidth_);
     const int markerSize = foldMarkerSize(metrics);
-    const int markerCenterX = foldLane / 2;
+    const int markerCenterX = lineNumberWidth_ + foldLane / 2;
     QColor numberColor = palette().color(QPalette::Text);
     numberColor.setAlpha(130);
     QColor frameColor = palette().color(QPalette::Text);
@@ -144,8 +144,7 @@ void BslEditor::paintGutter(QWidget* gutter, QPaintEvent* event) {
     while (block.isValid() && top <= viewportBottom) {
         if (block.isVisible() && bottom >= viewportTop) {
             painter.setPen(numberColor);
-            painter.drawText(QRect(foldLane, top, qMax(0, lineNumberWidth_ - 7),
-                                   metrics.height()),
+            painter.drawText(QRect(0, top, qMax(0, lineNumberWidth_ - 6), metrics.height()),
                              Qt::AlignRight | Qt::AlignVCenter,
                              QString::number(block.blockNumber() + 1));
 
@@ -188,8 +187,8 @@ void BslEditor::mousePressInGutter(const QPoint& position) {
     if (line < 0) {
         return;
     }
-    // Сворачивание — только квадратик в левой колонке; номера строк не кнопки.
-    if (position.x() >= qMax(0, gutterWidth_ - lineNumberWidth_)) {
+    // Сворачивание — только квадратик в правой колонке; номера строк не кнопки.
+    if (position.x() < lineNumberWidth_) {
         return;
     }
     toggleFoldAtLine(line);
