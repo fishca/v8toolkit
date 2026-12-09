@@ -12,7 +12,7 @@ class QPaintEvent;
 ///
 /// Стандартные контролы (кнопки, поля, меню, доки, деревья) рисует сам
 /// Qlementine QStyle, поэтому здесь только то, чего в QSS-мире требовали
-/// селекторы: шапка приложения, карточки панелей, разделитель и главная кнопка
+/// селекторы: карточки панелей, разделитель, поле поиска и главная кнопка
 /// команды.  Цвета собственной отрисовки берутся из `shell::tokens()`, подписи —
 /// из ролей текста Qlementine: светлая и тёмная половины меняются без
 /// перезапуска и без единой строки QSS.
@@ -57,27 +57,6 @@ public:
 
 protected:
     void paintEvent(QPaintEvent* event) override;
-};
-
-/// Верхняя панель приложения: иконка, название, подпись и переключатель
-/// светлой/тёмной половины.
-class HeaderBar : public QWidget {
-public:
-    explicit HeaderBar(QWidget* parent = nullptr);
-
-    void setSubtitle(const QString& text);
-    QPushButton* themeButton() const { return themeButton_; }
-
-    /// Перечитывает шрифты и цвета после смены гаммы или оформления.
-    void refreshAppearance();
-
-protected:
-    void paintEvent(QPaintEvent* event) override;
-
-private:
-    QLabel* title_ = nullptr;
-    QLabel* subtitle_ = nullptr;
-    QPushButton* themeButton_ = nullptr;
 };
 
 /// Карточка панели: слой Main1 со скруглением и тонкой рамкой темы.

@@ -25,17 +25,11 @@ class QLineEdit;
 class QMenu;
 class QPlainTextEdit;
 class QPoint;
-class QPushButton;
 class QStackedWidget;
 class QTabWidget;
 class QTableWidget;
-class QToolBar;
 class QTreeWidget;
 class QTreeWidgetItem;
-
-namespace v8::shell {
-class HeaderBar;
-} // namespace v8::shell
 
 namespace v8::form {
 struct Item;
@@ -350,8 +344,6 @@ private:
     void toggleAppearance();
     void chooseFormTheme(const QString& id);
     void updateThemeChecks();
-    /// Подпись справа в командной панели: модуль, форма, галерея или свойства.
-    void updateCommandHint();
     void openDatabase();
     void openDatabaseFolder();
     /// Создаёт пустую файловую базу без платформы 1С (ADR-0084) и открывает её.
@@ -394,7 +386,6 @@ private:
     void showMessagesDock();
     /// Показать свойства метаданных в док-инспекторе (не в центральной вкладке).
     void showMetadataInspector(const QString& title = {});
-    void updatePageChrome();
     void updateDesignerTabTitle(FormDesigner* designer);
     /// Дерево запуска без базы: корень «Конфигурация» и стандартные ветки 1С
     /// без объектов (ADR-0081, ADR-0082).
@@ -588,9 +579,6 @@ private:
     QTreeWidget* tree_ = nullptr;
     QLineEdit* treeFilter_ = nullptr;
     QLabel* treeHint_ = nullptr;
-    /// Контекст командной строки («BSL · модуль», «Форма · конструктор»…).
-    /// Живёт в подписи шапки: отдельная метка в панели не помещалась в 1280 px.
-    QString commandHintText_;
     QWidget* navPanel_ = nullptr;
     QDockWidget* metadataDock_ = nullptr;
     QDockWidget* structureDock_ = nullptr;
@@ -609,30 +597,17 @@ private:
     QAction* inspectorDockAction_ = nullptr;
     QAction* metadataDockAction_ = nullptr;
     QAction* outputDockAction_ = nullptr;
-    QWidget* normalCommands_ = nullptr;
-    QWidget* designerCommands_ = nullptr;
-    QStackedWidget* commandStack_ = nullptr;
-    QToolBar* commandToolBar_ = nullptr;
-    v8::shell::HeaderBar* header_ = nullptr;
-    QLabel* designerHint_ = nullptr;
-    QPushButton* designerSaveButton_ = nullptr;
-    QPushButton* designerUndoButton_ = nullptr;
-    QPushButton* designerRedoButton_ = nullptr;
-    QPushButton* designerDeleteButton_ = nullptr;
-    QPushButton* designerDuplicateButton_ = nullptr;
     QAction* newFormAction_ = nullptr;
     QAction* openFormAction_ = nullptr;
     QAction* saveFormAction_ = nullptr;
     QAction* saveModuleAction_ = nullptr;
     QAction* updateDbAction_ = nullptr;
-    QPushButton* updateDbButton_ = nullptr;
     QAction* saveFormAsAction_ = nullptr;
     QAction* closeFormAction_ = nullptr;
     QAction* undoFormAction_ = nullptr;
     QAction* redoFormAction_ = nullptr;
     QAction* deleteFormAction_ = nullptr;
     QAction* duplicateFormAction_ = nullptr;
-    QPushButton* themeButton_ = nullptr;
     QLabel* themeStatus_ = nullptr;
     /// Подпись сборки в строке состояния: отличает запущенный exe от соседней
     /// старой сборки (ADR-0128).

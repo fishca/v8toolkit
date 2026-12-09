@@ -8,6 +8,7 @@
 #endif
 
 #include <QApplication>
+#include <QAction>
 #include <QByteArray>
 #include <QCoreApplication>
 #include <QDebug>
@@ -20,7 +21,6 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
-#include <QPushButton>
 #include <QScrollArea>
 #include <QStringList>
 #include <QTimer>
@@ -185,12 +185,12 @@ int main(int argc, char** argv) {
     // атрибут применить некуда.
     v8::shell::applyWindowFrame(&window);
 
-    // Смоук-переключатель темы: нажимает ту же кнопку, что и пользователь,
-    // поэтому проверяет полный путь «кнопка → перекраска → пересборка».
+    // Смоук-переключатель темы: включает тот же пункт меню, что и пользователь,
+    // поэтому проверяет полный путь «пункт → перекраска → пересборка» (ADR-0169).
     if (arguments.contains(QStringLiteral("--toggle-appearance"))) {
         QTimer::singleShot(250, &window, [&window] {
-            if (auto* button = window.findChild<QPushButton*>(QStringLiteral("themeButton"))) {
-                button->click();
+            if (auto* action = window.findChild<QAction*>(QStringLiteral("darkAppearanceAction"))) {
+                action->trigger();
             }
         });
     }
@@ -1013,7 +1013,7 @@ int main(int argc, char** argv) {
             QCoreApplication::quit();
         });
     } else if (arguments.contains(QStringLiteral("--smoke-test"))) {
-        QTimer::singleShot(150, &application, [&application, catalogFailed] {
+        QTimer::singleShot(150, &application, [&application, &window, catalogFailed] {
             // Смоук проверяет и оформление: глобальной QSS быть не должно, а
             // стиль — Qlementine (если он собран).  Иначе регресс «вернули
             // таблицу стилей» заметят только глазами по снимку.
@@ -1031,7 +1031,23 @@ int main(int argc, char** argv) {
                 qWarning("v8designer: стиль %s вместо Qlementine",
                          qUtf8Printable(v8::shell::currentInterfaceStyle()));
             }
-            application.exit(catalogFailed || !styleSheetFree || !qlementine ? 1 : 0);
+            // Оболочка без шапки и командной панели (ADR-0169): команды окна
+            // живут в пункте меню «Конфигуратор», там же пункт темы, который
+            // нажимает `--toggle-appearance`.
+            bool commandMenu = false;
+            for (QAction* action : window.menuBar()->actions()) {
+                if (action->menu() != nullptr &&
+                    QString(action->text()).remove(QChar('&')) ==
+                        QStringLiteral("Конфигуратор")) {
+                    commandMenu = true;
+                    break;
+                }
+            }
+            if (!commandMenu) {
+                qWarning("v8designer: в главном меню нет пункта «Конфигуратор»");
+            }
+            application.exit(catalogFailed || !styleSheetFree || !qlementine || !commandMenu ? 1
+                                                                                           : 0);
         });
     }
 

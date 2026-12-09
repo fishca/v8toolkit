@@ -78,7 +78,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0077](0077-object-inspector.md) | Object Inspector для элементов управляемой формы | implemented |
 | [0078](0078-dockable-metadata-tree.md) | Док-панели дерева, инспектора и сообщений, компактная оболочка | implemented |
 | [0079](0079-metadata-properties-inspector.md) | Свойства метаданных — в инспекторе объектов | implemented |
-| [0080](0080-command-toolbar.md) | Командная панель под основным меню | implemented |
+| [0080](0080-command-toolbar.md) | Командная панель под основным меню | implemented; панель убрана в [0169](0169-command-menu-instead-of-header.md) |
 | [0081](0081-empty-tree-at-startup.md) | Пустое дерево при запуске без базы, корень «Конфигурация» | superseded by [0082](0082-empty-tree-standard-branches.md) в части веток |
 | [0082](0082-empty-tree-standard-branches.md) | Стандартные ветки 1С в дереве при запуске без базы | implemented |
 | [0083](0083-classic-menu-tab.md) | Классическое меню: вкладка верхнего пункта соединена с выпадающим списком | заменён [0124](0124-qlementine-style.md): меню рисует Qlementine |
@@ -122,7 +122,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0121](0121-accounting-registers.md) | Регистры бухгалтерии без платформы | implemented |
 | [0122](0122-exchange-plan-node-table.md) | Таблица узлов плана обмена создаётся движком | implemented |
 | [0123](0123-chart-of-characteristic-types.md) | Планы видов характеристик без платформы | implemented |
-| [0124](0124-qlementine-style.md) | Qlementine — оболочка и диалоги конфигуратора целиком | implemented |
+| [0124](0124-qlementine-style.md) | Qlementine — оболочка и диалоги конфигуратора целиком | implemented; шапка приложения убрана в [0169](0169-command-menu-instead-of-header.md) |
 | [0125](0125-form-grid-layout.md) | Полная сетка управляемой формы: растяжения, колонки и прокрутка | implemented |
 | [0126](0126-field-widths-and-captions.md) | Ширины полей, колонка подписей и пустая таблица как в 1С | implemented, дополнен [0127](0127-form-metadata-and-footer.md) |
 | [0127](0127-form-metadata-and-footer.md) | Синонимы реквизитов, подвал и командная панель формы как в 1С | implemented, ограничения по двоичной форме сняты в [0131](0131-binary-form-attributes-and-popup.md) |
@@ -167,6 +167,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0166](0166-document-form-elements.md) | Элементы формы документа: поля и группы правятся без Конфигуратора, коды стандартных реквизитов документа в DataPath, шаблон первого поля | accepted, дополняет [0165](0165-document-forms.md), использует [0063](0063-form-add-field-in-database.md) и [0067](0067-form-add-group.md) |
 | [0167](0167-form-panels-in-docks.md) | Панели формы — в док-панелях оболочки | implemented, дополняет [0023](0023-form-designer.md), [0087](0087-mdi-workspace.md) и [0124](0124-qlementine-style.md) |
 | [0168](0168-form-structure-editing.md) | Правка формы из дерева структуры — жестами 1С | implemented, дополняет [0023](0023-form-designer.md), [0167](0167-form-panels-in-docks.md); меняет способ вызова команд [0053](0053-form-structure-edit.md), [0055](0055-form-group-create.md), [0075](0075-form-view-add-field-database.md) |
+| [0169](0169-command-menu-instead-of-header.md) | Команды — в меню «Конфигуратор», шапки приложения нет | implemented, заменяет в части шапки [0124](0124-qlementine-style.md) и в части командной панели [0080](0080-command-toolbar.md) |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

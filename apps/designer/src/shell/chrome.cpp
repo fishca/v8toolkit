@@ -3,8 +3,6 @@
 #include "theme.h"
 
 #include <QFont>
-#include <QHBoxLayout>
-#include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QPalette>
@@ -118,58 +116,6 @@ void AccentButton::paintEvent(QPaintEvent* event) {
     painter.setPen(foreground);
     painter.setFont(v8::shell::font(13, true));
     painter.drawText(rect(), Qt::AlignCenter | Qt::TextSingleLine, text());
-}
-
-HeaderBar::HeaderBar(QWidget* parent) : QWidget(parent) {
-    setObjectName(QStringLiteral("appHeader"));
-    auto* layout = new QHBoxLayout(this);
-    const int pad = spacing();
-    layout->setContentsMargins(pad + 6, pad, pad + 6, pad);
-    layout->setSpacing(pad + 2);
-
-    auto* icon = new QLabel(this);
-    icon->setPixmap(QIcon(QStringLiteral(":/icons/v8toolkit_32.png")).pixmap(24, 24));
-    icon->setFixedSize(24, 24);
-    layout->addWidget(icon);
-
-    auto* titles = new QVBoxLayout();
-    titles->setContentsMargins(0, 0, 0, 0);
-    titles->setSpacing(1);
-    title_ = label(QStringLiteral("Конфигуратор"), LabelRole::Section, this);
-    subtitle_ = label(QString(), LabelRole::Hint, this);
-    titles->addWidget(title_);
-    titles->addWidget(subtitle_);
-    layout->addLayout(titles);
-    layout->addStretch(1);
-
-    themeButton_ = new QPushButton(this);
-    themeButton_->setObjectName(QStringLiteral("themeButton"));
-    themeButton_->setCursor(Qt::PointingHandCursor);
-    layout->addWidget(themeButton_);
-
-    refreshAppearance();
-}
-
-void HeaderBar::setSubtitle(const QString& text) {
-    if (subtitle_ != nullptr) {
-        subtitle_->setText(text);
-    }
-}
-
-void HeaderBar::refreshAppearance() {
-    // Шрифт и цвет подписей — из ролей Qlementine: они обновились вместе с
-    // палитрой приложения, здесь остаётся только перерисовать полосу.
-    update();
-}
-
-void HeaderBar::paintEvent(QPaintEvent* event) {
-    Q_UNUSED(event);
-    QPainter painter(this);
-    painter.fillRect(rect(), tokens().window);
-    // Разделитель под шапкой того же веса, что линия заголовка дока в
-    // Qlementine: шапка читается отдельной полосой.
-    painter.setPen(tokens().stroke);
-    painter.drawLine(rect().bottomLeft(), rect().bottomRight());
 }
 
 Card::Card(QWidget* parent) : QWidget(parent) {

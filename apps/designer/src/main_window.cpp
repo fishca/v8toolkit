@@ -20,7 +20,6 @@
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QGuiApplication>
-#include <QHBoxLayout>
 #include <QHash>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -41,7 +40,6 @@
 #include <QPushButton>
 #include <QSet>
 #include <QSize>
-#include <QSizePolicy>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStatusBar>
@@ -54,8 +52,6 @@
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
-#include <QToolBar>
-#include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QTreeWidgetItemIterator>
@@ -508,9 +504,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     createObjectInspectorDock();
     restoreUiState();
     populateEmptyTree();
-    updateCommandHint();
     updateDesignerActions();
-    updatePageChrome();
 
     statusBar()->setObjectName(QStringLiteral("mainStatus"));
     // Подпись сборки — первое, что нужно при разборе снимка экрана: по ней
@@ -731,13 +725,6 @@ void MainWindow::buildMenu() {
         }
     });
     viewMenu->addSeparator();
-
-    darkAction_ = viewMenu->addAction(QStringLiteral("Тёмное оформление"));
-    darkAction_->setCheckable(true);
-    darkAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+D")));
-    connect(darkAction_, &QAction::triggered, this, [this] { toggleAppearance(); });
-
-    viewMenu->addSeparator();
     QMenu* themesMenu = viewMenu->addMenu(QStringLiteral("Гамма формы"));
     auto* themesGroup = new QActionGroup(this);
     themesGroup->setExclusive(true);
@@ -755,10 +742,6 @@ void MainWindow::buildMenu() {
     // а оформление меняется светлой/тёмной половиной и гаммой формы.
 
     viewMenu->addSeparator();
-    QAction* galleryAction = viewMenu->addAction(QStringLiteral("Галерея элементов управления"));
-    galleryAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+G")));
-    connect(galleryAction, &QAction::triggered, this, [this] { openControlGallery(); });
-
     QAction* treeSpacingAction = viewMenu->addAction(QStringLiteral("Интервал в дереве…"));
     connect(treeSpacingAction, &QAction::triggered, this, [this] {
         bool accepted = false;
@@ -777,24 +760,46 @@ void MainWindow::buildMenu() {
         appendOutput(QStringLiteral("Высота строки дерева: %1 px").arg(value));
     });
 
-    QMenu* configurationMenu = menuBar()->addMenu(QStringLiteral("&Конфигурация"));
-    updateDbAction_ = configurationMenu->addAction(
+    // Все команды окна — в одном пункте меню «Конфигуратор» (ADR-0169): в
+    // командной панели они отнимали строку у документов, а меню «Конфигурация»
+    // держало только три из них.  Порядок пунктов повторяет прежнюю панель.
+    QMenu* configuratorMenu = menuBar()->addMenu(QStringLiteral("&Конфигуратор"));
+    QAction* runAction = configuratorMenu->addAction(QStringLiteral("Выполнить модуль"));
+    runAction->setShortcut(QKeySequence(Qt::Key_F5));
+    connect(runAction, &QAction::triggered, this, [this] { runModule(); });
+
+    QAction* checkAction = configuratorMenu->addAction(QStringLiteral("Проверить синтаксис"));
+    checkAction->setShortcut(QKeySequence(Qt::Key_F7));
+    connect(checkAction, &QAction::triggered, this, [this] { checkModule(); });
+
+    configuratorMenu->addSeparator();
+    updateDbAction_ = configuratorMenu->addAction(
         QStringLiteral("Обновить конфигурацию базы данных"));
     updateDbAction_->setEnabled(false);
+    updateDbAction_->setToolTip(
+        QStringLiteral("Применить неприменённую конфигурацию: перестроит таблицы так же, "
+                       "как «Обновить конфигурацию базы данных» в 1С"));
     connect(updateDbAction_, &QAction::triggered, this, [this] {
         QString error;
         if (!updateDatabaseConfiguration(&error)) {
             QMessageBox::warning(this, QStringLiteral("Обновление конфигурации"), error);
         }
     });
-    configurationMenu->addSeparator();
-    QAction* runAction = configurationMenu->addAction(QStringLiteral("Выполнить модуль"));
-    runAction->setShortcut(QKeySequence(Qt::Key_F5));
-    connect(runAction, &QAction::triggered, this, [this] { runModule(); });
 
-    QAction* checkAction = configurationMenu->addAction(QStringLiteral("Проверить синтаксис"));
-    checkAction->setShortcut(QKeySequence(Qt::Key_F7));
-    connect(checkAction, &QAction::triggered, this, [this] { checkModule(); });
+    configuratorMenu->addSeparator();
+    QAction* galleryAction =
+        configuratorMenu->addAction(QStringLiteral("Галерея элементов управления"));
+    galleryAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+G")));
+    connect(galleryAction, &QAction::triggered, this, [this] { openControlGallery(); });
+
+    // Тема — здесь же: кнопка в шапке убрана, и переключение половины
+    // оформления живёт пунктом меню с тем же ярлыком (ADR-0169).
+    configuratorMenu->addSeparator();
+    darkAction_ = configuratorMenu->addAction(QStringLiteral("Тёмное оформление"));
+    darkAction_->setObjectName(QStringLiteral("darkAppearanceAction"));
+    darkAction_->setCheckable(true);
+    darkAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+D")));
+    connect(darkAction_, &QAction::triggered, this, [this] { toggleAppearance(); });
 
     QMenu* serviceMenu = menuBar()->addMenu(QStringLiteral("&Сервис"));
     serviceMenu->setToolTipsVisible(true);
@@ -877,138 +882,6 @@ void MainWindow::buildCentralWidget() {
     auto* rootLayout = new QVBoxLayout(root);
     rootLayout->setContentsMargins(0, 0, 0, 0);
     rootLayout->setSpacing(0);
-
-    // Шапка приложения: иконка, название, подпись и переключатель оформления.
-    // Всё остальное в оболочке рисует тема Qlementine (ADR-0124).
-    header_ = new v8::shell::HeaderBar(root);
-    themeButton_ = header_->themeButton();
-    connect(themeButton_, &QPushButton::clicked, this, [this] { toggleAppearance(); });
-    rootLayout->addWidget(header_);
-
-    // Командная панель переключается между обычными действиями и действиями
-    // конструктора форм: две страницы QStackedWidget, чтобы не плодить вторую
-    // панель над вкладкой.  Панель именно QToolBar: при нехватке ширины она
-    // прячет хвост в кнопку «>>», а не тянет за собой минимальную ширину окна.
-    commandStack_ = new QStackedWidget(this);
-    commandStack_->setObjectName(QStringLiteral("commandBarStack"));
-
-    normalCommands_ = new QWidget(commandStack_);
-    auto* normalLayout = new QHBoxLayout(normalCommands_);
-    normalLayout->setContentsMargins(0, 0, 0, 0);
-    normalLayout->setSpacing(4);
-
-    auto* runButton = new v8::shell::AccentButton(QStringLiteral("Выполнить (F5)"), normalCommands_);
-    runButton->setShortcut(QKeySequence(Qt::Key_F5));
-    connect(runButton, &QPushButton::clicked, this, [this] { runModule(); });
-
-    updateDbButton_ = new QPushButton(QStringLiteral("Обновить БД"), normalCommands_);
-    updateDbButton_->setToolTip(
-        QStringLiteral("Применить неприменённую конфигурацию: перестроит таблицы так же, "
-                       "как «Обновить конфигурацию базы данных» в 1С"));
-    updateDbButton_->setEnabled(false);
-    connect(updateDbButton_, &QPushButton::clicked, this, [this] {
-        QString error;
-        if (!updateDatabaseConfiguration(&error)) {
-            QMessageBox::warning(this, QStringLiteral("Обновление конфигурации"), error);
-        }
-    });
-    auto* checkButton = new QPushButton(QStringLiteral("Проверить (F7)"), normalCommands_);
-    checkButton->setObjectName(QStringLiteral("secondaryButton"));
-    checkButton->setShortcut(QKeySequence(Qt::Key_F7));
-    checkButton->setCursor(Qt::PointingHandCursor);
-    connect(checkButton, &QPushButton::clicked, this, [this] { checkModule(); });
-
-    auto* galleryButton = new QPushButton(QStringLiteral("Галерея"), normalCommands_);
-    galleryButton->setObjectName(QStringLiteral("secondaryButton"));
-    galleryButton->setCursor(Qt::PointingHandCursor);
-    connect(galleryButton, &QPushButton::clicked, this, [this] { openControlGallery(); });
-
-    normalLayout->addWidget(runButton);
-    normalLayout->addWidget(checkButton);
-    updateDbButton_->setObjectName(QStringLiteral("secondaryButton"));
-    updateDbButton_->setCursor(Qt::PointingHandCursor);
-    normalLayout->addWidget(updateDbButton_);
-    normalLayout->addSpacing(4);
-    normalLayout->addWidget(galleryButton);
-
-    designerCommands_ = new QWidget(commandStack_);
-    auto* designerLayout = new QHBoxLayout(designerCommands_);
-    designerLayout->setContentsMargins(0, 0, 0, 0);
-    designerLayout->setSpacing(4);
-
-    auto* saveButton = new v8::shell::AccentButton(QStringLiteral("Сохранить"), designerCommands_);
-    connect(saveButton, &QPushButton::clicked, this, [this] { saveCurrentForm(); });
-    designerSaveButton_ = saveButton;
-
-    auto* undoButton = new QPushButton(QStringLiteral("Отменить"), designerCommands_);
-    undoButton->setObjectName(QStringLiteral("secondaryButton"));
-    undoButton->setCursor(Qt::PointingHandCursor);
-    connect(undoButton, &QPushButton::clicked, this, [this] {
-        if (auto* designer = currentDesigner()) {
-            designer->undo();
-        }
-    });
-    designerUndoButton_ = undoButton;
-
-    auto* redoButton = new QPushButton(QStringLiteral("Повторить"), designerCommands_);
-    redoButton->setObjectName(QStringLiteral("secondaryButton"));
-    redoButton->setCursor(Qt::PointingHandCursor);
-    connect(redoButton, &QPushButton::clicked, this, [this] {
-        if (auto* designer = currentDesigner()) {
-            designer->redo();
-        }
-    });
-    designerRedoButton_ = redoButton;
-
-    auto* deleteButton = new QPushButton(QStringLiteral("Удалить"), designerCommands_);
-    deleteButton->setObjectName(QStringLiteral("secondaryButton"));
-    deleteButton->setCursor(Qt::PointingHandCursor);
-    connect(deleteButton, &QPushButton::clicked, this, [this] {
-        if (auto* designer = currentDesigner()) {
-            designer->deleteSelected();
-        }
-    });
-    designerDeleteButton_ = deleteButton;
-
-    auto* duplicateButton = new QPushButton(QStringLiteral("Дублировать"), designerCommands_);
-    duplicateButton->setObjectName(QStringLiteral("secondaryButton"));
-    duplicateButton->setCursor(Qt::PointingHandCursor);
-    connect(duplicateButton, &QPushButton::clicked, this, [this] {
-        if (auto* designer = currentDesigner()) {
-            designer->duplicateSelected();
-        }
-    });
-    designerDuplicateButton_ = duplicateButton;
-
-    designerHint_ = new QLabel(QStringLiteral("Форма"), designerCommands_);
-    designerHint_->setObjectName(QStringLiteral("commandHint"));
-
-    designerLayout->addWidget(saveButton);
-    designerLayout->addWidget(undoButton);
-    designerLayout->addWidget(redoButton);
-    designerLayout->addSpacing(4);
-    designerLayout->addWidget(deleteButton);
-    designerLayout->addWidget(duplicateButton);
-    designerLayout->addSpacing(6);
-    designerLayout->addWidget(designerHint_);
-
-    commandStack_->addWidget(normalCommands_);
-    commandStack_->addWidget(designerCommands_);
-    commandStack_->setCurrentWidget(normalCommands_);
-
-    // Панель именно QToolBar: при нехватке ширины она прячет хвост в кнопку
-    // «>>», а не тянет за собой минимальную ширину окна.
-    commandToolBar_ = new QToolBar(QStringLiteral("Команды"), root);
-    commandToolBar_->setObjectName(QStringLiteral("mainCommandBar"));
-    commandToolBar_->setMovable(false);
-    commandToolBar_->setFloatable(false);
-    commandToolBar_->setIconSize(QSize(16, 16));
-    commandToolBar_->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    commandToolBar_->addWidget(commandStack_);
-    auto* toolbarSpacer = new QWidget(commandToolBar_);
-    toolbarSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    commandToolBar_->addWidget(toolbarSpacer);
-    rootLayout->addWidget(commandToolBar_);
 
     auto* content = new QWidget(root);
     auto* contentLayout = new QVBoxLayout(content);
@@ -1167,8 +1040,6 @@ void MainWindow::buildCentralWidget() {
         if (moduleTabEditors_.contains(current)) {
             lastModuleTab_ = current;
         }
-        updateCommandHint();
-        updatePageChrome();
         updateDesignerActions();
     });
 
@@ -7347,12 +7218,10 @@ void MainWindow::addDesignerTab(FormDesigner* designer) {
 
     connect(designer, &FormDesigner::titleChanged, this, [this, designer] {
         updateDesignerTabTitle(designer);
-        updatePageChrome();
     });
     connect(designer, &FormDesigner::dirtyChanged, this, [this, designer](bool) {
         updateDesignerTabTitle(designer);
         updateDesignerActions();
-        updatePageChrome();
     });
     connect(designer, &FormDesigner::statusMessage, this,
             [this](const QString& text) { statusBar()->showMessage(text, 6000); });
@@ -7365,8 +7234,6 @@ void MainWindow::addDesignerTab(FormDesigner* designer) {
 
     tabs_->setCurrentWidget(designer);
     updateDesignerActions();
-    updatePageChrome();
-    updateCommandHint();
     updateDocumentPanels();
 }
 
@@ -7399,8 +7266,6 @@ void MainWindow::closeDesigner(FormDesigner* designer) {
     detachDocumentPanels(designer);
     designer->deleteLater();
     updateDesignerActions();
-    updatePageChrome();
-    updateCommandHint();
     updateDocumentPanels();
 }
 
@@ -7494,7 +7359,6 @@ void MainWindow::saveCurrentFormAs() {
     }
     designerPaths_.insert(QFileInfo(path).absoluteFilePath(), designer);
     updateDesignerTabTitle(designer);
-    updatePageChrome();
     statusBar()->showMessage(QStringLiteral("Форма сохранена: ") + path, 6000);
 }
 
@@ -7533,23 +7397,6 @@ bool MainWindow::openFormDesignFile(const QString& path, FailureReport report) {
     return true;
 }
 
-void MainWindow::updatePageChrome() {
-    if (commandStack_ == nullptr) {
-        return;
-    }
-    if (FormDesigner* designer = currentDesigner()) {
-        // Панели конструктора живут в доках оболочки (ADR-0167), а командная
-        // панель переключается на действия формы: сохранение, undo/redo.
-        commandStack_->setCurrentWidget(designerCommands_);
-        if (designerHint_ != nullptr) {
-            designerHint_->setText(designer->isDirty() ? QStringLiteral("Форма · не сохранена")
-                                                       : QStringLiteral("Форма · сохранена"));
-        }
-    } else {
-        commandStack_->setCurrentWidget(normalCommands_);
-    }
-}
-
 void MainWindow::updateDesignerActions() {
     FormDesigner* designer = currentDesigner();
     const bool active = designer != nullptr;
@@ -7582,21 +7429,6 @@ void MainWindow::updateDesignerActions() {
     }
     if (duplicateFormAction_ != nullptr) {
         duplicateFormAction_->setEnabled(hasSelection);
-    }
-    if (designerSaveButton_ != nullptr) {
-        designerSaveButton_->setEnabled(active);
-    }
-    if (designerUndoButton_ != nullptr) {
-        designerUndoButton_->setEnabled(active && designer->canUndo());
-    }
-    if (designerRedoButton_ != nullptr) {
-        designerRedoButton_->setEnabled(active && designer->canRedo());
-    }
-    if (designerDeleteButton_ != nullptr) {
-        designerDeleteButton_->setEnabled(hasSelection);
-    }
-    if (designerDuplicateButton_ != nullptr) {
-        designerDuplicateButton_->setEnabled(hasSelection);
     }
 }
 
@@ -11708,9 +11540,6 @@ void MainWindow::refreshUpdateAvailability() {
     if (updateDbAction_ != nullptr) {
         updateDbAction_->setEnabled(staged);
     }
-    if (updateDbButton_ != nullptr) {
-        updateDbButton_->setEnabled(staged);
-    }
 }
 
 bool MainWindow::applyStagedConfiguration(QString* error) {
@@ -11876,9 +11705,6 @@ bool MainWindow::updateDatabaseConfiguration(QString* error) {
     if (updateDbAction_ != nullptr) {
         updateDbAction_->setEnabled(false);
     }
-    if (updateDbButton_ != nullptr) {
-        updateDbButton_->setEnabled(false);
-    }
     return true;
 }
 
@@ -12000,19 +11826,6 @@ void MainWindow::applyAppearance(bool rebuildViews, bool includeGallery) {
     v8::shell::apply();
     BslHighlighter::updatePaletteForAll();
 
-    if (themeButton_ != nullptr) {
-        const bool dark = v8::formui::appearance() == v8::formui::Appearance::Dark;
-        themeButton_->setText(dark ? QStringLiteral("Светлая тема")
-                                   : QStringLiteral("Тёмная тема"));
-        themeButton_->setToolTip(dark ? QStringLiteral("Переключить на светлое оформление")
-                                      : QStringLiteral("Переключить на тёмное оформление"));
-    }
-    if (header_ != nullptr) {
-        header_->refreshAppearance();
-        const QString hint =
-            commandHintText_.isEmpty() ? QString() : QStringLiteral(" · ") + commandHintText_;
-        header_->setSubtitle(v8::shell::themeDescription() + hint);
-    }
     // Полотно MDI и заголовки подокон рисуются токенами темы: их тоже
     // перерисовываем, иначе после смены оформления остаётся прежний цвет.
     if (tabs_ != nullptr) {
@@ -12075,30 +11888,5 @@ void MainWindow::updateThemeChecks() {
     }
     for (auto it = themeActions_.cbegin(); it != themeActions_.cend(); ++it) {
         it.value()->setChecked(it.key() == v8::formui::currentTheme().id);
-    }
-}
-
-void MainWindow::updateCommandHint() {
-    if (tabs_ == nullptr) {
-        return;
-    }
-    QWidget* current = tabs_->currentWidget();
-    QString hint = QStringLiteral("Конфигурация");
-    if (current == moduleTab_ || moduleTabEditors_.contains(current)) {
-        hint = QStringLiteral("BSL · модуль");
-    } else if (dynamic_cast<FormDesigner*>(current) != nullptr) {
-        hint = QStringLiteral("Форма · конструктор");
-    } else if (dynamic_cast<FormView*>(current) != nullptr) {
-        hint = QStringLiteral("Управляемая форма · просмотр");
-    } else if (dynamic_cast<v8::formui::ControlGallery*>(current) != nullptr) {
-        hint = QStringLiteral("Галерея контролов");
-    } else if (current == outputTab_) {
-        hint = QStringLiteral("Сообщения");
-    } else if (current != nullptr) {
-        hint = QStringLiteral("Просмотр");
-    }
-    commandHintText_ = hint;
-    if (header_ != nullptr) {
-        header_->setSubtitle(v8::shell::themeDescription() + QStringLiteral(" · ") + hint);
     }
 }
