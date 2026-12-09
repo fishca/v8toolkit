@@ -62,7 +62,8 @@
   4–5 px, а поле — на 11 px после текста.
 - Решение:
   - **Шрифт формы — Arial 13 px.**  `style::font()` просит Arial с откатом на
-    Tahoma, Segoe UI, Segoe UI Variable Text и Noto Sans, `kFontPixels = 13`.
+    Tahoma, Segoe UI, Segoe UI Variable Text, Liberation Sans и Noto Sans,
+    `kFontPixels = 13`.
     Подписи закладок ленты — отдельный кегль `kTabFontPixels = 12` (интерфейсный
     9 pt), его берут `TabBar::TabBar`, `tabSizeHint` и `paintEvent`.
   - **Системные шрифты подключаются сами.**  `style::ensureFormFonts()` при
@@ -129,6 +130,14 @@
     дают ту же раскладку, что и под окном Windows (разница — 1 px в преамбуле
     из-за округления прогона шрифта).
 - Ограничения:
+  - **На Linux Arial нет.**  Шрифт проприетарный и в пакет не входит, а
+    `ensureFormFonts()` подключает только каталог Windows, поэтому форма
+    рисуется Liberation Sans — его метрическим клоном — или системным sans,
+    если клона в системе нет.  Из-за этого проверка подмены на Inter в
+    `form_style_form_font_is_platform_font_not_fallback` идёт только при
+    установленном Arial: на Linux `QFontInfo(font()).family()` даёт не «Arial»,
+    и релизная сборка v0.40.0 падала на этой проверке (CI `Linux / Qt UI` и
+    `Release / Linux AppImage`).
   - **«Статус» по-прежнему уже клиента на 23 px** — нужен опыт на копии базы
     (см. ADR-0161).
   - **Подпись преамбулы на 3 px правее**: `advance("Статус:")` при Arial 13 —

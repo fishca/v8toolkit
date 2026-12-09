@@ -182,8 +182,8 @@ inline constexpr qreal kFieldRadius = 1.0;
 inline constexpr qreal kButtonRadius = 3.0;
 inline constexpr qreal kCheckRadius = 3.0;
 
-/// Шрифт формы: классический Arial с откатом на Tahoma, Segoe UI и Noto Sans.
-/// Пиксельный размер, а не пункты: метрики 1С сняты в пикселях.
+/// Шрифт формы: классический Arial с откатом на Tahoma, Segoe UI и Liberation
+/// Sans.  Пиксельный размер, а не пункты: метрики 1С сняты в пикселях.
 ///
 /// Семейство выбрано замером окна клиента 8.3.27 при 100 % — по чернилам
 /// одних и тех же строк против отрисованных PIL: «Номер:» 40 px (Arial 12 —
@@ -195,11 +195,17 @@ inline constexpr qreal kCheckRadius = 3.0;
 /// подписям и значениям сразу: платформа рисует форму своим шрифтом по
 /// умолчанию, а не интерфейсным Segoe UI (ADR-0162).  Segoe UI оставлен в
 /// списке отката: на нём проверялись прошлые снимки.
+///
+/// Liberation Sans стоит перед Noto Sans, потому что Arial — шрифт
+/// проприетарный и в Linux-пакет не входит: у системы остаётся его
+/// метрический клон, набранный теми же ширинами знаков, и форма сохраняет
+/// раскладку снимка клиента.  Noto Sans шире Arial, поэтому он последний.
 inline QFont font(int pixels = kFontPixels, bool bold = false) {
     QFont value;
     value.setFamilies({QStringLiteral("Arial"), QStringLiteral("Tahoma"),
                        QStringLiteral("Segoe UI"),
                        QStringLiteral("Segoe UI Variable Text"),
+                       QStringLiteral("Liberation Sans"),
                        QStringLiteral("Noto Sans")});
     value.setPixelSize(pixels);
     value.setWeight(bold ? QFont::DemiBold : QFont::Normal);

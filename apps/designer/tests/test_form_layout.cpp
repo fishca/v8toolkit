@@ -3,6 +3,7 @@
 #include <vector>
 
 #include <QCoreApplication>
+#include <QFontDatabase>
 #include <QFontInfo>
 #include <QFontMetrics>
 #include <QVBoxLayout>
@@ -584,6 +585,17 @@ V8_TEST(form_style_form_font_is_platform_font_not_fallback) {
     // ensureFormFonts форма рисовалась бы Inter из Qlementine, и подписи
     // выходили на 15 % шире снимка клиента (ADR-0162).
     v8::formui::style::ensureFormFonts();
+
+    // Первым семейством форма просит именно Arial — на любой платформе.
+    CHECK_EQ(v8::formui::style::font().families().value(0), QStringLiteral("Arial"));
+
+    // Подмену на Inter проверяем только там, где Arial установлен.  На Linux
+    // его нет вовсе: шрифт проприетарный, ensureFormFonts подключает только
+    // каталог Windows, и форма берёт метрический клон Liberation Sans или
+    // системный sans (ADR-0162).  Тест Linux-сборки на этом и падал.
+    if (!QFontDatabase::families().contains(QStringLiteral("Arial"))) {
+        return;
+    }
     const QString family = QFontInfo(v8::formui::style::font()).family();
     CHECK_EQ(family, QStringLiteral("Arial"));
 }
