@@ -10,13 +10,28 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPalette>
-#include <QPolygon>
+#include <QPen>
 #include <QResizeEvent>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextCursor>
 #include <QTimer>
 #include <QtMath>
+
+namespace {
+
+/// Сторона квадратика со знаком «+» (блок свёрнут) или «−» (развёрнут).
+/// Размер подобран по шрифту редактора: маркер не должен быть крупнее строки.
+int foldMarkerSize(const QFontMetrics& metrics) {
+    return qBound(9, metrics.height() - 5, 13);
+}
+
+/// Ширина левой колонки под маркеры: квадратик и поля вокруг него.
+int foldLaneWidth(const QFontMetrics& metrics) {
+    return foldMarkerSize(metrics) + 8;
+}
+
+} // namespace
 
 class BslFoldingGutter : public QWidget {
 public:
@@ -68,8 +83,7 @@ void BslEditor::updateGutterWidth() {
     const int digits = qMax(2, QString::number(qMax(1, blockCount())).size());
     const QFontMetrics metrics(font());
     lineNumberWidth_ = metrics.horizontalAdvance(QString(digits, QLatin1Char('9'))) + 14;
-    const int foldLane = metrics.horizontalAdvance(QStringLiteral("m")) + 14;
-    gutterWidth_ = lineNumberWidth_ + foldLane;
+    gutterWidth_ = foldLaneWidth(metrics) + lineNumberWidth_;
     setViewportMargins(gutterWidth_, 0, 0, 0);
     if (gutter_ != nullptr) {
         const QRect rect = contentsRect();
@@ -101,41 +115,58 @@ void BslEditor::paintGutter(QWidget* gutter, QPaintEvent* event) {
     QPainter painter(gutter);
     painter.fillRect(event->rect(), palette().color(QPalette::Base));
 
+    // Линия справа от номеров отделяет поля от текста модуля.  Рисуем её на
+    // всю видимую высоту полосы: если следовать за строками, под последней
+    // строкой линейка обрывалась бы.
+    const int separatorX = gutter->width() - 1;
+    QColor separatorColor = palette().color(QPalette::Text);
+    separatorColor.setAlpha(55);
+    painter.setPen(separatorColor);
+    painter.drawLine(separatorX, event->rect().top(), separatorX, event->rect().bottom());
+
     QTextBlock block = firstVisibleBlock();
-    int blockNumber = block.blockNumber();
     int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
     int bottom = top + qRound(blockBoundingRect(block).height());
     const int viewportTop = event->rect().top();
     const int viewportBottom = event->rect().bottom();
     const QFontMetrics metrics(font());
+    // Слева — колонка маркеров сворачивания, справа от неё — номера строк.
     const int foldLane = qMax(0, gutterWidth_ - lineNumberWidth_);
+    const int markerSize = foldMarkerSize(metrics);
+    const int markerCenterX = foldLane / 2;
+    QColor numberColor = palette().color(QPalette::Text);
+    numberColor.setAlpha(130);
+    QColor frameColor = palette().color(QPalette::Text);
+    frameColor.setAlpha(120);
+    QColor glyphColor = palette().color(QPalette::Text);
+    glyphColor.setAlpha(200);
 
     while (block.isValid() && top <= viewportBottom) {
         if (block.isVisible() && bottom >= viewportTop) {
-            const QColor numberColor = palette().color(QPalette::Text);
-            painter.setPen(QColor(numberColor.red(), numberColor.green(), numberColor.blue(), 130));
-            painter.drawText(QRect(0, top, qMax(0, lineNumberWidth_ - 6), metrics.height()),
+            painter.setPen(numberColor);
+            painter.drawText(QRect(foldLane, top, qMax(0, lineNumberWidth_ - 7),
+                                   metrics.height()),
                              Qt::AlignRight | Qt::AlignVCenter,
                              QString::number(block.blockNumber() + 1));
 
             const auto fold = byStart_.constFind(block.blockNumber());
             if (fold != byStart_.constEnd()) {
-                const QRect lane(lineNumberWidth_, top, foldLane, metrics.height());
-                const int centerX = lane.center().x();
-                const int centerY = lane.center().y();
-                QPolygon triangle;
+                const QRect marker(markerCenterX - markerSize / 2,
+                                   top + (metrics.height() - markerSize) / 2, markerSize,
+                                   markerSize);
+                painter.setPen(QPen(frameColor, 1));
+                painter.setBrush(Qt::NoBrush);
+                painter.drawRect(marker.adjusted(0, 0, -1, -1));
+                // Знак рисуем линиями: символ «+» из шрифта в квадратик
+                // 9–13 px не помещается без размытия.
+                const int arm = qMax(2, (markerSize * 3) / 10);
+                const int centerX = marker.center().x();
+                const int centerY = marker.center().y();
+                painter.setPen(QPen(glyphColor, 1));
+                painter.drawLine(centerX - arm, centerY, centerX + arm, centerY);
                 if (collapsedStarts_.contains(block.blockNumber())) {
-                    triangle << QPoint(centerX - 2, centerY - 5)
-                             << QPoint(centerX + 5, centerY)
-                             << QPoint(centerX - 2, centerY + 5);
-                } else {
-                    triangle << QPoint(centerX - 5, centerY - 2)
-                             << QPoint(centerX + 5, centerY - 2)
-                             << QPoint(centerX, centerY + 4);
+                    painter.drawLine(centerX, centerY - arm, centerX, centerY + arm);
                 }
-                painter.setPen(Qt::NoPen);
-                painter.setBrush(palette().color(QPalette::Text));
-                painter.drawPolygon(triangle);
             }
         }
         block = block.next();
@@ -145,7 +176,6 @@ void BslEditor::paintGutter(QWidget* gutter, QPaintEvent* event) {
         top = bottom;
         bottom = top + qRound(blockBoundingRect(block).height());
     }
-    Q_UNUSED(blockNumber);
 }
 
 int BslEditor::lineAtY(int y) const {
@@ -158,8 +188,8 @@ void BslEditor::mousePressInGutter(const QPoint& position) {
     if (line < 0) {
         return;
     }
-    // Номер строки — не кнопка; сворачивание только в правой полосе.
-    if (position.x() < lineNumberWidth_) {
+    // Сворачивание — только квадратик в левой колонке; номера строк не кнопки.
+    if (position.x() >= qMax(0, gutterWidth_ - lineNumberWidth_)) {
         return;
     }
     toggleFoldAtLine(line);
