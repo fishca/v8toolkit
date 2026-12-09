@@ -210,8 +210,8 @@ if(WIN32)
 endif()
 
 # Запуск прямо из каталога сборки: рядом с exe должны лежать DLL того самого Qt,
-# с которым мы слинковались.  Своими силами этого не сделаешь — нужно
-# vcpkg-исключение и копия собственного Qt (ADR-0129).
+# с которым мы слинковались, и весь их несистемный рантайм.  Своими силами этого
+# не сделаешь — нужно vcpkg-исключение и копия собственного Qt (ADR-0129).
 function(v8_deploy_qt_runtime target)
     if(NOT WIN32 OR NOT TARGET Qt6::Core)
         return()
@@ -242,6 +242,22 @@ function(v8_deploy_qt_runtime target)
                 "$<TARGET_FILE_DIR:${target}>/platforms"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different ${plugins}
                 "$<TARGET_FILE_DIR:${target}>/platforms"
+            VERBATIM)
+    endif()
+    # MinGW-сборка Qt из MSYS2 тянет несистемные DLL, которых в списке выше
+    # нет: libgcc_s_seh-1, libstdc++-6, libwinpthread-1 у exe, а у Qt6Core.dll —
+    # ICU, PCRE2, zlib, zstd и прочее.  Скрипт обходит таблицы импорта и
+    # копирует замыкание из каталога Qt и каталога компилятора (ADR-0129).
+    if(MINGW)
+        get_filename_component(compiler_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND}
+                "-DEXECUTABLE=$<TARGET_FILE:${target}>"
+                "-DDESTINATION=$<TARGET_FILE_DIR:${target}>"
+                "-DQT_BIN=$<TARGET_FILE_DIR:Qt6::Core>"
+                "-DCOMPILER_BIN=${compiler_bin}"
+                "-DOBJDUMP=${CMAKE_OBJDUMP}"
+                -P "${CMAKE_SOURCE_DIR}/cmake/deploy-runtime.cmake"
             VERBATIM)
     endif()
 endfunction()
