@@ -13348,6 +13348,7 @@ bool removeExchangePlan(DatabaseEditor& editor, std::u16string_view uuid,
 
 #include "document_attributes.inc"
 #include "document_tabulars.inc"
+#include "document_forms.inc"
 #include "document_journal_columns.inc"
 #include "information_registers.inc"
 #include "accumulation_registers.inc"

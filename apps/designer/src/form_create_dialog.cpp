@@ -1,4 +1,4 @@
-#include "form_create_dialog.h"
+﻿#include "form_create_dialog.h"
 
 #include <QCheckBox>
 #include <QDialogButtonBox>
@@ -13,7 +13,7 @@
 
 #include "shell/chrome.h"
 
-FormCreateDialog::FormCreateDialog(const QString& catalogName, bool databaseMode, QWidget* parent)
+FormCreateDialog::FormCreateDialog(const QString& objectName, bool databaseMode, QWidget* parent)
     : QDialog(parent), databaseMode_(databaseMode) {
     setWindowTitle(databaseMode ? QStringLiteral("Создать форму в базе")
                                 : QStringLiteral("Создать форму"));
@@ -28,11 +28,11 @@ FormCreateDialog::FormCreateDialog(const QString& catalogName, bool databaseMode
         databaseMode
             ? QStringLiteral("Пустая управляемая форма создаётся прямо в базе, "
                              "без Конфигуратора и без выгрузки. Объект: %1.")
-                  .arg(catalogName)
+                  .arg(objectName)
             : QStringLiteral("Форма создаётся в платформенной выгрузке конфигурации "
                              "(«Конфигурация → Выгрузить конфигурацию в файлы»), "
                              "затем её можно загрузить в базу. Объект: %1.")
-                  .arg(catalogName),
+                  .arg(objectName),
         this);
     hint->setWordWrap(true);
     layout->addWidget(hint);
@@ -41,7 +41,8 @@ FormCreateDialog::FormCreateDialog(const QString& catalogName, bool databaseMode
     form->setSpacing(6);
     if (!databaseMode_) {
         dump_ = new QLineEdit(this);
-        dump_->setPlaceholderText(QStringLiteral("Каталог с Configuration.xml и Catalogs/"));
+        dump_->setPlaceholderText(
+            QStringLiteral("Каталог с Configuration.xml и Catalogs/ (или Documents/)"));
         auto* dumpRow = new QWidget(this);
         auto* dumpLayout = new QHBoxLayout(dumpRow);
         dumpLayout->setContentsMargins(0, 0, 0, 0);

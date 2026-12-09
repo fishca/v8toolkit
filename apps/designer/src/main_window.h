@@ -167,6 +167,9 @@ public:
                                         int childIndex, bool interactive);
     /// Smoke-путь: создать ТЧ документа (`--add-document-tabular`).
     bool addDocumentTabularByName(const QString& document, const QString& section);
+    /// Smoke-путь: создать пустую форму документа (`--add-document-form`).
+    bool addDocumentFormByName(const QString& document, const QString& name,
+                               const QString& synonym);
 
     /// Smoke-путь: создать графу журнала (`--add-journal-column`).
     bool addDocumentJournalColumnByName(const QString& journal, const QString& name,
@@ -447,6 +450,13 @@ private:
     void createExchangePlanForm(const QString& planName);
     void renameExchangePlanForm(const QString& planName, const QString& formName);
     void deleteExchangePlanForm(const QString& planName, const QString& formName);
+    /// Формы документа: пустая форма создаётся нативно в `.1CD` или в
+    /// платформенной выгрузке, имя и удаление правятся без Конфигуратора
+    /// (ADR-0165).
+    void createDocumentFormInDatabase(const QString& documentName);
+    void createDocumentFormFromDump(const QString& documentName);
+    void renameDocumentForm(const QString& documentName, const QString& formName);
+    void deleteDocumentForm(const QString& documentName, const QString& formName);
     void addFieldToFormInDatabase(const QString& catalogName, const QString& formName,
                                   const QString& suggestedGroup = QString());
     /// Сохраняет свойства элемента формы, изменённые Object Inspector, в

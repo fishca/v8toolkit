@@ -276,6 +276,10 @@ int main(int argc, char** argv) {
             i += 2;
             continue;
         }
+        if (argument == QStringLiteral("--add-document-form")) {
+            i += 3;
+            continue;
+        }
         if (argument == QStringLiteral("--add-journal-column")) {
             i += 3;
             continue;
@@ -417,6 +421,18 @@ int main(int argc, char** argv) {
     if (addDocumentTabularIndex >= 0 && addDocumentTabularIndex + 2 < arguments.size()) {
         if (!window.addDocumentTabularByName(arguments.at(addDocumentTabularIndex + 1),
                                              arguments.at(addDocumentTabularIndex + 2))) {
+            catalogFailed = true;
+        }
+    }
+
+    // `--add-document-form <документ> <имя> <синоним>`: пустая форма документа
+    // тем же писателем, что и пункт «Создать форму в базе…» (ADR-0165).
+    const int addDocumentFormIndex =
+        arguments.indexOf(QStringLiteral("--add-document-form"));
+    if (addDocumentFormIndex >= 0 && addDocumentFormIndex + 3 < arguments.size()) {
+        if (!window.addDocumentFormByName(arguments.at(addDocumentFormIndex + 1),
+                                          arguments.at(addDocumentFormIndex + 2),
+                                          arguments.at(addDocumentFormIndex + 3))) {
             catalogFailed = true;
         }
     }

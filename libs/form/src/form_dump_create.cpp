@@ -120,14 +120,20 @@ std::string formMetadataTemplate(std::string_view uuid,
     return out.str();
 }
 
-std::string emptyFormTemplate(std::string_view catalogName) {
+/// Пустая управляемая форма: командная панель, группа «Основная» и реквизит
+/// «Объект».  У справочника форма бывает формой элемента и папки
+/// (`UseForFoldersAndItems`), у документа такого деления нет; тип реквизита
+/// «Объект» тоже зависит от вида владельца.
+std::string emptyFormTemplate(FormOwnerKind owner, std::string_view objectName) {
     std::ostringstream out;
     out << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
            "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\" "
            "xmlns:cfg=\"http://v8.1c.ru/8.1/data/enterprise/current-config\" "
-           "xmlns:v8=\"http://v8.1c.ru/8.1/data/core\" version=\"2.20\">\n"
-           "\t<UseForFoldersAndItems>Items</UseForFoldersAndItems>\n"
-           "\t<AutoCommandBar name=\"ФормаКоманднаяПанель\" id=\"-1\"/>\n"
+           "xmlns:v8=\"http://v8.1c.ru/8.1/data/core\" version=\"2.20\">\n";
+    if (owner == FormOwnerKind::Catalog) {
+        out << "\t<UseForFoldersAndItems>Items</UseForFoldersAndItems>\n";
+    }
+    out << "\t<AutoCommandBar name=\"ФормаКоманднаяПанель\" id=\"-1\"/>\n"
            "\t<ChildItems>\n"
            "\t\t<UsualGroup name=\"Основная\" id=\"1\">\n"
            "\t\t\t<Group>Vertical</Group>\n"
@@ -136,8 +142,9 @@ std::string emptyFormTemplate(std::string_view catalogName) {
            "\t</ChildItems>\n"
            "\t<Attributes>\n"
            "\t\t<Attribute name=\"Объект\" id=\"1\">\n"
-           "\t\t\t<Type><v8:Type>cfg:CatalogObject."
-        << escapeXml(catalogName)
+           "\t\t\t<Type><v8:Type>cfg:"
+        << (owner == FormOwnerKind::Catalog ? "CatalogObject." : "DocumentObject.")
+        << escapeXml(objectName)
         << "</v8:Type></Type>\n"
            "\t\t\t<MainAttribute>true</MainAttribute>\n"
            "\t\t\t<SavedData>true</SavedData>\n"
@@ -147,6 +154,14 @@ std::string emptyFormTemplate(std::string_view catalogName) {
     return out.str();
 }
 
+const char* collectionDirectory(FormOwnerKind owner) {
+    return owner == FormOwnerKind::Catalog ? "Catalogs" : "Documents";
+}
+
+const char16_t* objectElementName(FormOwnerKind owner) {
+    return owner == FormOwnerKind::Catalog ? u"Catalog" : u"Document";
+}
+
 } // namespace
 
 bool createFormInDump(const std::filesystem::path& dumpRoot,
@@ -154,40 +169,49 @@ bool createFormInDump(const std::filesystem::path& dumpRoot,
                       std::u16string_view formName,
                       std::u16string_view synonym,
                       FormDumpCreateResult* result) {
+    return createFormInDump(dumpRoot, FormOwnerKind::Catalog, catalogName, formName, synonym,
+                            result);
+}
+
+bool createFormInDump(const std::filesystem::path& dumpRoot, FormOwnerKind owner,
+                      std::u16string_view objectName,
+                      std::u16string_view formName,
+                      std::u16string_view synonym,
+                      FormDumpCreateResult* result) {
     FormDumpCreateResult local;
     FormDumpCreateResult* out = result != nullptr ? result : &local;
     *out = FormDumpCreateResult();
 
-    if (catalogName.empty() || formName.empty()) {
-        out->error = "не заданы справочник или имя формы";
+    if (objectName.empty() || formName.empty()) {
+        out->error = "не заданы объект или имя формы";
         return false;
     }
 
-    const std::string catalogUtf8 = v8::base::toUtf8(catalogName);
+    const std::string objectUtf8 = v8::base::toUtf8(objectName);
     const std::string formUtf8 = v8::base::toUtf8(formName);
     const std::string synonymUtf8 = v8::base::toUtf8(synonym);
-    const std::filesystem::path catalogFile =
-        dumpRoot / "Catalogs" / (catalogUtf8 + ".xml");
-    const auto bytes = readFile(catalogFile);
+    const std::string collection = collectionDirectory(owner);
+    const std::filesystem::path objectFile = dumpRoot / collection / (objectUtf8 + ".xml");
+    const auto bytes = readFile(objectFile);
     if (!bytes.has_value()) {
-        out->error = "не найден " + catalogFile.string();
+        out->error = "не найден " + objectFile.string();
         return false;
     }
 
     v8::base::DiagnosticSink diagnostics;
     auto document = v8::xml::XmlDocument::parseUtf8(*bytes, &diagnostics);
     if (!document.has_value()) {
-        out->error = "не разобран XML справочника";
+        out->error = "не разобран XML объекта";
         return false;
     }
     v8::xml::Node* root = document->documentElement();
     if (root == nullptr) {
-        out->error = "в XML справочника нет корня";
+        out->error = "в XML объекта нет корня";
         return false;
     }
-    // В выгрузке ChildObjects лежит внутри Catalog, а не в корне
+    // В выгрузке ChildObjects лежит внутри Catalog/Document, а не в корне
     // MetaDataObject; ошибка давала второй ChildObjects в конце документа.
-    v8::xml::Node* object = root->childLocal(u"Catalog");
+    v8::xml::Node* object = root->childLocal(objectElementName(owner));
     if (object == nullptr) {
         object = root;
     }
@@ -204,7 +228,7 @@ bool createFormInDump(const std::filesystem::path& dumpRoot,
     }
     childObjects->appendElement(u"Form").appendText(std::u16string(formName));
 
-    const std::filesystem::path formsDir = dumpRoot / "Catalogs" / catalogUtf8 / "Forms";
+    const std::filesystem::path formsDir = dumpRoot / collection / objectUtf8 / "Forms";
     const std::filesystem::path formMetaFile = formsDir / (formUtf8 + ".xml");
     const std::filesystem::path formDir = formsDir / formUtf8 / "Ext";
     if (std::filesystem::exists(formMetaFile) || std::filesystem::exists(formDir)) {
@@ -213,8 +237,8 @@ bool createFormInDump(const std::filesystem::path& dumpRoot,
     }
 
     const std::string uuid = lowerAscii(v8::base::Guid::generate().toAsciiString());
-    if (!writeDocument(catalogFile, *document)) {
-        out->error = "не удалось записать XML справочника";
+    if (!writeDocument(objectFile, *document)) {
+        out->error = "не удалось записать XML объекта";
         return false;
     }
     if (!std::filesystem::create_directories(formDir)) {
@@ -227,7 +251,7 @@ bool createFormInDump(const std::filesystem::path& dumpRoot,
         return false;
     }
     const std::filesystem::path formFile = formDir / "Form.xml";
-    if (!writeFile(formFile, emptyFormTemplate(catalogUtf8))) {
+    if (!writeFile(formFile, emptyFormTemplate(owner, objectUtf8))) {
         out->error = "не удалось записать Form.xml";
         return false;
     }

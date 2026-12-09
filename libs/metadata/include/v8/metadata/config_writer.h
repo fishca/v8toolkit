@@ -617,6 +617,44 @@ bool removeDocumentTabularAttribute(v8::storage::DatabaseEditor& editor,
                                     std::u16string_view document, std::u16string_view section,
                                     std::u16string_view attributeName, std::u16string* error);
 
+/// Форма документа: коллекция `fb880e93-47d7-4127-9357-a20e69c17545`.  Платформа
+/// хранит её так же, как у справочника и плана обмена: UUID формы в списке
+/// описателя и пара файлов `CONFIG` — `<uuid>` (описатель) и `<uuid>.0` (payload
+/// управляемой формы с UUID типа документа, ADR-0165).
+struct DocumentFormDraft {
+    std::u16string document;
+    std::u16string name;
+    std::u16string synonym;
+    /// Необязательная форма этого же документа, раскладка которой копируется.
+    std::u16string sourceForm;
+};
+
+struct DocumentFormInfo {
+    std::u16string uuid;
+    std::u16string name;
+    std::u16string synonym;
+};
+
+struct DocumentFormUpdate {
+    std::u16string document;
+    std::u16string name;
+    std::u16string newName;
+    std::u16string synonym;
+    bool updateSynonym = true;
+};
+
+/// Пустая форма документа сразу применяется нативно: документ не зависит от
+/// платформы (ADR-0115), поэтому список форм и файлы формы переносятся в
+/// `CONFIG` тем же применением.
+bool addDocumentForm(v8::storage::DatabaseEditor& editor, const DocumentFormDraft& draft,
+                     std::u16string* uuid, std::u16string* error);
+bool listDocumentForms(const std::filesystem::path& databasePath, std::u16string_view document,
+                       std::vector<DocumentFormInfo>* forms, std::u16string* error);
+bool updateDocumentForm(v8::storage::DatabaseEditor& editor, const DocumentFormUpdate& update,
+                        std::u16string* error);
+bool removeDocumentForm(v8::storage::DatabaseEditor& editor, std::u16string_view document,
+                        std::u16string_view name, std::u16string* error);
+
 /// Графа журнала документов: элемент коллекции `5aee69df-…`, который ссылается
 /// на реквизиты зарегистрированных документов путями
 /// `Document.<имя>.Attribute.<имя>` (замер 8.3.27, ADR-0117).  Поле физической

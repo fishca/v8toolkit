@@ -8771,6 +8771,177 @@ V8_TEST(metadata_document_tabulars_round_trip) {
     }
 }
 
+V8_TEST(metadata_document_forms_round_trip) {
+    TempFile file("document_forms");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string documentUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"Document";
+        draft.name = u"Заказ";
+        v8::metadata::ObjectResult created;
+        CHECK(v8::metadata::addObject(*editor, draft, &created, &error));
+        documentUuid = created.uuid;
+        CHECK(editor->save(&error));
+    }
+    std::u16string formUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::DocumentFormDraft form;
+        form.document = u"Заказ";
+        form.name = u"ФормаДокумента";
+        form.synonym = u"Форма документа";
+        CHECK(v8::metadata::addDocumentForm(*editor, form, &formUuid, &error));
+        CHECK(!formUuid.empty());
+        CHECK(editor->save(&error));
+    }
+    // Форма документа применяется нативно: CONFIGSAVE не остаётся.
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::size_t liveRows = 0;
+        if (staged != nullptr) {
+            for (std::uint32_t record = 0; record < staged->recordCount(); ++record) {
+                v8::storage::Record row;
+                if (staged->readRecord(record, row, &error) && !row.deleted) {
+                    ++liveRows;
+                }
+            }
+        }
+        CHECK_EQ(liveRows, 0u);
+    }
+    std::vector<v8::metadata::DocumentFormInfo> forms;
+    CHECK(v8::metadata::listDocumentForms(file.path(), u"Заказ", &forms, &error));
+    CHECK_EQ(forms.size(), 1u);
+    if (!forms.empty()) {
+        CHECK_EQ(forms.front().uuid, formUuid);
+        CHECK_EQ(forms.front().name, u"ФормаДокумента");
+        CHECK_EQ(forms.front().synonym, u"Форма документа");
+    }
+    // Читатель видит форму в разделе «Формы» документа, как конфигуратор.
+    {
+        const std::unique_ptr<v8::metadata::cf::Reader> reader =
+            v8::metadata::cf::Reader::open(file.path(), &error);
+        CHECK(reader != nullptr);
+        if (reader != nullptr) {
+            const v8::metadata::cf::Section* formsSection = nullptr;
+            for (const v8::metadata::cf::Category& category : reader->configuration().categories) {
+                for (const v8::metadata::cf::Object& object : category.objects) {
+                    if (object.typeTitle == u"Документ" && object.name == u"Заказ") {
+                        CHECK(reader->loadSections(
+                            const_cast<v8::metadata::cf::Object&>(object)));
+                        formsSection = object.section(v8::metadata::cf::SectionKind::Forms);
+                    }
+                }
+            }
+            CHECK(formsSection != nullptr);
+            if (formsSection != nullptr) {
+                CHECK_EQ(formsSection->entries.size(), 1u);
+                if (!formsSection->entries.empty()) {
+                    CHECK_EQ(formsSection->entries.front().name, u"ФормаДокумента");
+                    CHECK_EQ(formsSection->entries.front().guid, formUuid);
+                }
+            }
+        }
+    }
+    // Payload пустой формы ссылается на тип объекта документа, а не справочника.
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* applied = database->findTable(u"CONFIG");
+        CHECK(applied != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*applied, rows, &error));
+        std::string documentTypeUuid;
+        std::string payload;
+        for (const FileRecord& row : rows) {
+            if (row.name == documentUuid) {
+                const std::string text = textOf(row);
+                const std::size_t header = text.find("{40,");
+                if (header != std::string::npos) {
+                    const std::size_t start = header + 4;
+                    const std::size_t end = text.find(',', start);
+                    if (end != std::string::npos) {
+                        documentTypeUuid = text.substr(start, end - start);
+                    }
+                }
+            }
+            if (row.name == formUuid + u".0") {
+                payload = textOf(row);
+            }
+        }
+        CHECK(!documentTypeUuid.empty());
+        CHECK(!payload.empty());
+        CHECK(payload.find(documentTypeUuid) != std::string::npos);
+        CHECK(payload.find("9ac570f7-a1fd-4cc0-a0b3-2fd32b08bb90") == std::string::npos);
+    }
+    // Переименование правит описатель формы и не трогает payload.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::DocumentFormUpdate update;
+        update.document = u"Заказ";
+        update.name = u"ФормаДокумента";
+        update.newName = u"ФормаЗаказа";
+        update.synonym = u"Форма заказа";
+        CHECK(v8::metadata::updateDocumentForm(*editor, update, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listDocumentForms(file.path(), u"Заказ", &forms, &error));
+    CHECK_EQ(forms.size(), 1u);
+    if (!forms.empty()) {
+        CHECK_EQ(forms.front().name, u"ФормаЗаказа");
+        CHECK_EQ(forms.front().synonym, u"Форма заказа");
+    }
+    // Форма-образец берётся у того же документа: payload копируется целиком.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::DocumentFormDraft copy;
+        copy.document = u"Заказ";
+        copy.name = u"ФормаКопия";
+        copy.sourceForm = u"ФормаЗаказа";
+        std::u16string copyUuid;
+        CHECK(v8::metadata::addDocumentForm(*editor, copy, &copyUuid, &error));
+        CHECK(!copyUuid.empty());
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listDocumentForms(file.path(), u"Заказ", &forms, &error));
+    CHECK_EQ(forms.size(), 2u);
+    // Удаление убирает форму из списка и файлы из конфигурации.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::removeDocumentForm(*editor, u"Заказ", u"ФормаЗаказа", &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(v8::metadata::listDocumentForms(file.path(), u"Заказ", &forms, &error));
+    CHECK_EQ(forms.size(), 1u);
+    if (!forms.empty()) {
+        CHECK_EQ(forms.front().name, u"ФормаКопия");
+    }
+}
+
 V8_TEST(metadata_document_journal_columns_round_trip) {
     TempFile file("document_journal_columns");
     std::u16string error;

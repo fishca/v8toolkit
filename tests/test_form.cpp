@@ -1374,6 +1374,65 @@ V8_TEST(form_dump_create_adds_empty_managed_form) {
 }
 
 
+V8_TEST(form_dump_create_adds_empty_document_form) {
+    const auto root = std::filesystem::temp_directory_path() /
+                      "v8_form_dump_create_document_test";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "Documents");
+    const std::string documentXml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<MetaDataObject xmlns=\"http://v8.1c.ru/8.3/MDClasses\" "
+        "xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+        "  <Document><Properties><Name>Заказ</Name></Properties>"
+        "<ChildObjects/></Document>\n"
+        "</MetaDataObject>\n";
+    {
+        std::ofstream out(root / "Documents" / "Заказ.xml", std::ios::binary);
+        out.write(documentXml.data(), static_cast<std::streamsize>(documentXml.size()));
+    }
+
+    v8::form::FormDumpCreateResult result;
+    CHECK(v8::form::createFormInDump(root, v8::form::FormOwnerKind::Document, u"Заказ",
+                                     u"ФормаДокумента", u"Форма документа", &result));
+    CHECK(result.ok);
+    CHECK(!result.formXmlPath.empty());
+
+    std::ifstream document(root / "Documents" / "Заказ.xml", std::ios::binary);
+    const std::string documentSaved((std::istreambuf_iterator<char>(document)),
+                                    std::istreambuf_iterator<char>());
+    document.close();
+    CHECK(documentSaved.find("<Form>ФормаДокумента</Form>") != std::string::npos);
+
+    std::ifstream meta(root / "Documents" / "Заказ" / "Forms" / "ФормаДокумента.xml",
+                       std::ios::binary);
+    const std::string metaSaved((std::istreambuf_iterator<char>(meta)),
+                                std::istreambuf_iterator<char>());
+    meta.close();
+    CHECK(metaSaved.find("<Name>ФормаДокумента</Name>") != std::string::npos);
+    CHECK(metaSaved.find("<FormType>Managed</FormType>") != std::string::npos);
+
+    const auto formPath = root / "Documents" / "Заказ" / "Forms" / "ФормаДокумента" /
+                          "Ext" / "Form.xml";
+    std::ifstream form(formPath, std::ios::binary);
+    const std::string formSaved((std::istreambuf_iterator<char>(form)),
+                                std::istreambuf_iterator<char>());
+    form.close();
+    // Реквизит «Объект» у формы документа ссылается на документ, а элемента
+    // «деление на папки и элементы» у документа нет.
+    CHECK(formSaved.find("cfg:DocumentObject.Заказ") != std::string::npos);
+    CHECK(formSaved.find("UseForFoldersAndItems") == std::string::npos);
+    CHECK(formSaved.find("<Attribute name=\"Объект\" id=\"1\">") != std::string::npos);
+    CHECK(formSaved.find("<MainAttribute>true</MainAttribute>") != std::string::npos);
+
+    v8::form::FormDumpCreateResult duplicate;
+    CHECK(!v8::form::createFormInDump(root, v8::form::FormOwnerKind::Document, u"Заказ",
+                                      u"ФормаДокумента", u"", &duplicate));
+    CHECK(!duplicate.ok);
+
+    std::filesystem::remove_all(root);
+}
+
+
 V8_TEST(form_xml_writer_inserts_title_once) {
     const auto path = std::filesystem::temp_directory_path() / "v8_form_writer_title_test.xml";
     std::filesystem::remove(path);

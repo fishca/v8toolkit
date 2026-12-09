@@ -6,12 +6,13 @@
 class QCheckBox;
 class QLineEdit;
 
-/// Диалог создания новой управляемой формы в выгрузке конфигурации.
-/// Выгрузка выбирается отдельно: v8designer не пишет метаданные формы в
-/// `.1CD` напрямую, поэтому исходником служит каталог `DumpConfigToFiles`.
+/// Диалог создания новой управляемой формы объекта конфигурации (справочника
+/// или документа): в выгрузке конфигурации или прямо в базе.  Выгрузка
+/// выбирается отдельно: v8designer не пишет метаданные формы в `.1CD` через
+/// Конфигуратор, поэтому исходником служит каталог `DumpConfigToFiles`.
 class FormCreateDialog final : public QDialog {
 public:
-    explicit FormCreateDialog(const QString& catalogName, bool databaseMode = false,
+    explicit FormCreateDialog(const QString& objectName, bool databaseMode = false,
                               QWidget* parent = nullptr);
 
     QString dumpPath() const;
