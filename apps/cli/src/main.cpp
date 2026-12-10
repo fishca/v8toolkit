@@ -35,6 +35,7 @@
 #include "v8/metadata/platform_cache.h"
 #include "v8/metadata/db_schema.h"
 #include "v8/mxl/mxl_reader.h"
+#include "v8/mxl/mxl_edit.h"
 #include "v8/mxl/mxl_validate.h"
 #include "v8/mxl/mxl_writer.h"
 #include "v8/storage/bytes.h"
@@ -1905,6 +1906,98 @@ void printMxlSummary(const v8::mxl::Document& document) {
         line += u", масштаб " + u16Number(static_cast<std::uint64_t>(settings.scale)) + u"%";
         printLine(line);
     }
+}
+
+// Адрес вида «B7» → строка и колонка с нуля. Возвращает false, если адрес не
+// разобран.
+bool parseCellAddress(const std::string& text, int* row, int* column) {
+    std::size_t index = 0;
+    int letters = 0;
+    while (index < text.size()) {
+        const char ch = text[index];
+        if (ch >= 'a' && ch <= 'z') {
+            letters = letters * 26 + (ch - 'a' + 1);
+        } else if (ch >= 'A' && ch <= 'Z') {
+            letters = letters * 26 + (ch - 'A' + 1);
+        } else {
+            break;
+        }
+        ++index;
+    }
+    if (letters == 0 || index >= text.size()) {
+        return false;
+    }
+    int digits = 0;
+    for (; index < text.size(); ++index) {
+        const char ch = text[index];
+        if (ch < '0' || ch > '9') {
+            return false;
+        }
+        digits = digits * 10 + (ch - '0');
+        if (digits > 1000000) {
+            return false;
+        }
+    }
+    if (digits <= 0) {
+        return false;
+    }
+    if (row != nullptr) {
+        *row = digits - 1;
+    }
+    if (column != nullptr) {
+        *column = letters - 1;
+    }
+    return true;
+}
+
+// Правка одной ячейки и запись результата: `v8tool mxl set <файл> … --out <файл>`.
+int runMxlSet(const std::filesystem::path& path, const std::filesystem::path& outPath,
+              int row, int column, const std::string& text, const std::string& parameter) {
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        printError(u"Файл не открыт: " + path.u16string());
+        return 1;
+    }
+    const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(stream)),
+                                          std::istreambuf_iterator<char>());
+    v8::mxl::EditSession session;
+    std::u16string error;
+    if (!v8::mxl::EditSession::open(bytes, &session, &error)) {
+        printError(u"Табличный документ не разобран: " + error);
+        return 1;
+    }
+
+    const v8::mxl::CellAddress at{row, column};
+    bool ok = false;
+    if (!parameter.empty()) {
+        ok = session.setFill(at, v8::mxl::CellFill::Parameter,
+                             v8::base::fromUtf8(parameter), &error);
+    } else {
+        ok = session.setText(at, v8::base::fromUtf8(text), &error);
+    }
+    if (!ok) {
+        printError(u"Правка не выполнена: " + error);
+        return 1;
+    }
+
+    std::vector<std::uint8_t> written;
+    if (!session.toBytes(&written, &error)) {
+        printError(u"Макет не записан: " + error);
+        return 1;
+    }
+    std::ofstream out(outPath, std::ios::binary);
+    if (!out) {
+        printError(u"Файл не создан: " + outPath.u16string());
+        return 1;
+    }
+    out.write(reinterpret_cast<const char*>(written.data()),
+              static_cast<std::streamsize>(written.size()));
+    printLine(u"Ячейка записана: строка " +
+              u16Number(static_cast<std::uint64_t>(row + 1)) + u", колонка " +
+              u16Number(static_cast<std::uint64_t>(column + 1)) + u"; файл " +
+              outPath.u16string() + u", байт: " +
+              u16Number(static_cast<std::uint64_t>(written.size())));
+    return 0;
 }
 
 // Отдельный файл макета: сводка того, что прочитано, и необязательная запись.
@@ -11278,7 +11371,39 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
         // Отдельный файл макета, а не макет из контейнера.
         if (args.size() < 3 || paths.size() < 3) {
             printError(u"Использование: v8tool mxl <файл.mxl> [--write <файл>] [--rebuild]");
+            printError(u"           v8tool mxl set <файл.mxl> --cell A1 --text \"…\" --out <файл>");
             return 2;
+        }
+        if (args[2] == "set") {
+            if (paths.size() < 4) {
+                printError(u"Использование: v8tool mxl set <файл.mxl> --cell A1 --text \"…\" "
+                           u"--out <файл>");
+                return 2;
+            }
+            std::string cell;
+            std::string text;
+            std::string parameter;
+            std::filesystem::path outPath;
+            for (std::size_t i = 4; i < args.size(); ++i) {
+                if (args[i] == "--cell" && i + 1 < args.size()) {
+                    cell = args[++i];
+                } else if (args[i] == "--text" && i + 1 < args.size()) {
+                    text = args[++i];
+                } else if (args[i] == "--parameter" && i + 1 < args.size()) {
+                    parameter = args[++i];
+                } else if (args[i] == "--out" && i + 1 < paths.size()) {
+                    outPath = paths[i + 1];
+                    ++i;
+                }
+            }
+            int row = 0;
+            int column = 0;
+            if (outPath.empty() || cell.empty() ||
+                !parseCellAddress(cell, &row, &column) || (text.empty() && parameter.empty())) {
+                printError(u"Нужны --cell A1, --text или --parameter и --out <файл>");
+                return 2;
+            }
+            return runMxlSet(paths[3], outPath, row, column, text, parameter);
         }
         std::filesystem::path outPath;
         bool rebuild = false;
