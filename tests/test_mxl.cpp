@@ -364,7 +364,12 @@ V8_TEST(mxl_parses_drawings_and_pictures) {
     CHECK_EQ(drawing.rowStart, 0);
     CHECK_EQ(drawing.colEnd, 1);
     CHECK_EQ(drawing.rowEnd, 1);
-    CHECK_EQ(drawing.picture, 1);
+    // Поле после номера рисунка — признак авторасширения (замер платформы
+    // 8.3.27), а не индекс картинки: индекс в записи рисунка не измерен, и
+    // нетронутый рисунок переносится сырой записью.
+    CHECK_EQ(drawing.id, 0);
+    CHECK(drawing.autoSize);
+    CHECK_EQ(drawing.picture, -1);
 
     CHECK_EQ(document.pictures.size(), 1u);
     const std::vector<std::uint8_t> expected = {0x41, 0x42, 0x43}; // base64 "QUJD" = "ABC"
@@ -577,8 +582,13 @@ V8_TEST(mxl_keeps_graphic_object_of_unknown_kind) {
     CHECK(v8::mxl::parseBytes(measuredMxl(), &document, nullptr));
     CHECK_EQ(document.drawings.size(), 1u);
     const v8::mxl::Drawing& drawing = document.drawings.at(0);
-    CHECK_EQ(drawing.kind, v8::mxl::DrawingKind::Other);
+    // Вид 1 — линия (замер: платформа выгружает такую запись как
+    // `<drawingType>Line</drawingType>`).
+    CHECK_EQ(drawing.kind, v8::mxl::DrawingKind::Line);
     CHECK_EQ(drawing.format, 4);
+    // Номер рисунка — предпоследнее поле, за ним авторасширение.
+    CHECK_EQ(drawing.id, 5);
+    CHECK(!drawing.autoSize);
     CHECK(!drawing.raw.empty());
     CHECK(drawing.raw.find(u"201") != std::u16string::npos);
 }

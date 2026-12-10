@@ -1056,6 +1056,121 @@ bool EditSession::setPrintSettings(const PrintSettings& settings, std::u16string
     return true;
 }
 
+Drawing drawingForRange(DrawingKind kind, CellAddress from, CellAddress to) {
+    Drawing drawing;
+    drawing.kind = kind;
+    drawing.colStart = std::min(from.column, to.column);
+    drawing.rowStart = std::min(from.row, to.row);
+    const int lastColumn = std::max(from.column, to.column);
+    const int lastRow = std::max(from.row, to.row);
+    const bool singleRow = from.row == to.row;
+    const bool singleColumn = from.column == to.column;
+    if (kind == DrawingKind::Line && singleRow && !singleColumn) {
+        // Горизонтальная линия: по верхней границе строки.
+        drawing.colEnd = lastColumn + 1;
+        drawing.rowEnd = drawing.rowStart;
+    } else if (kind == DrawingKind::Line && singleColumn && !singleRow) {
+        // Вертикальная линия: по левой границе колонки.
+        drawing.colEnd = drawing.colStart;
+        drawing.rowEnd = lastRow + 1;
+    } else {
+        // Прямоугольник, надпись и наклонная линия — от левого верхнего угла
+        // диапазона до правой нижней границы.
+        drawing.colEnd = lastColumn + 1;
+        drawing.rowEnd = lastRow + 1;
+    }
+    return drawing;
+}
+bool EditSession::validateDrawing(const Drawing& drawing, std::u16string* error) {
+    if (drawing.kind == DrawingKind::Other) {
+        return fail(error, u"Вид рисунка не задан");
+    }
+    if (drawing.colStart < 0 || drawing.rowStart < 0) {
+        return fail(error, u"Рисунок начинается до первой ячейки");
+    }
+    if (drawing.colEnd < drawing.colStart || drawing.rowEnd < drawing.rowStart) {
+        return fail(error, u"Конец рисунка раньше его начала");
+    }
+    if (drawing.offsetLeft < 0 || drawing.offsetTop < 0 || drawing.offsetRight < 0 ||
+        drawing.offsetBottom < 0) {
+        return fail(error, u"Смещение рисунка внутри ячейки отрицательное");
+    }
+    if (drawing.kind == DrawingKind::Text && drawing.text.empty()) {
+        return fail(error, u"У надписи нет текста");
+    }
+    return true;
+}
+
+int EditSession::maxDrawingId() const {
+    int maxId = 0;
+    for (const Drawing& drawing : document_.drawings) {
+        maxId = std::max(maxId, drawing.id);
+    }
+    return maxId;
+}
+
+bool EditSession::addDrawing(Drawing drawing, std::u16string* error) {
+    if (!validateDrawing(drawing, error)) {
+        return false;
+    }
+    if (drawing.id <= 0) {
+        drawing.id = maxDrawingId() + 1;
+    }
+    // Рисунок без формата не виден: у платформы вид и толщина линий границы
+    // хранятся в формате рисунка, а у нового объекта формата нет.  Даём
+    // прямоугольнику и линии тонкую чёрную рамку — так же поступает 1С.
+    if (drawing.format <= 0 &&
+        (drawing.kind == DrawingKind::Rectangle || drawing.kind == DrawingKind::Line)) {
+        LineStyle line;
+        line.kind = 1; // сплошная
+        line.thickness = 1;
+        const int lineIndex = internLine(line);
+        Color black;
+        black.kind = Color::Kind::Rgb;
+        black.rgb = 0;
+        const int colorIndex = internColor(black);
+        CellFormat format;
+        format.borderLeft = lineIndex;
+        format.borderTop = lineIndex;
+        format.borderRight = lineIndex;
+        format.borderBottom = lineIndex;
+        format.bordersColor = colorIndex;
+        drawing.format = internFormat(format);
+    }
+    drawing.edited = true;
+    drawing.raw.clear();
+    document_.drawings.push_back(std::move(drawing));
+    touch();
+    return true;
+}
+
+bool EditSession::removeDrawing(int index, std::u16string* error) {
+    if (index < 0 || index >= static_cast<int>(document_.drawings.size())) {
+        return fail(error, u"Рисунка с таким номером нет");
+    }
+    document_.drawings.erase(document_.drawings.begin() + static_cast<std::ptrdiff_t>(index));
+    touch();
+    return true;
+}
+
+bool EditSession::setDrawing(int index, const Drawing& drawing, std::u16string* error) {
+    if (index < 0 || index >= static_cast<int>(document_.drawings.size())) {
+        return fail(error, u"Рисунка с таким номером нет");
+    }
+    if (!validateDrawing(drawing, error)) {
+        return false;
+    }
+    Drawing prepared = drawing;
+    if (prepared.id <= 0) {
+        prepared.id = document_.drawings[static_cast<std::size_t>(index)].id;
+    }
+    prepared.edited = true;
+    prepared.raw.clear();
+    document_.drawings[static_cast<std::size_t>(index)] = std::move(prepared);
+    touch();
+    return true;
+}
+
 DocumentSnapshot EditSession::snapshot(int firstRow, int lastRow) const {
     DocumentSnapshot snapshot;
     snapshot.firstRow = firstRow;
@@ -1076,6 +1191,7 @@ DocumentSnapshot EditSession::snapshot(int firstRow, int lastRow) const {
     snapshot.defaultGroup = document_.defaultGroup;
     snapshot.extraGroups = document_.extraGroups;
     snapshot.rowGroups = document_.rowGroups;
+    snapshot.drawings = document_.drawings;
     return snapshot;
 }
 
@@ -1110,6 +1226,7 @@ bool EditSession::restore(const DocumentSnapshot& snapshot, std::u16string* erro
     document_.defaultGroup = snapshot.defaultGroup;
     document_.extraGroups = snapshot.extraGroups;
     document_.rowGroups = snapshot.rowGroups;
+    document_.drawings = snapshot.drawings;
     touch();
     return true;
 }

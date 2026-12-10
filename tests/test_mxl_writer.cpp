@@ -278,3 +278,120 @@ V8_TEST(mxl_writer_clear_range_roundtrip) {
     CHECK(again.cellAt(1, 0) != nullptr);
     CHECK(!v8::mxl::hasErrors(v8::mxl::validate(again)));
 }
+
+V8_TEST(mxl_writer_adds_rectangle_drawing) {
+    v8::mxl::EditSession session;
+    CHECK(v8::mxl::EditSession::createEmpty(3, 3, &session, nullptr));
+    v8::mxl::Drawing rectangle;
+    rectangle.kind = v8::mxl::DrawingKind::Rectangle;
+    rectangle.colStart = 0;
+    rectangle.rowStart = 0;
+    rectangle.colEnd = 1;
+    rectangle.rowEnd = 2;
+    rectangle.format = 0;
+    CHECK(session.addDrawing(rectangle, nullptr));
+    CHECK_EQ(session.document().drawings.size(), 1u);
+    // Номер рисунка модель выдаёт сама: счётчик идентификаторов в файле.
+    CHECK_EQ(session.document().drawings.at(0).id, 1);
+
+    std::vector<std::uint8_t> written;
+    std::u16string error;
+    CHECK(session.toBytes(&written, &error));
+    CHECK(error.empty());
+
+    v8::mxl::Document again;
+    CHECK(parse(written, &again));
+    CHECK_EQ(again.drawings.size(), 1u);
+    const v8::mxl::Drawing& stored = again.drawings.at(0);
+    CHECK_EQ(stored.kind, v8::mxl::DrawingKind::Rectangle);
+    CHECK_EQ(stored.colStart, 0);
+    CHECK_EQ(stored.rowStart, 0);
+    CHECK_EQ(stored.colEnd, 1);
+    CHECK_EQ(stored.rowEnd, 2);
+    CHECK_EQ(stored.id, 1);
+    CHECK(!v8::mxl::hasErrors(v8::mxl::validate(again)));
+}
+
+V8_TEST(mxl_writer_adds_text_drawing) {
+    v8::mxl::EditSession session;
+    CHECK(v8::mxl::EditSession::createEmpty(3, 3, &session, nullptr));
+    v8::mxl::Drawing label;
+    label.kind = v8::mxl::DrawingKind::Text;
+    label.colStart = 1;
+    label.rowStart = 1;
+    label.colEnd = 2;
+    label.rowEnd = 2;
+    label.offsetLeft = 60;
+    label.offsetTop = 30;
+    label.offsetRight = 40;
+    label.offsetBottom = 20;
+    label.text = u"Надпись";
+    label.autoSize = true;
+    CHECK(session.addDrawing(label, nullptr));
+
+    std::vector<std::uint8_t> written;
+    CHECK(session.toBytes(&written, nullptr));
+
+    v8::mxl::Document again;
+    CHECK(parse(written, &again));
+    CHECK_EQ(again.drawings.size(), 1u);
+    const v8::mxl::Drawing& stored = again.drawings.at(0);
+    CHECK_EQ(stored.kind, v8::mxl::DrawingKind::Text);
+    CHECK_EQ(stored.text, u"Надпись");
+    CHECK_EQ(stored.colStart, 1);
+    CHECK_EQ(stored.offsetLeft, 60);
+    CHECK_EQ(stored.offsetBottom, 20);
+    CHECK(stored.autoSize);
+}
+
+V8_TEST(mxl_writer_adds_drawing_to_macro_without_drawings) {
+    // Макет платформы без рисунков: блок рисунков в теле есть (0,0), и первый
+    // добавленный рисунок должен лечь именно туда, а не потеряться.
+    const std::filesystem::path path = std::filesystem::path(V8_TEST_FIXTURES) / "mxl" /
+                                       "empty-platform.mxl";
+    std::ifstream stream(path, std::ios::binary);
+    CHECK(static_cast<bool>(stream));
+    const std::vector<std::uint8_t> empty((std::istreambuf_iterator<char>(stream)),
+                                          std::istreambuf_iterator<char>());
+    v8::mxl::EditSession session;
+    CHECK(v8::mxl::EditSession::open(empty, &session, nullptr));
+    CHECK(session.document().layout.drawings.found());
+
+    v8::mxl::Drawing line;
+    line.kind = v8::mxl::DrawingKind::Line;
+    line.colStart = 0;
+    line.rowStart = 0;
+    line.colEnd = 1;
+    line.rowEnd = 0;
+    CHECK(session.addDrawing(line, nullptr));
+
+    std::vector<std::uint8_t> written;
+    std::u16string error;
+    CHECK(session.toBytes(&written, &error));
+    CHECK(error.empty());
+
+    v8::mxl::Document again;
+    CHECK(parse(written, &again));
+    CHECK_EQ(again.drawings.size(), 1u);
+    CHECK_EQ(again.drawings.at(0).kind, v8::mxl::DrawingKind::Line);
+    CHECK_EQ(again.drawings.at(0).id, 1);
+}
+
+V8_TEST(mxl_writer_rebuild_keeps_drawing_record) {
+    // Настоящий макет с линиями: нетронутые рисунки переживают пересборку
+    // байт в байт (записи выкладываются как пришли).
+    const std::vector<std::uint8_t> original = measuredMxl();
+    v8::mxl::Document document;
+    CHECK(parse(original, &document));
+    CHECK_EQ(document.drawings.size(), 1u);
+
+    v8::mxl::WriteOptions options;
+    options.forceRebuild = true;
+    std::vector<std::uint8_t> written;
+    CHECK(v8::mxl::writeBytes(document, original, false, options, &written, nullptr));
+
+    v8::mxl::Document again;
+    CHECK(parse(written, &again));
+    CHECK_EQ(again.drawings.size(), 1u);
+    CHECK_EQ(again.drawings.at(0).raw, document.drawings.at(0).raw);
+}

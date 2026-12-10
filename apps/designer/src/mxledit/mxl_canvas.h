@@ -164,6 +164,21 @@ public:
     /// Снимок раскладки для тестов и `--mxl-dump`: строки «ячейка, x, y, w, h».
     QString layoutDump() const;
 
+    // --- рисунки ------------------------------------------------------------
+
+    /// Номер выбранного рисунка (-1 — рисунок не выбран).
+    int selectedDrawing() const {
+        return selectedDrawing_;
+    }
+    void selectDrawing(int drawing);
+    /// Вставить рисунок по границам выделения: смещения нулевые, формат 0.
+    /// Текст нужен только надписи.
+    void insertDrawing(v8::mxl::DrawingKind kind, const QString& text, bool autoSize);
+    /// Вставить готовый рисунок (границы и текст задал диалог «Рисунок»).
+    void insertDrawing(const v8::mxl::Drawing& drawing);
+    /// Удалить выбранный рисунок (Delete при выбранном рисунке).
+    void removeSelectedDrawing();
+
 signals:
     /// Выделение изменилось: панель формата и строка состояния перечитывают
     /// значения из модели.
@@ -185,7 +200,19 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    enum class Drag { None, Cell, Rows, Columns, Fill };
+    enum class Drag { None, Cell, Rows, Columns, Fill, Drawing };
+
+    // рисунки
+    /// Номер самого верхнего рисунка под точкой в координатах документа.
+    int drawingAtPoint(const QPointF& point) const;
+    /// Границы рисунка по прямоугольнику: начало — от левого/верхнего края
+    /// ячейки, конец — от правого/нижнего (те же единицы, что в модели).
+    bool placementFromRect(const QRectF& rect, int* colStart, int* rowStart, int* offsetLeft,
+                           int* offsetTop, int* colEnd, int* rowEnd, int* offsetRight,
+                           int* offsetBottom) const;
+    void updateDrawingDrag(const QPointF& point);
+    void finishDrawingDrag();
+    void paintDrawingSelection(QPainter& painter) const;
 
     // координаты
     QPointF toWidget(const QPointF& documentPoint) const;
@@ -235,6 +262,13 @@ private:
     bool filling_ = false;
     MxlSelection fillSource_;
     MxlSelection fillTarget_;
+
+    // рисунки: выбранный, точка захвата и место под курсором при перетаскивании
+    int selectedDrawing_ = -1;
+    QPointF drawingDragStart_;
+    QRectF drawingDragRect_;
+    QRectF drawingStartRect_;
+    bool drawingDragged_ = false;
 
     bool showGrid_ = true;
     bool showAreas_ = false;

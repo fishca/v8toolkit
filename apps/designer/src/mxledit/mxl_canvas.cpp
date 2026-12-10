@@ -32,11 +32,26 @@ constexpr int kMaxGridColumns = 16384;
 /// формат.  Форматы общие внутри документа, поэтому индексы действуют, пока
 /// адрес документа тот же (см. `clipboardDocument`).
 constexpr char kCellsMimeType[] = "application/x-v8-mxl-cells";
+/// Название вида рисунка для строки состояния.
+QString drawingKindText(v8::mxl::DrawingKind kind) {
+    switch (kind) {
+    case v8::mxl::DrawingKind::Line:
+        return QStringLiteral("линия");
+    case v8::mxl::DrawingKind::Rectangle:
+        return QStringLiteral("прямоугольник");
+    case v8::mxl::DrawingKind::Text:
+        return QStringLiteral("надпись");
+    case v8::mxl::DrawingKind::Picture:
+        return QStringLiteral("картинка");
+    case v8::mxl::DrawingKind::Other:
+        break;
+    }
+    return QStringLiteral("неизвестный");
+}
 
 QColor selectionFill() {
     return QColor(0, 120, 215, 42);
-}
-QColor selectionBorder() {
+}QColor selectionBorder() {
     return QColor(0, 96, 170);
 }
 QColor headerFill() {
@@ -191,6 +206,11 @@ void MxlEditCanvas::refresh() {
     activeColumn_ = std::clamp(activeColumn_, 0, lastColumn);
     anchorRow_ = std::clamp(anchorRow_, 0, lastRow);
     anchorColumn_ = std::clamp(anchorColumn_, 0, lastColumn);
+    // Рисунок мог исчезнуть: его удалили или отменили добавление.
+    if (host_ == nullptr ||
+        selectedDrawing_ >= static_cast<int>(host_->editDocument().drawings.size())) {
+        selectedDrawing_ = -1;
+    }
     if (selection_.all) {
         selection_ = MxlSelection{0, 0, lastColumn, lastRow, false, false, true};
     } else {
@@ -368,6 +388,7 @@ void MxlEditCanvas::selectCell(int row, int column) {
     anchorRow_ = activeRow_;
     anchorColumn_ = activeColumn_;
     selection_ = MxlSelection{activeColumn_, activeRow_, activeColumn_, activeRow_};
+    selectedDrawing_ = -1;
     ensureVisible(activeRow_, activeColumn_);
     viewport()->update();
     emit selectionChanged();
@@ -387,6 +408,7 @@ void MxlEditCanvas::selectRange(int left, int top, int right, int bottom) {
     activeColumn_ = selection_.left;
     anchorRow_ = activeRow_;
     anchorColumn_ = activeColumn_;
+    selectedDrawing_ = -1;
     ensureVisible(activeRow_, activeColumn_);
     viewport()->update();
     emit selectionChanged();
@@ -403,6 +425,7 @@ void MxlEditCanvas::selectAll() {
     activeColumn_ = 0;
     anchorRow_ = 0;
     anchorColumn_ = 0;
+    selectedDrawing_ = -1;
     viewport()->update();
     emit selectionChanged();
 }
@@ -413,6 +436,7 @@ void MxlEditCanvas::setSelection(const MxlSelection& selection) {
     activeColumn_ = std::min(selection.left, selection.right);
     anchorRow_ = activeRow_;
     anchorColumn_ = activeColumn_;
+    selectedDrawing_ = -1;
     ensureVisible(activeRow_, activeColumn_);
     viewport()->update();
     emit selectionChanged();
@@ -633,6 +657,7 @@ void MxlEditCanvas::paintEvent(QPaintEvent*) {
     }
     renderer_.draw(painter, visible, showAreas_, activeArea_);
     paintSelection(painter, visible);
+    paintDrawingSelection(painter);
     painter.restore();
     paintHeaders(painter);
 
@@ -877,6 +902,21 @@ void MxlEditCanvas::mousePressEvent(QMouseEvent* event) {
         }
         return;
     }
+    if (host_ != nullptr) {
+        if (const int drawing = drawingAtPoint(toDocument(position)); drawing >= 0) {
+            selectDrawing(drawing);
+            const v8::mxl::Document& document = host_->editDocument();
+            const QRectF rect = layout_.drawingRect(
+                document.drawings[static_cast<std::size_t>(drawing)]);
+            drag_ = Drag::Drawing;
+            drawingDragged_ = false;
+            drawingDragStart_ = toDocument(position);
+            drawingStartRect_ = rect;
+            drawingDragRect_ = rect;
+            return;
+        }
+    }
+    selectedDrawing_ = -1;
     if (fillHandleRect().adjusted(-2, -2, 2, 2).contains(position)) {
         beginFill(position);
         return;
@@ -954,6 +994,9 @@ void MxlEditCanvas::mouseMoveEvent(QMouseEvent* event) {
     case Drag::Fill:
         updateFill(event->pos());
         break;
+    case Drag::Drawing:
+        updateDrawingDrag(toDocument(event->pos()));
+        break;
     case Drag::None:
         break;
     }
@@ -964,6 +1007,9 @@ void MxlEditCanvas::mouseReleaseEvent(QMouseEvent* event) {
         if (drag_ == Drag::Fill) {
             applyFill();
         }
+        if (drag_ == Drag::Drawing) {
+            finishDrawingDrag();
+        }
         drag_ = Drag::None;
         filling_ = false;
         fillSource_ = MxlSelection();
@@ -972,6 +1018,268 @@ void MxlEditCanvas::mouseReleaseEvent(QMouseEvent* event) {
         return;
     }
     QAbstractScrollArea::mouseReleaseEvent(event);
+}
+
+// --- рисунки ----------------------------------------------------------------
+
+int MxlEditCanvas::drawingAtPoint(const QPointF& point) const {
+    if (host_ == nullptr || !layout_.valid()) {
+        return -1;
+    }
+    const v8::mxl::Document& document = host_->editDocument();
+    // Верхний рисунок — последний в списке, он и рисуется последним.
+    for (int i = static_cast<int>(document.drawings.size()) - 1; i >= 0; --i) {
+        const v8::mxl::Drawing& drawing = document.drawings[static_cast<std::size_t>(i)];
+        QPointF begin;
+        QPointF end;
+        if (!layout_.drawingPoints(drawing, &begin, &end)) {
+            continue;
+        }
+        if (drawing.kind == v8::mxl::DrawingKind::Line) {
+            // Прямоугольник у линии пустой, попадание — по расстоянию до отрезка.
+            const double dx = end.x() - begin.x();
+            const double dy = end.y() - begin.y();
+            const double lengthSquared = dx * dx + dy * dy;
+            double t = 0.0;
+            if (lengthSquared > 0.0) {
+                t = std::clamp(((point.x() - begin.x()) * dx + (point.y() - begin.y()) * dy) /
+                                   lengthSquared,
+                               0.0, 1.0);
+            }
+            const double nearestX = begin.x() + dx * t;
+            const double nearestY = begin.y() + dy * t;
+            const double distanceX = point.x() - nearestX;
+            const double distanceY = point.y() - nearestY;
+            if (distanceX * distanceX + distanceY * distanceY <= 16.0) {
+                return i;
+            }
+            continue;
+        }
+        if (QRectF(begin, end).normalized().adjusted(-2.0, -2.0, 2.0, 2.0).contains(point)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void MxlEditCanvas::selectDrawing(int drawing) {
+    if (host_ == nullptr || !layout_.valid()) {
+        return;
+    }
+    const v8::mxl::Document& document = host_->editDocument();
+    if (drawing < 0 || drawing >= static_cast<int>(document.drawings.size())) {
+        selectedDrawing_ = -1;
+        return;
+    }
+    selectedDrawing_ = drawing;
+    viewport()->update();
+    host_->editStatus(QStringLiteral("Выбран рисунок %1: %2")
+                          .arg(drawing + 1)
+                          .arg(drawingKindText(document.drawings[static_cast<std::size_t>(drawing)]
+                                                   .kind)));
+}
+
+void MxlEditCanvas::insertDrawing(v8::mxl::DrawingKind kind, const QString& text,
+                                  bool autoSize) {
+    if (!layout_.valid()) {
+        return;
+    }
+    // Границы — по выделению; у линии одиночная строка даёт горизонтальную
+    // линию, а не диагональ (см. `drawingForRange`).
+    v8::mxl::Drawing drawing = v8::mxl::drawingForRange(
+        kind, {selection_.top, selection_.left}, {selection_.bottom, selection_.right});
+    drawing.text = fromQString(text);
+    drawing.autoSize = autoSize;
+    insertDrawing(drawing);
+}
+
+void MxlEditCanvas::insertDrawing(const v8::mxl::Drawing& drawing) {
+    if (host_ == nullptr || !layout_.valid()) {
+        return;
+    }
+    // Рисунки — не строки: снимок отмены берёт общие списки, а строки не трогает.
+    if (!runEditHere(QStringLiteral("Добавить рисунок"), 0, -1,
+                     [drawing](v8::mxl::EditSession& session, std::u16string* error) {
+                         return session.addDrawing(drawing, error);
+                     })) {
+        return;
+    }
+    selectedDrawing_ = static_cast<int>(host_->editDocument().drawings.size()) - 1;
+    viewport()->update();
+}
+
+void MxlEditCanvas::removeSelectedDrawing() {
+    if (host_ == nullptr || selectedDrawing_ < 0) {
+        return;
+    }
+    const int index = selectedDrawing_;
+    if (!runEditHere(QStringLiteral("Удалить рисунок"), 0, -1,
+                     [index](v8::mxl::EditSession& session, std::u16string* error) {
+                         return session.removeDrawing(index, error);
+                     })) {
+        return;
+    }
+    selectedDrawing_ = -1;
+    viewport()->update();
+}
+
+bool MxlEditCanvas::placementFromRect(const QRectF& rect, int* colStart, int* rowStart,
+                                      int* offsetLeft, int* offsetTop, int* colEnd, int* rowEnd,
+                                      int* offsetRight, int* offsetBottom) const {
+    if (!layout_.valid() || rect.isEmpty() || layout_.columnCount() == 0 ||
+        layout_.rowCount() == 0) {
+        return false;
+    }
+    const int lastColumn = layout_.columnCount() - 1;
+    const int lastRow = layout_.rowCount() - 1;
+    // Пикселей в единице смещения рисунка (1/288 дюйма при 96 dpi).
+    const double pixelsPerUnit = kInchUnits / kDpi;
+    const int columnBegin = std::clamp(layout_.columnAt(rect.left()), 0, lastColumn);
+    const int rowBegin = std::clamp(layout_.rowAt(rect.top()), 0, lastRow);
+    *colStart = columnBegin;
+    *rowStart = rowBegin;
+    *offsetLeft = std::max(
+        0, qRound((rect.left() - layout_.columnLeft(columnBegin)) * pixelsPerUnit));
+    *offsetTop = std::max(0, qRound((rect.top() - layout_.rowTop(rowBegin)) * pixelsPerUnit));
+
+    // Конец — точка в правом нижнем углу: клетка, в которой она лежит, и
+    // смещение от её левой/верхней границы.  Точка ровно на границе значит
+    // «конец в начале следующей клетки»: так покрытие целых клеток остаётся
+    // целым, без смещения на полную ширину.
+    int columnEnd = std::clamp(layout_.columnAt(rect.right()), 0, lastColumn);
+    int endOffsetRight =
+        std::max(0, qRound((rect.right() - layout_.columnLeft(columnEnd)) * pixelsPerUnit));
+    if (endOffsetRight >= qRound(layout_.columnWidth(columnEnd) * pixelsPerUnit)) {
+        if (columnEnd < layout_.columnCount()) {
+            ++columnEnd;
+        }
+        endOffsetRight = 0;
+    }
+    int rowEndIndex = std::clamp(layout_.rowAt(rect.bottom()), 0, lastRow);
+    int endOffsetBottom =
+        std::max(0, qRound((rect.bottom() - layout_.rowTop(rowEndIndex)) * pixelsPerUnit));
+    if (endOffsetBottom >= qRound(layout_.rowHeight(rowEndIndex) * pixelsPerUnit)) {
+        if (rowEndIndex < layout_.rowCount()) {
+            ++rowEndIndex;
+        }
+        endOffsetBottom = 0;
+    }
+    *colEnd = std::max(columnBegin, columnEnd);
+    *rowEnd = std::max(rowBegin, rowEndIndex);
+    *offsetRight = endOffsetRight;
+    *offsetBottom = endOffsetBottom;
+    return true;
+}
+
+void MxlEditCanvas::updateDrawingDrag(const QPointF& point) {
+    if (host_ == nullptr || selectedDrawing_ < 0) {
+        return;
+    }
+    const QPointF delta(point.x() - drawingDragStart_.x(), point.y() - drawingDragStart_.y());
+    if (std::fabs(delta.x()) >= 2.0 || std::fabs(delta.y()) >= 2.0) {
+        drawingDragged_ = true;
+    }
+    drawingDragRect_ = drawingStartRect_.translated(delta);
+    viewport()->update();
+}
+
+void MxlEditCanvas::finishDrawingDrag() {
+    if (host_ == nullptr || selectedDrawing_ < 0 || !drawingDragged_) {
+        drawingDragged_ = false;
+        return;
+    }
+    drawingDragged_ = false;
+    const v8::mxl::Document& document = host_->editDocument();
+    const int index = selectedDrawing_;
+    if (index < 0 || index >= static_cast<int>(document.drawings.size())) {
+        return;
+    }
+    const v8::mxl::Drawing& original = document.drawings[static_cast<std::size_t>(index)];
+    v8::mxl::Drawing moved = original;
+    const QPointF delta = drawingDragRect_.topLeft() - drawingStartRect_.topLeft();
+    const double pixelsPerUnit = kInchUnits / kDpi;
+    if (original.kind == v8::mxl::DrawingKind::Line) {
+        // У линии двигаются оба конца: прямоугольник пересобрал бы её направление.
+        QPointF begin;
+        QPointF end;
+        if (!layout_.drawingPoints(original, &begin, &end)) {
+            return;
+        }
+        begin += delta;
+        end += delta;
+        moved.colStart = std::clamp(layout_.columnAt(begin.x()), 0, layout_.columnCount() - 1);
+        moved.rowStart = std::clamp(layout_.rowAt(begin.y()), 0, layout_.rowCount() - 1);
+        moved.colEnd = std::clamp(layout_.columnAt(end.x()), 0, layout_.columnCount() - 1);
+        moved.rowEnd = std::clamp(layout_.rowAt(end.y()), 0, layout_.rowCount() - 1);
+        moved.offsetLeft = std::max(
+            0, qRound((begin.x() - layout_.columnLeft(moved.colStart)) * pixelsPerUnit));
+        moved.offsetTop = std::max(
+            0, qRound((begin.y() - layout_.rowTop(moved.rowStart)) * pixelsPerUnit));
+        moved.offsetRight = std::max(
+            0, qRound((end.x() - layout_.columnLeft(moved.colEnd)) * pixelsPerUnit));
+        moved.offsetBottom = std::max(
+            0, qRound((end.y() - layout_.rowTop(moved.rowEnd)) * pixelsPerUnit));
+    } else {
+        int colStart = 0;
+        int rowStart = 0;
+        int offsetLeft = 0;
+        int offsetTop = 0;
+        int colEnd = 0;
+        int rowEnd = 0;
+        int offsetRight = 0;
+        int offsetBottom = 0;
+        if (!placementFromRect(drawingDragRect_, &colStart, &rowStart, &offsetLeft, &offsetTop,
+                               &colEnd, &rowEnd, &offsetRight, &offsetBottom)) {
+            return;
+        }
+        moved.colStart = colStart;
+        moved.rowStart = rowStart;
+        moved.offsetLeft = offsetLeft;
+        moved.offsetTop = offsetTop;
+        moved.colEnd = colEnd;
+        moved.rowEnd = rowEnd;
+        moved.offsetRight = offsetRight;
+        moved.offsetBottom = offsetBottom;
+    }
+    drawingDragRect_ = drawingStartRect_;
+    runEditHere(QStringLiteral("Переместить рисунок"), 0, -1,
+                [index, moved](v8::mxl::EditSession& session, std::u16string* error) {
+                    return session.setDrawing(index, moved, error);
+                });
+    viewport()->update();
+}
+
+void MxlEditCanvas::paintDrawingSelection(QPainter& painter) const {
+    if (selectedDrawing_ < 0 || host_ == nullptr || !layout_.valid()) {
+        return;
+    }
+    const v8::mxl::Document& document = host_->editDocument();
+    if (selectedDrawing_ >= static_cast<int>(document.drawings.size())) {
+        return;
+    }
+    const v8::mxl::Drawing& drawing = document.drawings[static_cast<std::size_t>(selectedDrawing_)];
+    QRectF rect = drag_ == Drag::Drawing ? drawingDragRect_ : layout_.drawingRect(drawing);
+    if (rect.isEmpty()) {
+        return;
+    }
+    rect = rect.adjusted(-1.0, -1.0, 1.0, 1.0);
+    painter.save();
+    QPen pen(selectionBorder());
+    pen.setWidthF(1.4);
+    pen.setStyle(Qt::DashLine);
+    painter.setPen(pen);
+    painter.setBrush(Qt::NoBrush);
+    painter.drawRect(rect);
+    // Уголки: видно, что объект выбран, даже если он тонкий (линия).
+    const double size = 4.0;
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(255, 255, 255));
+    const QPointF corners[4] = {rect.topLeft(), rect.topRight(), rect.bottomLeft(),
+                                rect.bottomRight()};
+    for (const QPointF& corner : corners) {
+        painter.drawRect(QRectF(corner.x() - size / 2.0, corner.y() - size / 2.0, size, size));
+    }
+    painter.restore();
 }
 
 // --- клавиатура -------------------------------------------------------------
@@ -1012,7 +1320,11 @@ void MxlEditCanvas::keyPressEvent(QKeyEvent* event) {
         return;
     case Qt::Key_Delete:
     case Qt::Key_Backspace:
-        clearContent();
+        if (selectedDrawing_ >= 0) {
+            removeSelectedDrawing();
+        } else {
+            clearContent();
+        }
         return;
     case Qt::Key_Home:
         if (control) {

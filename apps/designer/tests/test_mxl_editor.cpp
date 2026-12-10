@@ -432,3 +432,74 @@ V8_TEST(mxl_editor_dump_has_cells) {
     CHECK(dump.contains(QStringLiteral("text\tA1\t0\tA")));
     CHECK(dump.contains(QStringLiteral("layout\t")));
 }
+
+V8_TEST(mxl_layout_drawing_rect_matches_cells) {
+    v8::mxl::EditSession session;
+    CHECK(v8::mxl::EditSession::createEmpty(4, 4, &session, nullptr));
+    v8::mxl::Drawing drawing;
+    drawing.kind = v8::mxl::DrawingKind::Rectangle;
+    drawing.colStart = 1;
+    drawing.rowStart = 1;
+    // Конец — граница за правой нижней клеткой: прямоугольник накрывает B2:C3.
+    drawing.colEnd = 3;
+    drawing.rowEnd = 3;
+    CHECK(session.addDrawing(drawing, nullptr));
+
+    MxlLayout layout;
+    layout.setDocument(&session.document());
+    const QRectF rect = layout.drawingRect(session.document().drawings.at(0));
+    const QRectF cells = layout.mergedRect(1, 1, 2, 2);
+    CHECK_EQ(rect.left(), cells.left());
+    CHECK_EQ(rect.top(), cells.top());
+    CHECK_EQ(rect.right(), cells.right());
+    CHECK_EQ(rect.bottom(), cells.bottom());
+
+    // Смещения внутри клетки: 1/288 дюйма = 1/3 пикселя.
+    v8::mxl::Drawing offset = session.document().drawings.at(0);
+    offset.offsetLeft = 30;
+    offset.offsetTop = 60;
+    CHECK(session.setDrawing(0, offset, nullptr));
+    const QRectF moved = layout.drawingRect(session.document().drawings.at(0));
+    CHECK_EQ(moved.left(), cells.left() + 10.0);
+    CHECK_EQ(moved.top(), cells.top() + 20.0);
+}
+
+V8_TEST(mxl_editor_insert_drawing_and_undo) {
+    MxlEditor editor;
+    showEditor(editor);
+    editor.newDocument(4, 3);
+    MxlEditCanvas* canvas = editor.canvas();
+    CHECK(canvas != nullptr);
+    canvas->selectRange(0, 0, 1, 1);
+    canvas->insertDrawing(v8::mxl::DrawingKind::Rectangle, QString(), false);
+    CHECK_EQ(editor.editDocument().drawings.size(), 1u);
+    CHECK_EQ(canvas->selectedDrawing(), 0);
+    // Рисунку без формата выдана тонкая чёрная рамка: иначе он невидим.
+    const v8::mxl::Drawing& drawing = editor.editDocument().drawings.at(0);
+    const v8::mxl::CellFormat* format = editor.editDocument().formatAt(drawing.format);
+    CHECK(format != nullptr);
+    CHECK(format->borderTop >= 0);
+
+    editor.undo();
+    CHECK(editor.editDocument().drawings.empty());
+    CHECK_EQ(canvas->selectedDrawing(), -1);
+    editor.redo();
+    CHECK_EQ(editor.editDocument().drawings.size(), 1u);
+}
+
+V8_TEST(mxl_editor_deletes_selected_drawing) {
+    MxlEditor editor;
+    showEditor(editor);
+    editor.newDocument(3, 3);
+    MxlEditCanvas* canvas = editor.canvas();
+    CHECK(canvas != nullptr);
+    canvas->selectCell(0, 0);
+    canvas->insertDrawing(v8::mxl::DrawingKind::Text, QStringLiteral("Подпись"), true);
+    CHECK_EQ(editor.editDocument().drawings.size(), 1u);
+    CHECK_EQ(canvas->selectedDrawing(), 0);
+
+    canvas->setFocus();
+    sendKey(canvas, Qt::Key_Delete);
+    CHECK(editor.editDocument().drawings.empty());
+    CHECK_EQ(canvas->selectedDrawing(), -1);
+}

@@ -255,6 +255,40 @@ QRectF MxlLayout::cellRect(int row, int column) const {
     return mergedRect(column, row, column, row);
 }
 
+bool MxlLayout::drawingPoints(const v8::mxl::Drawing& drawing, QPointF* begin, QPointF* end) const {
+    if (!valid() || begin == nullptr || end == nullptr) {
+        return false;
+    }
+    const int left = std::max(0, drawing.colStart);
+    const int top = std::max(0, drawing.rowStart);
+    const int right = std::max(0, drawing.colEnd);
+    const int bottom = std::max(0, drawing.rowEnd);
+    // Конец может стоять на границе за последней колонкой/строкой: у
+    // прямоугольника, покрывающего клетки до края листа, это ровно она.
+    if (left >= columnCount_ || right > columnCount_ || top >= rowCount_ ||
+        bottom > rowCount_) {
+        return false;
+    }
+    // Единица смещений рисунка — 1/288 дюйма, как у высоты строки.  Смещение
+    // конца отсчитывается от левой/верхней границы конечной ячейки: замер
+    // платформы — горизонтальная линия в одной строке со смещениями 0.
+    const double unit = kDpi / kInchUnits;
+    *begin = QPointF(columnLeft(left) + drawing.offsetLeft * unit,
+                     rowTop(top) + drawing.offsetTop * unit);
+    *end = QPointF(columnLeft(right) + drawing.offsetRight * unit,
+                   rowTop(bottom) + drawing.offsetBottom * unit);
+    return true;
+}
+
+QRectF MxlLayout::drawingRect(const v8::mxl::Drawing& drawing) const {
+    QPointF begin;
+    QPointF end;
+    if (!drawingPoints(drawing, &begin, &end)) {
+        return QRectF();
+    }
+    return QRectF(begin, end).normalized();
+}
+
 QRectF MxlLayout::namedAreaRect(const v8::mxl::NamedArea& area) const {
     if (!valid() || (!area.hasRows() && !area.hasColumns())) {
         return QRectF();

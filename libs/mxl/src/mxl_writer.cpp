@@ -330,16 +330,66 @@ Children groupsChildren(const Document& document, const RootLayout& layout, cons
     return children;
 }
 
-Children drawingsChildren(const Document& document, const RootLayout& layout,
-                          const TextNode& root) {
-    Children children;
-    children.push_back(number(labelNumber(root, layout.drawings, 6)));
-    children.push_back(number(static_cast<int>(document.drawings.size())));
+// Запись рисунка.  Замер платформы 8.3.27 (объект CommonTemplate с рисунками,
+// выгруженным платформой): запись состоит из ячейки, номера вида, начала
+// (колонка, строка, смещение колонки, смещение строки), конца (колонка, строка,
+// смещение колонки, смещение строки), номера рисунка и признака авторасширения:
+//   прямоугольник — {{0,86},2,1,1,0,0,2,3,0,0,101,0}
+//   надпись       — {{16,86,{1,1,{"ru","Надпись"}},0},3,1,5,60,30,1,5,160,200,102,1}
+// Смещения — в 1/288 дюйма от левой/верхней границы своей клетки.  Нетронутый рисунок
+// писатель выкладывает записью `raw`: индекс картинки у вида «картинка» в
+// модели пока не измерен.
+TextNode drawingNode(const Drawing& drawing, int id) {
+    TextNode raw;
+    if (!drawing.edited && !drawing.raw.empty() && parseRecord(drawing.raw, &raw)) {
+        return raw;
+    }
+    std::vector<TextNode> cell;
+    cell.push_back(number(drawing.kind == DrawingKind::Text ? 16 : 0));
+    cell.push_back(number(drawing.format));
+    if (drawing.kind == DrawingKind::Text) {
+        cell.push_back(list({number(1), number(1),
+                             list({text(u"ru"), text(drawing.text)})}));
+        cell.push_back(number(0));
+    }
+    std::vector<TextNode> fields;
+    fields.push_back(list(std::move(cell)));
+    fields.push_back(number(drawingTypeNumber(drawing.kind)));
+    fields.push_back(number(drawing.colStart));
+    fields.push_back(number(drawing.rowStart));
+    fields.push_back(number(drawing.offsetLeft));
+    fields.push_back(number(drawing.offsetTop));
+    fields.push_back(number(drawing.colEnd));
+    fields.push_back(number(drawing.rowEnd));
+    fields.push_back(number(drawing.offsetRight));
+    fields.push_back(number(drawing.offsetBottom));
+    fields.push_back(number(id));
+    fields.push_back(number(drawing.autoSize ? 1 : 0));
+    return list(std::move(fields));
+}
+
+Children drawingsChildren(const Document& document) {
+    // Первое число блока — наибольший номер рисунка в документе: у макета с
+    // рисунками 5 и 6 стоит 6, у нашего с 101 и 102 — 102, у пустого — 0.
+    // Рисункам без номера он выдаётся здесь, по порядку.
+    int maxId = 0;
     for (const Drawing& drawing : document.drawings) {
-        TextNode raw;
-        if (!drawing.raw.empty() && parseRecord(drawing.raw, &raw)) {
-            children.push_back(std::move(raw));
+        maxId = std::max(maxId, drawing.id);
+    }
+    std::vector<int> ids;
+    ids.reserve(document.drawings.size());
+    for (const Drawing& drawing : document.drawings) {
+        if (drawing.id > 0) {
+            ids.push_back(drawing.id);
+            continue;
         }
+        ids.push_back(++maxId);
+    }
+    Children children;
+    children.push_back(number(maxId));
+    children.push_back(number(static_cast<int>(document.drawings.size())));
+    for (std::size_t i = 0; i < document.drawings.size(); ++i) {
+        children.push_back(drawingNode(document.drawings[i], ids[i]));
     }
     return children;
 }
@@ -460,6 +510,15 @@ std::u16string buildBody(const Document& document, std::u16string* error) {
 
     const RootLayout empty = fromScratch ? emptyLayout() : RootLayout{};
     const RootLayout& layout = fromScratch ? empty : document.layout;
+    // Рисунки без места в дереве записать некуда: блок у платформы стоит
+    // строго между парами «строка → группа» и незнакомыми нулями, и вставить
+    // его «куда-нибудь» значит испортить файл.  Читатель запоминает место и
+    // при нуле рисунков, поэтому случай возможен только для незнакомой
+    // раскладки корня — тогда честнее отказать.
+    if (!document.drawings.empty() && !layout.drawings.found()) {
+        fail(error, u"В макете не найдено место блока рисунков");
+        return std::u16string();
+    }
     std::vector<Replacement> replacements;
     replacements.push_back({layout.rows, rowsChildren(document)});
     replacements.push_back({layout.formats, formatsChildren(document)});
@@ -467,7 +526,7 @@ std::u16string buildBody(const Document& document, std::u16string* error) {
     replacements.push_back({layout.dataFormats, dataFormatsChildren(document)});
     replacements.push_back({layout.colors, colorsChildren(document)});
     replacements.push_back({layout.merges, mergesChildren(document)});
-    replacements.push_back({layout.drawings, drawingsChildren(document, layout, root)});
+    replacements.push_back({layout.drawings, drawingsChildren(document)});
     replacements.push_back({layout.lines, linesChildren(document)});
     replacements.push_back({layout.namedAreas, areasChildren(document)});
     // Блок печати заменяется только после правки: набор ключей у платформы

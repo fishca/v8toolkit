@@ -814,3 +814,91 @@ V8_TEST(cli_mxl_scenario_new_set_format_merge_area_save_verify) {
     const std::vector<v8::mxl::Issue> issues = v8::mxl::validate(document);
     CHECK(!v8::mxl::hasErrors(issues));
 }
+
+// ---- drawing --------------------------------------------------------------
+
+V8_TEST(cli_mxl_drawing_add_list_remove) {
+    TempDir temp;
+    Buffer output;
+    const fs::path path = temp.file("d.mxl");
+    CHECK_EQ(createGrid(path, 4, 4, &output), 0);
+
+    CHECK_EQ(run({"drawing", utf8(path), "add", "--kind", "rectangle", "--range", "A1:C3"},
+                 &output),
+             0);
+    CHECK_EQ(run({"drawing", utf8(path), "add", "--kind", "text", "--range", "B2:D4",
+                  "--text", "Подпись"},
+                 &output),
+             0);
+
+    Document document;
+    CHECK(loadModel(path, &document));
+    CHECK_EQ(document.drawings.size(), 2u);
+    CHECK_EQ(document.drawings.at(0).kind, v8::mxl::DrawingKind::Rectangle);
+    CHECK_EQ(document.drawings.at(0).colStart, 0);
+    CHECK_EQ(document.drawings.at(0).rowStart, 0);
+    // Конец — граница за диапазоном: A1:C3 = начало A1, конец D4 со смещением 0.
+    CHECK_EQ(document.drawings.at(0).colEnd, 3);
+    CHECK_EQ(document.drawings.at(0).rowEnd, 3);
+    CHECK(document.drawings.at(0).id > 0);
+    // Прямоугольник без формата получает тонкую рамку: иначе он невидим.
+    CHECK(document.drawings.at(0).format > 0);
+    CHECK_EQ(document.drawings.at(1).kind, v8::mxl::DrawingKind::Text);
+    CHECK_EQ(document.drawings.at(1).text, u"Подпись");
+
+    Buffer list;
+    CHECK_EQ(run({"drawing", utf8(path), "list"}, &list), 0);
+    CHECK(list.hasLine(u"прямоугольник A1:C3"));
+    CHECK(list.hasLine(u"надпись B2:D4"));
+
+    Buffer json;
+    CHECK_EQ(run({"drawing", utf8(path), "list", "--json"}, &json), 0);
+    CHECK(json.hasLine(u"\"kind\":\"rectangle\""));
+
+    CHECK_EQ(run({"drawing", utf8(path), "remove", "--index", "1"}, &output), 0);
+    CHECK(loadModel(path, &document));
+    CHECK_EQ(document.drawings.size(), 1u);
+    CHECK_EQ(document.drawings.at(0).kind, v8::mxl::DrawingKind::Text);
+    CHECK(!temp.backupName("d.mxl").empty());
+}
+
+V8_TEST(cli_mxl_drawing_move_and_verify) {
+    TempDir temp;
+    Buffer output;
+    const fs::path path = temp.file("m.mxl");
+    CHECK_EQ(createGrid(path, 5, 5, &output), 0);
+    CHECK_EQ(run({"drawing", utf8(path), "add", "--kind", "line", "--range", "A1:E1"}, &output),
+             0);
+    CHECK_EQ(run({"drawing", utf8(path), "move", "--index", "1", "--range", "B3:D4"}, &output),
+             0);
+
+    Document document;
+    CHECK(loadModel(path, &document));
+    CHECK_EQ(document.drawings.size(), 1u);
+    CHECK_EQ(document.drawings.at(0).colStart, 1);
+    CHECK_EQ(document.drawings.at(0).rowStart, 2);
+    CHECK_EQ(document.drawings.at(0).colEnd, 4);
+    CHECK_EQ(document.drawings.at(0).rowEnd, 4);
+
+    Buffer verify;
+    CHECK_EQ(run({"verify", utf8(path)}, &verify), 0);
+    CHECK(verify.hasLine(u"Проверка пройдена"));
+}
+
+V8_TEST(cli_mxl_drawing_requires_kind_and_range) {
+    TempDir temp;
+    Buffer output;
+    const fs::path path = temp.file("r.mxl");
+    CHECK_EQ(createGrid(path, 3, 3, &output), 0);
+    CHECK_EQ(run({"drawing", utf8(path), "add", "--range", "A1:B2"}, &output),
+             2);
+    CHECK_EQ(run({"drawing", utf8(path), "add", "--kind", "rectangle"}, &output),
+             2);
+    CHECK_EQ(run({"drawing", utf8(path), "add", "--kind", "oval", "--range", "A1:B2"}, &output),
+             2);
+    CHECK_EQ(run({"drawing", utf8(path), "remove", "--index", "7"}, &output),
+             1);
+    // Надписи без текста не бывает.
+    CHECK_EQ(run({"drawing", utf8(path), "add", "--kind", "text", "--range", "A1:B2"}, &output),
+             1);
+}

@@ -25,15 +25,23 @@ public:
         return layout_;
     }
 
-    /// Видимая часть листа: ячейки, объединения и (по флагу) области.
+    /// Видимая часть листа: ячейки, объединения, рисунки и (по флагу) области.
     void draw(QPainter& painter, const QRectF& visible, bool showNamedAreas,
               const QString& activeArea) const;
     /// Сетка пустых ячеек поверх/под содержимым.
     void drawGrid(QPainter& painter, const QRectF& visible) const;
 
+    /// Узоры заливки 1…17: штриховка нужного вида.  Публичная, чтобы редактор
+    /// мог показать её в палитре, а тесты — проверить, что виды различаются.
+    static void paintPattern(QPainter& painter, const QRectF& rect, int pattern,
+                             const QColor& foreground, const QColor& background);
+
 private:
     void drawCell(QPainter& painter, int rowIndex, int column, const v8::mxl::Merge* merge,
                   const v8::mxl::Cell* cell, const v8::mxl::CellFormat* format) const;
+    void drawDrawings(QPainter& painter, const QRectF& visible) const;
+    void drawBorders(QPainter& painter, const QRectF& rect,
+                     const v8::mxl::CellFormat& format) const;
     void drawNamedAreas(QPainter& painter, const QRectF& visible, const QString& activeArea) const;
 
     const MxlLayout* layout_ = nullptr;

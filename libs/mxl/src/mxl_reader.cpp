@@ -644,25 +644,11 @@ bool drawingFromValue(const TextNode& node, Drawing* drawing) {
     }
 
     Drawing parsed;
-    switch (kindNumber) {
-    case 2:
-        parsed.kind = DrawingKind::Rectangle;
-        break;
-    case 3:
-        parsed.kind = DrawingKind::Text;
-        break;
-    case 5:
-        parsed.kind = DrawingKind::Picture;
-        break;
-    default:
-        parsed.kind = DrawingKind::Other;
-        break;
-    }
-
+    parsed.kind = drawingKindFromNumber(kindNumber);
+    parsed.raw = compactText(node);
     const Cell cell = cellFromValue(*cellLike);
     parsed.format = cell.format;
     parsed.text = cell.text;
-    parsed.raw = compactText(node);
     parsed.colStart = std::max(0, intOr(node, 2, 0));
     parsed.rowStart = std::max(0, intOr(node, 3, 0));
     parsed.offsetLeft = std::max(0, intOr(node, 4, 0));
@@ -671,10 +657,12 @@ bool drawingFromValue(const TextNode& node, Drawing* drawing) {
     parsed.rowEnd = std::max(0, intOr(node, 7, 0));
     parsed.offsetRight = std::max(0, intOr(node, 8, 0));
     parsed.offsetBottom = std::max(0, intOr(node, 9, 0));
-    if (parsed.kind == DrawingKind::Picture) {
-        const int picture = intOr(node, 11, -1);
-        parsed.picture = picture > 0 ? picture : -1;
-    }
+    parsed.id = std::max(0, intOr(node, 10, 0));
+    // Поле после номера рисунка — авторасширение (замер: у надписи 1, у линии
+    // и прямоугольника 0).  Индекс картинки модель пока не знает: у рисунков
+    // вида «картинка» он не измерен, а нетронутый рисунок писатель переносит
+    // записью `raw` целиком.
+    parsed.autoSize = intOr(node, 11, 0) != 0;
     *drawing = std::move(parsed);
     return true;
 }
@@ -1390,12 +1378,17 @@ void parseTail(const TextNode& root, std::size_t start, Document* document) {
         }
     }
 
-    // Графические объекты: <число>, <N>, N записей.
+    // Графические объекты: <наибольший номер>, <N>, N записей.  Блок стоит
+    // сразу за парами «строка → группа», поэтому при нуле рисунков он тоже
+    // запоминается: иначе первый рисунок, добавленный в макет без рисунков,
+    // некуда было бы положить (писатель подставляет блок на это место).
     const std::size_t drawingsBegin = index;
     int drawingsMarker = 0;
     int drawingsCount = 0;
+    const bool afterRowGroups = layout.rowGroups.found();
     if (intAt(root, index, &drawingsMarker) && intAt(root, index + 1, &drawingsCount) &&
-        drawingsCount >= 1 && drawingsCount <= 10000) {
+        drawingsMarker >= 0 && drawingsCount >= 0 && drawingsCount <= 10000 &&
+        (drawingsCount >= 1 || afterRowGroups)) {
         std::vector<Drawing> drawings;
         bool ok = true;
         for (int k = 0; k < drawingsCount; ++k) {

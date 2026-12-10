@@ -294,13 +294,44 @@ bool PrintSettings::operator==(const PrintSettings& other) const {
            extra == other.extra;
 }
 
+int drawingTypeNumber(DrawingKind kind) {
+    switch (kind) {
+    case DrawingKind::Line:
+        return 1;
+    case DrawingKind::Rectangle:
+        return 2;
+    case DrawingKind::Text:
+        return 3;
+    case DrawingKind::Picture:
+        return 5;
+    case DrawingKind::Other:
+        break;
+    }
+    return 0;
+}
+
+DrawingKind drawingKindFromNumber(int number) {
+    switch (number) {
+    case 1:
+        return DrawingKind::Line;
+    case 2:
+        return DrawingKind::Rectangle;
+    case 3:
+        return DrawingKind::Text;
+    case 5:
+        return DrawingKind::Picture;
+    default:
+        return DrawingKind::Other;
+    }
+}
+
 bool Drawing::operator==(const Drawing& other) const {
     return kind == other.kind && colStart == other.colStart && rowStart == other.rowStart &&
            colEnd == other.colEnd && rowEnd == other.rowEnd &&
            offsetLeft == other.offsetLeft && offsetTop == other.offsetTop &&
            offsetRight == other.offsetRight && offsetBottom == other.offsetBottom &&
            format == other.format && text == other.text && picture == other.picture &&
-           raw == other.raw;
+           id == other.id && autoSize == other.autoSize && raw == other.raw;
 }
 
 void Block::set(int beginIndex, int endIndex) {

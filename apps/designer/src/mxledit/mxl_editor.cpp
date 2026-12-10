@@ -175,6 +175,12 @@ void MxlEditor::buildUi() {
                   QStringLiteral("mxlPrintSettings"));
     connect(printButton, &QToolButton::clicked, this, [this] { openPrintDialog(); });
 
+    auto* drawingButton =
+        addButton(QStringLiteral("Рисунок…"),
+                  QStringLiteral("Прямоугольник, надпись или линия по выделению"),
+                  QStringLiteral("mxlDrawing"));
+    connect(drawingButton, &QToolButton::clicked, this, [this] { openDrawingDialog(); });
+
     toolbar->addStretch(1);
 
     formatBar_ = new MxlFormatBar(this);
@@ -774,6 +780,23 @@ void MxlEditor::openColumnWidthDialog() {
         return;
     }
     canvas_->setColumnWidth(width);
+}
+
+void MxlEditor::openDrawingDialog() {
+    const MxlSelection selection = canvas_->selection();
+    MxlDrawingDialog dialog(std::min(selection.top, selection.bottom),
+                            std::min(selection.left, selection.right),
+                            std::max(selection.top, selection.bottom),
+                            std::max(selection.left, selection.right), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    v8::mxl::Drawing drawing =
+        v8::mxl::drawingForRange(dialog.kind(), {dialog.top(), dialog.left()},
+                                 {dialog.bottom(), dialog.right()});
+    drawing.text = fromQString(dialog.text());
+    drawing.autoSize = dialog.autoSize();
+    canvas_->insertDrawing(drawing);
 }
 
 // --- области ----------------------------------------------------------------

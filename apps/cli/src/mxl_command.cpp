@@ -2080,6 +2080,269 @@ int runDiff(const std::vector<std::string>& tokens, MxlOutput* output) {
 
 // ---- справка --------------------------------------------------------------
 
+// ---- рисунки --------------------------------------------------------------
+
+const char16_t* drawingKindName(v8::mxl::DrawingKind kind) {
+    switch (kind) {
+    case v8::mxl::DrawingKind::Line:
+        return u"линия";
+    case v8::mxl::DrawingKind::Rectangle:
+        return u"прямоугольник";
+    case v8::mxl::DrawingKind::Text:
+        return u"надпись";
+    case v8::mxl::DrawingKind::Picture:
+        return u"картинка";
+    case v8::mxl::DrawingKind::Other:
+        break;
+    }
+    return u"неизвестный";
+}
+
+std::string drawingKindJson(v8::mxl::DrawingKind kind) {
+    switch (kind) {
+    case v8::mxl::DrawingKind::Line:
+        return "line";
+    case v8::mxl::DrawingKind::Rectangle:
+        return "rectangle";
+    case v8::mxl::DrawingKind::Text:
+        return "text";
+    case v8::mxl::DrawingKind::Picture:
+        return "picture";
+    case v8::mxl::DrawingKind::Other:
+        break;
+    }
+    return "other";
+}
+
+bool drawingKindFromText(std::string_view text, v8::mxl::DrawingKind* kind) {
+    if (text == "line" || text == "линия") {
+        *kind = v8::mxl::DrawingKind::Line;
+        return true;
+    }
+    if (text == "rectangle" || text == "rect" || text == "прямоугольник") {
+        *kind = v8::mxl::DrawingKind::Rectangle;
+        return true;
+    }
+    if (text == "text" || text == "label" || text == "надпись") {
+        *kind = v8::mxl::DrawingKind::Text;
+        return true;
+    }
+    if (text == "picture" || text == "картинка") {
+        *kind = v8::mxl::DrawingKind::Picture;
+        return true;
+    }
+    return false;
+}
+
+std::u16string columnLetters(int column) {
+    std::u16string letters;
+    int value = column + 1;
+    while (value > 0) {
+        const int remainder = (value - 1) % 26;
+        letters.insert(letters.begin(), static_cast<char16_t>(u'A' + remainder));
+        value = (value - 1) / 26;
+    }
+    return letters;
+}
+
+std::u16string cellText(int row, int column) {
+    return columnLetters(column) + numberText(row + 1);
+}
+
+std::u16string drawingRangeText(const v8::mxl::Drawing& drawing) {
+    // Конец рисунка — граница: при нулевом смещении соседняя клетка только
+    // граница, поэтому в отчёт идёт последняя накрытая клетка.
+    const std::u16string from = cellText(drawing.rowStart, drawing.colStart);
+    const std::u16string to =
+        cellText(std::max(drawing.rowStart, drawing.coveredRowEnd()),
+                 std::max(drawing.colStart, drawing.coveredColumnEnd()));
+    return from == to ? from : from + u":" + to;
+}
+
+// Рисунки листа: list, add, remove, move.  Номера в списке — 1-based, как
+// координаты: так удобнее человеку и агенту.
+int runDrawing(const std::vector<std::string>& tokens, MxlOutput* output) {
+    if (tokens.size() < 2) {
+        output->error(u"Использование: v8tool mxl drawing <файл.mxl> list|add|remove|move …");
+        return kUsage;
+    }
+    const std::string& file = tokens[0];
+    const std::string& action = tokens[1];
+    const std::vector<std::string> rest(tokens.begin() + 2, tokens.end());
+    Parsed parsed;
+    std::u16string error;
+    if (action == "list") {
+        if (!parseArguments(rest, {"json"}, {}, &parsed, &error)) {
+            output->error(error);
+            return kUsage;
+        }
+        if (!parsed.positional.empty()) {
+            output->error(u"Использование: v8tool mxl drawing <файл.mxl> list [--json]");
+            return kUsage;
+        }
+        Loaded loaded;
+        if (!loadSession(file, &loaded, &error)) {
+            output->error(error);
+            return kFailure;
+        }
+        const v8::mxl::Document& document = loaded.session.document();
+        if (parsed.has("json")) {
+            std::string json = "{\"drawings\":[";
+            for (std::size_t i = 0; i < document.drawings.size(); ++i) {
+                const v8::mxl::Drawing& drawing = document.drawings[i];
+                if (i != 0) {
+                    json += ",";
+                }
+                json += "{\"index\":" + std::to_string(i + 1) +
+                        ",\"kind\":" + jsonString(fromUtf8(drawingKindJson(drawing.kind))) +
+                        ",\"range\":" + jsonString(drawingRangeText(drawing)) +
+                        ",\"left\":" + std::to_string(drawing.colStart) +
+                        ",\"top\":" + std::to_string(drawing.rowStart) +
+                        ",\"right\":" + std::to_string(drawing.colEnd) +
+                        ",\"bottom\":" + std::to_string(drawing.rowEnd) +
+                        ",\"format\":" + std::to_string(drawing.format) +
+                        ",\"id\":" + std::to_string(drawing.id) + ",\"autoSize\":" +
+                        (drawing.autoSize ? "true" : "false") + ",\"text\":" +
+                        jsonString(drawing.text) + "}";
+            }
+            json += "]}";
+            output->line(fromUtf8(json));
+        } else if (document.drawings.empty()) {
+            output->line(u"Рисунков нет");
+        } else {
+            for (std::size_t i = 0; i < document.drawings.size(); ++i) {
+                const v8::mxl::Drawing& drawing = document.drawings[i];
+                std::u16string line = numberText(static_cast<std::int64_t>(i + 1)) + u". " +
+                                      drawingKindName(drawing.kind) + u" " +
+                                      drawingRangeText(drawing) + u", номер " +
+                                      numberText(drawing.id);
+                if (!drawing.text.empty()) {
+                    line += u", текст: " + drawing.text;
+                }
+                output->line(line);
+            }
+        }
+        return kOk;
+    }
+    if (action != "add" && action != "remove" && action != "move") {
+        output->error(u"Подкоманда должна быть list, add, remove или move: " +
+                      fromUtf8(action));
+        return kUsage;
+    }
+    if (!parseArguments(rest, {"dry-run", "no-backup", "rebuild", "json", "auto-size"},
+                        {"out", "kind", "range", "text", "index", "format"}, &parsed, &error)) {
+        output->error(error);
+        return kUsage;
+    }
+    if (!parsed.positional.empty()) {
+        output->error(u"Использование: v8tool mxl drawing <файл.mxl> add --kind "
+                      u"rectangle|text|line --range A1:C3 [--text \"…\"] [--format N] | "
+                      u"remove --index N | move --index N --range A1:C3");
+        return kUsage;
+    }
+    EditOptions options;
+    if (!readEditOptions(parsed, &options, &error)) {
+        output->error(error);
+        return kUsage;
+    }
+    // Номер рисунка в командной строке 1-based.
+    int index = 0;
+    if (const std::optional<std::string> value = parsed.get("index"); value.has_value()) {
+        try {
+            index = std::stoi(*value);
+        } catch (...) {
+            output->error(u"Номер рисунка должен быть числом: " + fromUtf8(*value));
+            return kUsage;
+        }
+    }
+    if (action != "add" && index <= 0) {
+        output->error(u"Не задан номер рисунка (--index N)");
+        return kUsage;
+    }
+    Loaded loaded;
+    if (!loadSession(file, &loaded, &error)) {
+        output->error(error);
+        return kFailure;
+    }
+    const v8::mxl::Document& document = loaded.session.document();
+    if (action == "remove") {
+        if (!loaded.session.removeDrawing(index - 1, &error)) {
+            output->error(error);
+            return kFailure;
+        }
+        return finishEdit(output, loaded, options, u"Рисунок удалён");
+    }
+
+    // add и move: границы из --range.
+    const std::optional<std::string> rangeText = parsed.get("range");
+    if (!rangeText.has_value()) {
+        output->error(u"Не заданы границы рисунка (--range A1:C3)");
+        return kUsage;
+    }
+    v8::mxl::CellAddress from;
+    v8::mxl::CellAddress to;
+    if (!parseRange(*rangeText, &from, &to)) {
+        output->error(u"Диапазон не разобран (--range A1:C3): " + fromUtf8(*rangeText));
+        return kUsage;
+    }
+    v8::mxl::Drawing drawing;
+    if (action == "add") {
+        const std::optional<std::string> kindText = parsed.get("kind");
+        if (!kindText.has_value() || !drawingKindFromText(*kindText, &drawing.kind)) {
+            output->error(u"Не задан вид рисунка (--kind rectangle|text|line)");
+            return kUsage;
+        }
+    } else {
+        if (index > static_cast<int>(document.drawings.size())) {
+            output->error(u"Рисунка с таким номером нет: " + numberText(index));
+            return kFailure;
+        }
+        drawing = document.drawings[static_cast<std::size_t>(index - 1)];
+    }
+    // Границы — по диапазону: конец стоит на границе за ним со смещением 0.
+    // У линии одиночная строка/колонка даёт горизонтальную/вертикальную линию.
+    v8::mxl::Drawing placed = v8::mxl::drawingForRange(drawing.kind, from, to);
+    drawing.colStart = placed.colStart;
+    drawing.rowStart = placed.rowStart;
+    drawing.colEnd = placed.colEnd;
+    drawing.rowEnd = placed.rowEnd;
+    drawing.offsetLeft = 0;
+    drawing.offsetTop = 0;
+    drawing.offsetRight = 0;
+    drawing.offsetBottom = 0;
+    if (const std::optional<std::string> value = parsed.get("text"); value.has_value()) {
+        drawing.text = fromUtf8(*value);
+        if (drawing.kind == v8::mxl::DrawingKind::Line ||
+            drawing.kind == v8::mxl::DrawingKind::Rectangle) {
+            drawing.kind = v8::mxl::DrawingKind::Text;
+        }
+    }
+    if (const std::optional<std::string> value = parsed.get("format"); value.has_value()) {
+        try {
+            drawing.format = std::stoi(*value);
+        } catch (...) {
+            output->error(u"Формат должен быть числом: " + fromUtf8(*value));
+            return kUsage;
+        }
+    }
+    if (parsed.has("auto-size")) {
+        drawing.autoSize = true;
+    }
+    if (action == "add") {
+        if (!loaded.session.addDrawing(drawing, &error)) {
+            output->error(error);
+            return kFailure;
+        }
+        return finishEdit(output, loaded, options,
+                          std::u16string(u"Рисунок добавлен: ") + drawingKindName(drawing.kind));
+    }
+    if (!loaded.session.setDrawing(index - 1, drawing, &error)) {
+        output->error(error);
+        return kFailure;
+    }
+    return finishEdit(output, loaded, options, u"Рисунок изменён");
+}
+
 void printUsage(MxlOutput* output) {
     output->line(u"Использование:");
     output->line(u"  v8tool mxl summary <файл.mxl> [--json]");
@@ -2106,6 +2369,9 @@ void printUsage(MxlOutput* output) {
                  u"[--count N]");
     output->line(u"  v8tool mxl area <файл.mxl> list | add --name Имя "
                  u"[--rows 1:3|--cols A:C|--range A1:C3] | remove --name Имя");
+    output->line(u"  v8tool mxl drawing <файл.mxl> list [--json] | add --kind "
+                 u"rectangle|text|line --range A1:C3 [--text \"…\"] [--format N] [--auto-size] | "
+                 u"remove --index N | move --index N --range A1:C3");
     output->line(u"  v8tool mxl print <файл.mxl> [--page A4] [--landscape|--portrait] "
                  u"[--scale 80] [--margins 10,10,10,10] [--header 10] [--footer 10]");
     output->line(u"  v8tool mxl save <файл.mxl> [--out <файл>] [--rebuild]");
@@ -2157,6 +2423,9 @@ int runMxlCommand(const std::vector<std::string>& args, MxlOutput* output) {
     }
     if (subcommand == "area") {
         return runArea(rest, output);
+    }
+    if (subcommand == "drawing") {
+        return runDrawing(rest, output);
     }
     if (subcommand == "print") {
         return runPrint(rest, output);

@@ -34,6 +34,13 @@ struct CellAddress {
     }
 };
 
+// Рисунок по диапазону клеток (границы включительно, 0-based): начало и
+// конец записи — граница за диапазоном со смещением 0, поэтому прямоугольник
+// и надпись накрывают диапазон целиком.  У линии так же идёт диагональ, а
+// диапазон в одну строку или колонку даёт горизонтальную или вертикальную
+// линию по ведущей границе — иначе горизонтальная линия стала бы наклонной.
+v8::mxl::Drawing drawingForRange(DrawingKind kind, CellAddress from, CellAddress to);
+
 // «До конца документа» для `EditSession::snapshot`: операция сдвигает номера
 // строк, и отменить её, не вернув хвост, нельзя.
 inline constexpr int kToEndOfDocument = (std::numeric_limits<int>::max)();
@@ -52,6 +59,7 @@ struct DocumentSnapshot {
     ColumnGroup defaultGroup;
     std::vector<ColumnGroup> extraGroups;
     std::vector<std::pair<int, int>> rowGroups;
+    std::vector<Drawing> drawings;
 
     bool toEnd() const {
         return lastRow == kToEndOfDocument;
@@ -219,6 +227,20 @@ public:
     bool addArea(NamedArea area, std::u16string* error);
     bool removeArea(std::u16string_view name, std::u16string* error);
     bool setPrintSettings(const PrintSettings& settings, std::u16string* error);
+
+    // --- графические объекты -----------------------------------------------
+
+    // Добавить рисунок.  Номер рисунка (`Drawing::id`) — наибольший занятый + 1,
+    // если он не задан; границы проверяются: конец не раньше начала.
+    bool addDrawing(Drawing drawing, std::u16string* error);
+    // Удалить рисунок по 0-базному индексу в `document().drawings`.
+    bool removeDrawing(int index, std::u16string* error);
+    // Заменить рисунок целиком (перемещение, размер, текст надписи).
+    bool setDrawing(int index, const Drawing& drawing, std::u16string* error);
+    // Наибольший занятый номер рисунка (0 — рисунков нет).
+    int maxDrawingId() const;
+    // Проверка границ рисунка: пусто — границы годные.
+    static bool validateDrawing(const Drawing& drawing, std::u16string* error);
 
     // --- отмена правки ------------------------------------------------------
 

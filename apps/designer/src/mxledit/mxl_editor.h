@@ -117,6 +117,8 @@ private:
     void openPrintDialog();
     void openRowHeightDialog();
     void openColumnWidthDialog();
+    /// «Рисунок»: прямоугольник, надпись или линия по выделению.
+    void openDrawingDialog();
     void addAreaFromSelection();
     void editAreaFromList();
     void removeAreaFromList();

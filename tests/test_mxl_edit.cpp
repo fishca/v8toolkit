@@ -680,3 +680,84 @@ V8_TEST(mxl_edit_snapshot_restores_merges_and_areas) {
     CHECK_EQ(session.document().namedAreas.size(), 1u);
     CHECK_EQ(session.document().namedAreas.front().name, u"Шапка");
 }
+
+V8_TEST(mxl_edit_adds_and_removes_drawing) {
+    v8::mxl::EditSession session = createGrid(2, 2);
+    v8::mxl::Drawing rectangle;
+    rectangle.kind = v8::mxl::DrawingKind::Rectangle;
+    rectangle.colEnd = 1;
+    rectangle.rowEnd = 1;
+    CHECK(session.addDrawing(rectangle, nullptr));
+    CHECK(session.dirty());
+    CHECK_EQ(session.document().drawings.size(), 1u);
+
+    v8::mxl::Drawing second;
+    second.kind = v8::mxl::DrawingKind::Line;
+    CHECK(session.addDrawing(second, nullptr));
+    // Номера идут по порядку: второй рисунок получает следующий.
+    CHECK_EQ(session.document().drawings.at(1).id, 2);
+
+    CHECK(session.removeDrawing(0, nullptr));
+    CHECK_EQ(session.document().drawings.size(), 1u);
+    CHECK_EQ(session.document().drawings.at(0).id, 2);
+
+    std::u16string error;
+    CHECK(!session.removeDrawing(5, &error));
+    CHECK(!error.empty());
+    CHECK_EQ(session.maxDrawingId(), 2);
+}
+
+V8_TEST(mxl_edit_rejects_drawing_outside_document) {
+    v8::mxl::EditSession session = createGrid(2, 2);
+    v8::mxl::Drawing drawing;
+    drawing.kind = v8::mxl::DrawingKind::Rectangle;
+    drawing.colStart = 2;
+    drawing.colEnd = 1; // конец раньше начала
+    std::u16string error;
+    CHECK(!session.addDrawing(drawing, &error));
+    CHECK(!error.empty());
+    CHECK(session.document().drawings.empty());
+
+    v8::mxl::Drawing text;
+    text.kind = v8::mxl::DrawingKind::Text; // без текста надпись не нужна
+    CHECK(!session.addDrawing(text, nullptr));
+
+    v8::mxl::Drawing unknown;
+    unknown.kind = v8::mxl::DrawingKind::Other;
+    CHECK(!session.addDrawing(unknown, nullptr));
+}
+
+V8_TEST(mxl_edit_snapshot_restores_drawings) {
+    // Отмена добавления рисунка: снимок участка хранит и рисунки, хотя строки
+    // при этом не меняются.
+    v8::mxl::EditSession session = createGrid(2, 2);
+    const v8::mxl::DocumentSnapshot before = session.snapshot(0, -1);
+    v8::mxl::Drawing rectangle;
+    rectangle.kind = v8::mxl::DrawingKind::Rectangle;
+    CHECK(session.addDrawing(rectangle, nullptr));
+    const v8::mxl::DocumentSnapshot after = session.snapshot(0, -1);
+    CHECK_EQ(after.drawings.size(), 1u);
+
+    CHECK(session.restore(before, nullptr));
+    CHECK(session.document().drawings.empty());
+    CHECK(session.restore(after, nullptr));
+    CHECK_EQ(session.document().drawings.size(), 1u);
+}
+
+V8_TEST(mxl_edit_moves_drawing) {
+    v8::mxl::EditSession session = createGrid(3, 3);
+    v8::mxl::Drawing rectangle;
+    rectangle.kind = v8::mxl::DrawingKind::Rectangle;
+    CHECK(session.addDrawing(rectangle, nullptr));
+
+    v8::mxl::Drawing moved = session.document().drawings.at(0);
+    moved.colStart = 1;
+    moved.rowStart = 1;
+    moved.colEnd = 2;
+    moved.rowEnd = 2;
+    moved.offsetLeft = 30;
+    CHECK(session.setDrawing(0, moved, nullptr));
+    CHECK_EQ(session.document().drawings.at(0).colStart, 1);
+    CHECK_EQ(session.document().drawings.at(0).offsetLeft, 30);
+    CHECK_EQ(session.document().drawings.at(0).id, 1); // номер сохранился
+}

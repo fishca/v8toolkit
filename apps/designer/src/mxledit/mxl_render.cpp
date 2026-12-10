@@ -91,6 +91,8 @@ void MxlRenderer::draw(QPainter& painter, const QRectF& visible, bool showNamedA
     if (showNamedAreas) {
         drawNamedAreas(painter, visible, activeArea);
     }
+    // Рисунки лежат поверх ячеек, как в 1С; подсветка областей — ещё выше.
+    drawDrawings(painter, visible);
 }
 
 void MxlRenderer::drawGrid(QPainter& painter, const QRectF& visible) const {
@@ -158,15 +160,12 @@ void MxlRenderer::drawCell(QPainter& painter, int rowIndex, int column, const v8
     }
 
     if (format != nullptr) {
-        QColor background = layout_->colorForIndex(format->bgColor, QColor());
+        const QColor background = layout_->colorForIndex(format->bgColor, QColor());
         if (format->pattern >= 0 && format->pattern != 255) {
-            // Узор 1…17 пока подменяется цветом узора: штриховка — P7 (§6).
+            // Узор: фон плюс штриховка цветом узора (1С различает их так же).
             const QColor patternColor = layout_->colorForIndex(format->patternColor, QColor());
-            if (patternColor.isValid()) {
-                background = patternColor;
-            }
-        }
-        if (background.isValid()) {
+            paintPattern(painter, rect, format->pattern, patternColor, background);
+        } else if (background.isValid()) {
             painter.fillRect(rect, background);
         }
     }
@@ -232,7 +231,16 @@ void MxlRenderer::drawCell(QPainter& painter, int rowIndex, int column, const v8
     if (format == nullptr) {
         return;
     }
-    const QColor borderColor = layout_->colorForIndex(format->bordersColor, QColor(Qt::black));
+    drawBorders(painter, rect, *format);
+}
+
+void MxlRenderer::drawBorders(QPainter& painter, const QRectF& rect,
+                              const v8::mxl::CellFormat& format) const {
+    if (layout_ == nullptr || !layout_->valid()) {
+        return;
+    }
+    const v8::mxl::Document& document = *layout_->document();
+    const QColor borderColor = layout_->colorForIndex(format.bordersColor, QColor(Qt::black));
     const auto drawSide = [&](int lineIndex, const QLineF& line) {
         if (lineIndex < 0 || lineIndex >= static_cast<int>(document.lines.size())) {
             return;
@@ -270,10 +278,186 @@ void MxlRenderer::drawCell(QPainter& painter, int rowIndex, int column, const v8
         painter.setPen(pen);
         painter.drawLine(line);
     };
-    drawSide(format->borderLeft, QLineF(rect.left(), rect.top(), rect.left(), rect.bottom()));
-    drawSide(format->borderTop, QLineF(rect.left(), rect.top(), rect.right(), rect.top()));
-    drawSide(format->borderRight, QLineF(rect.right(), rect.top(), rect.right(), rect.bottom()));
-    drawSide(format->borderBottom, QLineF(rect.left(), rect.bottom(), rect.right(), rect.bottom()));
+    drawSide(format.borderLeft, QLineF(rect.left(), rect.top(), rect.left(), rect.bottom()));
+    drawSide(format.borderTop, QLineF(rect.left(), rect.top(), rect.right(), rect.top()));
+    drawSide(format.borderRight, QLineF(rect.right(), rect.top(), rect.right(), rect.bottom()));
+    drawSide(format.borderBottom, QLineF(rect.left(), rect.bottom(), rect.right(), rect.bottom()));
+}
+
+void MxlRenderer::paintPattern(QPainter& painter, const QRectF& rect, int pattern,
+                               const QColor& foreground, const QColor& background) {
+    if (rect.isEmpty()) {
+        return;
+    }
+    if (background.isValid()) {
+        painter.fillRect(rect, background);
+    }
+    if (pattern < 0 || pattern > 17) {
+        return;
+    }
+    const QColor color = foreground.isValid() ? foreground : QColor(60, 60, 60);
+    if (pattern == 0) {
+        // «Сплошной» — заливка цветом узора.
+        painter.fillRect(rect, color);
+        return;
+    }
+
+    // Вид штриховки: направление, шаг и толщина.  Точные узоры 1С не измерены
+    // (P0), поэтому таблица подобрана так, чтобы семнадцать значений были
+    // различимы глазом, а не совпадали: значение узора сохраняется и
+    // записывается обратно как есть, отрисовка — приближение.
+    struct Hatch {
+        int directions; // биты: 1 горизонталь, 2 вертикаль, 4 диагональ вверх, 8 вниз
+        int spacing;
+        double width;
+        bool dots;
+    };
+    static const Hatch kHatches[17] = {
+        {1, 8, 1.0, false},  {1, 4, 1.0, false},  {2, 8, 1.0, false},  {2, 4, 1.0, false},
+        {4, 8, 1.0, false},  {4, 4, 1.0, false},  {8, 8, 1.0, false},  {8, 4, 1.0, false},
+        {3, 8, 1.0, false},  {3, 4, 1.0, false},  {12, 8, 1.0, false}, {12, 4, 1.0, false},
+        {1, 16, 2.4, false}, {2, 16, 2.4, false}, {4, 16, 2.4, false}, {0, 6, 1.6, true},
+        {0, 3, 1.4, true},
+    };
+    const Hatch& hatch = kHatches[pattern - 1];
+    painter.save();
+    painter.setClipRect(rect);
+    QPen pen(color);
+    pen.setWidthF(hatch.width);
+    painter.setPen(pen);
+    if (hatch.dots) {
+        painter.setRenderHint(QPainter::Antialiasing, false);
+        for (double y = rect.top(); y <= rect.bottom(); y += hatch.spacing) {
+            for (double x = rect.left(); x <= rect.right(); x += hatch.spacing) {
+                painter.drawPoint(QPointF(x, y));
+            }
+        }
+        painter.restore();
+        return;
+    }
+    const double step = hatch.spacing;
+    const double height = rect.height();
+    if ((hatch.directions & 1) != 0) {
+        for (double y = rect.top(); y <= rect.bottom(); y += step) {
+            painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y));
+        }
+    }
+    if ((hatch.directions & 2) != 0) {
+        for (double x = rect.left(); x <= rect.right(); x += step) {
+            painter.drawLine(QPointF(x, rect.top()), QPointF(x, rect.bottom()));
+        }
+    }
+    if ((hatch.directions & 4) != 0) {
+        // Диагональ «/»: линия идёт из левого нижнего угла в правый верхний.
+        for (double offset = -height; offset <= rect.width(); offset += step) {
+            painter.drawLine(QPointF(rect.left() + offset, rect.bottom()),
+                             QPointF(rect.left() + offset + height, rect.top()));
+        }
+    }
+    if ((hatch.directions & 8) != 0) {
+        for (double offset = -height; offset <= rect.width(); offset += step) {
+            painter.drawLine(QPointF(rect.left() + offset, rect.top()),
+                             QPointF(rect.left() + offset + height, rect.bottom()));
+        }
+    }
+    painter.restore();
+}
+
+void MxlRenderer::drawDrawings(QPainter& painter, const QRectF& visible) const {
+    if (layout_ == nullptr || !layout_->valid()) {
+        return;
+    }
+    const v8::mxl::Document& document = *layout_->document();
+    for (const v8::mxl::Drawing& drawing : document.drawings) {
+        QPointF begin;
+        QPointF end;
+        if (!layout_->drawingPoints(drawing, &begin, &end)) {
+            continue;
+        }
+        QRectF rect(begin, end);
+        rect = rect.normalized();
+        if (!rect.intersects(visible.adjusted(-2.0, -2.0, 2.0, 2.0))) {
+            continue;
+        }
+        const v8::mxl::CellFormat* format = document.formatAt(drawing.format);
+        switch (drawing.kind) {
+        case v8::mxl::DrawingKind::Line: {
+            // Толщина и цвет линии у платформы задаются форматом рисунка; в
+            // замере формат линии 86 не задавал ни рамок, ни цвета — линия
+            // чёрная толщиной в пиксель.
+            QPen pen(Qt::black);
+            pen.setWidthF(1.0);
+            if (format != nullptr) {
+                const int lineIndex = format->borderBottom >= 0 ? format->borderBottom
+                                                                : format->borderTop;
+                if (lineIndex >= 0 && lineIndex < static_cast<int>(document.lines.size())) {
+                    const v8::mxl::LineStyle& style =
+                        document.lines[static_cast<std::size_t>(lineIndex)];
+                    if (style.thickness > 0) {
+                        pen.setWidthF(std::max(1.0, style.thickness * 0.8));
+                    }
+                }
+                const QColor color = layout_->colorForIndex(format->textColor, QColor());
+                if (color.isValid()) {
+                    pen.setColor(color);
+                }
+            }
+            painter.setPen(pen);
+            painter.drawLine(begin, end);
+            break;
+        }
+        case v8::mxl::DrawingKind::Rectangle: {
+            if (format != nullptr) {
+                const QColor background = layout_->colorForIndex(format->bgColor, QColor());
+                if (format->pattern >= 0 && format->pattern != 255) {
+                    const QColor patternColor =
+                        layout_->colorForIndex(format->patternColor, QColor());
+                    paintPattern(painter, rect, format->pattern, patternColor, background);
+                } else if (background.isValid()) {
+                    painter.fillRect(rect, background);
+                }
+                drawBorders(painter, rect, *format);
+            } else {
+                painter.setPen(QPen(Qt::black));
+                painter.setBrush(Qt::NoBrush);
+                painter.drawRect(rect);
+            }
+            break;
+        }
+        case v8::mxl::DrawingKind::Text: {
+            if (format != nullptr) {
+                const QColor background = layout_->colorForIndex(format->bgColor, QColor());
+                const QColor patternColor = layout_->colorForIndex(format->patternColor, QColor());
+                if (format->pattern >= 0 && format->pattern != 255) {
+                    paintPattern(painter, rect, format->pattern, patternColor, background);
+                } else if (background.isValid()) {
+                    painter.fillRect(rect, background);
+                }
+                painter.setFont(layout_->fontForFormat(format));
+                const QColor textColor =
+                    layout_->colorForIndex(format->textColor, QColor(Qt::black));
+                painter.setPen(textColor);
+                int flags = horizontalFlags(format->hAlign) | verticalFlags(format->vAlign);
+                if (format->textControl == kTextControlWrap) {
+                    flags |= Qt::TextWordWrap;
+                }
+                painter.drawText(rect.adjusted(1, 1, -1, -1), flags, toQString(drawing.text));
+                drawBorders(painter, rect, *format);
+            } else {
+                painter.setPen(Qt::black);
+                painter.drawText(rect.adjusted(1, 1, -1, -1), Qt::AlignLeft | Qt::AlignTop,
+                                 toQString(drawing.text));
+            }
+            break;
+        }
+        case v8::mxl::DrawingKind::Picture:
+        case v8::mxl::DrawingKind::Other:
+            // Индекс картинки в записи рисунка не измерен (P0), а незнакомый
+            // вид модель не рисует: такие рисунки остаются нетронутыми при
+            // записи, но в листе пока не видны.
+            break;
+        }
+    }
 }
 
 void MxlRenderer::drawNamedAreas(QPainter& painter, const QRectF& visible,

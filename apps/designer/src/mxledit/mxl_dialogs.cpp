@@ -15,6 +15,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QRadioButton>
 #include <QRgb>
@@ -838,6 +839,102 @@ QString MxlFillDialog::text() const {
 
 QString MxlFillDialog::details() const {
     return details_->text();
+}
+
+MxlDrawingDialog::MxlDrawingDialog(int top, int left, int bottom, int right, QWidget* parent)
+    : QDialog(parent) {
+    setWindowTitle(QStringLiteral("Рисунок"));
+    setModal(true);
+    setMinimumWidth(380);
+    auto* layout = new QVBoxLayout(this);
+    auto* fields = new QFormLayout();
+
+    kind_ = new QComboBox(this);
+    kind_->addItem(QStringLiteral("Прямоугольник"),
+                   static_cast<int>(v8::mxl::DrawingKind::Rectangle));
+    kind_->addItem(QStringLiteral("Надпись"), static_cast<int>(v8::mxl::DrawingKind::Text));
+    kind_->addItem(QStringLiteral("Линия"), static_cast<int>(v8::mxl::DrawingKind::Line));
+    fields->addRow(QStringLiteral("Вид:"), kind_);
+
+    top_ = new QSpinBox(this);
+    top_->setRange(1, 1000000);
+    top_->setValue(std::min(top, bottom) + 1);
+    fields->addRow(QStringLiteral("Верхняя строка:"), top_);
+    bottom_ = new QSpinBox(this);
+    bottom_->setRange(1, 1000000);
+    bottom_->setValue(std::max(top, bottom) + 1);
+    fields->addRow(QStringLiteral("Нижняя строка:"), bottom_);
+    left_ = new QSpinBox(this);
+    left_->setRange(1, 1000000);
+    left_->setValue(std::min(left, right) + 1);
+    fields->addRow(QStringLiteral("Левая колонка:"), left_);
+    right_ = new QSpinBox(this);
+    right_->setRange(1, 1000000);
+    right_->setValue(std::max(left, right) + 1);
+    fields->addRow(QStringLiteral("Правая колонка:"), right_);
+
+    text_ = new QPlainTextEdit(this);
+    text_->setPlaceholderText(QStringLiteral("Текст надписи"));
+    text_->setFixedHeight(72);
+    fields->addRow(QStringLiteral("Текст:"), text_);
+
+    autoSize_ = new QCheckBox(QStringLiteral("Растягивать по тексту"), this);
+    fields->addRow(QString(), autoSize_);
+
+    // Текст и авторасширение — свойства только надписи.
+    const auto updateEnabled = [this] {
+        const auto kind = static_cast<v8::mxl::DrawingKind>(kind_->currentData().toInt());
+        const bool label = kind == v8::mxl::DrawingKind::Text;
+        text_->setEnabled(label);
+        autoSize_->setEnabled(label);
+        if (label) {
+            autoSize_->setChecked(true);
+        }
+    };
+    connect(kind_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [updateEnabled](int) { updateEnabled(); });
+    updateEnabled();
+
+    layout->addLayout(fields);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    connect(buttons, &QDialogButtonBox::accepted, this, [this] {
+        if (kind() == v8::mxl::DrawingKind::Text && text_->toPlainText().trimmed().isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("Рисунок"),
+                                 QStringLiteral("У надписи должен быть текст."));
+            return;
+        }
+        accept();
+    });
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    layout->addWidget(buttons);
+}
+
+v8::mxl::DrawingKind MxlDrawingDialog::kind() const {
+    return static_cast<v8::mxl::DrawingKind>(kind_->currentData().toInt());
+}
+
+int MxlDrawingDialog::top() const {
+    return std::min(top_->value(), bottom_->value()) - 1;
+}
+
+int MxlDrawingDialog::bottom() const {
+    return std::max(top_->value(), bottom_->value()) - 1;
+}
+
+int MxlDrawingDialog::left() const {
+    return std::min(left_->value(), right_->value()) - 1;
+}
+
+int MxlDrawingDialog::right() const {
+    return std::max(left_->value(), right_->value()) - 1;
+}
+
+QString MxlDrawingDialog::text() const {
+    return text_->toPlainText();
+}
+
+bool MxlDrawingDialog::autoSize() const {
+    return autoSize_->isChecked();
 }
 
 } // namespace v8::mxledit

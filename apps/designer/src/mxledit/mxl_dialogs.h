@@ -124,6 +124,33 @@ private:
     QSpinBox* right_ = nullptr;
 };
 
+/// «Рисунок»: вид графического объекта, границы и текст надписи.  Границы
+/// вводятся в клетках 1-based, как в Конфигураторе; конец не раньше начала.
+class MxlDrawingDialog : public QDialog {
+    Q_OBJECT
+
+public:
+    /// `top`/`left`/`bottom`/`right` — границы выделения в модели (0-based):
+    /// они же значения по умолчанию.
+    MxlDrawingDialog(int top, int left, int bottom, int right, QWidget* parent = nullptr);
+
+    v8::mxl::DrawingKind kind() const;
+    int top() const;
+    int left() const;
+    int bottom() const;
+    int right() const;
+    QString text() const;
+    bool autoSize() const;
+
+private:
+    QComboBox* kind_ = nullptr;
+    QSpinBox* top_ = nullptr;
+    QSpinBox* left_ = nullptr;
+    QSpinBox* bottom_ = nullptr;
+    QSpinBox* right_ = nullptr;
+    QPlainTextEdit* text_ = nullptr;
+    QCheckBox* autoSize_ = nullptr;
+};
 /// «Заполнение ячейки»: текст / параметр / шаблон, расшифровка.  Смысл макета
 /// печати именно здесь (§5.6).
 class MxlFillDialog : public QDialog {
