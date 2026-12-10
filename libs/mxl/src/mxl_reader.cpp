@@ -93,12 +93,31 @@ bool isGuidString(std::u16string_view value) {
     return v8::metadata::cf::isGuidText(value);
 }
 
-Cell cellFromValue(const TextNode& fields) {
+// Текст с именами параметров макета в квадратных скобках — заполнение «Шаблон».
+bool looksLikeTemplate(std::u16string_view text) {
+    const std::size_t open = text.find(u'[');
+    return open != std::u16string_view::npos && text.find(u']', open + 1) != std::u16string_view::npos;
+}
+
+std::u16string compactText(const TextNode& node) {
+    v8::metadata::cf::TextWriteOptions options;
+    options.multilineFrom = 0;
+    options.indentWidth = 0;
+    return v8::metadata::cf::serializeText(node, options);
+}
+
+Cell cellFromValue(const TextNode& fields, bool keepRaw = false) {
     Cell cell;
     int marker = 0;
     if (!nodeInt(childAt(fields, 0), &marker)) {
         return cell;
     }
+    cell.rawMarker = marker;
+    if (keepRaw) {
+        // Запись целиком: писатель выкладывает её, если маркер модели незнаком.
+        cell.raw = compactText(fields);
+    }
+
     int format = 0;
     if (nodeInt(childAt(fields, 1), &format) && format > 0) {
         cell.format = format;
@@ -116,36 +135,70 @@ Cell cellFromValue(const TextNode& fields) {
         ++next;
     }
     if ((marker & 4) != 0) {
-        ++next; // ссылка-расшифровка; сам текст обычно уже есть в кэше
+        const TextNode* details = childAt(fields, next);
+        if (details != nullptr && details->isString()) {
+            cell.details = details->value;
+        }
+        ++next;
     }
     if ((marker & 8) != 0) {
-        ++next; // дополнительное строковое поле (например, имя типа) перед текстом
+        const TextNode* extra = childAt(fields, next);
+        if (extra != nullptr && extra->isString()) {
+            cell.extra = extra->value;
+        } else if (extra != nullptr && extra->isScalar()) {
+            cell.extra = extra->value;
+        }
+        ++next;
     }
     if ((marker & 16) != 0) {
+        // {1, <есть текст>, {<язык>, "<текст>"}}: у параметра язык пуст.
         const TextNode* localized = childAt(fields, next);
         int hasText = 0;
         if (localized != nullptr && localized->isList() &&
             nodeInt(childAt(*localized, 1), &hasText) && hasText == 1) {
             const TextNode* pair = childAt(*localized, 2);
             if (pair != nullptr && pair->isList() && pair->children.size() >= 2) {
+                const TextNode* language = childAt(*pair, 0);
                 const TextNode* text = childAt(*pair, 1);
+                if (language != nullptr && language->isScalar()) {
+                    cell.language = language->value;
+                }
                 if (text != nullptr && text->isScalar()) {
                     cell.text = text->value;
                 }
             }
         }
+        ++next;
+        // Завершающее поле ячейки с битом 16/24: в замерах всегда 0, назначение
+        // не измерено, поэтому хранится как есть.
+        int trailing = 0;
+        const TextNode* value = childAt(fields, next);
+        if (value != nullptr && nodeInt(value, &trailing) && trailing >= 0) {
+            cell.dataFormat = trailing;
+        }
+    }
+
+    if (!cell.text.empty()) {
+        if (cell.language.empty()) {
+            cell.fill = CellFill::Parameter;
+        } else if (looksLikeTemplate(cell.text)) {
+            cell.fill = CellFill::Template;
+        }
     }
     return cell;
 }
 
+
 struct RowsParseResult {
     bool ok = false;
     std::vector<Row> rows;
+    std::size_t startIndex = 0;
     std::size_t endIndex = 0;
 };
 
 RowsParseResult parseRows(const TextNode& root, std::size_t start) {
     RowsParseResult result;
+    result.startIndex = start;
     int rowCount = 0;
     if (!intAt(root, start, &rowCount) || rowCount < 0 || rowCount > kMaxRows) {
         return result;
@@ -184,7 +237,7 @@ RowsParseResult parseRows(const TextNode& root, std::size_t start) {
             if (cellNode == nullptr || !cellNode->isList()) {
                 return result;
             }
-            row.cells.emplace_back(column, cellFromValue(*cellNode));
+            row.cells.emplace_back(column, cellFromValue(*cellNode, true));
             index += 2;
         }
         result.rows.push_back(std::move(row));
@@ -232,6 +285,7 @@ CellFormat formatFromValue(const TextNode& node) {
     if (!node.isList() || !nodeInt(childAt(node, 0), &flags) || flags < 0) {
         return format;
     }
+    format.rawFlags = static_cast<std::uint32_t>(flags);
 
     std::size_t valueIndex = 1;
     // flags — неотрицательный int, поэтому биты выше 30 в нём невозможны.
@@ -243,6 +297,9 @@ CellFormat formatFromValue(const TextNode& node) {
         int value = 0;
         const bool hasValue = nodeInt(childAt(node, valueIndex), &value);
         ++valueIndex;
+        // Значение на каждый установленный бит: нечисловое запоминается меткой,
+        // чтобы позиции в rawValues не съезжали.
+        format.rawValues.push_back(hasValue ? value : CellFormat::kUnparsedValue);
         if (!hasValue || value < 0) {
             continue;
         }
@@ -311,6 +368,9 @@ FontSpec fontFromValue(const TextNode& node) {
     if (!nodeInt(childAt(node, 0), &tag) || (tag != 6 && tag != 7)) {
         return font;
     }
+    // Позиции, которых модель не знает (в замерах 2, 4…6, 8…15, 17, 18),
+    // переносятся этой записью.
+    font.raw = compactText(node);
 
     int kind = 0;
     nodeInt(childAt(node, 1), &kind);
@@ -438,9 +498,15 @@ bool colorFromValue(const TextNode& node, Color* color) {
     }
 
     Color parsed;
+    parsed.rawKind = kind;
+    parsed.rawValue = value;
     if (kind == 0 && value >= 0 && value <= 0xFFFFFF) {
         parsed.kind = Color::Kind::Rgb;
         parsed.rgb = static_cast<std::uint32_t>(value);
+    } else if (kind != 0) {
+        // Ссылка на стиль конфигурации: в замере kind 3 со значениями -1 и -3.
+        // RGB не подставляется — при записи остаётся ссылка.
+        parsed.kind = Color::Kind::Style;
     } else {
         parsed.kind = Color::Kind::Auto;
     }
@@ -449,7 +515,7 @@ bool colorFromValue(const TextNode& node, Color* color) {
 }
 
 bool findColorTable(const TextNode& root, std::size_t start, std::vector<Color>* colors,
-                    std::size_t* endIndex) {
+                    Block* block) {
     for (std::size_t i = start; i + 1 < root.children.size(); ++i) {
         int count = 0;
         if (!intAt(root, i, &count) || count <= 0 || count > 10000) {
@@ -473,8 +539,8 @@ bool findColorTable(const TextNode& root, std::size_t start, std::vector<Color>*
         }
         if (ok) {
             *colors = std::move(parsed);
-            if (endIndex != nullptr) {
-                *endIndex = i + 1 + countSize;
+            if (block != nullptr) {
+                block->set(static_cast<int>(i), static_cast<int>(i + 1 + countSize));
             }
             return true;
         }
@@ -501,8 +567,9 @@ bool lineFromRecord(const TextNode& record, LineStyle* line) {
     return true;
 }
 
-std::vector<LineStyle> findLineTable(const TextNode& root) {
-    for (const TextNode& field : root.children) {
+bool findLineTable(const TextNode& root, std::vector<LineStyle>* lines, Block* block) {
+    for (std::size_t i = 0; i < root.children.size(); ++i) {
+        const TextNode& field = root.children[i];
         if (!field.isList() || field.children.empty()) {
             continue;
         }
@@ -514,8 +581,8 @@ std::vector<LineStyle> findLineTable(const TextNode& root) {
         if (field.children.size() != 1 + 3 * countSize) {
             continue;
         }
-        std::vector<LineStyle> lines;
-        lines.reserve(countSize);
+        std::vector<LineStyle> parsed;
+        parsed.reserve(countSize);
         bool ok = true;
         for (std::size_t k = 0; k < countSize; ++k) {
             const TextNode* record = childAt(field, 2 + 3 * k);
@@ -524,13 +591,17 @@ std::vector<LineStyle> findLineTable(const TextNode& root) {
                 ok = false;
                 break;
             }
-            lines.push_back(line);
+            parsed.push_back(line);
         }
-        if (ok && !lines.empty()) {
-            return lines;
+        if (ok && !parsed.empty()) {
+            *lines = std::move(parsed);
+            if (block != nullptr) {
+                block->set(static_cast<int>(i), static_cast<int>(i) + 1);
+            }
+            return true;
         }
     }
-    return {};
+    return false;
 }
 
 bool drawingFromValue(const TextNode& node, Drawing* drawing) {
@@ -566,6 +637,7 @@ bool drawingFromValue(const TextNode& node, Drawing* drawing) {
     const Cell cell = cellFromValue(*cellLike);
     parsed.format = cell.format;
     parsed.text = cell.text;
+    parsed.raw = compactText(node);
     parsed.colStart = std::max(0, intOr(node, 2, 0));
     parsed.rowStart = std::max(0, intOr(node, 3, 0));
     parsed.offsetLeft = std::max(0, intOr(node, 4, 0));
@@ -697,7 +769,7 @@ bool pictureFromValue(const TextNode& node, std::vector<std::uint8_t>* data) {
 }
 
 bool findPictureTable(const TextNode& root, std::size_t start,
-                      std::vector<std::vector<std::uint8_t>>* pictures) {
+                      std::vector<std::vector<std::uint8_t>>* pictures, Block* block) {
     for (std::size_t i = start; i + 1 < root.children.size(); ++i) {
         int count = 0;
         if (!intAt(root, i, &count) || count <= 0 || count > 1000) {
@@ -725,6 +797,9 @@ bool findPictureTable(const TextNode& root, std::size_t start,
         }
         if (anyPicture) {
             *pictures = std::move(parsed);
+            if (block != nullptr) {
+                block->set(static_cast<int>(i), static_cast<int>(i + 1 + countSize));
+            }
             return true;
         }
     }
@@ -1014,7 +1089,7 @@ bool printSettingsFromValue(const TextNode& node, PrintSettings* settings) {
 
 bool findFormatAndFontTables(const TextNode& root, std::size_t start,
                              std::vector<CellFormat>* formats, std::vector<FontSpec>* fonts,
-                             std::size_t* endIndex) {
+                             Block* formatsBlock, Block* fontsBlock) {
     for (std::size_t i = start; i + 2 < root.children.size(); ++i) {
         int count = 0;
         if (!intAt(root, i, &count) || count <= 0 || count > 10000) {
@@ -1077,29 +1152,107 @@ bool findFormatAndFontTables(const TextNode& root, std::size_t start,
 
         *formats = std::move(parsedFormats);
         *fonts = std::move(parsedFonts);
-        if (endIndex != nullptr) {
-            *endIndex = fontsIndex + 1 + fontCountSize;
+        if (formatsBlock != nullptr) {
+            formatsBlock->set(static_cast<int>(i), static_cast<int>(i + 1 + countSize));
+        }
+        if (fontsBlock != nullptr) {
+            fontsBlock->set(static_cast<int>(fontsIndex),
+                            static_cast<int>(fontsIndex + 1 + fontCountSize));
         }
         return true;
     }
     return false;
 }
 
+bool dataFormatFromValue(const TextNode& entry, DataFormat* format) {
+    // {1, <есть шаблон>, {<язык>, "<шаблон>"}}
+    if (!entry.isList() || entry.children.size() < 2) {
+        return false;
+    }
+    int tag = 0;
+    if (!nodeInt(childAt(entry, 0), &tag) || tag != 1) {
+        return false;
+    }
+    int hasPattern = 0;
+    if (!nodeInt(childAt(entry, 1), &hasPattern)) {
+        return false;
+    }
+
+    DataFormat parsed;
+    if (hasPattern == 1) {
+        const TextNode* pair = childAt(entry, 2);
+        if (pair == nullptr || !pair->isList() || pair->children.size() < 2) {
+            return false;
+        }
+        const TextNode* language = childAt(*pair, 0);
+        const TextNode* pattern = childAt(*pair, 1);
+        if (language == nullptr || !language->isScalar() || pattern == nullptr ||
+            !pattern->isScalar()) {
+            return false;
+        }
+        parsed.language = language->value;
+        parsed.pattern = pattern->value;
+    }
+    parsed.raw = compactText(entry);
+    *format = std::move(parsed);
+    return true;
+}
+
+bool findDataFormatTable(const TextNode& root, std::size_t start,
+                         std::vector<DataFormat>* formats, Block* block) {
+    for (std::size_t i = start; i + 1 < root.children.size(); ++i) {
+        int count = 0;
+        if (!intAt(root, i, &count) || count <= 0 || count > 10000) {
+            continue;
+        }
+        const std::size_t countSize = static_cast<std::size_t>(count);
+        if (i + countSize >= root.children.size()) {
+            continue;
+        }
+        std::vector<DataFormat> parsed;
+        parsed.reserve(countSize);
+        bool ok = true;
+        bool anyPattern = false;
+        for (std::size_t k = 0; k < countSize; ++k) {
+            DataFormat format;
+            if (!dataFormatFromValue(root.children[i + 1 + k], &format)) {
+                ok = false;
+                break;
+            }
+            anyPattern = anyPattern || !format.pattern.empty();
+            parsed.push_back(std::move(format));
+        }
+        // Без единого шаблона это не таблица форматов, а похожий по форме список.
+        if (ok && anyPattern) {
+            *formats = std::move(parsed);
+            if (block != nullptr) {
+                block->set(static_cast<int>(i), static_cast<int>(i + 1 + countSize));
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 void parseTail(const TextNode& root, std::size_t start, Document* document) {
     std::size_t index = start;
+    RootLayout& layout = document->layout;
 
     ColumnGroup defaultGroup;
     const TextNode* groupNode = childAt(root, index);
     if (groupNode != nullptr && columnGroupFromValue(*groupNode, &defaultGroup)) {
         document->defaultGroup = std::move(defaultGroup);
+        layout.defaultGroup.set(static_cast<int>(index), static_cast<int>(index) + 1);
         ++index;
 
         int rowCount = 0;
         if (intAt(root, index, &rowCount)) {
+            layout.rowsCountAgain.set(static_cast<int>(index), static_cast<int>(index) + 1);
             ++index;
         }
 
         int extraCount = 0;
+        const std::size_t extraBegin = index;
         if (intAt(root, index, &extraCount) && extraCount >= 0 && extraCount <= 1000) {
             std::vector<ColumnGroup> extraGroups;
             bool groupsOk = true;
@@ -1115,8 +1268,10 @@ void parseTail(const TextNode& root, std::size_t start, Document* document) {
             if (groupsOk) {
                 document->extraGroups = std::move(extraGroups);
                 index += 1 + static_cast<std::size_t>(extraCount);
+                layout.extraGroups.set(static_cast<int>(extraBegin), static_cast<int>(index));
 
                 int pairCount = 0;
+                const std::size_t pairsBegin = index;
                 if (intAt(root, index, &pairCount) && pairCount >= 0 && pairCount <= kMaxRows) {
                     const std::size_t needed = 2 * static_cast<std::size_t>(pairCount);
                     bool pairsOk = index + needed < root.children.size();
@@ -1136,6 +1291,7 @@ void parseTail(const TextNode& root, std::size_t start, Document* document) {
                     if (pairsOk) {
                         document->rowGroups = std::move(rowGroups);
                         index += 1 + needed;
+                        layout.rowGroups.set(static_cast<int>(pairsBegin), static_cast<int>(index));
                     }
                 }
             }
@@ -1143,6 +1299,7 @@ void parseTail(const TextNode& root, std::size_t start, Document* document) {
     }
 
     // Графические объекты: <число>, <N>, N записей.
+    const std::size_t drawingsBegin = index;
     int drawingsMarker = 0;
     int drawingsCount = 0;
     if (intAt(root, index, &drawingsMarker) && intAt(root, index + 1, &drawingsCount) &&
@@ -1161,6 +1318,7 @@ void parseTail(const TextNode& root, std::size_t start, Document* document) {
         if (ok) {
             document->drawings = std::move(drawings);
             index += 2 + static_cast<std::size_t>(drawingsCount);
+            layout.drawings.set(static_cast<int>(drawingsBegin), static_cast<int>(index));
         }
     }
 
@@ -1169,21 +1327,27 @@ void parseTail(const TextNode& root, std::size_t start, Document* document) {
         std::vector<Merge> merges;
         if (mergesFromValue(root.children[i], &merges)) {
             document->merges = std::move(merges);
+            layout.merges.set(static_cast<int>(i), static_cast<int>(i) + 1);
             break;
         }
     }
 
-    // Таблицы форматов и шрифтов.
+    // Таблицы форматов, шрифтов, форматов данных и цветов.
     std::vector<CellFormat> formats;
     std::vector<FontSpec> fonts;
-    std::size_t formatsEnd = 0;
-    if (findFormatAndFontTables(root, index, &formats, &fonts, &formatsEnd)) {
+    if (findFormatAndFontTables(root, index, &formats, &fonts, &layout.formats, &layout.fonts)) {
         document->formats = std::move(formats);
         document->fonts = std::move(fonts);
 
+        std::size_t afterFonts = static_cast<std::size_t>(layout.fonts.end);
+        std::vector<DataFormat> dataFormats;
+        if (findDataFormatTable(root, afterFonts, &dataFormats, &layout.dataFormats)) {
+            document->dataFormats = std::move(dataFormats);
+            afterFonts = static_cast<std::size_t>(layout.dataFormats.end);
+        }
+
         std::vector<Color> colors;
-        std::size_t colorsEnd = 0;
-        if (findColorTable(root, formatsEnd, &colors, &colorsEnd)) {
+        if (findColorTable(root, afterFonts, &colors, &layout.colors)) {
             document->colors = std::move(colors);
             const bool hasPictures =
                 std::any_of(document->drawings.cbegin(), document->drawings.cend(),
@@ -1192,28 +1356,37 @@ void parseTail(const TextNode& root, std::size_t start, Document* document) {
                             });
             if (hasPictures) {
                 std::vector<std::vector<std::uint8_t>> pictures;
-                if (findPictureTable(root, colorsEnd, &pictures)) {
+                const std::size_t afterColors = static_cast<std::size_t>(layout.colors.end);
+                if (findPictureTable(root, afterColors, &pictures, &layout.pictures)) {
                     document->pictures = std::move(pictures);
                 }
             }
         }
     }
 
-    document->lines = findLineTable(root);
+    std::vector<LineStyle> lines;
+    if (findLineTable(root, &lines, &layout.lines)) {
+        document->lines = std::move(lines);
+    }
 
     // Именованные области и параметры печати ищутся по форме, а не по позиции:
     // их наличие/порядок зависит от версии и содержимого макета.
-    for (const TextNode& field : root.children) {
+    for (std::size_t i = 0; i < root.children.size(); ++i) {
+        const TextNode& field = root.children[i];
         std::vector<NamedArea> areas;
         if (document->namedAreas.empty() && namedAreasFromValue(field, &areas)) {
             document->namedAreas = std::move(areas);
+            layout.namedAreas.set(static_cast<int>(i), static_cast<int>(i) + 1);
             continue;
         }
         PrintSettings settings;
         if (!document->printSettings.valid && printSettingsFromValue(field, &settings)) {
             document->printSettings = std::move(settings);
+            layout.printSettings.set(static_cast<int>(i), static_cast<int>(i) + 1);
         }
     }
+
+    layout.children = static_cast<int>(root.children.size());
 }
 
 bool isSpaceByte(std::uint8_t byte) {
@@ -1355,6 +1528,7 @@ bool parseBytes(std::span<const std::uint8_t> data, Document* document, std::u16
         document->versionMajor = rootMajor;
         document->versionMinor = rootMinor;
         document->versionSub = rootSub;
+        document->layout.version.set(0, 3);
     }
 
     RowsParseResult rows = parseRows(root, kRowsStartIndex);
@@ -1376,6 +1550,11 @@ bool parseBytes(std::span<const std::uint8_t> data, Document* document, std::u16
     }
 
     document->rows = std::move(rows.rows);
+    document->layout.rows.set(static_cast<int>(rows.startIndex),
+                              static_cast<int>(rows.endIndex));
+    // Дерево целиком: писатель подменяет в нём известные блоки, поэтому поля,
+    // которых модель не знает, переносятся на свои места.
+    document->originalRoot = compactText(root);
     parseTail(root, rows.endIndex, document);
     document->valid = true;
     return true;

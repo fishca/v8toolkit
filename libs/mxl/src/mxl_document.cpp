@@ -136,4 +136,114 @@ const Merge* Document::mergeAt(int rowIndex, int column) const {
     return nullptr;
 }
 
+const DataFormat* Document::dataFormatAt(int index) const {
+    if (index < 0 || static_cast<std::size_t>(index) >= dataFormats.size()) {
+        return nullptr;
+    }
+    return &dataFormats[static_cast<std::size_t>(index)];
+}
+
+int CellFormat::rawBitValue(int bit) const {
+    if (!hasRawBit(bit)) {
+        return -1;
+    }
+    // Значения идут по одному на установленный бит, в порядке возрастания бита.
+    std::size_t position = 0;
+    for (int current = 0; current < bit; ++current) {
+        if (hasRawBit(current)) {
+            ++position;
+        }
+    }
+    if (position >= rawValues.size()) {
+        return -1;
+    }
+    return rawValues[position];
+}
+
+bool CellFormat::isEmpty() const {
+    // Незнакомые биты сюда не входят: формат может не задавать ни одного
+    // известного свойства и всё же быть непустым для платформы.
+    return font < 0 && borderLeft < 0 && borderTop < 0 && borderRight < 0 &&
+           borderBottom < 0 && bordersColor < 0 && height < 0 && width < 0 && hAlign < 0 &&
+           vAlign < 0 && textColor < 0 && bgColor < 0 && pattern < 0 && patternColor < 0 &&
+           textControl < 0 && orientation < 0;
+}
+
+bool CellFormat::operator==(const CellFormat& other) const {
+    return font == other.font && borderLeft == other.borderLeft &&
+           borderTop == other.borderTop && borderRight == other.borderRight &&
+           borderBottom == other.borderBottom && bordersColor == other.bordersColor &&
+           height == other.height && width == other.width && hAlign == other.hAlign &&
+           vAlign == other.vAlign && textColor == other.textColor &&
+           bgColor == other.bgColor && pattern == other.pattern &&
+           patternColor == other.patternColor && textControl == other.textControl &&
+           orientation == other.orientation && rawFlags == other.rawFlags &&
+           rawValues == other.rawValues;
+}
+
+bool Cell::operator==(const Cell& other) const {
+    return format == other.format && fill == other.fill && text == other.text &&
+           language == other.language && details == other.details && extra == other.extra &&
+           dataFormat == other.dataFormat && rawMarker == other.rawMarker && raw == other.raw;
+}
+
+const Cell* Row::cellAt(int column) const {
+    for (const auto& cell : cells) {
+        if (cell.first == column) {
+            return &cell.second;
+        }
+    }
+    return nullptr;
+}
+
+bool Row::operator==(const Row& other) const {
+    return index == other.index && format == other.format && cells == other.cells;
+}
+
+bool PrintSettings::operator==(const PrintSettings& other) const {
+    return valid == other.valid && pageSize == other.pageSize &&
+           orientation == other.orientation && scale == other.scale &&
+           topMarginMm == other.topMarginMm && bottomMarginMm == other.bottomMarginMm &&
+           leftMarginMm == other.leftMarginMm && rightMarginMm == other.rightMarginMm &&
+           headerMm == other.headerMm && footerMm == other.footerMm &&
+           pageWidthMm == other.pageWidthMm && pageHeightMm == other.pageHeightMm &&
+           extra == other.extra;
+}
+
+bool Drawing::operator==(const Drawing& other) const {
+    return kind == other.kind && colStart == other.colStart && rowStart == other.rowStart &&
+           colEnd == other.colEnd && rowEnd == other.rowEnd &&
+           offsetLeft == other.offsetLeft && offsetTop == other.offsetTop &&
+           offsetRight == other.offsetRight && offsetBottom == other.offsetBottom &&
+           format == other.format && text == other.text && picture == other.picture &&
+           raw == other.raw;
+}
+
+void Block::set(int beginIndex, int endIndex) {
+    begin = beginIndex;
+    end = endIndex;
+}
+
+bool RootLayout::operator==(const RootLayout& other) const {
+    return version == other.version && rows == other.rows &&
+           defaultGroup == other.defaultGroup && rowsCountAgain == other.rowsCountAgain &&
+           extraGroups == other.extraGroups && rowGroups == other.rowGroups &&
+           drawings == other.drawings && merges == other.merges &&
+           formats == other.formats && fonts == other.fonts &&
+           dataFormats == other.dataFormats && colors == other.colors && lines == other.lines &&
+           pictures == other.pictures && namedAreas == other.namedAreas &&
+           printSettings == other.printSettings && children == other.children;
+}
+
+bool Document::operator==(const Document& other) const {
+    return valid == other.valid && versionMajor == other.versionMajor &&
+           versionMinor == other.versionMinor && versionSub == other.versionSub &&
+           rows == other.rows && formats == other.formats && fonts == other.fonts &&
+           lines == other.lines && colors == other.colors && dataFormats == other.dataFormats &&
+           merges == other.merges && defaultGroup == other.defaultGroup &&
+           extraGroups == other.extraGroups && rowGroups == other.rowGroups &&
+           namedAreas == other.namedAreas && printSettings == other.printSettings &&
+           drawings == other.drawings && pictures == other.pictures;
+}
+
 } // namespace v8::mxl

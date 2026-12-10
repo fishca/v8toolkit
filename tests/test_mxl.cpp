@@ -1,5 +1,6 @@
 // Ported from qtv8reader (MIT), original: tests/test_mxl.cpp.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -104,6 +105,79 @@ std::u16string syntheticBody() {
 
 std::vector<std::uint8_t> syntheticMxl() {
     return withBody(moxcelHeader(8, 1, 12, true), syntheticBody());
+}
+
+// Тело, повторяющее формы настоящего макета из УТ 11.5.22 (замер P0):
+// ячейки с маркерами 0/16/24, формат с незнакомыми битами 15/16/20/21/24,
+// цвет-ссылка на стиль, таблица форматов данных и незнакомые поля по местам.
+std::u16string measuredBody() {
+    return std::u16string(
+        u"{8,1,12,"
+        u"{\"ru\",\"ru\",0,1,\"ru\",\"Русский\",\"Русский\",0},"
+        u"{128,72},"
+        // таблица линий: <число>, затем на запись (1, <запись>, 0)
+        u"{2,1,{4,0,{0},1,1,0,00000000-0000-0000-0000-000000000000,0},0,"
+        u"1,{4,0,{0},0,0,0,00000000-0000-0000-0000-000000000000,0},0},"
+        u"0,"
+        u"{0,0},{0,0},{0,0},{0,0},{0,0},{0,0},1,2,"
+        // блок строк: 3 строки
+        u"3,"
+        // маркер 16 с завершающим полем, 24 с доп. строкой, 0 без полей
+        u"0,0,3,"
+        u"0,{16,2,{1,1,{\"ru\",\"Приложение № 4\"}},0},"
+        u"1,{16,2,{1,1,{\"ru\",\"Покупатель: [НазваниеОрганизации]\"}},0},"
+        u"2,{24,45,\"ТабОтчета.Док #\",{1,1,{\"\",\"Ном\"}},0},"
+        // параметр: язык пуст
+        u"1,0,2,"
+        u"0,{16,39,{1,1,{\"\",\"СуммаБезНДС18\"}},0},"
+        u"1,{0,1},"
+        // локализованный текст без текста
+        u"2,5,1,"
+        u"0,{16,4,{1,0},0},"
+        // группа колонок, дубль числа строк, доп. группы, пары
+        u"{18,0,00000000-0000-0000-0000-000000000000,3,0,42,1,43,2,44},"
+        u"3,"
+        u"0,"
+        u"0,"
+        // графические объекты: маркер 6 и один объект неизвестного вида
+        u"6,1,"
+        u"{{0,86},1,6,21,201,0,4,21,24,0,5,0},"
+        u"0,0,0,0,"
+        // объединения и два незнакомых поля перед таблицей форматов
+        u"{1,{0,0,2,0,0}},"
+        u"{0},{0},"
+        // таблица форматов: биты 2,4,8,20 и незнакомые 15,21
+        u"4,"
+        u"{1048852,0,0,6,1},"
+        u"{1098497,3,0,24,3,1,1},"
+        u"{32768,1},"
+        u"{2097152,1},"
+        // таблица шрифтов
+        u"2,"
+        u"{7,0,575,68,0,0,0,400,0,0,0,0,0,0,0,0,\"Arial\",1,100},"
+        u"{7,0,575,120,0,0,0,700,0,0,0,0,0,0,0,0,\"Arial\",1,100},"
+        // таблица форматов данных
+        u"2,"
+        u"{1,1,{\"ru\",\"ЧЦ=15; ЧДЦ=2\"}},"
+        u"{1,1,{\"ru\",\"ДФ=dd.MM.yyyy\"}},"
+        u"0,0,"
+        // цвета: две ссылки на стиль и белый
+        u"3,"
+        u"{3,3,{-1}},"
+        u"{3,3,{-3}},"
+        u"{3,0,{16777215}},"
+        u"0,"
+        // именованные области: в замере стоят перед таблицей форматов
+        u"{1,\"Шапка\",{\"1\",{\"1\",\"-1\",\"3\",\"-1\",\"3\","
+        u"00000000-0000-0000-0000-000000000000},\"0\"}},"
+        // параметры печати и незнакомый хвост
+        u"{{\"0\",\"2\",\"0\",{\"S\",\"A4\"},\"1\",{\"N\",\"1\"}}},"
+        u"{0},0,0,0,1,0,0,0"
+        u"}");
+}
+
+std::vector<std::uint8_t> measuredMxl() {
+    return withBody(moxcelHeader(8, 1, 12, true), measuredBody());
 }
 
 // Документ с графическим объектом-картинкой и таблицей картинок после цветов:
@@ -418,4 +492,256 @@ V8_TEST(mxl_lookup_helpers) {
     CHECK(empty.formatAt(1) == nullptr);
     std::uint32_t rgb = 0;
     CHECK(!empty.colorAt(0, &rgb));
+}
+
+// ---- Незнакомое не теряется (план §5.4) --------------------------------
+
+V8_TEST(mxl_keeps_unknown_format_bits) {
+    v8::mxl::Document document;
+    CHECK(v8::mxl::parseBytes(measuredMxl(), &document, nullptr));
+    CHECK_EQ(document.formats.size(), 4u);
+
+    // {1048852, 0, 0, 6, 1}: биты 2, 4 (рамки), 8 (выравнивание) и 20 (неизвестен).
+    const v8::mxl::CellFormat* first = document.formatAt(1);
+    CHECK(first != nullptr);
+    CHECK_EQ(first->rawFlags, 1048852u);
+    CHECK_EQ(first->rawValues.size(), 4u);
+    CHECK_EQ(first->borderTop, 0);
+    CHECK_EQ(first->borderBottom, 0);
+    CHECK_EQ(first->hAlign, 6);
+    CHECK(first->hasRawBit(20));
+    CHECK_EQ(first->rawBitValue(20), 1);
+    CHECK_EQ(first->rawBitValue(2), 0);
+    CHECK_EQ(first->rawBitValue(1), -1); // бита нет
+    CHECK(!first->hasRawBit(15));
+
+    // {1098497, 3, 0, 24, 3, 1, 1}: биты 0, 8, 9, 14, 15, 20.
+    const v8::mxl::CellFormat* second = document.formatAt(2);
+    CHECK(second != nullptr);
+    CHECK_EQ(second->font, 3);
+    CHECK_EQ(second->hAlign, 0);
+    CHECK_EQ(second->vAlign, 24);
+    CHECK_EQ(second->textControl, 3);
+    CHECK(second->hasRawBit(15));
+    CHECK_EQ(second->rawBitValue(15), 1);
+    CHECK_EQ(second->rawBitValue(20), 1);
+
+    // Только незнакомый бит 15 — модель не владеет им, но помнит.
+    const v8::mxl::CellFormat* third = document.formatAt(3);
+    CHECK(third != nullptr);
+    CHECK(third->isEmpty()); // ни одного известного свойства
+    CHECK_EQ(third->rawFlags, 32768u);
+    CHECK_EQ(third->rawBitValue(15), 1);
+
+    // Только незнакомый бит 21 со значением 7.
+    const v8::mxl::CellFormat* fourth = document.formatAt(4);
+    CHECK(fourth != nullptr);
+    CHECK_EQ(fourth->rawBitValue(21), 1);
+}
+
+V8_TEST(mxl_keeps_cell_records_and_fill) {
+    v8::mxl::Document document;
+    CHECK(v8::mxl::parseBytes(measuredMxl(), &document, nullptr));
+    CHECK_EQ(document.rowCount(), 3);
+
+    const v8::mxl::Cell* text = document.cellAt(0, 0);
+    CHECK(text != nullptr);
+    CHECK_EQ(text->text, u"Приложение № 4");
+    CHECK_EQ(text->fill, v8::mxl::CellFill::Text);
+    CHECK_EQ(text->language, u"ru");
+    CHECK_EQ(text->rawMarker, 16);
+    CHECK_EQ(text->dataFormat, 0);
+    CHECK(!text->raw.empty()); // запись целиком сохранена
+
+    const v8::mxl::Cell* templateCell = document.cellAt(0, 1);
+    CHECK(templateCell != nullptr);
+    CHECK_EQ(templateCell->fill, v8::mxl::CellFill::Template);
+    CHECK_EQ(templateCell->text, u"Покупатель: [НазваниеОрганизации]");
+
+    // Маркер 24: дополнительная строка перед локализованным текстом.
+    const v8::mxl::Cell* extra = document.cellAt(0, 2);
+    CHECK(extra != nullptr);
+    CHECK_EQ(extra->rawMarker, 24);
+    CHECK_EQ(extra->format, 45);
+    CHECK_EQ(extra->extra, u"ТабОтчета.Док #");
+    CHECK_EQ(extra->fill, v8::mxl::CellFill::Parameter);
+    CHECK_EQ(extra->parameter(), u"Ном");
+
+    const v8::mxl::Cell* parameter = document.cellAt(1, 0);
+    CHECK(parameter != nullptr);
+    CHECK_EQ(parameter->fill, v8::mxl::CellFill::Parameter);
+    CHECK_EQ(parameter->parameter(), u"СуммаБезНДС18");
+    CHECK_EQ(parameter->text, u"СуммаБезНДС18");
+    CHECK(parameter->language.empty());
+
+    // {0,1} — только формат, без полей.
+    const v8::mxl::Cell* plain = document.cellAt(1, 1);
+    CHECK(plain != nullptr);
+    CHECK_EQ(plain->rawMarker, 0);
+    CHECK_EQ(plain->format, 1);
+    CHECK(plain->text.empty());
+
+    // {1,0} — локализованный текст без текста.
+    const v8::mxl::Cell* empty = document.cellAt(2, 0);
+    CHECK(empty != nullptr);
+    CHECK(empty->text.empty());
+    CHECK(empty->language.empty());
+    CHECK_EQ(empty->fill, v8::mxl::CellFill::Text);
+}
+
+V8_TEST(mxl_keeps_style_colors) {
+    v8::mxl::Document document;
+    CHECK(v8::mxl::parseBytes(measuredMxl(), &document, nullptr));
+    CHECK_EQ(document.colors.size(), 3u);
+
+    CHECK(document.colors.at(0).isStyle());
+    CHECK_EQ(document.colors.at(0).rawKind, 3);
+    CHECK_EQ(document.colors.at(0).styleRef(), -1);
+    CHECK(!document.colors.at(0).isRgb());
+
+    CHECK(document.colors.at(1).isStyle());
+    CHECK_EQ(document.colors.at(1).styleRef(), -3);
+
+    CHECK(document.colors.at(2).isRgb());
+    CHECK_EQ(document.colors.at(2).rawKind, 0);
+
+    // RGB-подстановки для ссылки на стиль нет: цвет остаётся ссылкой.
+    std::uint32_t rgb = 0;
+    CHECK(!document.colorAt(0, &rgb));
+}
+
+V8_TEST(mxl_parses_data_format_table) {
+    v8::mxl::Document document;
+    CHECK(v8::mxl::parseBytes(measuredMxl(), &document, nullptr));
+    CHECK_EQ(document.dataFormats.size(), 2u);
+    CHECK_EQ(document.dataFormats.at(0).pattern, u"ЧЦ=15; ЧДЦ=2");
+    CHECK_EQ(document.dataFormats.at(0).language, u"ru");
+    CHECK_EQ(document.dataFormats.at(1).pattern, u"ДФ=dd.MM.yyyy");
+    CHECK(!document.dataFormats.at(0).raw.empty());
+    CHECK(document.dataFormatAt(0) != nullptr);
+    CHECK(document.dataFormatAt(2) == nullptr);
+    CHECK(document.dataFormatAt(-1) == nullptr);
+}
+
+V8_TEST(mxl_records_where_blocks_are) {
+    v8::mxl::Document document;
+    CHECK(v8::mxl::parseBytes(measuredMxl(), &document, nullptr));
+    const v8::mxl::RootLayout& layout = document.layout;
+
+    // Замер настоящего макета: строки начинаются с 15-го ребёнка корня.
+    CHECK_EQ(layout.rows.begin, 15);
+    CHECK(layout.rows.end > layout.rows.begin);
+    CHECK_EQ(layout.children, 79);
+
+    CHECK(layout.version.found());
+    CHECK_EQ(layout.version.begin, 0);
+    CHECK_EQ(layout.version.end, 3);
+    CHECK(layout.defaultGroup.found());
+    CHECK(layout.rowsCountAgain.found());
+    CHECK(layout.drawings.found());
+    CHECK(layout.merges.found());
+    CHECK(layout.formats.found());
+    CHECK(layout.fonts.found());
+    CHECK(layout.dataFormats.found());
+    CHECK(layout.colors.found());
+    CHECK(layout.lines.found());
+    CHECK(layout.namedAreas.found());
+    CHECK(layout.printSettings.found());
+    CHECK(!layout.pictures.found()); // картинок нет
+
+    // Блоки не наезжают друг на друга: в замере таблица линий стоит до строк.
+    std::vector<v8::mxl::Block> found;
+    const std::vector<v8::mxl::Block> all = {
+        layout.version,      layout.rows,       layout.defaultGroup, layout.rowsCountAgain,
+        layout.extraGroups,  layout.rowGroups,  layout.drawings,     layout.merges,
+        layout.formats,      layout.fonts,      layout.dataFormats,  layout.colors,
+        layout.lines,        layout.namedAreas, layout.printSettings};
+    for (const v8::mxl::Block& block : all) {
+        if (block.found()) {
+            found.push_back(block);
+        }
+    }
+    std::sort(found.begin(), found.end(),
+              [](const v8::mxl::Block& left, const v8::mxl::Block& right) {
+                  return left.begin < right.begin;
+              });
+    int previousEnd = -1;
+    for (const v8::mxl::Block& block : found) {
+        CHECK(block.begin >= previousEnd);
+        CHECK(block.end > block.begin);
+        previousEnd = block.end;
+    }
+    CHECK(previousEnd <= layout.children);
+    CHECK(layout.lines.begin < layout.rows.begin);
+}
+
+V8_TEST(mxl_keeps_graphic_object_of_unknown_kind) {
+    v8::mxl::Document document;
+    CHECK(v8::mxl::parseBytes(measuredMxl(), &document, nullptr));
+    CHECK_EQ(document.drawings.size(), 1u);
+    const v8::mxl::Drawing& drawing = document.drawings.at(0);
+    CHECK_EQ(drawing.kind, v8::mxl::DrawingKind::Other);
+    CHECK_EQ(drawing.format, 86);
+    CHECK(!drawing.raw.empty());
+    CHECK(drawing.raw.find(u"201") != std::u16string::npos);
+}
+
+V8_TEST(mxl_keeps_font_and_root_records) {
+    v8::mxl::Document document;
+    CHECK(v8::mxl::parseBytes(measuredMxl(), &document, nullptr));
+
+    CHECK_EQ(document.fonts.size(), 2u);
+    // Сырая запись нужна, чтобы правка кегля не потеряла позиции 2, 4…6, 8…15.
+    CHECK_EQ(document.fonts.at(0).raw,
+             u"{7,0,575,68,0,0,0,400,0,0,0,0,0,0,0,0,\"Arial\",1,100}");
+    CHECK_EQ(document.fonts.at(1).sizeTenthPt, 120);
+    CHECK(document.fonts.at(1).bold);
+
+    // Дерево целиком: незнакомые поля корня переживут правку соседних блоков.
+    CHECK(!document.originalRoot.empty());
+    CHECK(document.originalRoot.find(u"{128,72}") != std::u16string::npos);
+    CHECK(document.originalRoot.find(u"{0,-1}") == std::u16string::npos);
+}
+
+V8_TEST(mxl_original_root_parses_back_to_same_document) {
+    // Запись тела из модели — обратная к разбору: правка блоков (P3) опирается
+    // на то, что исходное дерево можно прочитать снова без потерь.
+    v8::mxl::Document document;
+    CHECK(v8::mxl::parseBytes(measuredMxl(), &document, nullptr));
+    CHECK(!document.originalRoot.empty());
+
+    std::vector<std::uint8_t> body;
+    const std::string utf8 = v8::base::toUtf8(document.originalRoot);
+    body.reserve(utf8.size());
+    for (const char ch : utf8) {
+        body.push_back(static_cast<std::uint8_t>(ch));
+    }
+
+    v8::mxl::Document again;
+    std::u16string error;
+    CHECK(v8::mxl::parseBytes(body, &again, &error));
+    CHECK(error.empty());
+    CHECK(again == document);
+}
+
+V8_TEST(mxl_equality_detects_lost_text) {
+    v8::mxl::Document left;
+    v8::mxl::Document right;
+    CHECK(v8::mxl::parseBytes(measuredMxl(), &left, nullptr));
+    CHECK(v8::mxl::parseBytes(measuredMxl(), &right, nullptr));
+    CHECK(left == right);
+
+    right.rows.at(0).cells.at(0).second.text = u"";
+    CHECK(left != right);
+
+    // Параметры и заполнение сравниваются тоже.
+    CHECK(v8::mxl::parseBytes(measuredMxl(), &right, nullptr));
+    right.rows.at(1).cells.at(0).second.fill = v8::mxl::CellFill::Text;
+    CHECK(left != right);
+
+    // Незнакомый бит формата — часть содержимого.
+    CHECK(v8::mxl::parseBytes(measuredMxl(), &right, nullptr));
+    right.formats.at(3).rawFlags = 0;
+    right.formats.at(3).rawValues.clear();
+    CHECK(left != right);
 }

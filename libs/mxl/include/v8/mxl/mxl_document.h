@@ -3,24 +3,36 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
 
 namespace v8::mxl {
 
-// Цвет из таблицы цветов документа. В файле хранится COLORREF (R | G<<8 | B<<16).
+// Цвет из таблицы цветов документа. В файле хранится COLORREF (R | G<<8 | B<<16)
+// либо ссылка на стиль конфигурации: {3, <kind>, {<значение>}}.
 struct Color {
     enum class Kind {
-        Rgb,
-        Auto
+        Rgb,   // kind 0: rgb задан
+        Style, // kind != 0: ссылка на стиль (в замерах -1, -3)
+        Auto   // значение не распознано как цвет и не является ссылкой
     };
 
     Kind kind = Kind::Auto;
     std::uint32_t rgb = 0;
+    int rawKind = 0;           // kind как в файле: 0 — RGB, 3 — стиль
+    std::int64_t rawValue = 0; // значение как в файле
 
     bool isRgb() const {
         return kind == Kind::Rgb;
+    }
+    bool isStyle() const {
+        return kind == Kind::Style;
+    }
+    // Ссылка на стиль, когда цвет от неё неотличим; 0 — ссылки нет.
+    std::int64_t styleRef() const {
+        return kind == Kind::Style ? rawValue : 0;
     }
     int red() const {
         return static_cast<int>(rgb & 0xFFu);
@@ -31,6 +43,10 @@ struct Color {
     int blue() const {
         return static_cast<int>((rgb >> 16) & 0xFFu);
     }
+    bool operator==(const Color& other) const {
+        return kind == other.kind && rgb == other.rgb && rawKind == other.rawKind &&
+               rawValue == other.rawValue;
+    }
 };
 
 // Стиль линии рамки (таблица линий документа).
@@ -39,6 +55,10 @@ struct LineStyle {
     // 4 — редкий пунктир, 5 — частый пунктир, 6 — большой пунктир.
     int kind = 0;
     int thickness = 0;
+
+    bool operator==(const LineStyle& other) const {
+        return kind == other.kind && thickness == other.thickness;
+    }
 };
 
 // Шрифт из таблицы шрифтов документа.
@@ -49,6 +69,21 @@ struct FontSpec {
     bool italic = false;
     bool underline = false;
     bool strikeout = false;
+
+    // Запись шрифта целиком, как в файле (текст 1С). Позиции, которых модель не
+    // знает (в замерах 2, 4…6, 8…15, 17, 18), писатель берёт отсюда, поэтому
+    // правка кегля не теряет остальные свойства. Пусто — запись собрана моделью.
+    std::u16string raw;
+    // Запись менялась операциями правки: писатель собирает её из полей модели,
+    // а не выкладывает `raw`.
+    bool edited = false;
+
+    bool operator==(const FontSpec& other) const {
+        return family == other.family && sizeTenthPt == other.sizeTenthPt &&
+               bold == other.bold && italic == other.italic &&
+               underline == other.underline && strikeout == other.strikeout &&
+               raw == other.raw;
+    }
 };
 
 // Формат ячейки/строки/колонки. -1 — свойство не задано.
@@ -69,17 +104,72 @@ struct CellFormat {
     int patternColor = -1;  // 0-базный индекс в таблице цветов
     int textControl = -1;   // 0 авто, 1 обрезать, 2 забивать, 3 переносить
     int orientation = -1;   // угол в десятых долях градуса (900 = 90°)
+
+    // Маска формата и значения, как в файле. Модель владеет битами 0…14 и 18;
+    // остальные (в замерах встречаются 15, 16, 20, 21, 24) переносятся как есть,
+    // поэтому правка шрифта не снимает незнакомое свойство.
+    std::uint32_t rawFlags = 0;
+    std::vector<int> rawValues; // по значению на установленный бит, по возрастанию
+    bool edited = false;
+
+    // Значение установленного бита, которое не является целым числом.
+    // Скобки вокруг min: в Windows <windows.h> объявляет макрос min.
+    static constexpr int kUnparsedValue = (std::numeric_limits<int>::min)();
+
+    bool hasRawBit(int bit) const {
+        return bit >= 0 && bit < 32 &&
+               (rawFlags & (std::uint32_t{1} << static_cast<unsigned>(bit))) != 0;
+    }
+    // Значение из сырой записи для установленного бита; -1 — бита нет.
+    int rawBitValue(int bit) const;
+
+    // Формат задаёт хоть одно свойство.
+    bool isEmpty() const;
+    bool operator==(const CellFormat& other) const;
+    bool operator!=(const CellFormat& other) const {
+        return !(*this == other);
+    }
+};
+
+// Чем заполнена ячейка.
+enum class CellFill {
+    Text,      // обычный текст
+    Parameter, // имя параметра макета: в файле язык пуст, а текст — имя
+    Template   // шаблон: текст с именами параметров в квадратных скобках
 };
 
 struct Cell {
     int format = 0; // 1-базный индекс в таблице форматов; 0 — формата нет
-    std::u16string text;
+    CellFill fill = CellFill::Text;
+    std::u16string text;       // текст ячейки (для Parameter — имя параметра)
+    std::u16string language;   // язык локализованного текста; пусто у параметра
+    std::u16string details;    // расшифровка (маркер, бит 4)
+    std::u16string extra;      // дополнительная строка (маркер, бит 8)
+    int dataFormat = 0;        // поле после локализованного текста; 0 — нет
+    int rawMarker = 0;
+    // Запись ячейки целиком, как в файле. Писатель выкладывает её, когда модель
+    // маркер не понимает; правка текста очищает запись.
+    std::u16string raw;
+
+    std::u16string parameter() const {
+        return fill == CellFill::Parameter ? text : std::u16string();
+    }
+    bool operator==(const Cell& other) const;
+    bool operator!=(const Cell& other) const {
+        return !(*this == other);
+    }
 };
 
 struct Row {
     int index = 0; // номер строки в документе
     int format = 0; // 1-базный индекс формата строки; 0 — нет
     std::vector<std::pair<int, Cell>> cells; // (номер колонки, ячейка)
+
+    const Cell* cellAt(int column) const;
+    bool operator==(const Row& other) const;
+    bool operator!=(const Row& other) const {
+        return !(*this == other);
+    }
 };
 
 struct Merge {
@@ -87,11 +177,20 @@ struct Merge {
     int top = 0;
     int right = 0;
     int bottom = 0;
+
+    bool operator==(const Merge& other) const {
+        return left == other.left && top == other.top && right == other.right &&
+               bottom == other.bottom;
+    }
 };
 
 // Группа колонок: у разных диапазонов строк могут быть разные ширины.
 struct ColumnGroup {
     std::vector<std::pair<int, int>> columns; // (номер колонки, 1-базный индекс формата)
+
+    bool operator==(const ColumnGroup& other) const {
+        return columns == other.columns;
+    }
 };
 
 // Именованная область макета (область строк, колонок или прямоугольник).
@@ -117,6 +216,10 @@ struct NamedArea {
         return left >= 0 && right >= 0;
     }
     std::u16string boundsText() const;
+    bool operator==(const NamedArea& other) const {
+        return name == other.name && type == other.type && left == other.left &&
+               top == other.top && right == other.right && bottom == other.bottom;
+    }
 };
 
 // Параметры печати макета (страница, ориентация, масштаб, поля).
@@ -135,6 +238,21 @@ struct PrintSettings {
     int pageHeightMm = 0;
 
     std::vector<std::pair<int, int>> extra; // нераспознанные пары ключ/значение
+
+    bool operator==(const PrintSettings& other) const;
+};
+
+// Формат данных (число, дата): в файле отдельная таблица локализованных строк,
+// на неё ссылаются форматы ячеек.
+struct DataFormat {
+    std::u16string language = u"ru";
+    std::u16string pattern; // "ЧЦ=15; ЧДЦ=2", "ДФ=dd.MM.yyyy"
+    std::u16string raw;     // запись целиком, как в файле
+    bool edited = false;
+
+    bool operator==(const DataFormat& other) const {
+        return language == other.language && pattern == other.pattern && raw == other.raw;
+    }
 };
 
 enum class DrawingKind {
@@ -158,6 +276,52 @@ struct Drawing {
     int format = 0;
     std::u16string text;
     int picture = -1; // 1-базный индекс в таблице картинок
+    // Запись целиком: у графических объектов неизвестных видов модель владеет
+    // только положением и форматом, остальное переносится отсюда.
+    std::u16string raw;
+
+    bool operator==(const Drawing& other) const;
+};
+
+// Место блока в корневом списке: дети [begin, end).
+struct Block {
+    int begin = -1;
+    int end = -1;
+
+    bool found() const {
+        return begin >= 0;
+    }
+    int size() const {
+        return found() && end > begin ? end - begin : 0;
+    }
+    void set(int beginIndex, int endIndex);
+    bool operator==(const Block& other) const {
+        return begin == other.begin && end == other.end;
+    }
+};
+
+// Где в корневом списке стоят блоки документа. Читатель находит блоки по форме,
+// писатель обязан выложить их на те же места, поэтому места запоминаются.
+struct RootLayout {
+    Block version;         // три числа версии в начале тела
+    Block rows;            // число строк и записи строк
+    Block defaultGroup;
+    Block rowsCountAgain;  // число строк, продублированное после группы колонок
+    Block extraGroups;     // число дополнительных групп и сами группы
+    Block rowGroups;       // число пар «строка → группа» и пары
+    Block drawings;
+    Block merges;
+    Block formats;
+    Block fonts;
+    Block dataFormats;
+    Block colors;
+    Block lines;
+    Block pictures;
+    Block namedAreas;
+    Block printSettings;
+    int children = 0; // сколько детей у корня в исходном файле
+
+    bool operator==(const RootLayout& other) const;
 };
 
 // Разобранный табличный документ MXL8.
@@ -172,6 +336,7 @@ struct Document {
     std::vector<FontSpec> fonts;
     std::vector<LineStyle> lines;
     std::vector<Color> colors;
+    std::vector<DataFormat> dataFormats;
     std::vector<Merge> merges;
     ColumnGroup defaultGroup;
     std::vector<ColumnGroup> extraGroups;
@@ -180,6 +345,14 @@ struct Document {
     PrintSettings printSettings;
     std::vector<Drawing> drawings;
     std::vector<std::vector<std::uint8_t>> pictures;
+
+    // Корневой список текстом, как пришёл из файла. Писатель собирает документ,
+    // подменяя известные блоки (см. `layout`) в этом дереве, поэтому поля,
+    // которых модель не знает (в замере индексы 4…14, 466…486, 587…606), встают
+    // на свои места. Пусто — документ собран моделью из одного содержимого.
+    // На содержание не влияет и в сравнении не участвует.
+    std::u16string originalRoot;
+    RootLayout layout;
 
     int rowCount() const {
         return static_cast<int>(rows.size());
@@ -190,7 +363,7 @@ struct Document {
     // Формат по 1-базному индексу (0 → nullptr).
     const CellFormat* formatAt(int index1based) const;
 
-    // RGB-цвет по 0-базному индексу; false для авто/отсутствия.
+    // RGB-цвет по 0-базному индексу; false для авто/стиля/отсутствия.
     bool colorAt(int index, std::uint32_t* rgb) const;
 
     // Действующая группа колонок для строки с данным номером.
@@ -201,6 +374,16 @@ struct Document {
 
     // Верхняя-левая ячейка объединения, покрывающего (row, column).
     const Merge* mergeAt(int rowIndex, int column) const;
+
+    // Формат данных по индексу записи (0 — nullptr).
+    const DataFormat* dataFormatAt(int index) const;
+
+    // Сравнение содержимого: текст, заполнение, параметры, размеры, области,
+    // форматы, неизвестные поля. Урок §3.3.8: «потеря текста ловится».
+    bool operator==(const Document& other) const;
+    bool operator!=(const Document& other) const {
+        return !(*this == other);
+    }
 };
 
 } // namespace v8::mxl

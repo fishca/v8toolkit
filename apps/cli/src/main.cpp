@@ -374,6 +374,8 @@ void printUsage() {
               u"реквизита формы");
     printLine(u"  v8tool cf mxl <файл.cf|.1CD> <объект>       макеты объекта или сводка MXL");
     printLine(u"                                                (--template <имя|GUID>)");
+    printLine(u"  v8tool mxl <файл.mxl>                       сводка отдельного табличного "
+              u"документа");
     printLine(u"");
     printLine(u"  v8tool inspect <проект>     проект 1C:EDT: конфигурация, объекты, состав");
     printLine(u"                                                 (--all — реквизиты и формы каждого объекта)");
@@ -1806,6 +1808,124 @@ int runCfForm(const std::filesystem::path& path, const std::string& objectQuery,
     return 0;
 }
 
+// Сводка разобранного табличного документа. Общая для макета из контейнера
+// (`cf mxl`) и для отдельного файла (`mxl`).
+void printMxlSummary(const v8::mxl::Document& document) {
+    printLine(u"Формат:   MXL " + u16Number(static_cast<std::uint64_t>(document.versionMajor)) +
+              u"." + u16Number(static_cast<std::uint64_t>(document.versionMinor)) + u"." +
+              u16Number(static_cast<std::uint64_t>(document.versionSub)));
+    printLine(u"Строк:    " + u16Number(static_cast<std::uint64_t>(document.rowCount())) +
+              u", колонок: " + u16Number(static_cast<std::uint64_t>(document.maxColumn() + 1)) +
+              u", последняя строка: " +
+              u16Number(static_cast<std::uint64_t>(document.maxRowIndex())));
+    std::uint64_t cells = 0;
+    std::uint64_t parameters = 0;
+    std::uint64_t templates = 0;
+    for (const v8::mxl::Row& row : document.rows) {
+        cells += static_cast<std::uint64_t>(row.cells.size());
+        for (const auto& cell : row.cells) {
+            if (cell.second.fill == v8::mxl::CellFill::Parameter) {
+                ++parameters;
+            } else if (cell.second.fill == v8::mxl::CellFill::Template) {
+                ++templates;
+            }
+        }
+    }
+    printLine(u"Ячеек:    " + u16Number(cells) + u", параметров: " + u16Number(parameters) +
+              u", шаблонов: " + u16Number(templates));
+    printLine(u"Форматов: " + u16Number(static_cast<std::uint64_t>(document.formats.size())) +
+              u", шрифтов: " + u16Number(static_cast<std::uint64_t>(document.fonts.size())) +
+              u", форматов данных: " +
+              u16Number(static_cast<std::uint64_t>(document.dataFormats.size())) +
+              u", цветов: " + u16Number(static_cast<std::uint64_t>(document.colors.size())) +
+              u", объединений: " + u16Number(static_cast<std::uint64_t>(document.merges.size())) +
+              u", линий: " + u16Number(static_cast<std::uint64_t>(document.lines.size())) +
+              u", объектов: " + u16Number(static_cast<std::uint64_t>(document.drawings.size())));
+    std::uint64_t unknownBits = 0;
+    for (const v8::mxl::CellFormat& format : document.formats) {
+        for (int bit = 0; bit <= 30; ++bit) {
+            const bool known = bit <= 14 || bit == 18;
+            if (!known && format.hasRawBit(bit)) {
+                ++unknownBits;
+            }
+        }
+    }
+    printLine(u"Незнакомых битов формата: " + u16Number(unknownBits) + u", мест блоков: " +
+              u16Number(static_cast<std::uint64_t>(document.layout.children)));
+    printLine(u"Колонок в раскладке: " +
+              u16Number(static_cast<std::uint64_t>(document.defaultGroup.columns.size())) +
+              u", доп. групп: " +
+              u16Number(static_cast<std::uint64_t>(document.extraGroups.size())) + u", строк с "
+              u"доп. группой: " +
+              u16Number(static_cast<std::uint64_t>(document.rowGroups.size())));
+
+    // Где читатель нашёл блоки: писатель обязан выложить их на те же места.
+    const auto blockText = [](const char16_t* name, const v8::mxl::Block& block) {
+        if (!block.found()) {
+            return std::u16string(name) + u" нет";
+        }
+        return std::u16string(name) + u" " +
+               u16Number(static_cast<std::uint64_t>(block.begin)) + u".." +
+               u16Number(static_cast<std::uint64_t>(block.end));
+    };
+    const v8::mxl::RootLayout& layout = document.layout;
+    printLine(u"Блоки:    " + blockText(u"строки", layout.rows) + u", " +
+              blockText(u"группа", layout.defaultGroup) + u", " +
+              blockText(u"доп.группы", layout.extraGroups) + u", " +
+              blockText(u"пары", layout.rowGroups) + u", " +
+              blockText(u"объекты", layout.drawings) + u", " +
+              blockText(u"объединения", layout.merges) + u", " +
+              blockText(u"форматы", layout.formats) + u", " +
+              blockText(u"шрифты", layout.fonts) + u", " +
+              blockText(u"ф.данных", layout.dataFormats) + u", " +
+              blockText(u"цвета", layout.colors) + u", " +
+              blockText(u"линии", layout.lines) + u", " +
+              blockText(u"области", layout.namedAreas) + u", " +
+              blockText(u"печать", layout.printSettings));
+    if (!document.dataFormats.empty()) {
+        printLine(u"Форматы данных:");
+        for (const v8::mxl::DataFormat& format : document.dataFormats) {
+            printLine(u"  " + format.pattern);
+        }
+    }
+    if (!document.namedAreas.empty()) {
+        printLine(u"Области:");
+        for (const v8::mxl::NamedArea& area : document.namedAreas) {
+            printLine(u"  " + area.name + u" — " + area.boundsText());
+        }
+    }
+    if (document.printSettings.valid) {
+        const v8::mxl::PrintSettings& settings = document.printSettings;
+        std::u16string line = u"Печать:   ";
+        line += settings.pageSize.empty() ? std::u16string(u"размер по умолчанию")
+                                          : settings.pageSize;
+        line += settings.orientation == 2 ? u", альбомная" : u", книжная";
+        line += u", масштаб " + u16Number(static_cast<std::uint64_t>(settings.scale)) + u"%";
+        printLine(line);
+    }
+}
+
+// Отдельный файл макета: сводка того, что прочитано.
+int runMxlFile(const std::filesystem::path& path) {
+    std::ifstream stream(path, std::ios::binary);
+    if (!stream) {
+        printError(u"Файл не открыт: " + path.u16string());
+        return 1;
+    }
+    const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(stream)),
+                                          std::istreambuf_iterator<char>());
+    v8::mxl::Document document;
+    std::u16string error;
+    if (!v8::mxl::parseBytes(bytes, &document, &error)) {
+        printError(u"Табличный документ не разобран: " + error);
+        return 1;
+    }
+    printLine(u"Файл:     " + path.u16string() + u", байт: " +
+              u16Number(static_cast<std::uint64_t>(bytes.size())));
+    printMxlSummary(document);
+    return 0;
+}
+
 int runCfMxl(const std::filesystem::path& path, const std::string& objectQuery,
              const std::string& templateQuery) {
     std::u16string error;
@@ -1903,37 +2023,7 @@ int runCfMxl(const std::filesystem::path& path, const std::string& objectQuery,
         printError(u"Табличный документ не разобран: " + error);
         return 1;
     }
-    printLine(u"Формат:   MXL " + u16Number(static_cast<std::uint64_t>(document.versionMajor)) +
-              u"." + u16Number(static_cast<std::uint64_t>(document.versionMinor)) + u"." +
-              u16Number(static_cast<std::uint64_t>(document.versionSub)));
-    printLine(u"Строк:    " + u16Number(static_cast<std::uint64_t>(document.rowCount())) +
-              u", колонок: " + u16Number(static_cast<std::uint64_t>(document.maxColumn() + 1)) +
-              u", последняя строка: " +
-              u16Number(static_cast<std::uint64_t>(document.maxRowIndex())));
-    printLine(u"Форматов: " + u16Number(static_cast<std::uint64_t>(document.formats.size())) +
-              u", шрифтов: " + u16Number(static_cast<std::uint64_t>(document.fonts.size())) +
-              u", объединений: " + u16Number(static_cast<std::uint64_t>(document.merges.size())));
-    printLine(u"Колонок в раскладке: " +
-              u16Number(static_cast<std::uint64_t>(document.defaultGroup.columns.size())) +
-              u", доп. групп: " +
-              u16Number(static_cast<std::uint64_t>(document.extraGroups.size())) + u", строк с "
-              u"доп. группой: " +
-              u16Number(static_cast<std::uint64_t>(document.rowGroups.size())));
-    if (!document.namedAreas.empty()) {
-        printLine(u"Области:");
-        for (const v8::mxl::NamedArea& area : document.namedAreas) {
-            printLine(u"  " + area.name + u" — " + area.boundsText());
-        }
-    }
-    if (document.printSettings.valid) {
-        const v8::mxl::PrintSettings& settings = document.printSettings;
-        std::u16string line = u"Печать:   ";
-        line += settings.pageSize.empty() ? std::u16string(u"размер по умолчанию")
-                                          : settings.pageSize;
-        line += settings.orientation == 2 ? u", альбомная" : u", книжная";
-        line += u", масштаб " + u16Number(static_cast<std::uint64_t>(settings.scale)) + u"%";
-        printLine(line);
-    }
+    printMxlSummary(document);
     return 0;
 }
 
@@ -11154,6 +11244,14 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
             return 2;
         }
         return runXmlCheck(paths[3]);
+    }
+    if (command == "mxl") {
+        // Отдельный файл макета, а не макет из контейнера.
+        if (args.size() < 3 || paths.size() < 3) {
+            printError(u"Использование: v8tool mxl <файл.mxl>");
+            return 2;
+        }
+        return runMxlFile(paths[2]);
     }
 
     if (command != "check" && command != "lex" && command != "run") {
