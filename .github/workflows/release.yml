@@ -9,7 +9,7 @@ on:
       tag:
         description: 'Тег релиза (например v0.24.0)'
         required: true
-        default: 'v0.42.1'
+        default: 'v0.43.0'
 
 permissions:
   contents: write

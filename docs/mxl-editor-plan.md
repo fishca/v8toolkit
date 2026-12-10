@@ -809,7 +809,7 @@ unmerge, буфер обмена, сценарий §1.1 в коде (новый
 - открыть макет из базы **на правку**, сохранить в тело базы (§5.10);
 - создать новый макет: «Общий макет» (есть) и **макет объекта** — новое:
   `addObjectTemplate`, `listObjectTemplates`, `readObjectTemplatePayload`,
-  `writeObjectTemplatePayload` в `libs/metadata` (ADR-0174), с записью
+  `writeObjectTemplatePayload` в `libs/metadata` (ADR-0172), с записью
   описателя `<uuid>`, тела `<uuid>.0` в `versions` и в список `Templates`
   описателя объекта;
 - `--open-template-xml <Template.xml>` — показ платформенной XML-выгрузки
