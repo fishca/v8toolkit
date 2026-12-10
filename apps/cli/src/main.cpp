@@ -35,6 +35,7 @@
 #include "v8/metadata/platform_cache.h"
 #include "v8/metadata/db_schema.h"
 #include "v8/mxl/mxl_reader.h"
+#include "v8/mxl/mxl_validate.h"
 #include "v8/storage/bytes.h"
 #include "v8/storage/deflate.h"
 #include "v8/storage/container.h"
@@ -1923,7 +1924,14 @@ int runMxlFile(const std::filesystem::path& path) {
     printLine(u"Файл:     " + path.u16string() + u", байт: " +
               u16Number(static_cast<std::uint64_t>(bytes.size())));
     printMxlSummary(document);
-    return 0;
+
+    const std::vector<v8::mxl::Issue> issues = v8::mxl::validate(document);
+    printLine(u"Проверка: " + v8::mxl::summarize(issues));
+    for (const v8::mxl::Issue& issue : issues) {
+        printLine(std::u16string(issue.isError() ? u"  ошибка: " : u"  предупреждение: ") +
+                  issue.text);
+    }
+    return v8::mxl::hasErrors(issues) ? 1 : 0;
 }
 
 int runCfMxl(const std::filesystem::path& path, const std::string& objectQuery,

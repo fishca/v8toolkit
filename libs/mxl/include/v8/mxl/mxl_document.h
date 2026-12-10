@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -123,6 +124,10 @@ struct CellFormat {
     // Значение из сырой записи для установленного бита; -1 — бита нет.
     int rawBitValue(int bit) const;
 
+    // Пересобрать маску и значения из полей модели, сохранив незнакомые биты:
+    // правка ставит и снимает биты 0…14 и 18, остальные остаются как в файле.
+    void syncRaw();
+
     // Формат задаёт хоть одно свойство.
     bool isEmpty() const;
     bool operator==(const CellFormat& other) const;
@@ -137,6 +142,9 @@ enum class CellFill {
     Parameter, // имя параметра макета: в файле язык пуст, а текст — имя
     Template   // шаблон: текст с именами параметров в квадратных скобках
 };
+
+// Текст шаблона: имена параметров макета в квадратных скобках.
+bool looksLikeTemplate(std::u16string_view text);
 
 struct Cell {
     int format = 0; // 1-базный индекс в таблице форматов; 0 — формата нет
@@ -159,6 +167,11 @@ struct Cell {
         return !(*this == other);
     }
 };
+
+// Маркер ячейки, который следует из её полей. Правка пересобирает запись из
+// полей модели, и маркер получается по этому правилу (замер: текст — 16,
+// с доп. строкой — 24, пустая — 0).
+int cellMarker(const Cell& cell);
 
 struct Row {
     int index = 0; // номер строки в документе

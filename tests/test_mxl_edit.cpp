@@ -1,0 +1,630 @@
+// Правка табличного документа и проверка согласованности (P2).
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "mxl_test_data.h"
+#include "test_framework.h"
+#include "v8/base/string_utils.h"
+#include "v8/mxl/mxl_document.h"
+#include "v8/mxl/mxl_edit.h"
+#include "v8/mxl/mxl_reader.h"
+#include "v8/mxl/mxl_validate.h"
+
+namespace {
+
+using mxl_test::measuredMxl;
+
+v8::mxl::EditSession openMeasured() {
+    v8::mxl::EditSession session;
+    const std::vector<std::uint8_t> bytes = measuredMxl();
+    CHECK(v8::mxl::EditSession::open(bytes, &session, nullptr));
+    return session;
+}
+
+v8::mxl::EditSession createGrid(int rows, int columns) {
+    v8::mxl::EditSession session;
+    CHECK(v8::mxl::EditSession::createEmpty(rows, columns, &session, nullptr));
+    return session;
+}
+
+v8::mxl::CellFormat formatWithFont(int font) {
+    v8::mxl::CellFormat format;
+    format.font = font;
+    return format;
+}
+
+std::vector<int> rowIndexes(const v8::mxl::Document& document) {
+    std::vector<int> indexes;
+    indexes.reserve(document.rows.size());
+    for (const v8::mxl::Row& row : document.rows) {
+        indexes.push_back(row.index);
+    }
+    return indexes;
+}
+
+} // namespace
+
+// ---- открытие и создание -------------------------------------------------
+
+V8_TEST(mxl_edit_open_keeps_bytes_and_is_clean) {
+    const std::vector<std::uint8_t> bytes = measuredMxl();
+    v8::mxl::EditSession session;
+    CHECK(v8::mxl::EditSession::open(bytes, &session, nullptr));
+    CHECK(!session.dirty());
+    CHECK(session.originalBytes().size() == bytes.size());
+    CHECK_EQ(session.document().rowCount(), 3);
+    CHECK_EQ(session.document().formats.size(), 4u);
+}
+
+V8_TEST(mxl_edit_open_reports_parse_error) {
+    v8::mxl::EditSession session;
+    std::u16string error;
+    const std::vector<std::uint8_t> broken = mxl_test::bytesOf("not a table");
+    CHECK(!v8::mxl::EditSession::open(broken, &session, &error));
+    CHECK(!error.empty());
+}
+
+V8_TEST(mxl_edit_create_empty_grid) {
+    const v8::mxl::EditSession session = createGrid(3, 4);
+    CHECK(session.dirty());
+    CHECK_EQ(session.document().rowCount(), 3);
+    CHECK_EQ(session.document().rows.at(0).index, 0);
+    CHECK_EQ(session.document().rows.at(2).index, 2);
+    CHECK_EQ(session.document().defaultGroup.columns.size(), 4u);
+    CHECK_EQ(session.document().defaultGroup.columns.at(3).first, 3);
+    CHECK(session.originalBytes().empty());
+    CHECK(!v8::mxl::hasErrors(v8::mxl::validate(session.document())));
+}
+
+V8_TEST(mxl_edit_create_empty_rejects_bad_size) {
+    v8::mxl::EditSession session;
+    std::u16string error;
+    CHECK(!v8::mxl::EditSession::createEmpty(-1, 3, &session, &error));
+    CHECK(!error.empty());
+    CHECK(!v8::mxl::EditSession::createEmpty(3, 0, &session, &error));
+}
+
+// ---- ячейка --------------------------------------------------------------
+
+V8_TEST(mxl_edit_set_text_creates_cell_and_row) {
+    v8::mxl::EditSession session = createGrid(1, 1);
+    CHECK(session.setText({2, 3}, u"Итог", nullptr));
+    CHECK(session.dirty());
+    const v8::mxl::Document& document = session.document();
+    // Модель разреженная: строка 2 появляется одна, промежуточных нет.
+    CHECK_EQ(document.rowCount(), 2);
+    CHECK_EQ(document.rows.at(1).index, 2);
+    const v8::mxl::Cell* cell = document.cellAt(2, 3);
+    CHECK(cell != nullptr);
+    CHECK_EQ(cell->text, u"Итог");
+    CHECK_EQ(cell->fill, v8::mxl::CellFill::Text);
+    CHECK_EQ(cell->language, u"ru");
+    CHECK_EQ(cell->rawMarker, 16);
+}
+
+V8_TEST(mxl_edit_set_text_detects_template) {
+    v8::mxl::EditSession session = createGrid(1, 1);
+    CHECK(session.setText({0, 0}, u"Покупатель: [НазваниеОрганизации]", nullptr));
+    const v8::mxl::Cell* cell = session.document().cellAt(0, 0);
+    CHECK(cell != nullptr);
+    CHECK_EQ(cell->fill, v8::mxl::CellFill::Template);
+}
+
+V8_TEST(mxl_edit_set_fill_parameter_clears_language) {
+    v8::mxl::EditSession session = createGrid(1, 1);
+    CHECK(session.setFill({0, 0}, v8::mxl::CellFill::Parameter, u"СуммаНДС", nullptr));
+    const v8::mxl::Cell* cell = session.document().cellAt(0, 0);
+    CHECK(cell != nullptr);
+    CHECK_EQ(cell->fill, v8::mxl::CellFill::Parameter);
+    CHECK(cell->language.empty());
+    CHECK_EQ(cell->parameter(), u"СуммаНДС");
+    CHECK_EQ(cell->rawMarker, 16);
+
+    std::u16string error;
+    CHECK(!session.setFill({0, 0}, v8::mxl::CellFill::Parameter, u"", &error));
+    CHECK(!error.empty());
+}
+
+V8_TEST(mxl_edit_set_text_clears_raw_record) {
+    v8::mxl::EditSession session = openMeasured();
+    const v8::mxl::Cell* before = session.document().cellAt(0, 0);
+    CHECK(before != nullptr);
+    CHECK(!before->raw.empty()); // запись из файла
+
+    CHECK(session.setText({0, 0}, u"Новый текст", nullptr));
+    const v8::mxl::Cell* after = session.document().cellAt(0, 0);
+    CHECK(after != nullptr);
+    CHECK(after->raw.empty());
+    CHECK_EQ(after->text, u"Новый текст");
+    CHECK_EQ(after->rawMarker, 16);
+}
+
+V8_TEST(mxl_edit_set_details_sets_marker_bit) {
+    v8::mxl::EditSession session = createGrid(1, 1);
+    CHECK(session.setDetails({0, 0}, u"Расшифровка", nullptr));
+    const v8::mxl::Cell* cell = session.document().cellAt(0, 0);
+    CHECK(cell != nullptr);
+    CHECK_EQ(cell->details, u"Расшифровка");
+    CHECK_EQ(cell->rawMarker & 4, 4);
+}
+
+V8_TEST(mxl_edit_clear_range_removes_cells) {
+    v8::mxl::EditSession session = createGrid(2, 3);
+    CHECK(session.setText({0, 0}, u"a", nullptr));
+    CHECK(session.setText({0, 1}, u"b", nullptr));
+    CHECK(session.setText({1, 1}, u"c", nullptr));
+    CHECK(session.clearRange({0, 1}, {0, 2}, nullptr));
+    CHECK(session.document().cellAt(0, 0) != nullptr);
+    CHECK(session.document().cellAt(0, 1) == nullptr);
+    CHECK(session.document().cellAt(1, 1) != nullptr);
+}
+
+// ---- интернирование форматов --------------------------------------------
+
+V8_TEST(mxl_edit_intern_same_format_gives_one_index) {
+    v8::mxl::EditSession session = createGrid(2, 2);
+    const int first = session.internFormat(formatWithFont(1));
+    const int second = session.internFormat(formatWithFont(1));
+    CHECK_EQ(first, second);
+    CHECK_EQ(session.document().formats.size(), 1u);
+
+    const int third = session.internFormat(formatWithFont(2));
+    CHECK(third != first);
+    CHECK_EQ(session.document().formats.size(), 2u);
+}
+
+V8_TEST(mxl_edit_intern_builds_mask_from_fields) {
+    v8::mxl::EditSession session = createGrid(1, 1);
+    v8::mxl::CellFormat format;
+    format.font = 2;
+    format.height = 100;
+    format.hAlign = 6;
+    const int index = session.internFormat(format);
+    const v8::mxl::CellFormat* stored = session.document().formatAt(index);
+    CHECK(stored != nullptr);
+    CHECK_EQ(stored->rawFlags, 1u | (1u << 6) | (1u << 8));
+    CHECK_EQ(stored->rawValues.size(), 3u);
+    CHECK_EQ(stored->rawValues.at(0), 2);
+    CHECK_EQ(stored->rawValues.at(1), 100);
+    CHECK_EQ(stored->rawValues.at(2), 6);
+}
+
+V8_TEST(mxl_edit_intern_keeps_unknown_bits) {
+    v8::mxl::EditSession session = openMeasured();
+    const v8::mxl::CellFormat* source = session.document().formatAt(1);
+    CHECK(source != nullptr);
+    CHECK(source->hasRawBit(20));
+
+    v8::mxl::CellFormat edited = *source;
+    edited.font = 1;
+    const int index = session.internFormat(edited);
+    const v8::mxl::CellFormat* stored = session.document().formatAt(index);
+    CHECK(stored != nullptr);
+    CHECK_EQ(stored->font, 1);
+    CHECK_EQ(stored->hAlign, 6); // бит 8 остался
+    CHECK(stored->hasRawBit(20)); // незнакомый бит 20 пережил правку
+    CHECK_EQ(stored->rawBitValue(20), 1);
+    CHECK_EQ(stored->rawBitValue(2), 0); // рамка с значением 0 тоже
+}
+
+V8_TEST(mxl_edit_set_cell_format_uses_interned_index) {
+    v8::mxl::EditSession session = createGrid(2, 2);
+    const int index = session.internFormat(formatWithFont(1));
+    CHECK(session.setCellFormat({0, 0}, formatWithFont(1), nullptr));
+    const v8::mxl::Cell* cell = session.document().cellAt(0, 0);
+    CHECK(cell != nullptr);
+    CHECK_EQ(cell->format, index);
+}
+
+// ---- высоты и ширины -----------------------------------------------------
+
+V8_TEST(mxl_edit_row_height_does_not_touch_other_row) {
+    v8::mxl::EditSession session = createGrid(2, 2);
+    CHECK(session.setRowHeight(0, 100, nullptr));
+    CHECK(session.setRowHeight(1, 100, nullptr));
+    // Одинаковая высота — один формат.
+    CHECK_EQ(session.document().rows.at(0).format, session.document().rows.at(1).format);
+
+    CHECK(session.setRowHeight(1, 200, nullptr));
+    const int first = session.document().rows.at(0).format;
+    const int second = session.document().rows.at(1).format;
+    CHECK(first != second);
+    CHECK_EQ(session.document().formatAt(first)->height, 100);
+    CHECK_EQ(session.document().formatAt(second)->height, 200);
+}
+
+V8_TEST(mxl_edit_column_width_sets_all_groups) {
+    v8::mxl::EditSession session = openMeasured();
+    CHECK(!session.document().extraGroups.empty());
+    // В замере дополнительная группа покрывает колонки 0…2.
+    CHECK(session.setColumnWidth(1, 50, nullptr));
+    const v8::mxl::Document& document = session.document();
+    bool checkedDefault = false;
+    bool checkedExtra = false;
+    for (const auto& column : document.defaultGroup.columns) {
+        if (column.first != 1) {
+            continue;
+        }
+        checkedDefault = true;
+        CHECK_EQ(document.formatAt(column.second)->width, 50);
+    }
+    for (const v8::mxl::ColumnGroup& group : document.extraGroups) {
+        for (const auto& column : group.columns) {
+            if (column.first != 1) {
+                continue;
+            }
+            checkedExtra = true;
+            CHECK_EQ(document.formatAt(column.second)->width, 50);
+        }
+    }
+    CHECK(checkedDefault);
+    CHECK(checkedExtra);
+}
+
+V8_TEST(mxl_edit_column_width_creates_missing_entry) {
+    v8::mxl::EditSession session = createGrid(1, 2);
+    CHECK(session.setColumnWidth(7, 33, nullptr));
+    const v8::mxl::Document& document = session.document();
+    CHECK_EQ(document.defaultGroup.columns.size(), 3u);
+    CHECK_EQ(document.defaultGroup.columns.at(2).first, 7);
+    CHECK_EQ(document.formatAt(document.defaultGroup.columns.at(2).second)->width, 33);
+}
+
+V8_TEST(mxl_edit_row_format_validates_index) {
+    v8::mxl::EditSession session = createGrid(1, 1);
+    std::u16string error;
+    CHECK(!session.setRowFormat(0, 5, &error));
+    CHECK(!error.empty());
+    const int index = session.internFormat(formatWithFont(1));
+    CHECK(session.setRowFormat(0, index, nullptr));
+    CHECK_EQ(session.document().rows.at(0).format, index);
+}
+
+// ---- строки --------------------------------------------------------------
+
+V8_TEST(mxl_edit_insert_rows_shifts_rows_and_areas) {
+    v8::mxl::EditSession session = openMeasured();
+    CHECK_EQ(session.document().namedAreas.size(), 1u);
+    CHECK_EQ(session.document().namedAreas.at(0).top, 3);
+
+    CHECK(session.insertRows(1, 2, nullptr));
+    const v8::mxl::Document& document = session.document();
+    const std::vector<int> expected = {0, 1, 2, 3, 4};
+    CHECK(rowIndexes(document) == expected);
+    // Область строк 3..3 сдвинулась на две строки.
+    CHECK_EQ(document.namedAreas.at(0).top, 5);
+    CHECK_EQ(document.namedAreas.at(0).bottom, 5);
+    // Первая строка на месте, содержимое не потеряно.
+    CHECK_EQ(document.cellAt(0, 0)->text, u"Приложение № 4");
+}
+
+V8_TEST(mxl_edit_insert_rows_before_merge_moves_it) {
+    v8::mxl::EditSession session = createGrid(4, 2);
+    CHECK(session.merge({1, 0}, {1, 1}, nullptr));
+    CHECK(session.insertRows(1, 1, nullptr));
+    const v8::mxl::Document& document = session.document();
+    CHECK_EQ(document.merges.size(), 1u);
+    CHECK_EQ(document.merges.at(0).top, 2);
+}
+
+V8_TEST(mxl_edit_insert_rows_straddling_merge_stretches_it) {
+    v8::mxl::EditSession session = createGrid(5, 2);
+    CHECK(session.merge({1, 0}, {3, 0}, nullptr));
+    CHECK(session.insertRows(2, 1, nullptr));
+    const v8::mxl::Document& document = session.document();
+    CHECK_EQ(document.merges.at(0).top, 1);
+    CHECK_EQ(document.merges.at(0).bottom, 4);
+}
+
+V8_TEST(mxl_edit_remove_rows_shrinks_merge) {
+    v8::mxl::EditSession session = createGrid(5, 2);
+    CHECK(session.merge({1, 0}, {3, 0}, nullptr));
+    CHECK(session.removeRows(1, 1, nullptr));
+    const v8::mxl::Document& document = session.document();
+    CHECK_EQ(document.merges.size(), 1u);
+    CHECK_EQ(document.merges.at(0).top, 1);
+    CHECK_EQ(document.merges.at(0).bottom, 2);
+}
+
+V8_TEST(mxl_edit_remove_rows_drops_merge_inside) {
+    v8::mxl::EditSession session = createGrid(5, 2);
+    CHECK(session.merge({1, 0}, {2, 0}, nullptr));
+    CHECK(session.removeRows(1, 2, nullptr));
+    CHECK(session.document().merges.empty());
+}
+
+V8_TEST(mxl_edit_remove_rows_shifts_content_and_area) {
+    v8::mxl::EditSession session = openMeasured();
+    CHECK(session.removeRows(0, 1, nullptr));
+    const v8::mxl::Document& document = session.document();
+    const std::vector<int> expected = {0, 1};
+    CHECK(rowIndexes(document) == expected);
+    // Бывшая вторая строка стала первой: там параметр.
+    CHECK_EQ(document.cellAt(0, 0)->fill, v8::mxl::CellFill::Parameter);
+    CHECK_EQ(document.namedAreas.at(0).top, 2);
+}
+
+V8_TEST(mxl_edit_insert_rows_rejects_zero) {
+    v8::mxl::EditSession session = createGrid(1, 1);
+    std::u16string error;
+    CHECK(!session.insertRows(0, 0, &error));
+    CHECK(!error.empty());
+}
+
+// ---- колонки -------------------------------------------------------------
+
+V8_TEST(mxl_edit_insert_columns_shifts_cells) {
+    v8::mxl::EditSession session = openMeasured();
+    CHECK(session.insertColumns(1, 1, nullptr));
+    const v8::mxl::Document& document = session.document();
+    // Текст первой колонки остался на месте, шаблон уехал вправо.
+    CHECK_EQ(document.cellAt(0, 0)->text, u"Приложение № 4");
+    CHECK(document.cellAt(0, 1) != nullptr);
+    CHECK(document.cellAt(0, 1)->text.empty());
+    CHECK_EQ(document.cellAt(0, 2)->text, u"Покупатель: [НазваниеОрганизации]");
+}
+
+V8_TEST(mxl_edit_insert_columns_stretches_merge) {
+    v8::mxl::EditSession session = createGrid(1, 4);
+    CHECK(session.merge({0, 0}, {0, 2}, nullptr));
+    CHECK(session.insertColumns(1, 1, nullptr));
+    const v8::mxl::Document& document = session.document();
+    CHECK_EQ(document.merges.at(0).left, 0);
+    CHECK_EQ(document.merges.at(0).right, 3);
+}
+
+V8_TEST(mxl_edit_insert_columns_updates_groups) {
+    v8::mxl::EditSession session = openMeasured();
+    CHECK(session.insertColumns(1, 2, nullptr));
+    const v8::mxl::Document& document = session.document();
+    // Колонки по возрастанию, новых стало на две больше в каждой раскладке.
+    CHECK_EQ(document.defaultGroup.columns.size(), 5u);
+    for (std::size_t i = 1; i < document.defaultGroup.columns.size(); ++i) {
+        CHECK(document.defaultGroup.columns[i - 1].first < document.defaultGroup.columns[i].first);
+    }
+}
+
+V8_TEST(mxl_edit_remove_columns_drops_cells_and_areas) {
+    v8::mxl::EditSession session = createGrid(2, 3);
+    CHECK(session.setText({0, 2}, u"хвост", nullptr));
+    CHECK(session.merge({0, 1}, {0, 2}, nullptr));
+    v8::mxl::NamedArea area;
+    area.name = u"Колонки";
+    area.left = 2;
+    area.right = 2;
+    CHECK(session.addArea(area, nullptr));
+
+    CHECK(session.removeColumns(2, 1, nullptr));
+    const v8::mxl::Document& document = session.document();
+    CHECK(document.cellAt(0, 2) == nullptr);
+    CHECK(document.merges.empty());
+    CHECK(document.namedAreas.empty()); // область колонки 2 исчезла
+}
+
+// ---- объединения ---------------------------------------------------------
+
+V8_TEST(mxl_edit_merge_rejects_single_cell) {
+    v8::mxl::EditSession session = createGrid(2, 2);
+    std::u16string error;
+    CHECK(!session.merge({1, 1}, {1, 1}, &error));
+    CHECK(!error.empty());
+}
+
+V8_TEST(mxl_edit_merge_rejects_intersection) {
+    v8::mxl::EditSession session = createGrid(3, 3);
+    CHECK(session.merge({0, 0}, {1, 1}, nullptr));
+    std::u16string error;
+    CHECK(!session.merge({1, 1}, {2, 2}, &error));
+    CHECK(mxl_test::contains(error, u"Пересечение"));
+    CHECK_EQ(session.document().merges.size(), 1u);
+}
+
+V8_TEST(mxl_edit_merge_is_idempotent) {
+    v8::mxl::EditSession session = createGrid(3, 3);
+    CHECK(session.merge({0, 0}, {1, 1}, nullptr));
+    CHECK(session.merge({1, 1}, {0, 0}, nullptr)); // те же границы
+    CHECK_EQ(session.document().merges.size(), 1u);
+}
+
+V8_TEST(mxl_edit_unmerge_by_any_cell) {
+    v8::mxl::EditSession session = createGrid(3, 3);
+    CHECK(session.merge({0, 0}, {1, 1}, nullptr));
+    std::u16string error;
+    CHECK(!session.unmerge({2, 2}, &error));
+    CHECK(!error.empty());
+    CHECK(session.unmerge({1, 1}, nullptr));
+    CHECK(session.document().merges.empty());
+}
+
+// ---- области и печать ----------------------------------------------------
+
+V8_TEST(mxl_edit_add_area_sets_type) {
+    v8::mxl::EditSession session = createGrid(3, 3);
+    v8::mxl::NamedArea area;
+    area.name = u"Прямоугольник";
+    area.left = 0;
+    area.top = 0;
+    area.right = 1;
+    area.bottom = 1;
+    CHECK(session.addArea(area, nullptr));
+    CHECK_EQ(session.document().namedAreas.at(0).type, v8::mxl::NamedArea::Type::Rectangle);
+
+    v8::mxl::NamedArea rows;
+    rows.name = u"Строки";
+    rows.top = 1;
+    rows.bottom = 2;
+    CHECK(session.addArea(rows, nullptr));
+    CHECK_EQ(session.document().namedAreas.at(1).type, v8::mxl::NamedArea::Type::Rows);
+
+    std::u16string error;
+    rows.name = u"Строки";
+    CHECK(!session.addArea(rows, &error)); // имя занято
+    CHECK(!error.empty());
+}
+
+V8_TEST(mxl_edit_add_area_rejects_empty_and_broken) {
+    v8::mxl::EditSession session = createGrid(3, 3);
+    std::u16string error;
+    v8::mxl::NamedArea area;
+    CHECK(!session.addArea(area, &error)); // ни имени, ни границ
+    CHECK(!error.empty());
+
+    area.name = u"Кривая";
+    area.top = 2;
+    area.bottom = 1;
+    CHECK(!session.addArea(area, nullptr));
+}
+
+V8_TEST(mxl_edit_remove_area_errors_when_missing) {
+    v8::mxl::EditSession session = createGrid(2, 2);
+    std::u16string error;
+    CHECK(!session.removeArea(u"Нет такой", &error));
+    CHECK(!error.empty());
+}
+
+V8_TEST(mxl_edit_print_settings_validates) {
+    v8::mxl::EditSession session = createGrid(1, 1);
+    v8::mxl::PrintSettings settings;
+    settings.orientation = 3;
+    std::u16string error;
+    CHECK(!session.setPrintSettings(settings, &error));
+    CHECK(!error.empty());
+
+    settings.orientation = 2;
+    settings.scale = 80;
+    settings.pageSize = u"A4";
+    CHECK(session.setPrintSettings(settings, nullptr));
+    CHECK(session.document().printSettings.valid);
+    CHECK_EQ(session.document().printSettings.orientation, 2);
+    CHECK_EQ(session.document().printSettings.scale, 80);
+}
+
+// ---- проверка целостности ------------------------------------------------
+
+V8_TEST(mxl_validate_measured_fixture_is_clean) {
+    const std::vector<std::uint8_t> bytes = measuredMxl();
+    v8::mxl::Document document;
+    CHECK(v8::mxl::parseBytes(bytes, &document, nullptr));
+    const std::vector<v8::mxl::Issue> issues = v8::mxl::validate(document);
+
+    CHECK(!v8::mxl::hasErrors(issues));
+    CHECK_EQ(v8::mxl::summarize(issues), u"расхождений нет");
+}
+
+V8_TEST(mxl_validate_reports_missing_format_reference) {
+    v8::mxl::EditSession session = createGrid(1, 1);
+    CHECK(session.setCellFormat({0, 0}, formatWithFont(1), nullptr));
+    v8::mxl::Document document = session.document();
+    document.rows.at(0).cells.at(0).second.format = 99;
+    const std::vector<v8::mxl::Issue> issues = v8::mxl::validate(document);
+    CHECK(v8::mxl::hasErrors(issues));
+    CHECK(v8::mxl::summarize(issues) != u"расхождений нет");
+}
+
+V8_TEST(mxl_validate_reports_merge_overlap) {
+    v8::mxl::Document document;
+    CHECK(v8::mxl::parseBytes(measuredMxl(), &document, nullptr));
+    v8::mxl::Merge second;
+    second.left = 1;
+    second.top = 0;
+    second.right = 3;
+    second.bottom = 0;
+    document.merges.push_back(second);
+    const std::vector<v8::mxl::Issue> issues = v8::mxl::validate(document);
+    CHECK(v8::mxl::hasErrors(issues));
+    bool found = false;
+    for (const v8::mxl::Issue& issue : issues) {
+        if (mxl_test::contains(issue.text, u"пересекаются")) {
+            found = true;
+        }
+    }
+    CHECK(found);
+}
+
+V8_TEST(mxl_validate_reports_broken_areas) {
+    v8::mxl::Document document;
+    CHECK(v8::mxl::parseBytes(measuredMxl(), &document, nullptr));
+
+    v8::mxl::NamedArea nameless;
+    document.namedAreas.push_back(nameless);
+
+    v8::mxl::NamedArea duplicate;
+    duplicate.name = u"Шапка";
+    duplicate.top = 0;
+    duplicate.bottom = 0;
+    duplicate.type = v8::mxl::NamedArea::Type::Rows;
+    document.namedAreas.push_back(duplicate);
+
+    const std::vector<v8::mxl::Issue> issues = v8::mxl::validate(document);
+    CHECK(v8::mxl::hasErrors(issues));
+    bool namelessFound = false;
+    bool duplicateFound = false;
+    for (const v8::mxl::Issue& issue : issues) {
+        if (mxl_test::contains(issue.text, u"без имени")) {
+            namelessFound = true;
+        }
+        if (mxl_test::contains(issue.text, u"повторяется")) {
+            duplicateFound = true;
+        }
+    }
+    CHECK(namelessFound);
+    CHECK(duplicateFound);
+}
+
+V8_TEST(mxl_validate_reports_row_order) {
+    v8::mxl::EditSession session = createGrid(3, 1);
+    v8::mxl::Document document = session.document();
+    document.rows.at(1).index = 0;
+    const std::vector<v8::mxl::Issue> issues = v8::mxl::validate(document);
+    CHECK(v8::mxl::hasErrors(issues));
+}
+
+V8_TEST(mxl_validate_reports_bad_drawing) {
+    v8::mxl::Document document;
+    CHECK(v8::mxl::parseBytes(measuredMxl(), &document, nullptr));
+    CHECK_EQ(document.drawings.size(), 1u);
+    document.drawings.at(0).format = 77;
+    const std::vector<v8::mxl::Issue> issues = v8::mxl::validate(document);
+    CHECK(v8::mxl::hasErrors(issues));
+    CHECK_EQ(v8::mxl::summarize(issues), u"ошибок: 1");
+}
+
+V8_TEST(mxl_validate_summarize_counts_both) {
+    std::vector<v8::mxl::Issue> issues;
+    issues.push_back({v8::mxl::Issue::Severity::Error, u"одна"});
+    issues.push_back({v8::mxl::Issue::Severity::Warning, u"другая"});
+    CHECK(v8::mxl::hasErrors(issues));
+    CHECK_EQ(v8::mxl::summarize(issues), u"ошибок: 1, предупреждений: 1");
+}
+
+// ---- правка целиком ------------------------------------------------------
+
+V8_TEST(mxl_edit_chain_keeps_document_valid) {
+    // Несколько правок подряд: документ остаётся согласованным, текст на месте.
+    v8::mxl::EditSession session = openMeasured();
+    CHECK(session.setText({0, 0}, u"Приложение № 5", nullptr));
+    CHECK(session.insertRows(1, 1, nullptr));
+    CHECK(session.insertColumns(2, 1, nullptr));
+    CHECK(session.merge({2, 0}, {2, 1}, nullptr));
+    CHECK(session.setRowHeight(0, 150, nullptr));
+    CHECK(session.setColumnWidth(0, 70, nullptr));
+    CHECK(session.setPrintSettings(session.document().printSettings, nullptr));
+
+    const std::vector<v8::mxl::Issue> issues = v8::mxl::validate(session.document());
+    CHECK(!v8::mxl::hasErrors(issues));
+    CHECK_EQ(session.document().cellAt(0, 0)->text, u"Приложение № 5");
+    CHECK(session.dirty());
+}
+
+V8_TEST(mxl_edit_mark_saved_clears_dirty) {
+    v8::mxl::EditSession session = createGrid(1, 1);
+    CHECK(session.setText({0, 0}, u"a", nullptr));
+    CHECK(session.dirty());
+    session.markSaved(std::vector<std::uint8_t>{1, 2, 3});
+    CHECK(!session.dirty());
+    CHECK_EQ(session.originalBytes().size(), 3u);
+}

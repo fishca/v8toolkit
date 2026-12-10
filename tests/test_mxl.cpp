@@ -8,48 +8,18 @@
 #include <vector>
 
 #include "test_framework.h"
+#include "mxl_test_data.h"
 #include "v8/base/string_utils.h"
 #include "v8/mxl/mxl_document.h"
 #include "v8/mxl/mxl_reader.h"
 
 namespace {
 
-std::vector<std::uint8_t> bytesOf(std::string_view text) {
-    std::vector<std::uint8_t> bytes;
-    bytes.reserve(text.size());
-    for (const char ch : text) {
-        bytes.push_back(static_cast<std::uint8_t>(ch));
-    }
-    return bytes;
-}
-
-bool contains(const std::u16string& text, std::u16string_view needle) {
-    return text.find(needle) != std::u16string::npos;
-}
-
-// Заголовок MOXCEL 8.1.x: сигнатура, версия, BOM UTF-8, тело — сразу за ним.
-std::vector<std::uint8_t> moxcelHeader(std::uint8_t major, std::uint8_t minor, std::uint8_t sub,
-                                       bool bom) {
-    std::vector<std::uint8_t> header = {'M', 'O', 'X', 'C', 'E', 'L', 0, major,
-                                        0,   minor, 0,   sub,   0};
-    if (bom) {
-        header.insert(header.end(), {0xEF, 0xBB, 0xBF});
-    } else {
-        header.insert(header.end(), {0, 0, 0}); // BOM отсутствует
-    }
-    return header;
-}
-
-std::vector<std::uint8_t> withBody(const std::vector<std::uint8_t>& header,
-                                   std::u16string_view body) {
-    std::vector<std::uint8_t> data = header;
-    const std::string utf8 = v8::base::toUtf8(body);
-    data.reserve(data.size() + utf8.size());
-    for (const char ch : utf8) {
-        data.push_back(static_cast<std::uint8_t>(ch));
-    }
-    return data;
-}
+using mxl_test::bytesOf;
+using mxl_test::contains;
+using mxl_test::measuredMxl;
+using mxl_test::moxcelHeader;
+using mxl_test::withBody;
 
 // Собирает минимальный корректный MXL8: заголовок + тело со строками,
 // форматами, шрифтами, цветами, линиями и объединениями.
@@ -105,79 +75,6 @@ std::u16string syntheticBody() {
 
 std::vector<std::uint8_t> syntheticMxl() {
     return withBody(moxcelHeader(8, 1, 12, true), syntheticBody());
-}
-
-// Тело, повторяющее формы настоящего макета из УТ 11.5.22 (замер P0):
-// ячейки с маркерами 0/16/24, формат с незнакомыми битами 15/16/20/21/24,
-// цвет-ссылка на стиль, таблица форматов данных и незнакомые поля по местам.
-std::u16string measuredBody() {
-    return std::u16string(
-        u"{8,1,12,"
-        u"{\"ru\",\"ru\",0,1,\"ru\",\"Русский\",\"Русский\",0},"
-        u"{128,72},"
-        // таблица линий: <число>, затем на запись (1, <запись>, 0)
-        u"{2,1,{4,0,{0},1,1,0,00000000-0000-0000-0000-000000000000,0},0,"
-        u"1,{4,0,{0},0,0,0,00000000-0000-0000-0000-000000000000,0},0},"
-        u"0,"
-        u"{0,0},{0,0},{0,0},{0,0},{0,0},{0,0},1,2,"
-        // блок строк: 3 строки
-        u"3,"
-        // маркер 16 с завершающим полем, 24 с доп. строкой, 0 без полей
-        u"0,0,3,"
-        u"0,{16,2,{1,1,{\"ru\",\"Приложение № 4\"}},0},"
-        u"1,{16,2,{1,1,{\"ru\",\"Покупатель: [НазваниеОрганизации]\"}},0},"
-        u"2,{24,45,\"ТабОтчета.Док #\",{1,1,{\"\",\"Ном\"}},0},"
-        // параметр: язык пуст
-        u"1,0,2,"
-        u"0,{16,39,{1,1,{\"\",\"СуммаБезНДС18\"}},0},"
-        u"1,{0,1},"
-        // локализованный текст без текста
-        u"2,5,1,"
-        u"0,{16,4,{1,0},0},"
-        // группа колонок, дубль числа строк, доп. группы, пары
-        u"{18,0,00000000-0000-0000-0000-000000000000,3,0,42,1,43,2,44},"
-        u"3,"
-        u"0,"
-        u"0,"
-        // графические объекты: маркер 6 и один объект неизвестного вида
-        u"6,1,"
-        u"{{0,86},1,6,21,201,0,4,21,24,0,5,0},"
-        u"0,0,0,0,"
-        // объединения и два незнакомых поля перед таблицей форматов
-        u"{1,{0,0,2,0,0}},"
-        u"{0},{0},"
-        // таблица форматов: биты 2,4,8,20 и незнакомые 15,21
-        u"4,"
-        u"{1048852,0,0,6,1},"
-        u"{1098497,3,0,24,3,1,1},"
-        u"{32768,1},"
-        u"{2097152,1},"
-        // таблица шрифтов
-        u"2,"
-        u"{7,0,575,68,0,0,0,400,0,0,0,0,0,0,0,0,\"Arial\",1,100},"
-        u"{7,0,575,120,0,0,0,700,0,0,0,0,0,0,0,0,\"Arial\",1,100},"
-        // таблица форматов данных
-        u"2,"
-        u"{1,1,{\"ru\",\"ЧЦ=15; ЧДЦ=2\"}},"
-        u"{1,1,{\"ru\",\"ДФ=dd.MM.yyyy\"}},"
-        u"0,0,"
-        // цвета: две ссылки на стиль и белый
-        u"3,"
-        u"{3,3,{-1}},"
-        u"{3,3,{-3}},"
-        u"{3,0,{16777215}},"
-        u"0,"
-        // именованные области: в замере стоят перед таблицей форматов
-        u"{1,\"Шапка\",{\"1\",{\"1\",\"-1\",\"3\",\"-1\",\"3\","
-        u"00000000-0000-0000-0000-000000000000},\"0\"}},"
-        // параметры печати и незнакомый хвост
-        u"{{\"0\",\"2\",\"0\",{\"S\",\"A4\"},\"1\",{\"N\",\"1\"}}},"
-        u"{0},0,0,0,1,0,0,0"
-        u"}");
-}
-
-std::vector<std::uint8_t> measuredMxl() {
-    return withBody(moxcelHeader(8, 1, 12, true), measuredBody());
 }
 
 // Документ с графическим объектом-картинкой и таблицей картинок после цветов:
@@ -518,7 +415,7 @@ V8_TEST(mxl_keeps_unknown_format_bits) {
     // {1098497, 3, 0, 24, 3, 1, 1}: биты 0, 8, 9, 14, 15, 20.
     const v8::mxl::CellFormat* second = document.formatAt(2);
     CHECK(second != nullptr);
-    CHECK_EQ(second->font, 3);
+    CHECK_EQ(second->font, 1);
     CHECK_EQ(second->hAlign, 0);
     CHECK_EQ(second->vAlign, 24);
     CHECK_EQ(second->textControl, 3);
@@ -562,7 +459,7 @@ V8_TEST(mxl_keeps_cell_records_and_fill) {
     const v8::mxl::Cell* extra = document.cellAt(0, 2);
     CHECK(extra != nullptr);
     CHECK_EQ(extra->rawMarker, 24);
-    CHECK_EQ(extra->format, 45);
+    CHECK_EQ(extra->format, 4);
     CHECK_EQ(extra->extra, u"ТабОтчета.Док #");
     CHECK_EQ(extra->fill, v8::mxl::CellFill::Parameter);
     CHECK_EQ(extra->parameter(), u"Ном");
@@ -631,7 +528,7 @@ V8_TEST(mxl_records_where_blocks_are) {
     // Замер настоящего макета: строки начинаются с 15-го ребёнка корня.
     CHECK_EQ(layout.rows.begin, 15);
     CHECK(layout.rows.end > layout.rows.begin);
-    CHECK_EQ(layout.children, 79);
+    CHECK_EQ(layout.children, 80);
 
     CHECK(layout.version.found());
     CHECK_EQ(layout.version.begin, 0);
@@ -681,7 +578,7 @@ V8_TEST(mxl_keeps_graphic_object_of_unknown_kind) {
     CHECK_EQ(document.drawings.size(), 1u);
     const v8::mxl::Drawing& drawing = document.drawings.at(0);
     CHECK_EQ(drawing.kind, v8::mxl::DrawingKind::Other);
-    CHECK_EQ(drawing.format, 86);
+    CHECK_EQ(drawing.format, 4);
     CHECK(!drawing.raw.empty());
     CHECK(drawing.raw.find(u"201") != std::u16string::npos);
 }

@@ -12,6 +12,7 @@ add_executable(v8_tests
     test_form.cpp
     test_formdesign.cpp
     test_mxl.cpp
+    test_mxl_edit.cpp
     test_storage_inflate.cpp
     test_storage_zip.cpp
     test_storage_pages.cpp

@@ -93,12 +93,6 @@ bool isGuidString(std::u16string_view value) {
     return v8::metadata::cf::isGuidText(value);
 }
 
-// Текст с именами параметров макета в квадратных скобках — заполнение «Шаблон».
-bool looksLikeTemplate(std::u16string_view text) {
-    const std::size_t open = text.find(u'[');
-    return open != std::u16string_view::npos && text.find(u']', open + 1) != std::u16string_view::npos;
-}
-
 std::u16string compactText(const TextNode& node) {
     v8::metadata::cf::TextWriteOptions options;
     options.multilineFrom = 0;

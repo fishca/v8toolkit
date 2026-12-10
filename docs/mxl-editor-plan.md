@@ -301,38 +301,51 @@ struct CellAddress { int row = 0; int column = 0; };   // 0-based внутри, 
 class EditSession {
 public:
     static bool createEmpty(int rows, int columns, EditSession* out, std::u16string* error);
-    static bool open(std::span<const std::uint8_t> bytes, EditSession* out, std::u16string* error);
-    bool toBytes(std::vector<std::uint8_t>* out, std::u16string* error) const;
+    static bool open(std::span<const std::uint8_t> bytes, EditSession* out,
+                     std::u16string* error);
 
     const Document& document() const;
-    bool dirty() const;                                  // были ли правки
+    std::span<const std::uint8_t> originalBytes() const;
+    bool dirty() const;                   // были ли правки после открытия
+    void markSaved(std::vector<std::uint8_t> bytes);
+    // toBytes — P3: без писателя писать нечего.
 
     // ячейка
-    void setText(CellAddress at, std::u16string_view text);
-    void setFill(CellAddress at, CellFill fill, std::u16string_view parameter = u"");
-    void setDetails(CellAddress at, std::u16string_view details);
-    void setCellFormat(CellAddress at, const CellFormat& format);   // интернирование
-    void clearRange(CellAddress from, CellAddress to);
+    bool setText(CellAddress at, std::u16string_view text, std::u16string* error);
+    bool setFill(CellAddress at, CellFill fill, std::u16string_view text,
+                 std::u16string* error);
+    bool setDetails(CellAddress at, std::u16string_view details, std::u16string* error);
+    bool setCellFormat(CellAddress at, const CellFormat& format, std::u16string* error);
+    bool clearRange(CellAddress from, CellAddress to, std::u16string* error);
+    int internFormat(const CellFormat& format);   // одинаковый формат — один индекс
 
     // геометрия
-    void setRowHeight(int row, int height);              // 1/288", 0 — авто
-    void setColumnWidth(int column, int width);          // 1/8 символа, 0 — авто
-    void insertRows(int before, int count);
-    void removeRows(int first, int count);
-    void insertColumns(int before, int count);
-    void removeColumns(int first, int count);
+    bool setRowHeight(int row, int height, std::u16string* error);     // 1/288", 0 — авто
+    bool setColumnWidth(int column, int width, std::u16string* error); // 1/8 символа
+    bool setRowFormat(int row, int format, std::u16string* error);
+    bool insertRows(int before, int count, std::u16string* error);
+    bool removeRows(int first, int count, std::u16string* error);
+    bool insertColumns(int before, int count, std::u16string* error);
+    bool removeColumns(int first, int count, std::u16string* error);
 
-    // объединения, размеры, области, печать, рисунки — по одной операции на действие
+    // объединения, области, печать
     bool merge(CellAddress left_top, CellAddress right_bottom, std::u16string* error);
     bool unmerge(CellAddress at, std::u16string* error);
     bool addArea(NamedArea area, std::u16string* error);
     bool removeArea(std::u16string_view name, std::u16string* error);
-    void setPrintSettings(const PrintSettings& settings);
-    bool addDrawing(Drawing drawing, std::u16string* error);   // P7
+    bool setPrintSettings(const PrintSettings& settings, std::u16string* error);
+    // addDrawing — P7
 };
 
 } // namespace v8::mxl
 ```
+
+Правка формата ячейки — через копию и интернирование: форматы общие, поэтому
+`setRowHeight` для одной строки не меняет формат соседней. Скрытие строки пока
+не выражено: чем именно 1С помечает скрытую строку, не измерено (P0), и
+придумывать поле вместо замера не нужно. Отмена правки — на стороне
+Конфигуратора (§5.9): команда запоминает «до» и применяет обратную операцию,
+копии документа на каждое нажатие нет.
 
 Почему не «правим `Document` напрямую»: у `Document` нет понятия «что было» —
 интернированные таблицы, пустые строки и неизвестные хвосты при наивной правке
@@ -531,12 +544,15 @@ public:
 фикстурах, и каждый блок корня; прогон «снять → разобрать → собрать → сверить
 с платформой» проходит на всех фикстурах.
 
-**Состояние.** Снято четыре макета из базы (12 908, 14 350, 11 267, 7 539
-байт), карта формата написана и сверена с читателем: блоки корня, три формы
-записи ячейки, линии, группы колонок, объединения, области, печать, шрифт,
-цвет, форматы данных. Найдено и исправлено в самой карте: из-за печати с
-усечённой глубиной три блока были опознаны неверно (линии, области, печать).
-Для проверки на настоящих файлах добавлена команда `v8tool mxl <файл.mxl>`.
+**Состояние.** Сняты макеты из базы. Из четырёх payload'ов макетами MXL
+оказались два — табличный документ на 12 908 байт (25 строк) и на 14 350 байт
+(26 строк); ещё два payload'а текстовый и двоичный, они отброшены. Карта формата
+написана и сверена с читателем: блоки корня, три формы записи ячейки, линии,
+группы колонок, объединения, области, печать, шрифт, цвет, форматы данных.
+Найдено и исправлено в самой карте: из-за печати с усечённой глубиной три блока
+были опознаны неверно (линии, области, печать). Для проверки на настоящих файлах
+добавлена команда `v8tool mxl <файл.mxl>`: на обоих файлах она печатает
+«Проверка: расхождений нет».
 
 Осталось по P0: смысл битов 15, 16, 20, 21, 24 маски (43 установки в одном
 файле), смысл завершающего `0` у ячеек с битом 16/24, поля корня 4, 6…14,
@@ -552,11 +568,17 @@ public:
 ### P2. Модель и операции правки — 7 дней
 
 `mxl_document.h` (поля из §5.6, §5.7, §5.4), `mxl_edit.h/.cpp`,
-`mxl_validate.h/.cpp`. Тесты `tests/test_mxl_edit.cpp` (≈40): вставка/удаление
+`mxl_validate.h/.cpp`. Тесты `tests/test_mxl_edit.cpp`: вставка/удаление
 строк и колонок со сдвигом объединений и областей, объединение/разъединение с
 проверкой пересечений, интернирование форматов (одинаковый формат — один
-индекс), авторазмеры, скрытие, области, печать, стилевые цвета, неизвестные
-биты.
+индекс), авторазмеры, области, печать, стилевые цвета, неизвестные биты.
+Скрытие строки отложено: чем 1С помечает скрытую строку, не измерено (P0), а
+придумывать поле вместо замера не нужно.
+
+**Сделано.** Модель без потерь (§5.4, §5.6, §5.7), `EditSession` с операциями
+(46 тестов в `tests/test_mxl_edit.cpp`), `mxl_validate` с ошибками и
+предупреждениями; `v8tool mxl` на двух настоящих макетах печатает «Проверка:
+расхождений нет». Отмена и повтор — в P5 на стороне Конфигуратора (§5.9).
 
 **Готово, когда:** все операции покрыты тестами, `Document::operator==`
 сравнивает содержимое (текст, заполнение, параметры, размеры, области — урок
@@ -761,7 +783,7 @@ XML-форма табличного документа (`Ext/Template.xml`, сх
 (8, 1, 12), BOM UTF-8, далее текст 1С. Тело — один список.
 
 ⚠ Формы записи ниже — то, что **знает читатель**, плюс подтверждённое замером
-четырёх реальных макетов. Писатель не ищет блоки «по форме»: читатель
+двух реальных макетов. Писатель не ищет блоки «по форме»: читатель
 запоминает места блоков (`RootLayout`), и подстановка идёт на эти места —
 поэтому тесты писателя фиксируют уже подтверждённое.
 
@@ -790,7 +812,7 @@ XML-форма табличного документа (`Ext/Template.xml`, сх
 
 Макет «ДополнительныйЛистКнигиПокупок1137» из УТ 11.5.22 (общий макет,
 табличный документ, 12 908 байт), снят `v8tool 1cd payload`. Замер повторён на
-четырёх макетах, цифры ниже — по этому файлу:
+втором макете (14 350 байт, 26 строк), цифры ниже — по первому файлу:
 
 - заголовок `MOXCEL` + BOM, корень начинается `{8,1,12,{"ru","ru",0,1,…` — версия
   дублируется в корне;

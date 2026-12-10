@@ -160,6 +160,84 @@ int CellFormat::rawBitValue(int bit) const {
     return rawValues[position];
 }
 
+void CellFormat::syncRaw() {
+    // Значение известного бита берётся из поля модели, незнакомого — из сырой
+    // записи. Порядок битов сохраняет правило файла: значения идут по
+    // возрастанию бита.
+    const auto fieldOf = [this](int bit) -> int {
+        switch (bit) {
+        case 0:
+            return font;
+        case 1:
+            return borderLeft;
+        case 2:
+            return borderTop;
+        case 3:
+            return borderRight;
+        case 4:
+            return borderBottom;
+        case 5:
+            return bordersColor;
+        case 6:
+            return height;
+        case 7:
+            return width;
+        case 8:
+            return hAlign;
+        case 9:
+            return vAlign;
+        case 10:
+            return textColor;
+        case 11:
+            return bgColor;
+        case 12:
+            return pattern;
+        case 13:
+            return patternColor;
+        case 14:
+            return textControl;
+        case 18:
+            return orientation;
+        default:
+            return -1;
+        }
+    };
+
+    std::uint32_t flags = 0;
+    std::vector<int> values;
+    for (int bit = 0; bit <= 30; ++bit) {
+        const bool known = bit <= 14 || bit == 18;
+        const int value = known ? fieldOf(bit) : (hasRawBit(bit) ? rawBitValue(bit) : -1);
+        if (value < 0) {
+            continue;
+        }
+        flags |= std::uint32_t{1} << static_cast<unsigned>(bit);
+        values.push_back(value);
+    }
+    rawFlags = flags;
+    rawValues = std::move(values);
+}
+
+bool looksLikeTemplate(std::u16string_view text) {
+    const std::size_t open = text.find(u'[');
+    return open != std::u16string_view::npos &&
+           text.find(u']', open + 1) != std::u16string_view::npos;
+}
+
+int cellMarker(const Cell& cell) {
+    int marker = 0;
+    if (!cell.details.empty()) {
+        marker |= 4;
+    }
+    if (!cell.extra.empty()) {
+        marker |= 8;
+    }
+    if (!cell.text.empty() || !cell.language.empty()) {
+        marker |= 16;
+    }
+    return marker;
+}
+
 bool CellFormat::isEmpty() const {
     // Незнакомые биты сюда не входят: формат может не задавать ни одного
     // известного свойства и всё же быть непустым для платформы.
