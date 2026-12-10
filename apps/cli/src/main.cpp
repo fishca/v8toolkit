@@ -50,6 +50,8 @@
 #include "v8/storage/page_file.h"
 #include "v8/xml/document.h"
 
+#include "mxl_command.h"
+
 namespace {
 
 std::u16string u16Number(std::uint32_t value) {
@@ -71,6 +73,18 @@ void printLine(std::u16string_view text) {
 void printError(std::u16string_view text) {
     std::cerr << v8::base::toUtf8(text) << '\n';
 }
+
+// Консольный приёмник вывода команды `mxl`: тот же код, что проверяют тесты,
+// пишет здесь в stdout/stderr.
+class ConsoleMxlOutput final : public v8::cli::MxlOutput {
+public:
+    void line(std::u16string_view text) override {
+        printLine(text);
+    }
+    void error(std::u16string_view text) override {
+        printError(text);
+    }
+};
 
 #if defined(_WIN32)
 std::string toUtf8(const std::wstring& text) {
@@ -379,6 +393,10 @@ void printUsage() {
     printLine(u"                                                (--template <имя|GUID>)");
     printLine(u"  v8tool mxl <файл.mxl>                       сводка отдельного табличного "
               u"документа");
+    printLine(u"  v8tool mxl summary|new|set|format|merge|    сборка и правка макета "
+              u"(v8tool mxl help)");
+    printLine(u"    unmerge|size|rows|cols|area|print|save|");
+    printLine(u"    verify|diff");
     printLine(u"");
     printLine(u"  v8tool inspect <проект>     проект 1C:EDT: конфигурация, объекты, состав");
     printLine(u"                                                 (--all — реквизиты и формы каждого объекта)");
@@ -1811,243 +1829,6 @@ int runCfForm(const std::filesystem::path& path, const std::string& objectQuery,
     return 0;
 }
 
-// Сводка разобранного табличного документа. Общая для макета из контейнера
-// (`cf mxl`) и для отдельного файла (`mxl`).
-void printMxlSummary(const v8::mxl::Document& document) {
-    printLine(u"Формат:   MXL " + u16Number(static_cast<std::uint64_t>(document.versionMajor)) +
-              u"." + u16Number(static_cast<std::uint64_t>(document.versionMinor)) + u"." +
-              u16Number(static_cast<std::uint64_t>(document.versionSub)));
-    printLine(u"Строк:    " + u16Number(static_cast<std::uint64_t>(document.rowCount())) +
-              u", колонок: " + u16Number(static_cast<std::uint64_t>(document.maxColumn() + 1)) +
-              u", последняя строка: " +
-              u16Number(static_cast<std::uint64_t>(document.maxRowIndex())));
-    std::uint64_t cells = 0;
-    std::uint64_t parameters = 0;
-    std::uint64_t templates = 0;
-    for (const v8::mxl::Row& row : document.rows) {
-        cells += static_cast<std::uint64_t>(row.cells.size());
-        for (const auto& cell : row.cells) {
-            if (cell.second.fill == v8::mxl::CellFill::Parameter) {
-                ++parameters;
-            } else if (cell.second.fill == v8::mxl::CellFill::Template) {
-                ++templates;
-            }
-        }
-    }
-    printLine(u"Ячеек:    " + u16Number(cells) + u", параметров: " + u16Number(parameters) +
-              u", шаблонов: " + u16Number(templates));
-    printLine(u"Форматов: " + u16Number(static_cast<std::uint64_t>(document.formats.size())) +
-              u", шрифтов: " + u16Number(static_cast<std::uint64_t>(document.fonts.size())) +
-              u", форматов данных: " +
-              u16Number(static_cast<std::uint64_t>(document.dataFormats.size())) +
-              u", цветов: " + u16Number(static_cast<std::uint64_t>(document.colors.size())) +
-              u", объединений: " + u16Number(static_cast<std::uint64_t>(document.merges.size())) +
-              u", линий: " + u16Number(static_cast<std::uint64_t>(document.lines.size())) +
-              u", объектов: " + u16Number(static_cast<std::uint64_t>(document.drawings.size())));
-    std::uint64_t unknownBits = 0;
-    for (const v8::mxl::CellFormat& format : document.formats) {
-        for (int bit = 0; bit <= 30; ++bit) {
-            const bool known = bit <= 14 || bit == 18;
-            if (!known && format.hasRawBit(bit)) {
-                ++unknownBits;
-            }
-        }
-    }
-    printLine(u"Незнакомых битов формата: " + u16Number(unknownBits) + u", мест блоков: " +
-              u16Number(static_cast<std::uint64_t>(document.layout.children)));
-    printLine(u"Колонок в раскладке: " +
-              u16Number(static_cast<std::uint64_t>(document.defaultGroup.columns.size())) +
-              u", доп. групп: " +
-              u16Number(static_cast<std::uint64_t>(document.extraGroups.size())) + u", строк с "
-              u"доп. группой: " +
-              u16Number(static_cast<std::uint64_t>(document.rowGroups.size())));
-
-    // Где читатель нашёл блоки: писатель обязан выложить их на те же места.
-    const auto blockText = [](const char16_t* name, const v8::mxl::Block& block) {
-        if (!block.found()) {
-            return std::u16string(name) + u" нет";
-        }
-        return std::u16string(name) + u" " +
-               u16Number(static_cast<std::uint64_t>(block.begin)) + u".." +
-               u16Number(static_cast<std::uint64_t>(block.end));
-    };
-    const v8::mxl::RootLayout& layout = document.layout;
-    printLine(u"Блоки:    " + blockText(u"строки", layout.rows) + u", " +
-              blockText(u"группа", layout.defaultGroup) + u", " +
-              blockText(u"доп.группы", layout.extraGroups) + u", " +
-              blockText(u"пары", layout.rowGroups) + u", " +
-              blockText(u"объекты", layout.drawings) + u", " +
-              blockText(u"объединения", layout.merges) + u", " +
-              blockText(u"форматы", layout.formats) + u", " +
-              blockText(u"шрифты", layout.fonts) + u", " +
-              blockText(u"ф.данных", layout.dataFormats) + u", " +
-              blockText(u"цвета", layout.colors) + u", " +
-              blockText(u"линии", layout.lines) + u", " +
-              blockText(u"области", layout.namedAreas) + u", " +
-              blockText(u"печать", layout.printSettings));
-    if (!document.dataFormats.empty()) {
-        printLine(u"Форматы данных:");
-        for (const v8::mxl::DataFormat& format : document.dataFormats) {
-            printLine(u"  " + format.pattern);
-        }
-    }
-    if (!document.namedAreas.empty()) {
-        printLine(u"Области:");
-        for (const v8::mxl::NamedArea& area : document.namedAreas) {
-            printLine(u"  " + area.name + u" — " + area.boundsText());
-        }
-    }
-    if (document.printSettings.valid) {
-        const v8::mxl::PrintSettings& settings = document.printSettings;
-        std::u16string line = u"Печать:   ";
-        line += settings.pageSize.empty() ? std::u16string(u"размер по умолчанию")
-                                          : settings.pageSize;
-        line += settings.orientation == 2 ? u", альбомная" : u", книжная";
-        line += u", масштаб " + u16Number(static_cast<std::uint64_t>(settings.scale)) + u"%";
-        printLine(line);
-    }
-}
-
-// Адрес вида «B7» → строка и колонка с нуля. Возвращает false, если адрес не
-// разобран.
-bool parseCellAddress(const std::string& text, int* row, int* column) {
-    std::size_t index = 0;
-    int letters = 0;
-    while (index < text.size()) {
-        const char ch = text[index];
-        if (ch >= 'a' && ch <= 'z') {
-            letters = letters * 26 + (ch - 'a' + 1);
-        } else if (ch >= 'A' && ch <= 'Z') {
-            letters = letters * 26 + (ch - 'A' + 1);
-        } else {
-            break;
-        }
-        ++index;
-    }
-    if (letters == 0 || index >= text.size()) {
-        return false;
-    }
-    int digits = 0;
-    for (; index < text.size(); ++index) {
-        const char ch = text[index];
-        if (ch < '0' || ch > '9') {
-            return false;
-        }
-        digits = digits * 10 + (ch - '0');
-        if (digits > 1000000) {
-            return false;
-        }
-    }
-    if (digits <= 0) {
-        return false;
-    }
-    if (row != nullptr) {
-        *row = digits - 1;
-    }
-    if (column != nullptr) {
-        *column = letters - 1;
-    }
-    return true;
-}
-
-// Правка одной ячейки и запись результата: `v8tool mxl set <файл> … --out <файл>`.
-int runMxlSet(const std::filesystem::path& path, const std::filesystem::path& outPath,
-              int row, int column, const std::string& text, const std::string& parameter) {
-    std::ifstream stream(path, std::ios::binary);
-    if (!stream) {
-        printError(u"Файл не открыт: " + path.u16string());
-        return 1;
-    }
-    const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(stream)),
-                                          std::istreambuf_iterator<char>());
-    v8::mxl::EditSession session;
-    std::u16string error;
-    if (!v8::mxl::EditSession::open(bytes, &session, &error)) {
-        printError(u"Табличный документ не разобран: " + error);
-        return 1;
-    }
-
-    const v8::mxl::CellAddress at{row, column};
-    bool ok = false;
-    if (!parameter.empty()) {
-        ok = session.setFill(at, v8::mxl::CellFill::Parameter,
-                             v8::base::fromUtf8(parameter), &error);
-    } else {
-        ok = session.setText(at, v8::base::fromUtf8(text), &error);
-    }
-    if (!ok) {
-        printError(u"Правка не выполнена: " + error);
-        return 1;
-    }
-
-    std::vector<std::uint8_t> written;
-    if (!session.toBytes(&written, &error)) {
-        printError(u"Макет не записан: " + error);
-        return 1;
-    }
-    std::ofstream out(outPath, std::ios::binary);
-    if (!out) {
-        printError(u"Файл не создан: " + outPath.u16string());
-        return 1;
-    }
-    out.write(reinterpret_cast<const char*>(written.data()),
-              static_cast<std::streamsize>(written.size()));
-    printLine(u"Ячейка записана: строка " +
-              u16Number(static_cast<std::uint64_t>(row + 1)) + u", колонка " +
-              u16Number(static_cast<std::uint64_t>(column + 1)) + u"; файл " +
-              outPath.u16string() + u", байт: " +
-              u16Number(static_cast<std::uint64_t>(written.size())));
-    return 0;
-}
-
-// Отдельный файл макета: сводка того, что прочитано, и необязательная запись.
-int runMxlFile(const std::filesystem::path& path, const std::filesystem::path& outPath,
-               bool rebuild) {
-    std::ifstream stream(path, std::ios::binary);
-    if (!stream) {
-        printError(u"Файл не открыт: " + path.u16string());
-        return 1;
-    }
-    const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(stream)),
-                                          std::istreambuf_iterator<char>());
-    v8::mxl::Document document;
-    std::u16string error;
-    if (!v8::mxl::parseBytes(bytes, &document, &error)) {
-        printError(u"Табличный документ не разобран: " + error);
-        return 1;
-    }
-    printLine(u"Файл:     " + path.u16string() + u", байт: " +
-              u16Number(static_cast<std::uint64_t>(bytes.size())));
-    printMxlSummary(document);
-
-    const std::vector<v8::mxl::Issue> issues = v8::mxl::validate(document);
-    printLine(u"Проверка: " + v8::mxl::summarize(issues));
-    for (const v8::mxl::Issue& issue : issues) {
-        printLine(std::u16string(issue.isError() ? u"  ошибка: " : u"  предупреждение: ") +
-                  issue.text);
-    }
-
-    if (!outPath.empty()) {
-        v8::mxl::WriteOptions options;
-        options.forceRebuild = rebuild;
-        std::vector<std::uint8_t> written;
-        if (!v8::mxl::writeBytes(document, bytes, false, options, &written, &error)) {
-            printError(u"Макет не записан: " + error);
-            return 1;
-        }
-        std::ofstream out(outPath, std::ios::binary);
-        if (!out) {
-            printError(u"Файл не создан: " + outPath.u16string());
-            return 1;
-        }
-        out.write(reinterpret_cast<const char*>(written.data()),
-                  static_cast<std::streamsize>(written.size()));
-        printLine(u"Записано: " + outPath.u16string() + u", байт: " +
-                  u16Number(static_cast<std::uint64_t>(written.size())));
-    }
-    return v8::mxl::hasErrors(issues) ? 1 : 0;
-}
-
 int runCfMxl(const std::filesystem::path& path, const std::string& objectQuery,
              const std::string& templateQuery) {
     std::u16string error;
@@ -2145,7 +1926,8 @@ int runCfMxl(const std::filesystem::path& path, const std::string& objectQuery,
         printError(u"Табличный документ не разобран: " + error);
         return 1;
     }
-    printMxlSummary(document);
+    ConsoleMxlOutput output;
+    v8::cli::printMxlSummary(document, &output);
     return 0;
 }
 
@@ -11368,54 +11150,10 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
         return runXmlCheck(paths[3]);
     }
     if (command == "mxl") {
-        // Отдельный файл макета, а не макет из контейнера.
-        if (args.size() < 3 || paths.size() < 3) {
-            printError(u"Использование: v8tool mxl <файл.mxl> [--write <файл>] [--rebuild]");
-            printError(u"           v8tool mxl set <файл.mxl> --cell A1 --text \"…\" --out <файл>");
-            return 2;
-        }
-        if (args[2] == "set") {
-            if (paths.size() < 4) {
-                printError(u"Использование: v8tool mxl set <файл.mxl> --cell A1 --text \"…\" "
-                           u"--out <файл>");
-                return 2;
-            }
-            std::string cell;
-            std::string text;
-            std::string parameter;
-            std::filesystem::path outPath;
-            for (std::size_t i = 4; i < args.size(); ++i) {
-                if (args[i] == "--cell" && i + 1 < args.size()) {
-                    cell = args[++i];
-                } else if (args[i] == "--text" && i + 1 < args.size()) {
-                    text = args[++i];
-                } else if (args[i] == "--parameter" && i + 1 < args.size()) {
-                    parameter = args[++i];
-                } else if (args[i] == "--out" && i + 1 < paths.size()) {
-                    outPath = paths[i + 1];
-                    ++i;
-                }
-            }
-            int row = 0;
-            int column = 0;
-            if (outPath.empty() || cell.empty() ||
-                !parseCellAddress(cell, &row, &column) || (text.empty() && parameter.empty())) {
-                printError(u"Нужны --cell A1, --text или --parameter и --out <файл>");
-                return 2;
-            }
-            return runMxlSet(paths[3], outPath, row, column, text, parameter);
-        }
-        std::filesystem::path outPath;
-        bool rebuild = false;
-        for (std::size_t i = 3; i < args.size(); ++i) {
-            if (args[i] == "--rebuild") {
-                rebuild = true;
-            } else if (args[i] == "--write" && i + 1 < paths.size()) {
-                outPath = paths[i + 1];
-                ++i;
-            }
-        }
-        return runMxlFile(paths[2], outPath, rebuild);
+        // Отдельный файл макета, а не макет из контейнера. Разбор аргументов и
+        // сам вывод живут в mxl_command.cpp: его же проверяют тесты.
+        ConsoleMxlOutput output;
+        return v8::cli::runMxlCommand(args, &output);
     }
 
     if (command != "check" && command != "lex" && command != "run") {

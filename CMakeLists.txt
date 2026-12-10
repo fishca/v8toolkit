@@ -40,6 +40,7 @@ add_subdirectory(apps/cli)
 if(V8_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+    add_subdirectory(apps/cli/tests)
 endif()
 
 if(V8_BUILD_UI)
