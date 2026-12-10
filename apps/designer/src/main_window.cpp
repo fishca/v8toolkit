@@ -67,6 +67,7 @@
 #include "event_subscription_dialog.h"
 #include "journal_column_dialog.h"
 #include "scheduled_job_dialog.h"
+#include "template_dialog.h"
 #include "object_dialog.h"
 #include "session_parameter_dialog.h"
 #include "catalog_edit.h"
@@ -83,6 +84,7 @@
 #include "formui/gallery.h"
 #include "metadata_icons.h"
 #include "mxledit/mxl_editor.h"
+#include "mxledit/mxl_xml.h"
 #include "mxl_view.h"
 #include "object_palette.h"
 #include "object_inspector.h"
@@ -99,9 +101,12 @@
 #include "v8/form/form_styles.h"
 #include "v8/metadata/config_writer.h"
 #include "v8/metadata/object_kinds.h"
+#include "v8/metadata/object_templates.h"
 #include "v8/metadata/platform_cache.h"
 #include "v8/metadata/object_view.h"
+#include "v8/mxl/mxl_edit.h"
 #include "v8/mxl/mxl_reader.h"
+#include "v8/mxl/mxl_validate.h"
 #include "v8/storage/database_create.h"
 #include "v8/storage/database_writer.h"
 
@@ -488,6 +493,52 @@ ScheduledJobForm scheduledJobFormOf(const v8::metadata::ScheduledJobInfo& info) 
     }
     form.dayOfMonth = info.schedule.dayInMonth > 0 ? info.schedule.dayInMonth : 1;
     return form;
+}
+
+/// Семантическое сравнение документа с тем, что читается из его же байтов:
+/// `Document::operator==` сверяет ещё и сырые записи, а после правки они
+/// пересобраны, поэтому для проверки записи сравнивается содержимое: строки,
+/// заполнение и текст ячеек, объединения и области.
+bool sameTemplateContent(const v8::mxl::Document& expected, const v8::mxl::Document& actual) {
+    if (expected.rows.size() != actual.rows.size() ||
+        expected.merges.size() != actual.merges.size() ||
+        expected.namedAreas.size() != actual.namedAreas.size()) {
+        return false;
+    }
+    for (std::size_t r = 0; r < expected.rows.size(); ++r) {
+        const v8::mxl::Row& left = expected.rows[r];
+        const v8::mxl::Row& right = actual.rows[r];
+        if (left.index != right.index || left.format != right.format ||
+            left.cells.size() != right.cells.size()) {
+            return false;
+        }
+        for (std::size_t c = 0; c < left.cells.size(); ++c) {
+            if (left.cells[c].first != right.cells[c].first) {
+                return false;
+            }
+            const v8::mxl::Cell& leftCell = left.cells[c].second;
+            const v8::mxl::Cell& rightCell = right.cells[c].second;
+            if (leftCell.fill != rightCell.fill || leftCell.text != rightCell.text ||
+                leftCell.language != rightCell.language ||
+                leftCell.details != rightCell.details || leftCell.format != rightCell.format) {
+                return false;
+            }
+        }
+    }
+    for (std::size_t i = 0; i < expected.merges.size(); ++i) {
+        if (!(expected.merges[i] == actual.merges[i])) {
+            return false;
+        }
+    }
+    for (std::size_t i = 0; i < expected.namedAreas.size(); ++i) {
+        const v8::mxl::NamedArea& left = expected.namedAreas[i];
+        const v8::mxl::NamedArea& right = actual.namedAreas[i];
+        if (left.name != right.name || left.type != right.type || left.left != right.left ||
+            left.top != right.top || left.right != right.right || left.bottom != right.bottom) {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -1093,6 +1144,7 @@ void MainWindow::buildCentralWidget() {
                 }
             }
             mxlEditors_.remove(widget);
+            baseTemplates_.remove(editor);
             detachDocumentPanels(widget);
             widget->deleteLater();
             updateDesignerActions();
@@ -2947,6 +2999,40 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         }
     }
 
+    // Раздел «Макеты» документа, отчёта и обработки создаёт макет объекта —
+    // описатель и пустое тело пишет движок (P6, ADR-0172).
+    if (kind == static_cast<int>(TreeNodeKind::Section) && cfReader_ != nullptr) {
+        const QVariant categoryData = item->data(0, CategoryIndexRole);
+        const QVariant objectData = item->data(0, ObjectIndexRole);
+        const QVariant sectionData = item->data(0, SectionIndexRole);
+        if (categoryData.isValid() && objectData.isValid() && sectionData.isValid()) {
+            v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+            const int categoryIndex = categoryData.toInt();
+            const int objectIndex = objectData.toInt();
+            if (categoryIndex >= 0 &&
+                categoryIndex < static_cast<int>(configuration.categories.size()) &&
+                objectIndex >= 0 &&
+                objectIndex <
+                    static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+                const v8::metadata::cf::Object& object =
+                    configuration.categories[categoryIndex].objects[objectIndex];
+                const int sectionIndex = sectionData.toInt();
+                if (v8::metadata::isTemplateOwnerKind(object.typeTitle) && sectionIndex >= 0 &&
+                    sectionIndex < static_cast<int>(object.sections.size()) &&
+                    object.sections[sectionIndex].kind ==
+                        v8::metadata::cf::SectionKind::Templates) {
+                    QMenu menu(this);
+                    QAction* add = menu.addAction(QStringLiteral("Добавить макет…"));
+                    connect(add, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+                        addObjectTemplateFromTree(categoryIndex, objectIndex);
+                    });
+                    menu.exec(tree_->viewport()->mapToGlobal(anchor));
+                    return;
+                }
+            }
+        }
+    }
+
     if (kind != static_cast<int>(TreeNodeKind::Object) &&
         kind != static_cast<int>(TreeNodeKind::Attribute)) {
         return;
@@ -4719,8 +4805,39 @@ bool MainWindow::createObjectKind(const v8::metadata::ObjectDraft& draft) {
         return false;
     }
     v8::metadata::ObjectResult result;
-    if (!v8::metadata::addObject(*editor, draft, &result, &failure) ||
-        !editor->save(&failure)) {
+    if (!v8::metadata::addObject(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, title, toQString(failure));
+        return false;
+    }
+    // Новый общий макет получает пустой табличный документ: без тела
+    // конфигуратор показывает «элемент пуст», а платформа ждёт MXL у макета
+    // табличного документа (P6).  Такое же тело пишет сама 1С.
+    if (kind->id == u"CommonTemplate") {
+        auto type = std::find_if(draft.properties.begin(), draft.properties.end(),
+                                 [](const auto& item) { return item.first == u"TYPE"; });
+        const bool spreadsheet =
+            type == draft.properties.end() || type->second.empty() || type->second == u"0" ||
+            v8::base::equalsIgnoreCase(type->second, u"SpreadsheetDocument");
+        if (spreadsheet) {
+            v8::mxl::EditSession session;
+            std::vector<std::uint8_t> empty;
+            std::u16string creationError;
+            if (v8::mxl::EditSession::createEmpty(0, 0, &session, &creationError) &&
+                session.toBytes(&empty, &creationError)) {
+                if (!v8::metadata::writeObjectPayloadBytes(*editor, u"CommonTemplate",
+                                                           result.name, u"0", empty, nullptr,
+                                                           &failure)) {
+                    editor->discard();
+                    reloadConfigurationSilently();
+                    QMessageBox::warning(this, title, toQString(failure));
+                    return false;
+                }
+            }
+        }
+    }
+    if (!editor->save(&failure)) {
         editor->discard();
         reloadConfigurationSilently();
         QMessageBox::warning(this, title, toQString(failure));
@@ -4731,6 +4848,109 @@ bool MainWindow::createObjectKind(const v8::metadata::ObjectDraft& draft) {
     appendOutput(QStringLiteral("Создан объект: %1 «%2»").arg(title, toQString(result.name)));
     appendConfigurationBootstrapOutput(result.configurationCreated, result.cachesReset);
     return true;
+}
+
+void MainWindow::addObjectTemplateFromTree(int categoryIndex, int objectIndex) {
+    if (cfReader_ == nullptr) {
+        return;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return;
+    }
+    const v8::metadata::cf::Object& object = category.objects[objectIndex];
+    if (!v8::metadata::isTemplateOwnerKind(object.typeTitle)) {
+        return;
+    }
+    TemplateDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const TemplateForm form = dialog.form();
+    if (form.name.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Новый макет"),
+                             QStringLiteral("Укажите имя макета"));
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        QMessageBox::warning(
+            this, QStringLiteral("Новый макет"),
+            QStringLiteral("Макеты пишутся только в файловую базу 1CD: выгрузка .cf "
+                           "не поддерживается."));
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Новый макет"), toQString(failure));
+        return;
+    }
+    v8::metadata::ObjectTemplateDraft draft;
+    draft.owner.kind = object.typeTitle;
+    draft.owner.name = object.name;
+    draft.name = form.name.toStdU16String();
+    draft.synonym = form.synonym.toStdU16String();
+    draft.comment = form.comment.toStdU16String();
+    draft.type = form.type.toStdU16String();
+    v8::metadata::ObjectResult result;
+    std::vector<std::uint8_t> body;
+    bool written = v8::metadata::addObjectTemplate(*editor, draft, &result, &failure);
+    const bool spreadsheet = form.type == QStringLiteral("SpreadsheetDocument");
+    if (written && spreadsheet) {
+        // Пустое тело платформы (0 строк): макет сразу годится для правки, и
+        // платформа видит в нём табличный документ, а не пустой элемент.
+        v8::mxl::EditSession session;
+        std::u16string creationError;
+        written = v8::mxl::EditSession::createEmpty(0, 0, &session, &creationError) &&
+                  session.toBytes(&body, &creationError) &&
+                  v8::metadata::writeObjectTemplatePayload(*editor, draft.owner.kind,
+                                                           draft.owner.name, draft.name, body,
+                                                           nullptr, &failure);
+        if (!written) {
+            failure = creationError;
+        }
+    }
+    if (written) {
+        written = editor->save(&failure);
+    }
+    if (!written) {
+        editor->discard();
+    }
+    editor.reset();
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        QMessageBox::warning(this, QStringLiteral("Новый макет"), toQString(failure));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    appendOutput(QStringLiteral("Создан макет %1.%2 «%3» (%4).")
+                     .arg(toQString(object.typeTitle), toQString(object.name),
+                          toQString(result.name), form.type));
+    if (!spreadsheet) {
+        statusBar()->showMessage(
+            QStringLiteral("Макет «%1» создан: тело типа %2 правится вне конфигуратора")
+                .arg(toQString(result.name), form.type),
+            6000);
+        return;
+    }
+    BaseTemplateRef ref;
+    ref.kind = object.typeTitle;
+    ref.ownerName = object.name;
+    ref.name = result.name;
+    const QString title = toQString(result.name);
+    const QString elementName = toQString(v8::metadata::cf::referencePayloadName(result.uuid));
+    openTemplateTab(title, elementName, body, ref);
 }
 
 bool MainWindow::addObjectKindByName(const QString& kind, const QString& name) {
@@ -6810,7 +7030,13 @@ void MainWindow::openCfEntry(QTreeWidgetItem* item) {
         openFormTab(title, key, payload, formCatalog, toQString(entry.name), &objectInfo,
                     formDocument);
     } else {
-        openTemplateTab(title, key, payload);
+        BaseTemplateRef ref;
+        if (v8::metadata::isTemplateOwnerKind(object.typeTitle)) {
+            ref.kind = object.typeTitle;
+            ref.ownerName = object.name;
+            ref.name = entry.name;
+        }
+        openTemplateTab(title, key, payload, ref);
     }
 }
 
@@ -7197,7 +7423,13 @@ bool MainWindow::openContentByName(const QString& objectQuery, const QString& en
         openFormTab(title, key, payload, formCatalog, toQString(entry->name), &objectInfo,
                     formDocument);
     } else {
-        openTemplateTab(title, key, payload);
+        BaseTemplateRef ref;
+        if (v8::metadata::isTemplateOwnerKind(object->typeTitle)) {
+            ref.kind = object->typeTitle;
+            ref.ownerName = object->name;
+            ref.name = entry->name;
+        }
+        openTemplateTab(title, key, payload, ref);
     }
     return true;
 }
@@ -7220,7 +7452,11 @@ void MainWindow::openObjectPayload(const v8::metadata::cf::Object& object) {
     if (object.typeTitle == u"Общая форма") {
         openFormTab(title, key, payload);
     } else {
-        openTemplateTab(title, key, payload);
+        BaseTemplateRef ref;
+        ref.kind = u"CommonTemplate";
+        ref.name = object.name;
+        ref.common = true;
+        openTemplateTab(title, key, payload, ref);
     }
 }
 
@@ -7337,6 +7573,7 @@ void MainWindow::closeCurrentForm() {
             }
         }
         mxlEditors_.remove(editor);
+        baseTemplates_.remove(editor);
         detachDocumentPanels(editor);
         editor->deleteLater();
         updateDesignerActions();
@@ -9145,6 +9382,45 @@ bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
     return true;
 }
 
+bool MainWindow::openTemplateXmlFile(const QString& path) {
+    const QString key = QStringLiteral("template-xml:") + QFileInfo(path).absoluteFilePath();
+    if (QWidget* existing = contentTabs_.value(key)) {
+        tabs_->setCurrentWidget(existing);
+        statusBar()->showMessage(QStringLiteral("Открыт макет: ") + path);
+        return true;
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        appendOutput(QStringLiteral("Не удалось открыть XML макета: %1").arg(path));
+        return false;
+    }
+    const QString xml = QString::fromUtf8(file.readAll());
+    v8::mxl::Document document;
+    std::vector<std::u16string> warnings;
+    std::u16string error;
+    if (!v8::mxledit::parseTemplateXml(xml.toStdU16String(), &document, &warnings, &error)) {
+        appendOutput(QStringLiteral("Макет %1 не разобран: %2").arg(path, toQString(error)));
+        statusBar()->showMessage(QStringLiteral("Макет не открыт: ") + toQString(error), 6000);
+        return false;
+    }
+    const QString title = QFileInfo(path).fileName();
+    auto* view = new MxlView(tabs_);
+    view->setDocument(document, title, QStringLiteral("XML-выгрузка платформы"));
+    addContentTab(key, title + QStringLiteral(" (XML-выгрузка)"), view);
+    appendOutput(QStringLiteral("Разобран XML макета %1: строк %2, колонок %3, форматов %4, "
+                                "областей %5, объединений %6.")
+                     .arg(path)
+                     .arg(document.rowCount())
+                     .arg(document.maxColumn() + 1)
+                     .arg(static_cast<qulonglong>(document.formats.size()))
+                     .arg(static_cast<qulonglong>(document.namedAreas.size()))
+                     .arg(static_cast<qulonglong>(document.merges.size())));
+    for (const std::u16string& warning : warnings) {
+        appendOutput(toQString(warning));
+    }
+    return true;
+}
+
 void MainWindow::openFormTab(const QString& title, const QString& elementName,
                              const std::vector<std::uint8_t>& payload,
                              const QString& catalogName, const QString& formName,
@@ -9222,12 +9498,54 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
 }
 
 void MainWindow::openTemplateTab(const QString& title, const QString& elementName,
-                                 const std::vector<std::uint8_t>& payload) {
+                                 const std::vector<std::uint8_t>& payload,
+                                 const BaseTemplateRef& ref) {
     if (QWidget* existing = contentTabs_.value(elementName)) {
         tabs_->setCurrentWidget(existing);
         statusBar()->showMessage(QStringLiteral("Открыт: ") + title);
         return;
     }
+    // Правка в базу возможна только у файловой базы: `.cf`/`.cfe` не пишутся
+    // (ADR-0008 п.2), а у общего макета и макета объекта тело лежит в `CONFIG`.
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    const bool editable = ref.valid() && !database.empty();
+    const bool isMxl = v8::mxl::looksLikeMxl(payload);
+
+    if (editable && (isMxl || payload.empty())) {
+        auto* editor = new v8::mxledit::MxlEditor(tabs_);
+        if (!payload.empty()) {
+            QString error;
+            if (!editor->loadBytes(payload, elementName, &error)) {
+                editor->deleteLater();
+                showContentMessage(elementName, title + QStringLiteral(" — ошибка"),
+                                   QStringLiteral("Не удалось разобрать табличный документ MXL.\n\n"
+                                                  "Элемент: %1\nРазмер данных: %2 байт.\n\n%3")
+                                       .arg(elementName)
+                                       .arg(static_cast<qulonglong>(payload.size()))
+                                       .arg(error));
+                return;
+            }
+            // Пустой макет платформы — ноль строк: вводить в него некуда,
+            // поэтому показывается сетка, как «Вставить макет» в 1С.
+            if (!editor->hasDocument() || editor->session()->document().rowCount() == 0) {
+                editor->newDocument(20, 10);
+            }
+        } else {
+            editor->newDocument(20, 10);
+        }
+        editor->setTitle(title);
+        baseTemplates_.insert(editor, ref);
+        editor->setSaveHandler([this, editor](QString* error) {
+            (void)error;
+            return saveBaseTemplate(editor);
+        });
+        addMxlEditorTab(editor, elementName);
+        statusBar()->showMessage(
+            QStringLiteral("Открыт на правку макет из базы: %1").arg(title));
+        return;
+    }
+
     if (payload.empty()) {
         showContentMessage(
             elementName, title + QStringLiteral(" — пусто"),
@@ -9235,7 +9553,7 @@ void MainWindow::openTemplateTab(const QString& title, const QString& elementNam
         return;
     }
 
-    if (v8::mxl::looksLikeMxl(payload)) {
+    if (isMxl) {
         v8::mxl::Document document;
         std::u16string error;
         if (!v8::mxl::parseBytes(payload, &document, &error)) {
@@ -9274,6 +9592,123 @@ void MainWindow::openTemplateTab(const QString& title, const QString& elementNam
     layout->addWidget(hint);
     layout->addWidget(edit, 1);
     addContentTab(elementName, title, page);
+}
+
+bool MainWindow::saveBaseTemplate(v8::mxledit::MxlEditor* editor, bool interactive) {
+    if (editor == nullptr) {
+        return false;
+    }
+    const BaseTemplateRef ref = baseTemplates_.value(editor);
+    if (!ref.valid()) {
+        return false;
+    }
+    QString message;
+    std::vector<std::uint8_t> bytes;
+    if (!editor->toBytes(&bytes, &message) || !editor->session()) {
+        appendOutput(message);
+        return false;
+    }
+    const v8::mxl::Document& document = editor->session()->document();
+
+    // §5.10: перед записью в базу — проверка целостности и обязательный
+    // round-trip «разобрать → собрать → разобрать».
+    const std::vector<v8::mxl::Issue> issues = v8::mxl::validate(document);
+    if (v8::mxl::hasErrors(issues)) {
+        QString details;
+        for (const v8::mxl::Issue& issue : issues) {
+            if (issue.isError()) {
+                details += QStringLiteral("• ") + toQString(issue.text) + QLatin1Char('\n');
+            }
+        }
+        QMessageBox::warning(
+            this, QStringLiteral("Макет не записан"),
+            QStringLiteral("Документ не прошёл проверку целостности, поэтому в базу не "
+                           "записан:\n\n%1")
+                .arg(details));
+        return false;
+    }
+    std::u16string failure;
+    v8::mxl::Document reopened;
+    if (!v8::mxl::parseBytes(bytes, &reopened, &failure) ||
+        v8::mxl::hasErrors(v8::mxl::validate(reopened)) ||
+        !sameTemplateContent(document, reopened)) {
+        appendOutput(toQString(failure));
+        QMessageBox::warning(this, QStringLiteral("Макет не записан"),
+                             QStringLiteral("Написанный макет не читается обратно так же, как "
+                                            "открыт: запись в базу отменена."));
+        return false;
+    }
+
+    if (interactive) {
+        const QString ownerText =
+            ref.common ? QStringLiteral("Общий макет")
+                       : QStringLiteral("%1.%2").arg(toQString(ref.kind), toQString(ref.ownerName));
+        QMessageBox box(
+            QMessageBox::Question, QStringLiteral("Записать макет в базу"),
+            QStringLiteral("Макет «%1» будет записан в базу %2.\n\n"
+                           "Владелец: %3\n"
+                           "Размер: %4 × %5\n"
+                           "Областей: %6, объединений: %7\n\n"
+                           "Перед записью создаётся резервная копия файла базы.")
+                .arg(toQString(ref.name), QFileInfo(cfPath_).fileName(), ownerText)
+                .arg(document.rowCount())
+                .arg(document.maxColumn() + 1)
+                .arg(static_cast<qulonglong>(document.namedAreas.size()))
+                .arg(static_cast<qulonglong>(document.merges.size())),
+            QMessageBox::NoButton, this);
+        QAbstractButton* write = box.addButton(QStringLiteral("Записать в базу"),
+                                               QMessageBox::AcceptRole);
+        box.addButton(QMessageBox::Cancel);
+        box.setDefaultButton(qobject_cast<QPushButton*>(write));
+        box.exec();
+        if (box.clickedButton() != write) {
+            return false;
+        }
+    }
+
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        appendOutput(QStringLiteral("Макет не записан: база не является файловой."));
+        return false;
+    }
+    // Reader держит файл открытым на чтение, а правка заменяет его целиком.
+    cfReader_.reset();
+    QGuiApplication::setOverrideCursor(Qt::WaitCursor);
+    v8::storage::WriteOptions options;
+    std::unique_ptr<v8::storage::DatabaseEditor> dbEditor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    bool written = false;
+    if (dbEditor != nullptr) {
+        v8::metadata::ObjectResult result;
+        written = ref.common
+                      ? v8::metadata::writeObjectPayloadBytes(*dbEditor, u"CommonTemplate",
+                                                              ref.name, u"0", bytes, &result,
+                                                              &failure)
+                      : v8::metadata::writeObjectTemplatePayload(
+                            *dbEditor, ref.kind, ref.ownerName, ref.name, bytes, &result,
+                            &failure);
+        written = written && dbEditor->save(&failure);
+        if (!written) {
+            dbEditor->discard();
+        }
+    }
+    dbEditor.reset();
+    QGuiApplication::restoreOverrideCursor();
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        QMessageBox::warning(this, QStringLiteral("Макет не записан"), toQString(failure));
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    editor->markSavedBytes(std::move(bytes));
+    appendOutput(QStringLiteral("Макет «%1» записан в базу %2 (областей: %3).")
+                     .arg(toQString(ref.name), QFileInfo(cfPath_).fileName())
+                     .arg(static_cast<qulonglong>(document.namedAreas.size())));
+    statusBar()->showMessage(
+        QStringLiteral("Макет «%1» записан в базу").arg(toQString(ref.name)), 6000);
+    return true;
 }
 
 v8::mxledit::MxlEditor* MainWindow::currentMxlEditor() const {
@@ -9353,6 +9788,16 @@ bool MainWindow::saveMxlEditor(v8::mxledit::MxlEditor* editor) {
         return false;
     }
     QString error;
+    // Макет из базы: обработчик вкладки пишет его в тело базы, файл не нужен.
+    if (baseTemplates_.contains(editor)) {
+        if (!editor->save(&error)) {
+            if (!error.isEmpty()) {
+                appendOutput(error);
+            }
+            return false;
+        }
+        return true;
+    }
     if (editor->filePath().isEmpty()) {
         QString suggested = editor->displayTitle();
         suggested.remove(QLatin1Char('*'));
@@ -9385,6 +9830,15 @@ bool MainWindow::saveMxlEditor(v8::mxledit::MxlEditor* editor) {
 
 bool MainWindow::saveCurrentMxl() {
     return saveMxlEditor(currentMxlEditor());
+}
+
+bool MainWindow::saveCurrentTemplateToBase() {
+    v8::mxledit::MxlEditor* editor = currentMxlEditor();
+    if (editor == nullptr || !baseTemplates_.contains(editor)) {
+        appendOutput(QStringLiteral("Макет из базы не открыт: сохранять в базу нечего."));
+        return false;
+    }
+    return saveBaseTemplate(editor, false);
 }
 
 bool MainWindow::maybeCloseMxlEditor(v8::mxledit::MxlEditor* editor) {

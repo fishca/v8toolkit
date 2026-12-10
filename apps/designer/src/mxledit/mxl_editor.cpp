@@ -376,19 +376,13 @@ bool MxlEditor::save(QString* error) {
     return saveAs(filePath_, error);
 }
 
+void MxlEditor::setSaveHandler(std::function<bool(QString* error)> handler) {
+    saveHandler_ = std::move(handler);
+}
+
 bool MxlEditor::saveAs(const QString& path, QString* error) {
-    if (!session_) {
-        if (error != nullptr) {
-            *error = QStringLiteral("Макет не открыт");
-        }
-        return false;
-    }
     std::vector<std::uint8_t> bytes;
-    std::u16string message;
-    if (!session_->toBytes(&bytes, &message, v8::mxl::WriteOptions{})) {
-        if (error != nullptr) {
-            *error = toQStringError(message);
-        }
+    if (!toBytes(&bytes, error)) {
         return false;
     }
     QSaveFile file(path);
@@ -405,13 +399,44 @@ bool MxlEditor::saveAs(const QString& path, QString* error) {
         }
         return false;
     }
-    session_->markSaved(std::move(bytes));
+    markSavedBytes(std::move(bytes));
     filePath_ = path;
     title_ = QFileInfo(path).fileName();
-    undo_->setClean();
+    updateTitle();
+    return true;
+}
+
+bool MxlEditor::toBytes(std::vector<std::uint8_t>* bytes, QString* error) {
+    if (bytes == nullptr || !session_) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Макет не открыт");
+        }
+        return false;
+    }
+    std::u16string message;
+    if (!session_->toBytes(bytes, &message, v8::mxl::WriteOptions{})) {
+        if (error != nullptr) {
+            *error = toQStringError(message);
+        }
+        return false;
+    }
+    return true;
+}
+
+void MxlEditor::markSavedBytes(std::vector<std::uint8_t> bytes) {
+    if (session_) {
+        session_->markSaved(std::move(bytes));
+    }
+    if (undo_ != nullptr) {
+        undo_->setClean();
+    }
     updateTitle();
     emit dirtyChanged(false);
-    return true;
+}
+
+void MxlEditor::setTitle(const QString& title) {
+    title_ = title;
+    updateTitle();
 }
 
 QString MxlEditor::displayTitle() const {

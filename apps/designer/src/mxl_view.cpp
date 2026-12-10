@@ -259,10 +259,14 @@ MxlView::MxlView(QWidget* parent) : QWidget(parent) {
             [this](const QString& name) { canvas_->setActiveArea(name); });
 }
 
-void MxlView::setDocument(const v8::mxl::Document& document, const QString& elementName) {
+void MxlView::setDocument(const v8::mxl::Document& document, const QString& elementName,
+                          const QString& source) {
     canvas_->setDocument(document);
     updateAreaList();
-    QString hint = QStringLiteral("Только чтение · табличный документ MXL из базы");
+    QString hint = QStringLiteral("Только чтение · табличный документ MXL");
+    if (!source.isEmpty()) {
+        hint += QLatin1Char(' ') + source;
+    }
     if (!elementName.isEmpty()) {
         hint += QStringLiteral(" · элемент ") + elementName;
     }

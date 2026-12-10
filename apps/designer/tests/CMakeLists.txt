@@ -44,6 +44,9 @@ add_executable(v8_designer_tests
     ../src/formui/form_containers.cpp
     ../src/formui/form_indicators.cpp
     test_mxl_editor.cpp
+    test_mxl_xml.cpp
+    ../src/mxledit/mxl_xml.cpp
+    ../src/mxledit/mxl_xml.h
     ../src/mxledit/mxl_layout.cpp
     ../src/mxledit/mxl_layout.h
     ../src/mxledit/mxl_render.cpp

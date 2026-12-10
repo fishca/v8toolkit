@@ -1,6 +1,7 @@
 #include "v8/metadata/config_writer.h"
 
 #include "v8/metadata/object_kinds.h"
+#include "v8/metadata/object_templates.h"
 
 #include "v8/metadata/db_schema.h"
 
@@ -13555,6 +13556,7 @@ bool removeExchangePlan(DatabaseEditor& editor, std::u16string_view uuid,
 
 #include "object_kinds.inc"
 #include "object_engine.inc"
+#include "object_templates.inc"
 
 bool readCommonModuleProperties(const std::filesystem::path& databasePath,
                                 std::u16string_view name, CommonModuleDraft* properties,

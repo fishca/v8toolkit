@@ -36,7 +36,7 @@ struct CellAddress {
 
 // «До конца документа» для `EditSession::snapshot`: операция сдвигает номера
 // строк, и отменить её, не вернув хвост, нельзя.
-inline constexpr int kToEndOfDocument = std::numeric_limits<int>::max();
+inline constexpr int kToEndOfDocument = (std::numeric_limits<int>::max)();
 
 // Снимок участка документа для отмены правки (§5.9 плана).  Хранит только
 // затронутые строки и общие списки — это то, что меняет любая операция, —

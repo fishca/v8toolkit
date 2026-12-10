@@ -239,6 +239,10 @@ int main(int argc, char** argv) {
             i += 2;
             continue;
         }
+        if (argument == QStringLiteral("--mxl-set")) {
+            i += 2;
+            continue;
+        }
         if (argument == QStringLiteral("--add-catalog")) {
             ++i;
             continue;
@@ -280,6 +284,10 @@ int main(int argc, char** argv) {
             continue;
         }
         if (argument == QStringLiteral("--open-form-xml")) {
+            ++i;
+            continue;
+        }
+        if (argument == QStringLiteral("--open-template-xml")) {
             ++i;
             continue;
         }
@@ -779,6 +787,13 @@ int main(int argc, char** argv) {
                                arguments.contains(QStringLiteral("--form-save")));
     }
 
+    // `--open-template-xml <Template.xml>` показывает XML-выгрузку табличного
+    // документа: разбор в модель MXL и просмотр (P6, §7.3 плана).
+    const int templateXmlIndex = arguments.indexOf(QStringLiteral("--open-template-xml"));
+    if (templateXmlIndex >= 0 && templateXmlIndex + 1 < arguments.size()) {
+        window.openTemplateXmlFile(arguments.at(templateXmlIndex + 1));
+    }
+
     // `--form-filter <текст>` — фильтр дерева элементов открытой формы, то же
     // поле, что Ctrl+F: на снимке видно, какие строки структуры остались.
     const int formFilterIndex = arguments.indexOf(QStringLiteral("--form-filter"));
@@ -835,6 +850,12 @@ int main(int argc, char** argv) {
             }
         }
     }
+    // `--save-template` — скриптовый прогон правки макета из базы: тот же путь
+    // записи в тело базы, что у «Сохранить», но без вопроса о записи.
+    const bool saveTemplate = arguments.contains(QStringLiteral("--save-template"));
+    if (saveTemplate) {
+        window.saveCurrentTemplateToBase();
+    }
 
     // `--gallery` открывает галерею собственных контролов формы — тот же
     // экран, что пункт меню «Вид», но из командной строки: так снимаются
@@ -866,7 +887,7 @@ int main(int argc, char** argv) {
     // ждал бы человека у окна.
     const int mxlShotIndex = arguments.indexOf(QStringLiteral("--mxl-preview-screenshot"));
     const int mxlDumpIndex = arguments.indexOf(QStringLiteral("--mxl-dump"));
-    if (mxlSaveIndex >= 0 && mxlShotIndex < 0 && mxlDumpIndex < 0 &&
+    if ((mxlSaveIndex >= 0 || saveTemplate) && mxlShotIndex < 0 && mxlDumpIndex < 0 &&
         !arguments.contains(QStringLiteral("--screenshot"))) {
         QTimer::singleShot(150, &application, &QCoreApplication::quit);
     }

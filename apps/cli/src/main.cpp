@@ -32,6 +32,7 @@
 #include "v8/metadata/edt_project.h"
 #include "v8/metadata/config_writer.h"
 #include "v8/metadata/object_kinds.h"
+#include "v8/metadata/object_templates.h"
 #include "v8/metadata/platform_cache.h"
 #include "v8/metadata/db_schema.h"
 #include "v8/mxl/mxl_reader.h"
@@ -353,6 +354,18 @@ void printUsage() {
     printLine(u"  v8tool 1cd setpayload <файл.1CD> <вид> <имя> <суффикс>");
     printLine(u"                                                 (--text <текст>|--file <файл>) "
               u"(--dry-run, --no-backup)");
+    printLine(u"  v8tool 1cd templates <файл.1CD> <вид> <объект>  макеты документа, отчёта, "
+              u"обработки");
+    printLine(u"  v8tool 1cd addtemplate <файл.1CD> <вид> <объект> <имя> [--type …] [--synonym] "
+              u"[--comment] [--uuid]");
+    printLine(u"                                                 вид — Document, Report, "
+              u"DataProcessor; тип — SpreadsheetDocument по умолчанию");
+    printLine(u"                                                 (--dry-run, --no-backup)");
+    printLine(u"  v8tool 1cd templatepayload <файл.1CD> <вид> <объект> <имя> [--out <файл>]  "
+              u"тело макета байтами");
+    printLine(u"  v8tool 1cd settemplatepayload <файл.1CD> <вид> <объект> <имя> "
+              u"(--file <файл>|--text <текст>)");
+    printLine(u"                                                 (--dry-run, --no-backup)");
     printLine(u"  v8tool 1cd addplantabular <файл.1CD> <план> <имя> [--synonym]");
     printLine(u"  v8tool 1cd removeplantabular <файл.1CD> <план> <имя>");
     printLine(u"  v8tool 1cd addplantabattr <файл.1CD> <план> <ТЧ> <имя> [--type …]");
@@ -5441,13 +5454,185 @@ int runObjectPayloadCommand(const std::string& subcommand,
     return 0;
 }
 
+int runObjectTemplateCommand(const std::string& subcommand,
+                             const std::vector<std::string>& args,
+                             const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 6) {
+        printError(u"Использование: v8tool 1cd " + v8::base::fromUtf8(subcommand) +
+                   u" <база> <вид> <объект> [<имя>]");
+        return 2;
+    }
+    const std::filesystem::path& basePath = paths[3];
+    const std::u16string kind = v8::base::fromUtf8(args[4]);
+    const std::u16string owner = v8::base::fromUtf8(args[5]);
+    std::u16string error;
+    if (subcommand == "templates") {
+        std::vector<v8::metadata::ObjectTemplateInfo> templates;
+        if (!v8::metadata::listObjectTemplates(basePath, kind, owner, &templates, &error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Макеты объекта: " + u16Number(static_cast<std::uint64_t>(templates.size())));
+        for (const v8::metadata::ObjectTemplateInfo& item : templates) {
+            std::u16string line = u"  " + item.name + u" — " + item.type;
+            if (!item.synonym.empty()) {
+                line += u" («" + item.synonym + u"»)";
+            }
+            line += u", " + item.uuid;
+            printLine(line);
+        }
+        return 0;
+    }
+    if (subcommand == "templatepayload") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool 1cd templatepayload <база> <вид> <объект> <имя> "
+                       u"[--out <файл>]");
+            return 2;
+        }
+        const std::u16string name = v8::base::fromUtf8(args[6]);
+        std::vector<std::uint8_t> bytes;
+        if (!v8::metadata::readObjectTemplatePayload(basePath, kind, owner, name, &bytes,
+                                                     &error)) {
+            printError(error);
+            return 1;
+        }
+        if (args.size() >= 9 && args[7] == "--out") {
+            if (!writeBytes(std::filesystem::path(args[8]), bytes, &error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"Тело макета «" + name + u"» выгружено в " + v8::base::fromUtf8(args[8]) +
+                      u" (" + u16Number(static_cast<std::uint64_t>(bytes.size())) + u" Б)");
+            return 0;
+        }
+        if (bytes.empty()) {
+            printLine(u"(тело макета отсутствует или пусто)");
+        } else {
+            printLine(u"Тело макета «" + name + u"»: " +
+                      u16Number(static_cast<std::uint64_t>(bytes.size())) +
+                      u" байт — выгрузите файл параметром --out");
+        }
+        return 0;
+    }
+    if (subcommand == "addtemplate") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool 1cd addtemplate <база> <вид> <объект> <имя> "
+                       u"[--type <тип>] [--synonym <текст>] [--comment <текст>] [--uuid <uuid>] "
+                       u"[--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        v8::metadata::ObjectTemplateDraft draft;
+        draft.owner.kind = kind;
+        draft.owner.name = owner;
+        draft.name = v8::base::fromUtf8(args[6]);
+        std::size_t i = 7;
+        const auto value = [&](std::size_t index) { return v8::base::fromUtf8(args[index]); };
+        for (; i < args.size(); ++i) {
+            if (args[i] == "--type" && i + 1 < args.size()) {
+                draft.type = value(++i);
+            } else if (args[i] == "--synonym" && i + 1 < args.size()) {
+                draft.synonym = value(++i);
+            } else if (args[i] == "--comment" && i + 1 < args.size()) {
+                draft.comment = value(++i);
+            } else if (args[i] == "--uuid" && i + 1 < args.size()) {
+                draft.uuid = value(++i);
+            } else if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(basePath, options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::ObjectResult result;
+        if (!v8::metadata::addObjectTemplate(*editor, draft, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        if (options.dryRun) {
+            printLine(u"Проверка пройдена, файл не изменён: макет «" + draft.name + u"»");
+        } else {
+            printLine(u"Макет «" + result.name + u"» создан: " + result.uuid);
+        }
+        return 0;
+    }
+    if (subcommand == "settemplatepayload") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool 1cd settemplatepayload <база> <вид> <объект> "
+                       u"<имя> (--file <файл>|--text <текст>) [--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        const std::u16string name = v8::base::fromUtf8(args[6]);
+        std::vector<std::uint8_t> bytes;
+        bool haveBytes = false;
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            if (args[i] == "--file" && i + 1 < args.size()) {
+                if (!readBytesFile(std::filesystem::path(args[++i]), &bytes, &error)) {
+                    printError(error);
+                    return 1;
+                }
+                haveBytes = true;
+            } else if (args[i] == "--text" && i + 1 < args.size()) {
+                const std::u16string text = v8::base::fromUtf8(args[++i]);
+                const std::string utf8 = v8::base::toUtf8(text);
+                bytes.assign(utf8.begin(), utf8.end());
+                haveBytes = true;
+            } else if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        if (!haveBytes) {
+            printError(u"Не указано содержимое: --file <файл> или --text <текст>");
+            return 2;
+        }
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(basePath, options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::ObjectResult result;
+        if (!v8::metadata::writeObjectTemplatePayload(*editor, kind, owner, name, bytes, &result,
+                                                      &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        if (options.dryRun) {
+            printLine(u"Проверка пройдена, файл не изменён: тело макета «" + name + u"»");
+        } else {
+            printLine(u"Тело макета «" + name + u"» сохранено (" +
+                      u16Number(static_cast<std::uint64_t>(bytes.size())) + u" Б)");
+        }
+        return 0;
+    }
+    printError(u"Неизвестная подкоманда макетов: " + v8::base::fromUtf8(subcommand));
+    return 2;
+}
+
 int runOneCd(const std::vector<std::string>& args,
              const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 3) {
         printError(u"Укажите подкоманду: info, tables, fields, index, record, dump, "
                    u"config, blobs, desc, verify, set, putblob, addrow, delrow, repack, addcatalog, "
                    u"objects, object, addobject, setobject, removeobject, values, addvalue, "
-                   u"setvalue, removevalue, movevalue, payload, setpayload, documentattrs, "
+                   u"setvalue, removevalue, movevalue, payload, setpayload, templates, "
+                   u"addtemplate, templatepayload, settemplatepayload, documentattrs, "
                    u"documenttabulars, journalcolumns, addjournalcolumn, setjournalcolumn, "
                    u"removejournalcolumn или initconfig");
         return 2;
@@ -5574,6 +5759,10 @@ int runOneCd(const std::vector<std::string>& args,
     }
     if (subcommand == "payload" || subcommand == "setpayload") {
         return runObjectPayloadCommand(subcommand, args, paths);
+    }
+    if (subcommand == "templates" || subcommand == "addtemplate" ||
+        subcommand == "templatepayload" || subcommand == "settemplatepayload") {
+        return runObjectTemplateCommand(subcommand, args, paths);
     }
     if (subcommand == "info") {
         if (args.size() < 4) {

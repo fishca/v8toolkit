@@ -114,6 +114,8 @@ qt_add_executable(v8designer
     src/journal_column_dialog.h
     src/scheduled_job_dialog.cpp
     src/scheduled_job_dialog.h
+    src/template_dialog.cpp
+    src/template_dialog.h
     src/object_dialog.cpp
     src/object_dialog.h
     src/information_register_dialog.cpp
@@ -152,6 +154,8 @@ qt_add_executable(v8designer
     src/mxledit/mxl_format_bar.h
     src/mxledit/mxl_editor.cpp
     src/mxledit/mxl_editor.h
+    src/mxledit/mxl_xml.cpp
+    src/mxledit/mxl_xml.h
     src/mxledit/mxl_dialogs.cpp
     src/mxledit/mxl_dialogs.h
     src/object_palette.cpp

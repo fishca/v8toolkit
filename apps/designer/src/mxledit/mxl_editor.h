@@ -48,6 +48,12 @@ public:
     void newDocument(int rows, int columns);
     bool save(QString* error = nullptr);
     bool saveAs(const QString& path, QString* error = nullptr);
+    /// Байты текущего документа: то, что уйдёт в файл или в тело базы.
+    bool toBytes(std::vector<std::uint8_t>* bytes, QString* error = nullptr);
+    /// Тело записано (в файл или в базу): документ становится чистым.
+    void markSavedBytes(std::vector<std::uint8_t> bytes);
+    /// Подпись вкладки — имя макета из базы или имя файла.
+    void setTitle(const QString& title);
     /// Сохранение в базу (P6): обработчик ставит оболочка; без него вкладка
     /// сохраняет только в файл.
     void setSaveHandler(std::function<bool(QString* error)> handler);

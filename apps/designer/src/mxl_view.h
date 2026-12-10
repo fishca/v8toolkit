@@ -20,8 +20,10 @@ public:
     explicit MxlView(QWidget* parent = nullptr);
 
     /// Показывает разобранный документ.  `elementName` — элемент базы, из
-    /// которого прочитаны данные (для подсказки под панелью).
-    void setDocument(const v8::mxl::Document& document, const QString& elementName);
+    /// которого прочитаны данные (для подсказки под панелью); `source` —
+    /// откуда взят документ: «из базы» или «XML-выгрузка платформы».
+    void setDocument(const v8::mxl::Document& document, const QString& elementName,
+                     const QString& source = QStringLiteral("из базы"));
     void setMessage(const QString& message);
 
     int rowCount() const;

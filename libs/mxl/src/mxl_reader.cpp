@@ -36,8 +36,8 @@ bool nodeInt(const TextNode* node, int* value) {
     }
     bool ok = false;
     const std::int64_t parsed = node->toInteger(&ok);
-    if (!ok || parsed < std::numeric_limits<int>::min() ||
-        parsed > std::numeric_limits<int>::max()) {
+    if (!ok || parsed < (std::numeric_limits<int>::min)() ||
+        parsed > (std::numeric_limits<int>::max)()) {
         return false;
     }
     if (value != nullptr) {

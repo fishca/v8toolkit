@@ -170,6 +170,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0169](0169-command-menu-instead-of-header.md) | Команды — в меню «Конфигуратор», шапки приложения нет | implemented, заменяет в части шапки [0124](0124-qlementine-style.md) и в части командной панели [0080](0080-command-toolbar.md) |
 | [0170](0170-form-pages-decorations-and-command-picture.md) | Форма из базы: страницы без закладок, скрытые группы, декорации-картинки и картинка команды | implemented, уточняет [0051](0051-form-xml-rendering.md), [0136](0136-form-pictures-from-configuration.md), [0141](0141-picture-decoration-visible.md), [0154](0154-form-page-squeeze.md) и [0163](0163-form-command-bar-standard-groups.md) |
 | [0171](0171-mxl-model-and-writing.md) | MXL: модель с непотерянными свойствами, `EditSession` и писатель — редактор макетов с паритетом 1С | начато, план — [mxl-editor-plan.md](../mxl-editor-plan.md) |
+| [0172](0172-object-templates.md) | Макеты объектов, запись макета в базу и чтение XML-выгрузки `Ext/Template.xml` | accepted, продолжает [0171](0171-mxl-model-and-writing.md), использует [0109](0109-object-binary-payloads.md) и [0103](0103-object-kind-registry.md) |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

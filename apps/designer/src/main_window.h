@@ -40,6 +40,21 @@ namespace v8::mxledit {
 class MxlEditor;
 }
 
+/// Макет из базы, открытый на правку: что и куда записывать при сохранении.
+/// Общий макет — самостоятельный объект (`CommonTemplate`); макет объекта
+/// живёт в коллекции `Templates` описателя документа, отчёта или обработки
+/// (ADR-0172).
+struct BaseTemplateRef {
+    std::u16string kind;      ///< `CommonTemplate`, `Document`, `Report`, `DataProcessor`
+    std::u16string ownerName; ///< имя объекта-владельца; у общего макета пусто
+    std::u16string name;      ///< имя макета
+    bool common = false;
+
+    bool valid() const {
+        return common || !kind.empty();
+    }
+};
+
 class FormDesigner;
 class FormInspector;
 class FormView;
@@ -89,6 +104,10 @@ public:
                          const QString& itemName = QString(),
                          const QString& titleEdit = QString(),
                          bool saveAfter = false);
+    /// Открывает платформенную XML-выгрузку табличного документа
+    /// (`Ext/Template.xml`, `--open-template-xml`) в просмотре макета; модель
+    /// собирается из XML (P6, §7.3 плана), запись в файл или базу не ведётся.
+    bool openTemplateXmlFile(const QString& path);
 
     /// Снимок поверхности открытой формы без дерева, инспектора и закладок
     /// окна.  `--form-preview-screenshot` пишет его в файл — так превью
@@ -114,6 +133,9 @@ public:
     v8::mxledit::MxlEditor* currentMxlEditor() const;
     /// Сохраняет действующий макет; false — отмена выбора файла или ошибка.
     bool saveCurrentMxl();
+    /// Скриптовое сохранение действующего макета из базы (`--save-template`):
+    /// тот же путь записи, что у «Сохранить», но без вопроса о записи.
+    bool saveCurrentTemplateToBase();
 
     /// Открывает вкладку «Элементы управления» с галереей собственных
     /// контролов формы; пункт меню «Вид» и `--gallery` ведут сюда же.
@@ -454,10 +476,20 @@ private:
                      const QString& formName = QString(),
                      const v8::form::ObjectInfo* objectInfo = nullptr,
                      const QString& documentName = QString());
-    /// Opens a spreadsheet document (MXL) in its own read-only tab; binary
-    /// templates are shown as a hex preview.
+    /// Opens a spreadsheet document (MXL) in its own tab: from a `.1CD` base it
+    /// is the editor and «Сохранить» writes the body back into the base (P6),
+    /// from a `.cf` container or as binary data it stays a read-only preview.
     void openTemplateTab(const QString& title, const QString& elementName,
-                         const std::vector<std::uint8_t>& payload);
+                         const std::vector<std::uint8_t>& payload,
+                         const BaseTemplateRef& ref);
+    /// Создание макета объекта из дерева: диалог, запись описателя, пустое тело
+    /// MXL и открытие редактора (P6).
+    void addObjectTemplateFromTree(int categoryIndex, int objectIndex);
+    /// Сохранение макета из базы в тело базы: проверка документа и round-trip,
+    /// подтверждение, бэкап и перечитывание дерева (§5.10 плана).
+    /// `interactive == false` — скриптовый прогон `--save-template`: без
+    /// вопроса о записи, но с той же проверкой и бэкапом.
+    bool saveBaseTemplate(v8::mxledit::MxlEditor* editor, bool interactive = true);
     /// Ставит вкладку редактора макета на рабочую область и подписывается на
     /// её сообщения: заголовок с пометкой правки, статус, undo.
     void addMxlEditorTab(v8::mxledit::MxlEditor* editor, const QString& key);
@@ -664,6 +696,9 @@ private:
     /// Вкладки редактора макета (P5).  Они тоже не принадлежат базе: макет
     /// открывается из файла и в файл сохраняется.
     QHash<QWidget*, v8::mxledit::MxlEditor*> mxlEditors_;
+    /// Макеты из базы (P6): вкладка редактора → что писать при сохранении.
+    /// Вкладки без записи здесь — файлы `.mxl` с диска.
+    QHash<v8::mxledit::MxlEditor*, BaseTemplateRef> baseTemplates_;
     QAction* newMxlAction_ = nullptr;
     QAction* openMxlAction_ = nullptr;
     QAction* saveMxlAction_ = nullptr;

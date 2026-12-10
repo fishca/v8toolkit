@@ -14,6 +14,7 @@
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/config_writer.h"
 #include "v8/metadata/object_kinds.h"
+#include "v8/metadata/object_templates.h"
 #include "v8/metadata/db_schema.h"
 #include "v8/storage/database.h"
 #include "v8/storage/container.h"
@@ -4877,6 +4878,185 @@ std::u16string descriptorHeaderUuid(std::u16string_view text, std::size_t index)
 }
 
 } // namespace
+
+/// Макеты объектов (ADR-0172, замер 8.3.27): описатель `<uuid>` формы
+/// `{1,{2,<тип>,…}}`, UUID в коллекции `Templates` описателя документа и тело
+/// `<uuid>.0` — табличный документ байтами MXL, двоичные данные — base64.
+V8_TEST(metadata_object_template_round_trip) {
+    TempFile file("object-template");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    std::u16string documentUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"Document";
+        draft.name = u"Заказ";
+        v8::metadata::ObjectResult document;
+        CHECK(v8::metadata::addObject(*editor, draft, &document, &error));
+        documentUuid = document.uuid;
+        CHECK(editor->save(&error));
+    }
+    CHECK(!documentUuid.empty());
+    CHECK(v8::metadata::isTemplateOwnerKind(u"Document"));
+    CHECK(v8::metadata::isTemplateOwnerKind(u"Документ"));
+    CHECK(v8::metadata::isTemplateOwnerKind(u"DataProcessor"));
+    CHECK(v8::metadata::isTemplateOwnerKind(u"Обработка"));
+    CHECK(!v8::metadata::isTemplateOwnerKind(u"Catalog"));
+
+    v8::metadata::ObjectTemplateDraft draft;
+    draft.owner.kind = u"Document";
+    draft.owner.name = u"Заказ";
+    draft.name = u"ПечатнаяФорма";
+    draft.synonym = u"Печать";
+    draft.comment = u"Для проверки";
+    v8::metadata::ObjectResult created;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::addObjectTemplate(*editor, draft, &created, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(!created.uuid.empty());
+
+    // Описатель макета: тип `SpreadsheetDocument` — число 0 вторым элементом.
+    std::u16string descriptor;
+    CHECK(readConfigText(file.path(), created.uuid, &descriptor, &error));
+    CHECK(descriptor.find(u"{1,\n{2,0,\n{3,\n{1,0," + created.uuid + u"}") !=
+          std::u16string::npos);
+    CHECK(descriptor.find(u"\"ПечатнаяФорма\"") != std::u16string::npos);
+    CHECK(descriptor.find(u"{1,\"ru\",\"Печать\"}") != std::u16string::npos);
+    CHECK(descriptor.find(u"\"Для проверки\"") != std::u16string::npos);
+
+    // UUID макета — в коллекции `Templates` описателя документа, и версия файла
+    // записана в `versions`.
+    std::u16string documentText;
+    CHECK(readConfigText(file.path(), documentUuid, &documentText, &error));
+    CHECK(documentText.find(u"{3daea016-69b7-4ed4-9453-127911372fe6,1," + created.uuid) !=
+          std::u16string::npos);
+    std::u16string versions;
+    CHECK(readConfigText(file.path(), u"versions", &versions, &error));
+    CHECK(versions.find(created.uuid) != std::u16string::npos);
+
+    // Список макетов: имя, синоним, комментарий и тип платформы.
+    std::vector<v8::metadata::ObjectTemplateInfo> templates;
+    CHECK(v8::metadata::listObjectTemplates(file.path(), u"Документ", u"Заказ", &templates,
+                                            &error));
+    CHECK_EQ(templates.size(), 1u);
+    if (templates.size() == 1u) {
+        CHECK_EQ(templates.front().uuid, created.uuid);
+        CHECK_EQ(templates.front().name, u"ПечатнаяФорма");
+        CHECK_EQ(templates.front().synonym, u"Печать");
+        CHECK_EQ(templates.front().comment, u"Для проверки");
+        CHECK_EQ(templates.front().type, u"SpreadsheetDocument");
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult duplicate;
+        CHECK(!v8::metadata::addObjectTemplate(*editor, draft, &duplicate, &error));
+        CHECK(error.find(u"уже есть") != std::u16string::npos);
+    }
+    // Вид без коллекции макетов отклоняется с объяснением.
+    CHECK(!v8::metadata::listObjectTemplates(file.path(), u"Catalog", u"Товары", &templates,
+                                             &error));
+    CHECK(error.find(u"Макеты пишутся") != std::u16string::npos);
+
+    // Тело макета: пустой табличный документ платформы пишется и читается
+    // байт в байт.
+    std::vector<std::uint8_t> platformEmpty;
+    {
+        std::ifstream stream(std::filesystem::path(V8_TEST_FIXTURES) / "mxl" /
+                                 "empty-platform.mxl",
+                             std::ios::binary);
+        CHECK(stream.good());
+        platformEmpty.assign(std::istreambuf_iterator<char>(stream),
+                             std::istreambuf_iterator<char>());
+    }
+    CHECK(!platformEmpty.empty());
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult written;
+        CHECK(v8::metadata::writeObjectTemplatePayload(*editor, u"Document", u"Заказ",
+                                                       u"ПечатнаяФорма", platformEmpty, &written,
+                                                       &error));
+        CHECK_EQ(written.uuid, created.uuid);
+        CHECK(editor->save(&error));
+    }
+    std::vector<std::uint8_t> payload;
+    CHECK(v8::metadata::readObjectTemplatePayload(file.path(), u"Document", u"Заказ",
+                                                 u"ПечатнаяФорма", &payload, &error));
+    CHECK(payload == platformEmpty);
+    std::u16string versionName = created.uuid + u".0";
+    CHECK(readConfigText(file.path(), u"versions", &versions, &error));
+    CHECK(versions.find(versionName) != std::u16string::npos);
+
+    // Второй макет — текстовый документ: тело пишется байтами как есть.
+    v8::metadata::ObjectTemplateDraft text;
+    text.owner.kind = u"Document";
+    text.owner.name = u"Заказ";
+    text.name = u"Текст";
+    text.type = u"TextDocument";
+    const std::vector<std::uint8_t> textBytes{0xD0, 0x9F, 0xD1, 0x80, 0xD0, 0xB8, 0xD0, 0xB2,
+                                              0xD0, 0xB5, 0xD1, 0x82};
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult added;
+        CHECK(v8::metadata::addObjectTemplate(*editor, text, &added, &error));
+        CHECK(v8::metadata::writeObjectTemplatePayload(*editor, u"Document", u"Заказ", u"Текст",
+                                                       textBytes, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    std::vector<std::uint8_t> textBack;
+    CHECK(v8::metadata::readObjectTemplatePayload(file.path(), u"Document", u"Заказ", u"Текст",
+                                                 &textBack, &error));
+    CHECK(textBack == textBytes);
+    CHECK(v8::metadata::listObjectTemplates(file.path(), u"Document", u"Заказ", &templates,
+                                            &error));
+    CHECK_EQ(templates.size(), 2u);
+    if (templates.size() == 2u) {
+        CHECK_EQ(templates[1].name, u"Текст");
+        CHECK_EQ(templates[1].type, u"TextDocument");
+    }
+
+    // Третий — двоичные данные: тело хранится в обёртке `{1,{#base64:…}}`, а
+    // чтение возвращает исходные байты.
+    v8::metadata::ObjectTemplateDraft binary;
+    binary.owner.kind = u"Document";
+    binary.owner.name = u"Заказ";
+    binary.name = u"Двоичные";
+    binary.type = u"BinaryData";
+    const std::vector<std::uint8_t> binaryBytes{0x00, 0x01, 0x02, 0xFF, 0x10};
+    std::u16string binaryUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult added;
+        CHECK(v8::metadata::addObjectTemplate(*editor, binary, &added, &error));
+        binaryUuid = added.uuid;
+        CHECK(v8::metadata::writeObjectTemplatePayload(*editor, u"Document", u"Заказ",
+                                                       u"Двоичные", binaryBytes, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string binaryPayload;
+    CHECK(readConfigText(file.path(), binaryUuid + u".0", &binaryPayload, &error));
+    CHECK(binaryPayload.find(u"{1,") == 0);
+    CHECK(binaryPayload.find(u"{#base64:") != std::u16string::npos);
+    std::vector<std::uint8_t> binaryBack;
+    CHECK(v8::metadata::readObjectTemplatePayload(file.path(), u"Document", u"Заказ",
+                                                 u"Двоичные", &binaryBack, &error));
+    CHECK(binaryBack == binaryBytes);
+}
 
 /// Хранилище настроек: вид без настраиваемых свойств, но с внутренними
 /// идентификаторами порождённого типа (TypeId/ValueId), которые движок
