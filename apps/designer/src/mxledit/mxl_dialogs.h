@@ -1,0 +1,148 @@
+#pragma once
+
+#include <QDialog>
+#include <QString>
+
+#include <string>
+
+#include "v8/mxl/mxl_document.h"
+#include "v8/mxl/mxl_edit.h"
+
+class QCheckBox;
+class QComboBox;
+class QLineEdit;
+class QPlainTextEdit;
+class QRadioButton;
+class QSpinBox;
+
+namespace v8::mxledit {
+
+/// «Формат ячейки» — полный набор свойств оформления в одном диалоге, как в
+/// Конфигураторе 1С.  Диалог задаёт формат целиком: все поля инициализированы
+/// текущим форматом, и возвращённая запись применяется к выделению.
+class MxlCellFormatDialog : public QDialog {
+    Q_OBJECT
+
+public:
+    /// `document` — для цветов, линий и форматов данных: формат хранит номера,
+    /// а не значения.  `font` — действующий шрифт ячейки: он живёт отдельной
+    /// таблицей и в `CellFormat` есть только его номер.
+    MxlCellFormatDialog(const v8::mxl::Document& document, const v8::mxl::CellFormat& format,
+                        const v8::mxl::FontSpec& font, QWidget* parent = nullptr);
+
+    /// Изменение формата по состоянию полей диалога.
+    v8::mxl::FormatPatch patch() const;
+
+private:
+    QComboBox* family_ = nullptr;
+    QComboBox* size_ = nullptr;
+    QCheckBox* bold_ = nullptr;
+    QCheckBox* italic_ = nullptr;
+    QCheckBox* underline_ = nullptr;
+    QCheckBox* strikeout_ = nullptr;
+    QComboBox* textColor_ = nullptr;
+    QComboBox* fillColor_ = nullptr;
+    QComboBox* pattern_ = nullptr;
+    QComboBox* patternColor_ = nullptr;
+    QComboBox* hAlign_ = nullptr;
+    QComboBox* vAlign_ = nullptr;
+    QComboBox* wrap_ = nullptr;
+    QSpinBox* rotate_ = nullptr;
+    QComboBox* borderPreset_ = nullptr;
+    QComboBox* borderStyle_ = nullptr;
+    QSpinBox* borderThickness_ = nullptr;
+    QComboBox* borderColor_ = nullptr;
+    QComboBox* numberPreset_ = nullptr;
+    QLineEdit* numberPattern_ = nullptr;
+    QCheckBox* markNegatives_ = nullptr;
+};
+
+/// «Числовой формат»: пресеты 1С (число, дата, процент) плюс своя строка.
+/// Произвольную строку редактор молча не пишет — список пресетов есть (§5.7).
+class MxlNumberFormatDialog : public QDialog {
+    Q_OBJECT
+
+public:
+    MxlNumberFormatDialog(const std::u16string& pattern, bool markNegatives,
+                          QWidget* parent = nullptr);
+
+    /// «Нет формата»: снять числовой формат у ячейки.
+    bool isNone() const;
+    std::u16string pattern() const;
+    bool markNegatives() const;
+
+private:
+    QComboBox* preset_ = nullptr;
+    QLineEdit* pattern_ = nullptr;
+    QCheckBox* markNegatives_ = nullptr;
+};
+
+/// «Параметры печати»: страница, ориентация, масштаб, поля и колонтитулы.
+class MxlPrintDialog : public QDialog {
+    Q_OBJECT
+
+public:
+    explicit MxlPrintDialog(const v8::mxl::PrintSettings& settings,
+                            QWidget* parent = nullptr);
+
+    v8::mxl::PrintSettings settings() const;
+
+private:
+    QComboBox* pageSize_ = nullptr;
+    QComboBox* orientation_ = nullptr;
+    QSpinBox* scale_ = nullptr;
+    QSpinBox* top_ = nullptr;
+    QSpinBox* bottom_ = nullptr;
+    QSpinBox* left_ = nullptr;
+    QSpinBox* right_ = nullptr;
+    QSpinBox* header_ = nullptr;
+    QSpinBox* footer_ = nullptr;
+};
+
+/// «Свойства области»: имя и границы (строки, колонки или прямоугольник).
+class MxlAreaDialog : public QDialog {
+    Q_OBJECT
+
+public:
+    MxlAreaDialog(const QString& name, int top, int left, int bottom, int right,
+                  QWidget* parent = nullptr);
+
+    QString areaName() const;
+    /// Область задана строками, колонками или прямоугольником.
+    v8::mxl::NamedArea::Type type() const;
+    int top() const;
+    int left() const;
+    int bottom() const;
+    int right() const;
+
+private:
+    QLineEdit* name_ = nullptr;
+    QComboBox* type_ = nullptr;
+    QSpinBox* top_ = nullptr;
+    QSpinBox* left_ = nullptr;
+    QSpinBox* bottom_ = nullptr;
+    QSpinBox* right_ = nullptr;
+};
+
+/// «Заполнение ячейки»: текст / параметр / шаблон, расшифровка.  Смысл макета
+/// печати именно здесь (§5.6).
+class MxlFillDialog : public QDialog {
+    Q_OBJECT
+
+public:
+    MxlFillDialog(v8::mxl::CellFill fill, const QString& text, const QString& details,
+                  QWidget* parent = nullptr);
+
+    v8::mxl::CellFill fill() const;
+    QString text() const;
+    QString details() const;
+
+private:
+    QRadioButton* text_ = nullptr;
+    QRadioButton* parameter_ = nullptr;
+    QRadioButton* template_ = nullptr;
+    QPlainTextEdit* value_ = nullptr;
+    QLineEdit* details_ = nullptr;
+};
+
+} // namespace v8::mxledit

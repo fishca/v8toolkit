@@ -205,7 +205,7 @@ V8_TEST(mxl_edit_intern_keeps_unknown_bits) {
     const v8::mxl::CellFormat* stored = session.document().formatAt(index);
     CHECK(stored != nullptr);
     CHECK_EQ(stored->font, 1);
-    CHECK_EQ(stored->hAlign, 6); // бит 8 остался
+    CHECK_EQ(stored->hAlign, 6);  // бит 8 остался
     CHECK(stored->hasRawBit(20)); // незнакомый бит 20 пережил правку
     CHECK_EQ(stored->rawBitValue(20), 1);
     CHECK_EQ(stored->rawBitValue(2), 0); // рамка с значением 0 тоже
@@ -627,4 +627,56 @@ V8_TEST(mxl_edit_mark_saved_clears_dirty) {
     session.markSaved(std::vector<std::uint8_t>{1, 2, 3});
     CHECK(!session.dirty());
     CHECK_EQ(session.originalBytes().size(), 3u);
+}
+
+V8_TEST(mxl_edit_snapshot_restores_cell_text) {
+    // Снимок участка — основа отмены правки в редакторе: правка одной ячейки
+    // копирует одну строку, а не документ (§5.9 плана).
+    v8::mxl::EditSession session = createGrid(3, 2);
+    CHECK(session.setText({1, 0}, u"было", nullptr));
+    const v8::mxl::DocumentSnapshot before = session.snapshot(1, 1);
+    CHECK(session.setText({1, 0}, u"стало", nullptr));
+    const v8::mxl::DocumentSnapshot after = session.snapshot(1, 1);
+    CHECK_EQ(before.rows.size(), 1u);
+
+    CHECK(session.restore(before, nullptr));
+    CHECK(session.document().cellAt(1, 0) != nullptr);
+    CHECK_EQ(session.document().cellAt(1, 0)->text, u"было");
+    CHECK(session.restore(after, nullptr));
+    CHECK_EQ(session.document().cellAt(1, 0)->text, u"стало");
+}
+
+V8_TEST(mxl_edit_snapshot_restores_removed_rows) {
+    // Удаление строк меняет номера всех строк ниже: снимок хвоста возвращает и
+    // содержимое, и нумерацию — иначе отмена «съехала» бы на строку.
+    v8::mxl::EditSession session = createGrid(4, 1);
+    CHECK(session.setText({0, 0}, u"первая", nullptr));
+    CHECK(session.setText({2, 0}, u"третья", nullptr));
+    const v8::mxl::DocumentSnapshot before = session.snapshot(1, v8::mxl::kToEndOfDocument);
+    CHECK(session.removeRows(1, 1, nullptr));
+    CHECK(session.document().cellAt(1, 0) != nullptr);
+    CHECK_EQ(session.document().cellAt(1, 0)->text, u"третья");
+
+    CHECK(session.restore(before, nullptr));
+    CHECK(session.document().cellAt(1, 0) == nullptr);
+    CHECK(session.document().cellAt(2, 0) != nullptr);
+    CHECK_EQ(session.document().cellAt(2, 0)->text, u"третья");
+    CHECK_EQ(session.document().rows.size(), 4u);
+}
+
+V8_TEST(mxl_edit_snapshot_restores_merges_and_areas) {
+    v8::mxl::EditSession session = createGrid(3, 3);
+    v8::mxl::NamedArea area;
+    area.name = u"Шапка";
+    area.type = v8::mxl::NamedArea::Type::Rows;
+    area.top = 0;
+    area.bottom = 0;
+    CHECK(session.addArea(area, nullptr));
+    const v8::mxl::DocumentSnapshot before = session.snapshot(0, -1);
+    CHECK(session.merge({0, 0}, {0, 1}, nullptr));
+    CHECK(session.removeArea(u"Шапка", nullptr));
+    CHECK(session.restore(before, nullptr));
+    CHECK(session.document().merges.empty());
+    CHECK_EQ(session.document().namedAreas.size(), 1u);
+    CHECK_EQ(session.document().namedAreas.front().name, u"Шапка");
 }

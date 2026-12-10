@@ -37,6 +37,7 @@
 #include "formui/form_theme.h"
 #include "formui/gallery.h"
 #include "main_window.h"
+#include "mxledit/mxl_editor.h"
 #include "object_dialog.h"
 #include "shell/build_info.h"
 #include "shell/theme.h"
@@ -173,6 +174,7 @@ int main(int argc, char** argv) {
     const bool automatedRun =
         arguments.contains(QStringLiteral("--screenshot")) ||
         arguments.contains(QStringLiteral("--form-preview-screenshot")) ||
+        arguments.contains(QStringLiteral("--mxl-preview-screenshot")) ||
         arguments.contains(QStringLiteral("--gallery-screenshot")) ||
         arguments.contains(QStringLiteral("--dialog-screenshot")) ||
         arguments.contains(QStringLiteral("--menu-screenshot")) ||
@@ -212,6 +214,12 @@ int main(int argc, char** argv) {
             // пытался открыть PNG или TSV как элемент конфигурации.
             argument == QStringLiteral("--form-preview-screenshot") ||
             argument == QStringLiteral("--form-preview-dump") ||
+            // Макет MXL: путь снимка и таблицы раскладки — тоже со значением.
+            argument == QStringLiteral("--open-mxl") ||
+            argument == QStringLiteral("--mxl-cell") ||
+            argument == QStringLiteral("--mxl-save") ||
+            argument == QStringLiteral("--mxl-preview-screenshot") ||
+            argument == QStringLiteral("--mxl-dump") ||
             argument == QStringLiteral("--designer-select") ||
             argument == QStringLiteral("--designer-filter") ||
             argument == QStringLiteral("--form-filter")) {
@@ -784,6 +792,50 @@ int main(int argc, char** argv) {
         window.openTemplateByName(arguments.at(templateIndex + 1), arguments.at(templateIndex + 2));
     }
 
+    // `--open-mxl <файл.mxl>` открывает макет в редакторе: сетка, панель
+    // формата, undo — тот же путь, что у пункта меню «Открыть макет…».
+    const int mxlIndex = arguments.indexOf(QStringLiteral("--open-mxl"));
+    if (mxlIndex >= 0 && mxlIndex + 1 < arguments.size()) {
+        window.openMxlFile(arguments.at(mxlIndex + 1));
+    }
+    if (arguments.contains(QStringLiteral("--new-mxl"))) {
+        window.newMxlDocument();
+    }
+    // `--mxl-cell A1` ставит выделение: снимок описывает конкретную ячейку.
+    const int mxlCellIndex = arguments.indexOf(QStringLiteral("--mxl-cell"));
+    if (mxlCellIndex >= 0 && mxlCellIndex + 1 < arguments.size()) {
+        if (v8::mxledit::MxlEditor* editor = window.currentMxlEditor()) {
+            editor->goTo(arguments.at(mxlCellIndex + 1));
+        }
+    }
+    // `--mxl-set A1 <текст>` и `--mxl-save <файл>` — сценарий приёмки без
+    // человека: правка ячейки тем же путём, что у мыши и клавиатуры, и запись.
+    // Так проверяется сохранение: нетронутый макет обязан дать те же байты.
+    const int mxlSetIndex = arguments.indexOf(QStringLiteral("--mxl-set"));
+    if (mxlSetIndex >= 0 && mxlSetIndex + 2 < arguments.size()) {
+        if (v8::mxledit::MxlEditor* editor = window.currentMxlEditor()) {
+            int row = 0;
+            int column = 0;
+            if (v8::mxledit::parseCellName(arguments.at(mxlSetIndex + 1), &row, &column, nullptr,
+                                           nullptr)) {
+                editor->canvas()->selectCell(row, column);
+                editor->canvas()->setFill(v8::mxl::CellFill::Text,
+                                          arguments.at(mxlSetIndex + 2), QString());
+            }
+        }
+    }
+    const int mxlSaveIndex = arguments.indexOf(QStringLiteral("--mxl-save"));
+    if (mxlSaveIndex >= 0 && mxlSaveIndex + 1 < arguments.size()) {
+        if (v8::mxledit::MxlEditor* editor = window.currentMxlEditor()) {
+            QString error;
+            if (!editor->saveAs(arguments.at(mxlSaveIndex + 1), &error)) {
+                qWarning("v8designer: макет не сохранён в %s: %s",
+                         qUtf8Printable(arguments.at(mxlSaveIndex + 1)),
+                         qUtf8Printable(error));
+            }
+        }
+    }
+
     // `--gallery` открывает галерею собственных контролов формы — тот же
     // экран, что пункт меню «Вид», но из командной строки: так снимаются
     // снимки для документации.  `--gallery-screenshot <файл>` снимает всю
@@ -808,6 +860,16 @@ int main(int argc, char** argv) {
     // формы: геометрия раскладки сверяется с окном 1С числами, а не на глаз.
     const int formPreviewDumpIndex =
         arguments.indexOf(QStringLiteral("--form-preview-dump"));
+    // `--mxl-preview-screenshot <файл>` и `--mxl-dump <файл>` — то же для
+    // редактора макета: снимок сетки и таблица раскладки ячеек.  `--mxl-save`
+    // без них — скриптовый прогон: работу сделали и закрываемся, иначе прогон
+    // ждал бы человека у окна.
+    const int mxlShotIndex = arguments.indexOf(QStringLiteral("--mxl-preview-screenshot"));
+    const int mxlDumpIndex = arguments.indexOf(QStringLiteral("--mxl-dump"));
+    if (mxlSaveIndex >= 0 && mxlShotIndex < 0 && mxlDumpIndex < 0 &&
+        !arguments.contains(QStringLiteral("--screenshot"))) {
+        QTimer::singleShot(150, &application, &QCoreApplication::quit);
+    }
     // `--dialog-screenshot <вид> <файл>` — снимок диалога в текущей половине
     // оформления: у диалогов нет своих QSS, их рисует тема Qlementine, и
     // проверить это на снимке нужно так же, как меню и галерею.
@@ -991,6 +1053,44 @@ int main(int argc, char** argv) {
                 qWarning("v8designer: снимок формы не записан в %s %s: %s",
                          qUtf8Printable(path), qUtf8Printable(dumpPath),
                          qUtf8Printable(failure));
+            }
+            QCoreApplication::quit();
+        });
+    } else if ((mxlShotIndex >= 0 && mxlShotIndex + 1 < arguments.size()) ||
+               (mxlDumpIndex >= 0 && mxlDumpIndex + 1 < arguments.size())) {
+        // Снимок и таблица раскладки макета снимаются в одном проходе: числа и
+        // картинка описывают одно и то же состояние сетки.
+        const QString path = mxlShotIndex >= 0 ? arguments.at(mxlShotIndex + 1) : QString();
+        const QString dumpPath = mxlDumpIndex >= 0 ? arguments.at(mxlDumpIndex + 1) : QString();
+        QTimer::singleShot(800, &application, [&window, path, dumpPath] {
+            QString failure;
+            v8::mxledit::MxlEditor* editor = window.currentMxlEditor();
+            if (editor == nullptr) {
+                failure = QStringLiteral("редактор макета не открыт");
+            } else {
+                if (!dumpPath.isEmpty()) {
+                    QFile file(dumpPath);
+                    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                        failure = file.errorString();
+                    } else {
+                        file.write(editor->dump().toUtf8());
+                    }
+                }
+                if (!path.isEmpty()) {
+                    const QPixmap pixmap = editor->grab();
+                    if (pixmap.isNull()) {
+                        failure = QStringLiteral("редактор макета не отрисован");
+                    } else {
+                        QImageWriter writer(path);
+                        if (!writer.write(pixmap.toImage())) {
+                            failure = writer.errorString();
+                        }
+                    }
+                }
+            }
+            if (!failure.isEmpty()) {
+                qWarning("v8designer: снимок макета не записан в %s %s: %s", qUtf8Printable(path),
+                         qUtf8Printable(dumpPath), qUtf8Printable(failure));
             }
             QCoreApplication::quit();
         });

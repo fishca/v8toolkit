@@ -42,7 +42,20 @@ add_executable(v8_designer_tests
     ../src/formui/form_fields.cpp
     ../src/formui/form_buttons.cpp
     ../src/formui/form_containers.cpp
-    ../src/formui/form_indicators.cpp)
+    ../src/formui/form_indicators.cpp
+    test_mxl_editor.cpp
+    ../src/mxledit/mxl_layout.cpp
+    ../src/mxledit/mxl_layout.h
+    ../src/mxledit/mxl_render.cpp
+    ../src/mxledit/mxl_render.h
+    ../src/mxledit/mxl_canvas.cpp
+    ../src/mxledit/mxl_canvas.h
+    ../src/mxledit/mxl_format_bar.cpp
+    ../src/mxledit/mxl_format_bar.h
+    ../src/mxledit/mxl_editor.cpp
+    ../src/mxledit/mxl_editor.h
+    ../src/mxledit/mxl_dialogs.cpp
+    ../src/mxledit/mxl_dialogs.h)
 
 target_include_directories(v8_designer_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/tests
@@ -50,7 +63,8 @@ target_include_directories(v8_designer_tests PRIVATE
     # Подпись сборки генерируется при настройке в каталог приложения.
     ${V8_BUILD_STAMP_DIR})
 
-target_link_libraries(v8_designer_tests PRIVATE v8::formdesign v8::metadata Qt6::Widgets)
+target_link_libraries(v8_designer_tests PRIVATE v8::formdesign v8::metadata v8::mxl
+    Qt6::Widgets)
 if(WIN32)
     target_link_libraries(v8_designer_tests PRIVATE dwmapi)
 endif()

@@ -1,0 +1,42 @@
+#pragma once
+
+#include <QPainter>
+#include <QRectF>
+#include <QString>
+
+#include "mxledit/mxl_layout.h"
+#include "v8/mxl/mxl_document.h"
+
+namespace v8::mxledit {
+
+/// Отрисовка табличного документа в координатах документа: ячейки,
+/// объединения, рамки, сетка и именованные области.  Геометрия приходит из
+/// `MxlLayout`, поэтому просмотр (`mxl_view.cpp`) и редактор
+/// (`mxl_canvas.cpp`) рисуют один и тот же лист одними и теми же числами.
+/// Перенесено из `MxlRenderer` просмотра (порт qtv8reader, MIT).
+class MxlRenderer {
+public:
+    /// Раскладка и документ живут у владельца: просмотр и редактор сами
+    /// решают, когда их заменить, и вызывают `setLayout` после замены.
+    void setLayout(const MxlLayout* layout) {
+        layout_ = layout;
+    }
+    const MxlLayout* layout() const {
+        return layout_;
+    }
+
+    /// Видимая часть листа: ячейки, объединения и (по флагу) области.
+    void draw(QPainter& painter, const QRectF& visible, bool showNamedAreas,
+              const QString& activeArea) const;
+    /// Сетка пустых ячеек поверх/под содержимым.
+    void drawGrid(QPainter& painter, const QRectF& visible) const;
+
+private:
+    void drawCell(QPainter& painter, int rowIndex, int column, const v8::mxl::Merge* merge,
+                  const v8::mxl::Cell* cell, const v8::mxl::CellFormat* format) const;
+    void drawNamedAreas(QPainter& painter, const QRectF& visible, const QString& activeArea) const;
+
+    const MxlLayout* layout_ = nullptr;
+};
+
+} // namespace v8::mxledit

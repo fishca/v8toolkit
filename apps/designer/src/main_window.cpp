@@ -82,6 +82,7 @@
 #include "formui/form_pictures.h"
 #include "formui/gallery.h"
 #include "metadata_icons.h"
+#include "mxledit/mxl_editor.h"
 #include "mxl_view.h"
 #include "object_palette.h"
 #include "object_inspector.h"
@@ -604,6 +605,26 @@ void MainWindow::buildMenu() {
     closeFormAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+W")));
     connect(closeFormAction_, &QAction::triggered, this, [this] { closeCurrentForm(); });
 
+    // Макет MXL открывается и сохраняется файлом: правка в базе появится в P6
+    // плана макетов, а без вкладки редактора проверить сетку нечем.
+    fileMenu->addSeparator();
+    newMxlAction_ = fileMenu->addAction(QStringLiteral("Новый макет"));
+    newMxlAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+M")));
+    connect(newMxlAction_, &QAction::triggered, this, [this] { newMxlDocument(); });
+    openMxlAction_ = fileMenu->addAction(QStringLiteral("Открыть макет…"));
+    openMxlAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+M")));
+    connect(openMxlAction_, &QAction::triggered, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(
+            this, QStringLiteral("Открыть макет"), QString(),
+            QStringLiteral("Макеты 1С (*.mxl);;Все файлы (*)"));
+        if (!path.isEmpty()) {
+            openMxlFile(path);
+        }
+    });
+    saveMxlAction_ = fileMenu->addAction(QStringLiteral("Сохранить макет"));
+    saveMxlAction_->setEnabled(false);
+    connect(saveMxlAction_, &QAction::triggered, this, [this] { saveCurrentMxl(); });
+
     fileMenu->addSeparator();
     QAction* openAction = fileMenu->addAction(QStringLiteral("Открыть файл базы 1CD…"));
     openAction->setShortcut(QKeySequence::Open);
@@ -626,6 +647,10 @@ void MainWindow::buildMenu() {
     undoFormAction_ = editMenu->addAction(QStringLiteral("Отменить"));
     undoFormAction_->setShortcut(QKeySequence::Undo);
     connect(undoFormAction_, &QAction::triggered, this, [this] {
+        if (v8::mxledit::MxlEditor* editor = currentMxlEditor()) {
+            editor->undo();
+            return;
+        }
         if (auto* designer = currentDesigner()) {
             designer->undo();
         }
@@ -633,6 +658,10 @@ void MainWindow::buildMenu() {
     redoFormAction_ = editMenu->addAction(QStringLiteral("Повторить"));
     redoFormAction_->setShortcut(QKeySequence::Redo);
     connect(redoFormAction_, &QAction::triggered, this, [this] {
+        if (v8::mxledit::MxlEditor* editor = currentMxlEditor()) {
+            editor->redo();
+            return;
+        }
         if (auto* designer = currentDesigner()) {
             designer->redo();
         }
@@ -1045,6 +1074,29 @@ void MainWindow::buildCentralWidget() {
 
     connect(tabs_, &DocumentArea::tabCloseRequested, this, [this](QWidget* widget) {
         if (widget == nullptr || widget == moduleTab_) {
+            return;
+        }
+        if (v8::mxledit::MxlEditor* editor = mxlEditors_.value(widget)) {
+            // Редактор макета проверяет несохранённые правки сам: файл может
+            // быть не выбран ни разу.
+            if (!maybeCloseMxlEditor(editor)) {
+                return;
+            }
+            const int index = tabs_->indexOf(widget);
+            if (index >= 0) {
+                tabs_->removeTab(index);
+            }
+            for (auto it = contentTabs_.begin(); it != contentTabs_.end(); ++it) {
+                if (it.value() == widget) {
+                    contentTabs_.erase(it);
+                    break;
+                }
+            }
+            mxlEditors_.remove(widget);
+            detachDocumentPanels(widget);
+            widget->deleteLater();
+            updateDesignerActions();
+            updateDocumentPanels();
             return;
         }
         if (FormDesigner* designer = designerTabs_.value(widget)) {
@@ -7270,6 +7322,27 @@ void MainWindow::closeDesigner(FormDesigner* designer) {
 }
 
 void MainWindow::closeCurrentForm() {
+    if (v8::mxledit::MxlEditor* editor = currentMxlEditor()) {
+        if (!maybeCloseMxlEditor(editor)) {
+            return;
+        }
+        const int index = tabs_->indexOf(editor);
+        if (index >= 0) {
+            tabs_->removeTab(index);
+        }
+        for (auto it = contentTabs_.begin(); it != contentTabs_.end(); ++it) {
+            if (it.value() == editor) {
+                contentTabs_.erase(it);
+                break;
+            }
+        }
+        mxlEditors_.remove(editor);
+        detachDocumentPanels(editor);
+        editor->deleteLater();
+        updateDesignerActions();
+        updateDocumentPanels();
+        return;
+    }
     if (auto* designer = currentDesigner()) {
         closeDesigner(designer);
     }
@@ -7401,6 +7474,8 @@ void MainWindow::updateDesignerActions() {
     FormDesigner* designer = currentDesigner();
     const bool active = designer != nullptr;
     const bool hasSelection = active && designer->hasSelection();
+    v8::mxledit::MxlEditor* mxlEditor = currentMxlEditor();
+    const bool mxlActive = mxlEditor != nullptr;
     // Ctrl+S один: когда открыта вкладка модуля, он принадлежит ей, иначе —
     // форме.  Оба одновременно включёнными быть не могут.
     const bool moduleTab = tabs_ != nullptr && tabs_->currentWidget() != nullptr &&
@@ -7411,6 +7486,28 @@ void MainWindow::updateDesignerActions() {
     }
     if (saveFormAction_ != nullptr) {
         saveFormAction_->setEnabled(active && !moduleTab);
+    }
+    if (saveMxlAction_ != nullptr) {
+        saveMxlAction_->setEnabled(mxlActive);
+    }
+    if (mxlActive) {
+        // У вкладки макета «Отменить» и «Повторить» — её undo-стек, а не формы.
+        if (undoFormAction_ != nullptr) {
+            undoFormAction_->setEnabled(mxlEditor->canUndo());
+        }
+        if (redoFormAction_ != nullptr) {
+            redoFormAction_->setEnabled(mxlEditor->canRedo());
+        }
+        if (closeFormAction_ != nullptr) {
+            closeFormAction_->setEnabled(true);
+        }
+        if (deleteFormAction_ != nullptr) {
+            deleteFormAction_->setEnabled(false);
+        }
+        if (duplicateFormAction_ != nullptr) {
+            duplicateFormAction_->setEnabled(false);
+        }
+        return;
     }
     if (saveFormAsAction_ != nullptr) {
         saveFormAsAction_->setEnabled(active);
@@ -7435,6 +7532,12 @@ void MainWindow::updateDesignerActions() {
 void MainWindow::closeEvent(QCloseEvent* event) {
     for (FormDesigner* designer : designerTabs_) {
         if (!maybeCloseDesigner(designer)) {
+            event->ignore();
+            return;
+        }
+    }
+    for (v8::mxledit::MxlEditor* editor : mxlEditors_) {
+        if (!maybeCloseMxlEditor(editor)) {
             event->ignore();
             return;
         }
@@ -9171,6 +9274,140 @@ void MainWindow::openTemplateTab(const QString& title, const QString& elementNam
     layout->addWidget(hint);
     layout->addWidget(edit, 1);
     addContentTab(elementName, title, page);
+}
+
+v8::mxledit::MxlEditor* MainWindow::currentMxlEditor() const {
+    if (tabs_ == nullptr || tabs_->currentWidget() == nullptr) {
+        return nullptr;
+    }
+    return mxlEditors_.value(tabs_->currentWidget(), nullptr);
+}
+
+bool MainWindow::openMxlFile(const QString& path) {
+    const QString key = QStringLiteral("mxl:") + QFileInfo(path).absoluteFilePath();
+    if (QWidget* existing = contentTabs_.value(key)) {
+        tabs_->setCurrentWidget(existing);
+        statusBar()->showMessage(QStringLiteral("Открыт макет: ") + path);
+        return true;
+    }
+    auto* editor = new v8::mxledit::MxlEditor(tabs_);
+    QString error;
+    if (!editor->loadFile(path, &error)) {
+        editor->deleteLater();
+        // Диалог здесь не годится: `--open-mxl` идёт без человека у экрана,
+        // модальное окно остановило бы прогон.
+        appendOutput(QStringLiteral("Макет не открыт: %1\n%2").arg(path, error));
+        statusBar()->showMessage(QStringLiteral("Макет не открыт: ") + error, 6000);
+        return false;
+    }
+    addMxlEditorTab(editor, key);
+    statusBar()->showMessage(QStringLiteral("Открыт макет: ") + path);
+    return true;
+}
+
+void MainWindow::newMxlDocument() {
+    auto* editor = new v8::mxledit::MxlEditor(tabs_);
+    editor->newDocument(20, 10);
+    addMxlEditorTab(editor, QStringLiteral("mxl:new:%1").arg(++mxlNewCounter_));
+    statusBar()->showMessage(QStringLiteral("Новый макет"));
+}
+
+void MainWindow::addMxlEditorTab(v8::mxledit::MxlEditor* editor, const QString& key) {
+    if (editor == nullptr) {
+        return;
+    }
+    const int index = tabs_->addTab(editor, editor->displayTitle());
+    contentTabs_.insert(key, editor);
+    mxlEditors_.insert(editor, editor);
+    tabs_->setTabToolTip(index, editor->filePath().isEmpty() ? QStringLiteral("Новый макет")
+                                                           : editor->filePath());
+    if (QMdiSubWindow* sub = tabs_->subWindowFor(editor)) {
+        sub->showMaximized();
+    }
+    const auto updateTab = [this, editor] {
+        const int position = tabs_->indexOf(editor);
+        if (position >= 0) {
+            tabs_->setTabText(position, editor->displayTitle());
+        }
+    };
+    connect(editor, &v8::mxledit::MxlEditor::titleChanged, this, updateTab);
+    connect(editor, &v8::mxledit::MxlEditor::dirtyChanged, this, [this, updateTab](bool) {
+        updateTab();
+        updateDesignerActions();
+    });
+    connect(editor, &v8::mxledit::MxlEditor::statusMessage, this, [this](const QString& text) {
+        statusBar()->showMessage(text, 6000);
+    });
+    connect(editor, &v8::mxledit::MxlEditor::canUndoChanged, this,
+            [this](bool) { updateDesignerActions(); });
+    connect(editor, &v8::mxledit::MxlEditor::canRedoChanged, this,
+            [this](bool) { updateDesignerActions(); });
+    tabs_->setCurrentWidget(editor);
+    editor->focusCanvas();
+    updateDesignerActions();
+    updateDocumentPanels();
+}
+
+bool MainWindow::saveMxlEditor(v8::mxledit::MxlEditor* editor) {
+    if (editor == nullptr) {
+        return false;
+    }
+    QString error;
+    if (editor->filePath().isEmpty()) {
+        QString suggested = editor->displayTitle();
+        suggested.remove(QLatin1Char('*'));
+        suggested = suggested.trimmed();
+        if (!suggested.endsWith(QStringLiteral(".mxl"), Qt::CaseInsensitive)) {
+            suggested += QStringLiteral(".mxl");
+        }
+        const QString path = QFileDialog::getSaveFileName(
+            this, QStringLiteral("Сохранить макет"), suggested,
+            QStringLiteral("Макеты 1С (*.mxl);;Все файлы (*)"));
+        if (path.isEmpty()) {
+            return false;
+        }
+        if (!editor->saveAs(path, &error)) {
+            appendOutput(error);
+            return false;
+        }
+        const int index = tabs_->indexOf(editor);
+        if (index >= 0) {
+            tabs_->setTabToolTip(index, path);
+        }
+        return true;
+    }
+    if (!editor->save(&error)) {
+        appendOutput(error);
+        return false;
+    }
+    return true;
+}
+
+bool MainWindow::saveCurrentMxl() {
+    return saveMxlEditor(currentMxlEditor());
+}
+
+bool MainWindow::maybeCloseMxlEditor(v8::mxledit::MxlEditor* editor) {
+    if (editor == nullptr || !editor->isDirty()) {
+        return true;
+    }
+    QMessageBox box(
+        QMessageBox::Question, QStringLiteral("Несохранённый макет"),
+        QStringLiteral("Макет «%1» изменён. Сохранить изменения?").arg(editor->displayTitle()),
+        QMessageBox::NoButton, this);
+    QAbstractButton* save = box.addButton(QStringLiteral("Сохранить"), QMessageBox::AcceptRole);
+    QAbstractButton* discard =
+        box.addButton(QStringLiteral("Не сохранять"), QMessageBox::DestructiveRole);
+    QAbstractButton* cancel = box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(qobject_cast<QPushButton*>(save));
+    box.exec();
+    if (box.clickedButton() == cancel || box.clickedButton() == nullptr) {
+        return false;
+    }
+    if (box.clickedButton() == discard) {
+        return true;
+    }
+    return saveMxlEditor(editor);
 }
 
 void MainWindow::openExchangePlanCommandModule(int categoryIndex, int objectIndex,

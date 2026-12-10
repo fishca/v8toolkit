@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -30,6 +31,30 @@ struct CellAddress {
     }
     bool operator!=(const CellAddress& other) const {
         return !(*this == other);
+    }
+};
+
+// «До конца документа» для `EditSession::snapshot`: операция сдвигает номера
+// строк, и отменить её, не вернув хвост, нельзя.
+inline constexpr int kToEndOfDocument = std::numeric_limits<int>::max();
+
+// Снимок участка документа для отмены правки (§5.9 плана).  Хранит только
+// затронутые строки и общие списки — это то, что меняет любая операция, —
+// поэтому правка одной ячейки копирует одну строку, а не документ.
+struct DocumentSnapshot {
+    int firstRow = 0;
+    // Последняя строка участка включительно; `kToEndOfDocument` — весь хвост.
+    int lastRow = -1;
+    std::vector<Row> rows;
+    std::vector<Merge> merges;
+    std::vector<NamedArea> namedAreas;
+    PrintSettings printSettings;
+    ColumnGroup defaultGroup;
+    std::vector<ColumnGroup> extraGroups;
+    std::vector<std::pair<int, int>> rowGroups;
+
+    bool toEnd() const {
+        return lastRow == kToEndOfDocument;
     }
 };
 
@@ -69,6 +94,11 @@ struct FormatPatch {
     std::optional<std::uint32_t> textColor;
     std::optional<std::uint32_t> fillColor;
     std::optional<std::uint32_t> patternColor;
+    // Вернуть цвет в «Авто»: у ячейки цвет снимается, а не заменяется другим
+    // (диалог формата должен уметь и это).
+    bool clearTextColor = false;
+    bool clearFillColor = false;
+    bool clearPatternColor = false;
     std::optional<int> pattern; // 0…17; 255 — узора нет
     std::optional<int> horizontalAlign;
     std::optional<int> verticalAlign;
@@ -85,7 +115,8 @@ struct FormatPatch {
     bool empty() const {
         return !fontFamilySet && !fontSizeSet && !bold.has_value() && !italic.has_value() &&
                !underline.has_value() && !strikeout.has_value() && !textColor.has_value() &&
-               !fillColor.has_value() && !patternColor.has_value() && !pattern.has_value() &&
+               !fillColor.has_value() && !patternColor.has_value() && !clearTextColor &&
+               !clearFillColor && !clearPatternColor && !pattern.has_value() &&
                !horizontalAlign.has_value() && !verticalAlign.has_value() &&
                !textControl.has_value() && !orientation.has_value() &&
                !borders.setsAnything() && !numberSet && !clearNumberFormat &&
@@ -188,6 +219,23 @@ public:
     bool addArea(NamedArea area, std::u16string* error);
     bool removeArea(std::u16string_view name, std::u16string* error);
     bool setPrintSettings(const PrintSettings& settings, std::u16string* error);
+
+    // --- отмена правки ------------------------------------------------------
+
+    // Снимок участка: строки [firstRow, lastRow] и общие списки.  Интервал,
+    // который меняет операция, задаёт вызывающий; для операций, сдвигающих
+    // номера строк, берётся `kToEndOfDocument`.
+    DocumentSnapshot snapshot(int firstRow, int lastRow) const;
+    // Вернуть участок: его строки заменяются снимком, общие списки
+    // восстанавливаются.  Таблицы оформления не укорачиваются — записи,
+    // добавленные отменяемой правкой, остаются неиспользованными.
+    bool restore(const DocumentSnapshot& snapshot, std::u16string* error);
+
+    // Правки отменены обратно до исходного состояния: `toBytes` снова отдаёт
+    // байты, как пришли (§5.4).
+    void markClean() {
+        dirty_ = false;
+    }
 
 private:
     Row& ensureRow(int index);

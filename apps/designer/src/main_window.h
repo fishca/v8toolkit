@@ -36,6 +36,10 @@ struct Item;
 struct ObjectInfo;
 }
 
+namespace v8::mxledit {
+class MxlEditor;
+}
+
 class FormDesigner;
 class FormInspector;
 class FormView;
@@ -100,6 +104,16 @@ public:
 
     /// Opens a template of a metadata object by names (`--open-template`).
     bool openTemplateByName(const QString& objectQuery, const QString& templateQuery);
+
+    /// Открывает файл макета `.mxl` в редакторе (`--open-mxl`, меню «Файл»).
+    /// Возвращает false и пишет причину в «Сообщения», если файл не макет.
+    bool openMxlFile(const QString& path);
+    /// Новый макет в редакторе (`--new-mxl`, меню «Файл»).
+    void newMxlDocument();
+    /// Действующий редактор макета (nullptr, если активна другая вкладка).
+    v8::mxledit::MxlEditor* currentMxlEditor() const;
+    /// Сохраняет действующий макет; false — отмена выбора файла или ошибка.
+    bool saveCurrentMxl();
 
     /// Открывает вкладку «Элементы управления» с галереей собственных
     /// контролов формы; пункт меню «Вид» и `--gallery` ведут сюда же.
@@ -444,6 +458,13 @@ private:
     /// templates are shown as a hex preview.
     void openTemplateTab(const QString& title, const QString& elementName,
                          const std::vector<std::uint8_t>& payload);
+    /// Ставит вкладку редактора макета на рабочую область и подписывается на
+    /// её сообщения: заголовок с пометкой правки, статус, undo.
+    void addMxlEditorTab(v8::mxledit::MxlEditor* editor, const QString& key);
+    /// Спрашивает о несохранённых правках макета; false — закрывать нельзя.
+    bool maybeCloseMxlEditor(v8::mxledit::MxlEditor* editor);
+    /// Сохранение конкретного редактора: файл уже выбран или спрашивается.
+    bool saveMxlEditor(v8::mxledit::MxlEditor* editor);
     /// Adds (or activates) a content tab keyed by `key`; returns the widget.
     QWidget* addContentTab(const QString& key, const QString& title, QWidget* content);
     /// Shows a read-only message in a content tab, e.g. why a form cannot be
@@ -640,6 +661,13 @@ private:
     /// при открытии другого `.cf`/`.1CD`.
     QHash<QWidget*, FormDesigner*> designerTabs_;
     QHash<QString, FormDesigner*> designerPaths_;
+    /// Вкладки редактора макета (P5).  Они тоже не принадлежат базе: макет
+    /// открывается из файла и в файл сохраняется.
+    QHash<QWidget*, v8::mxledit::MxlEditor*> mxlEditors_;
+    QAction* newMxlAction_ = nullptr;
+    QAction* openMxlAction_ = nullptr;
+    QAction* saveMxlAction_ = nullptr;
+    int mxlNewCounter_ = 0;
     QHash<QWidget*, QPlainTextEdit*> moduleTabEditors_;
     QHash<QWidget*, CatalogModuleBinding> moduleBindings_;
     QHash<QWidget*, bool> moduleDirty_;

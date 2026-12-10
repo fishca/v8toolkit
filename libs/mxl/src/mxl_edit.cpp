@@ -528,11 +528,20 @@ bool EditSession::applyFormat(CellAddress from, CellAddress to, const FormatPatc
             if (patch.textColor.has_value()) {
                 format.textColor = internRgb(*patch.textColor);
             }
+            if (patch.clearTextColor) {
+                format.textColor = -1;
+            }
             if (patch.fillColor.has_value()) {
                 format.bgColor = internRgb(*patch.fillColor);
             }
+            if (patch.clearFillColor) {
+                format.bgColor = -1;
+            }
             if (patch.patternColor.has_value()) {
                 format.patternColor = internRgb(*patch.patternColor);
+            }
+            if (patch.clearPatternColor) {
+                format.patternColor = -1;
             }
             if (patch.pattern.has_value()) {
                 format.pattern = *patch.pattern;
@@ -1043,6 +1052,64 @@ bool EditSession::setPrintSettings(const PrintSettings& settings, std::u16string
     prepared.valid = true;
     prepared.edited = true;
     document_.printSettings = std::move(prepared);
+    touch();
+    return true;
+}
+
+DocumentSnapshot EditSession::snapshot(int firstRow, int lastRow) const {
+    DocumentSnapshot snapshot;
+    snapshot.firstRow = firstRow;
+    snapshot.lastRow = lastRow;
+    const bool toEnd = lastRow == kToEndOfDocument;
+    for (const Row& row : document_.rows) {
+        if (row.index < firstRow) {
+            continue;
+        }
+        if (!toEnd && row.index > lastRow) {
+            continue;
+        }
+        snapshot.rows.push_back(row);
+    }
+    snapshot.merges = document_.merges;
+    snapshot.namedAreas = document_.namedAreas;
+    snapshot.printSettings = document_.printSettings;
+    snapshot.defaultGroup = document_.defaultGroup;
+    snapshot.extraGroups = document_.extraGroups;
+    snapshot.rowGroups = document_.rowGroups;
+    return snapshot;
+}
+
+bool EditSession::restore(const DocumentSnapshot& snapshot, std::u16string* error) {
+    if (snapshot.firstRow < 0) {
+        return fail(error, u"Снимок участка начинается до первой строки");
+    }
+    const bool toEnd = snapshot.toEnd();
+    document_.rows.erase(
+        std::remove_if(document_.rows.begin(), document_.rows.end(),
+                       [&snapshot, toEnd](const Row& row) {
+                           if (row.index < snapshot.firstRow) {
+                               return false;
+                           }
+                           return toEnd || row.index <= snapshot.lastRow;
+                       }),
+        document_.rows.end());
+    // Строки снимка встают на своё место: после строк, что остались выше
+    // участка, и перед строками, что остались ниже (у ограниченного участка).
+    std::size_t insertAt = 0;
+    while (insertAt < document_.rows.size() &&
+           document_.rows[insertAt].index < snapshot.firstRow) {
+        ++insertAt;
+    }
+    for (std::size_t i = 0; i < snapshot.rows.size(); ++i) {
+        document_.rows.insert(document_.rows.begin() + static_cast<std::ptrdiff_t>(insertAt + i),
+                              snapshot.rows[i]);
+    }
+    document_.merges = snapshot.merges;
+    document_.namedAreas = snapshot.namedAreas;
+    document_.printSettings = snapshot.printSettings;
+    document_.defaultGroup = snapshot.defaultGroup;
+    document_.extraGroups = snapshot.extraGroups;
+    document_.rowGroups = snapshot.rowGroups;
     touch();
     return true;
 }

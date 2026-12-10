@@ -142,6 +142,18 @@ qt_add_executable(v8designer
     src/form_view.h
     src/mxl_view.cpp
     src/mxl_view.h
+    src/mxledit/mxl_layout.cpp
+    src/mxledit/mxl_layout.h
+    src/mxledit/mxl_render.cpp
+    src/mxledit/mxl_render.h
+    src/mxledit/mxl_canvas.cpp
+    src/mxledit/mxl_canvas.h
+    src/mxledit/mxl_format_bar.cpp
+    src/mxledit/mxl_format_bar.h
+    src/mxledit/mxl_editor.cpp
+    src/mxledit/mxl_editor.h
+    src/mxledit/mxl_dialogs.cpp
+    src/mxledit/mxl_dialogs.h
     src/object_palette.cpp
     src/object_palette.h
     src/object_inspector.cpp
