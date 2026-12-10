@@ -993,6 +993,115 @@ V8_TEST(form_xml_parses_column_header_picture) {
 }
 
 
+V8_TEST(form_xml_pages_decorations_and_command_picture) {
+    // Форма «РеализацияТоваровУслуг» из УТ 11.5 (8.3.27): страницы без
+    // закладок (`PagesRepresentation=None`), декорация-картинка с подписью, но
+    // без картинки, красная ссылка `LabelDecoration` и кнопка с
+    // `Representation=Picture`, картинку которой хранит команда.  Без разбора
+    // этих узлов превью рисовало закладки у служебных страниц, подписи вместо
+    // значков и широкие текстовые кнопки (ADR-0170).
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core"
+      xmlns:xr="http://v8.1c.ru/8.3/xcf/readable">
+    <Commands>
+        <Command name="СчитатьКартуЛояльности" id="22">
+            <Title>
+                <v8:item>
+                    <v8:lang>ru</v8:lang>
+                    <v8:content>Считать карту лояльности</v8:content>
+                </v8:item>
+            </Title>
+            <Picture>
+                <xr:Ref>CommonPicture.СчитатьКартуЛояльности</xr:Ref>
+                <xr:LoadTransparent>false</xr:LoadTransparent>
+            </Picture>
+        </Command>
+    </Commands>
+    <ChildItems>
+        <Pages name="Страницы" id="1">
+            <PagesRepresentation>TabsOnTop</PagesRepresentation>
+            <ChildItems>
+                <Page name="СтраницаОсновное" id="2">
+                    <ChildItems>
+                        <Pages name="СтраницыЗаказ" id="3">
+                            <PagesRepresentation>None</PagesRepresentation>
+                            <ChildItems>
+                                <Page name="СтраницаЗаказ" id="4">
+                                    <ChildItems>
+                                        <Button name="СчитатьКартуЛояльностиКлиент" id="5">
+                                            <Representation>Picture</Representation>
+                                            <CommandName>Form.Command.СчитатьКартуЛояльности</CommandName>
+                                        </Button>
+                                        <PictureDecoration name="КартинкаНесколькоСкладов" id="6">
+                                            <Title formatted="false">
+                                                <v8:item>
+                                                    <v8:lang>ru</v8:lang>
+                                                    <v8:content>Картинка несколько складов</v8:content>
+                                                </v8:item>
+                                            </Title>
+                                        </PictureDecoration>
+                                        <LabelDecoration name="ТекстЗапрет" id="7">
+                                            <TextColor>web:FireBrick</TextColor>
+                                            <Title formatted="false">
+                                                <v8:item>
+                                                    <v8:lang>ru</v8:lang>
+                                                    <v8:content>Отгрузка клиенту запрещена</v8:content>
+                                                </v8:item>
+                                            </Title>
+                                            <Hyperlink>true</Hyperlink>
+                                        </LabelDecoration>
+                                    </ChildItems>
+                                </Page>
+                            </ChildItems>
+                        </Pages>
+                    </ChildItems>
+                </Page>
+            </ChildItems>
+        </Pages>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK_EQ(form.commands.size(), 1u);
+    if (form.commands.size() == 1u) {
+        CHECK_EQ(form.commands[0].picture, u"CommonPicture.СчитатьКартуЛояльности");
+    }
+    CHECK_EQ(form.items.size(), 1u);
+    if (form.items.size() != 1u) {
+        return;
+    }
+    const v8::form::Item& pages = form.items[0];
+    CHECK(pages.pagesAsTabs);
+    CHECK_EQ(pages.children.size(), 1u);
+    if (pages.children.size() != 1u) {
+        return;
+    }
+    const v8::form::Item& inner = pages.children[0].children[0];
+    CHECK(!inner.pagesAsTabs);
+    CHECK_EQ(inner.children.size(), 1u);
+    if (inner.children.size() != 1u) {
+        return;
+    }
+    const v8::form::Item& page = inner.children[0];
+    CHECK_EQ(page.children.size(), 3u);
+    if (page.children.size() != 3u) {
+        return;
+    }
+    const v8::form::Item& button = page.children[0];
+    CHECK(button.buttonRepresentation == u"Picture");
+    // Картинка кнопки берётся у команды: своей записи у кнопки нет.
+    CHECK_EQ(button.picture, u"CommonPicture.СчитатьКартуЛояльности");
+    const v8::form::Item& picture = page.children[1];
+    CHECK(picture.pictureDecoration);
+    CHECK(picture.picture.empty());
+    CHECK_EQ(picture.title, u"Картинка несколько складов");
+    const v8::form::Item& label = page.children[2];
+    CHECK(!label.pictureDecoration);
+    CHECK(label.hyperlink);
+    CHECK_EQ(label.textColor, u"web:FireBrick");
+}
+
 V8_TEST(form_xml_writer_updates_extended_properties) {
     const auto path = std::filesystem::temp_directory_path() / "v8_form_writer_props_test.xml";
     std::filesystem::remove(path);

@@ -4,6 +4,7 @@
 #include <vector>
 
 #include <QAbstractButton>
+#include <QColor>
 #include <QDate>
 #include <QLabel>
 #include <QLineEdit>
@@ -27,6 +28,10 @@ public:
     void setBold(bool bold);
     void setMuted(bool muted);
     void setLink(bool link);
+    /// Цвет текста из формы (`<TextColor>`): красный «Отгрузка клиенту
+    /// запрещена», зелёные заголовки разделов.  Невалидный цвет оставляет
+    /// цвет гаммы.
+    void setTextColor(const QColor& color);
 
     /// Заголовок раздела: полужирный кегль формы и акцентный цвет гаммы.
     void setHeading(bool heading);

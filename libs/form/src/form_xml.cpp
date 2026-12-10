@@ -600,6 +600,9 @@ Item parseItem(const Node* node) {
     if (local == u"LabelDecoration" || local == u"PictureDecoration" ||
         local == u"Decoration") {
         item.type = ItemType::Decoration;
+        // Подпись `PictureDecoration` платформа не выводит: если картинки нет,
+        // декорация остаётся пустой, а не текстом.
+        item.pictureDecoration = local == u"PictureDecoration";
         return item;
     }
     return item;
@@ -691,11 +694,20 @@ void applyTitlesFromSchema(Form* form) {
             const std::u16string command = lastSegment(item.commandName);
             if (!command.empty()) {
                 for (const Command& schema : form->commands) {
-                    if (v8::base::equalsIgnoreCase(schema.name, command) &&
-                        !schema.synonym.empty()) {
-                        item.title = schema.synonym;
-                        break;
+                    if (!v8::base::equalsIgnoreCase(schema.name, command)) {
+                        continue;
                     }
+                    if (!schema.synonym.empty()) {
+                        item.title = schema.synonym;
+                    }
+                    // Кнопка с `Representation=Picture` рисует картинку
+                    // команды: собственной у неё нет.
+                    if (item.picture.empty() && !schema.picture.empty() &&
+                        item.buttonRepresentation != u"Text") {
+                        item.picture = schema.picture;
+                        item.pictureTransparent = schema.pictureTransparent;
+                    }
+                    break;
                 }
             }
         }
@@ -796,6 +808,15 @@ bool parseFormXml(std::u16string_view xmlText, Form* form, std::u16string* error
             Command command;
             command.name = child->attributeValue(u"name");
             command.synonym = titleOf(child.get());
+            // `<Picture>` команды: кнопка с `Representation=Picture` рисует
+            // её, хотя собственной картинки не хранит.
+            if (const Node* picture = elementChild(child.get(), u"Picture")) {
+                command.picture = picture->textContent();
+                if (const Node* ref = elementChild(picture, u"Ref")) {
+                    command.picture = ref->textContent();
+                }
+                command.pictureTransparent = boolOf(picture, u"LoadTransparent", false);
+            }
             form->commands.push_back(std::move(command));
         }
     }

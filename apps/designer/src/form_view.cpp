@@ -2897,6 +2897,15 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
             if (child.type != v8::form::ItemType::Button || child.title.empty()) {
                 return;
             }
+            // Стандартная команда «Справка» на панели не выводится: у
+            // платформы её место занимает кнопка «?» справа, а запись
+            // `ФормаСправка` лишь объявляет команду Help.  Без этого в панели
+            // стояла кнопка с техническим именем «ФормаСправка».  `hasHelp`
+            // не ставим: «?» панель добавляет сама, как у клиента.
+            if (child.title == u"ФормаСправка" || child.name == u"ФормаСправка" ||
+                child.commandName.find(u"StandardCommand.Help") != std::u16string::npos) {
+                return;
+            }
             if (child.popup && child.title == u"Еще") {
                 hasMore = true;
                 // «Справка» живёт внутри «Еще» — тогда отдельная кнопка «?»
@@ -3130,16 +3139,30 @@ QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {
     }
     if (isPages(item)) {
         if (!item.pagesAsTabs) {
-            auto* container = new QWidget(previewContent_);
-            auto* inlineLayout = new QVBoxLayout(container);
-            inlineLayout->setContentsMargins(0, 0, 0, 0);
-            inlineLayout->setSpacing(v8::formui::style::kRowGap);
-            for (const v8::form::Item& page : item.children) {
-                if (!page.visible) {
+            // Страницы без закладок — колода: платформа показывает только
+            // текущую страницу, ленты закладок нет.  В определении формы
+            // текущая страница не хранится, поэтому превью берёт первую
+            // видимую — так платформа открывает форму без программного
+            // переключения.
+            const v8::form::Item* page = nullptr;
+            for (const v8::form::Item& candidate : item.children) {
+                if (!candidate.visible || isServiceItem(candidate)) {
                     continue;
                 }
-                addItemsToLayout(inlineLayout, page.children);
+                page = &candidate;
+                break;
             }
+            if (page == nullptr) {
+                return nullptr;
+            }
+            auto* container = new QWidget(previewContent_);
+            auto* pageLayout = new QVBoxLayout(container);
+            pageLayout->setContentsMargins(0, 0, 0, 0);
+            pageLayout->setSpacing(v8::formui::style::kRowGap);
+            // Ориентация страницы (`<Group>` у тега Page) решает, стоит ли
+            // содержимое в строку: у «Страницы заказ» флажок, ссылка на заказ
+            // и «Закрыть заказ» идут одной строкой, как в клиенте.
+            layoutGroupChildren(*page, pageLayout);
             return container;
         }
         auto* tabs = new v8::formui::TabWidget(previewContent_);
@@ -3654,8 +3677,17 @@ QWidget* FormView::buildButtonWidget(const v8::form::Item& item) {
     auto* button = new v8::formui::Button(itemLabel(item), previewContent_);
     button->setKind(item.defaultButton ? v8::formui::Button::Kind::Primary
                                        : v8::formui::Button::Kind::Normal);
-    if (item.buttonRepresentation == u"Picture" && !item.picture.empty()) {
-        button->setGlyph(buttonGlyph(item));
+    if (item.buttonRepresentation == u"Picture") {
+        // `Representation=Picture` — кнопка-значок: картинка своя или из
+        // команды, иначе значок палитры.  Подписи у неё нет, поэтому ширина
+        // 30 px, а не по тексту: «Считать карту лояльности» у клиента УТ —
+        // значок справа от поля «Клиент».
+        const QPixmap picture = itemPicture(item);
+        if (!picture.isNull()) {
+            button->setPixmap(picture);
+        } else {
+            button->setGlyph(buttonGlyph(item));
+        }
         button->setIconOnly(true);
         button->setMinimumWidth(30);
         button->setMaximumWidth(40);
@@ -3831,9 +3863,14 @@ QWidget* FormView::buildTableCommandBarWidget(const v8::form::Item& item) {
 QWidget* FormView::buildDecorationWidget(const v8::form::Item& item) {
     // Декорация-картинка: у 1С это значок без подписи (предупреждение о
     // контрагенте, пиктограмма «Внимание»), поэтому вместо текста рисуется
-    // растром.  Неизвестную картинку показываем пустым местом: выдуманный
-    // значок хуже, чем его отсутствие.
-    if (!item.picture.empty() && item.title.empty()) {
+    // растром.  Заголовок `PictureDecoration` платформа не выводит никогда —
+    // он остаётся только подсказкой, даже если конфигурация его заполнила
+    // («Картинка отгрузка запрещена» в форме реализации УТ), а декорация без
+    // картинки не занимает места.
+    if (item.pictureDecoration) {
+        if (item.picture.empty()) {
+            return nullptr;
+        }
         auto* icon = new v8::formui::Label(QString(), previewContent_);
         // Сначала настоящая картинка конфигурации, затем значок палитры
         // («Внимание»), иначе пустое место (ADR-0135, ADR-0136).
@@ -3851,13 +3888,22 @@ QWidget* FormView::buildDecorationWidget(const v8::form::Item& item) {
             icon->setPixmap(v8::formui::glyphPixmap(glyph, 16));
             icon->setFixedSize(16, 16);
         }
-        icon->setToolTip(toQString(item.picture));
+        icon->setToolTip(item.title.empty() ? toQString(item.picture)
+                                            : toQString(item.title));
         return icon;
     }
     auto* label = new v8::formui::Label(itemLabel(item), previewContent_);
     label->setWordWrap(true);
-    if (!item.title.empty()) {
+    if (item.hyperlink) {
+        // `LabelDecoration` с `<Hyperlink>true</Hyperlink>` — ссылка:
+        // «Отгрузка клиенту запрещена» (красная) и «Декорация валюты»
+        // (синяя) у клиента УТ подчёркнуты и нажаты.
+        label->setLink(true);
+    } else if (!item.title.empty()) {
         label->setBold(true);
+    }
+    if (const QColor color = styleTokenColor(item.textColor); color.isValid()) {
+        label->setTextColor(color);
     }
     return label;
 }

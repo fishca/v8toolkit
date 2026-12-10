@@ -169,6 +169,10 @@ struct Item {
     std::u16string headerPicture;
     /// `<Representation>` кнопки: Picture, PictureAndText, Text, …
     std::u16string buttonRepresentation;
+    /// Декорация-картинка (`PictureDecoration`): подпись у неё платформа не
+    /// выводит никогда — только растр, поэтому пустая картинка не занимает
+    /// места, а заголовок остаётся подсказкой.
+    bool pictureDecoration = false;
     /// Шрифт элемента (`<Font>`); `defined` ложно, если шрифт наследуется.
     FontSpec font;
     /// `<Type>CommandBarButton</Type>` — кнопка командной панели; вложенные
@@ -326,6 +330,11 @@ struct Command {
     /// отдельного поля нет — вид выводится из имени, у XML-выгрузки команда
     /// приходит путём `Form.StandardCommand.<вид>`.
     std::u16string standardCommand;
+    /// Картинка команды (`<Picture>` в XML): у кнопки с
+    /// `Representation=Picture` платформа рисует её, хотя запись кнопки
+    /// картинки не хранит — «Считать карту лояльности» в форме реализации УТ.
+    std::u16string picture;
+    bool pictureTransparent = false;
 };
 
 /// One attribute of the metadata object the form belongs to.  `Form.xml`

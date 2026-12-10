@@ -214,6 +214,15 @@ void Label::setHeading(bool heading) {
     setPalette(colors);
 }
 
+void Label::setTextColor(const QColor& color) {
+    if (!color.isValid()) {
+        return;
+    }
+    QPalette colors = palette();
+    colors.setColor(QPalette::WindowText, color);
+    setPalette(colors);
+}
+
 void Label::setTitle(bool title) {
     setFont(style::font(title ? style::kFontTitlePixels : style::kFontPixels, title));
     QPalette colors = palette();

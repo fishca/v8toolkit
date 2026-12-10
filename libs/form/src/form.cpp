@@ -1445,6 +1445,53 @@ Item parseItem(const TextNode& node) {
             }
             break;
         }
+        // Ориентация страницы переносится в общее поле: раскладка спрашивает
+        // `isHorizontal` у любого элемента, а блока {29,…} обычной группы у
+        // страницы нет.
+        if (item.pageMode >= 0) {
+            item.orientation = item.pageMode == 0 ? 0 : 1;
+        }
+    }
+
+    // Показ страниц: у тега Pages свой блок {4,…}, второе поле которого
+    // 1 — закладки сверху (TabsOnTop), 0 — без закладок (None).  В XML это
+    // `<PagesRepresentation>`; двоичная форма пишет то же число, и от него
+    // зависит, рисует превью ленту закладок или показывает страницу как есть.
+    if (isGroupCode(item.typeCode) && item.groupKind == 3) {
+        for (const TextNode& child : node.children) {
+            if (!child.isList() || child.children.size() < 2) {
+                continue;
+            }
+            if (integerChild(child, 0) != 4) {
+                continue;
+            }
+            const int representation = integerChild(child, 1);
+            if (representation == 0 || representation == 1) {
+                item.pagesAsTabs = representation == 1;
+            }
+            break;
+        }
+    }
+
+    // Видимость группы: после блока свойств идёт список детей — поле 21
+    // хранит их число, дальше пары «коллекция, ребёнок», затем признак
+    // видимости (1 — видна, 0 — скрыта) и два поля 0 и 1.  У полей Visible
+    // стоит на своём смещении, поэтому группа читается этой формулой
+    // (сверено по выгрузке XML формы «РеализацияТоваровУслуг»: 101 группа).
+    // Формула проверена на страницах, странице, обычной группе и группе
+    // кнопок; у подменю и командной панели запись устроена иначе.
+    if (isGroupCode(item.typeCode) && item.groupKind >= 3 && item.groupKind <= 6 &&
+        nameIndex != kNoIndex) {
+        const int childCount = integerChild(node, 21);
+        if (childCount >= 0 && childCount <= 200) {
+            const std::size_t count = static_cast<std::size_t>(childCount);
+            const int visible = integerChild(node, 22 + 2 * count);
+            if ((visible == 0 || visible == 1) &&
+                integerChild(node, 23 + 2 * count) == 0 &&
+                integerChild(node, 24 + 2 * count) == 1) {
+                item.visible = visible != 0;
+            }
+        }
     }
 
     // Таблица тоже ссылается на данные: `{1,{16}}` — реквизит-таблица
@@ -1467,6 +1514,17 @@ Item parseItem(const TextNode& node) {
     if (isDecorationCode(item.typeCode) && nameIndex != kNoIndex) {
         readDecorationGeometry(node, nameIndex, &item);
         item.textColor = colorAt(node, nameIndex + 8);
+        // Вид декорации — то же поле, что код группы у группы (перед именем):
+        // 1 — картинка (`PictureDecoration`), 0 — надпись.  У картинки
+        // платформа не выводит подпись никогда.
+        if (nameIndex > 2) {
+            item.pictureDecoration = integerChild(node, nameIndex - 1) == 1;
+        }
+        // Гиперссылка декорации (`<Hyperlink>true</Hyperlink>`): у «Отгрузки
+        // клиенту запрещена» стоит 1, у соседней картинки — 0.
+        if (integerChild(node, nameIndex + 5) == 1) {
+            item.hyperlink = true;
+        }
     }
 
     // Класс элемента: один и тот же тег Form.xml платформа писала разными
@@ -1739,6 +1797,14 @@ void applyCommandReferences(Form* form) {
                     if (item.buttonRepresentation == u"Picture") {
                         item.commandBarButton = true;
                     }
+                    // Картинка кнопки с `Representation=Picture` живёт в
+                    // команде, а не в записи кнопки: «Считать карту
+                    // лояльности» у клиента УТ — значок 30 px.
+                    if (item.picture.empty() && !command->picture.empty() &&
+                        item.buttonRepresentation != u"Text") {
+                        item.picture = command->picture;
+                        item.pictureTransparent = command->pictureTransparent;
+                    }
                 } else if (item.title.empty()) {
                     // Стандартная команда таблицы: записи в форме нет, 1С
                     // подписывает её по виду команды.
@@ -1955,6 +2021,13 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
                     continue;
                 }
                 command.synonym = localizedText(*entry);
+                // Картинку команды читает тот же разбор, что у кнопки: у
+                // кнопки с Representation=Picture её записи нет, платформа
+                // берёт рисунок у команды.
+                Item pictureProbe;
+                readPicture(*entry, &pictureProbe);
+                command.picture = pictureProbe.picture;
+                command.pictureTransparent = pictureProbe.pictureTransparent;
                 form->commands.push_back(std::move(command));
             }
         }
