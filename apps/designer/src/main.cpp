@@ -41,6 +41,7 @@
 #include "object_dialog.h"
 #include "shell/build_info.h"
 #include "shell/theme.h"
+#include "template_dialog.h"
 #include "v8/base/version.h"
 
 namespace {
@@ -978,6 +979,16 @@ int main(int argc, char** argv) {
                 dialog = attribute;
             } else if (dialogName == QStringLiteral("field")) {
                 dialog = new FormFieldDialog(&window);
+            } else if (dialogName == QStringLiteral("template")) {
+                // Диалог нового макета: у справочника и документа первый макет
+                // создаётся из пустого раздела «Макеты» (ADR-0172).
+                auto* maket = new TemplateDialog(&window);
+                TemplateForm form;
+                form.name = QStringLiteral("ПечатнаяФорма");
+                form.synonym = QStringLiteral("Печатная форма");
+                form.comment = QStringLiteral("Счёт на оплату");
+                maket->setValues(form);
+                dialog = maket;
             }
             QString failure;
             if (dialog == nullptr) {
