@@ -170,6 +170,49 @@ bool openReadWrite(std::fstream& stream, const std::filesystem::path& path) {
 
 } // namespace
 
+bool checkTargetWritable(const std::filesystem::path& target, std::u16string* error) {
+    std::error_code existsCode;
+    if (!std::filesystem::exists(target, existsCode)) {
+        return true; // новый файл: делить его не с кем
+    }
+#if defined(_WIN32)
+    // Эксклюзивное открытие: если файл уже открыт другой программой (1С
+    // держит его без FILE_SHARE_DELETE), Windows отказывает, и мы узнаём об
+    // этом до того, как что-то записали.
+    const HANDLE handle = ::CreateFileW(target.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        const DWORD code = ::GetLastError();
+        if (error != nullptr) {
+            if (code == ERROR_SHARING_VIOLATION || code == ERROR_LOCK_VIOLATION ||
+                code == ERROR_ACCESS_DENIED) {
+                *error = u"Файл базы открыт другой программой: закройте Конфигуратор или "
+                         u"клиент 1С и повторите запись — поверх открытой базы писать нельзя, "
+                         u"она перестанет открываться. Файл: " +
+                         target.u16string();
+            } else {
+                *error = describeIo(target, "Файл базы недоступен для записи: ") + u" (" +
+                         winErrorText(code) + u")";
+            }
+        }
+        return false;
+    }
+    ::CloseHandle(handle);
+    return true;
+#else
+    const int descriptor = ::open(target.c_str(), O_RDWR);
+    if (descriptor < 0) {
+        if (error != nullptr) {
+            *error = describeIo(target, "Файл базы недоступен для записи: ") +
+                     ascii(std::strerror(errno));
+        }
+        return false;
+    }
+    ::close(descriptor);
+    return true;
+#endif
+}
+
 PageStore::PageStore(std::filesystem::path target, std::filesystem::path working)
     : target_(std::move(target)), working_(std::move(working)) {}
 
@@ -446,6 +489,11 @@ bool PageStore::flush(std::u16string* error) {
 bool PageStore::commit(bool keepBackup, std::u16string* error) {
     if (committed_) {
         return true;
+    }
+    // Перед заменой файла ещё раз убеждаемся, что его никто не открыл за время
+    // правки: замена под открытой 1С оставит в базе смесь двух состояний.
+    if (!checkTargetWritable(target_, error)) {
+        return false;
     }
     if (!flush(error)) {
         return false;

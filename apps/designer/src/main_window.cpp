@@ -2158,7 +2158,13 @@ void MainWindow::loadCfSections(QTreeWidgetItem* item) {
     for (int sectionIndex = 0; sectionIndex < static_cast<int>(object.sections.size());
          ++sectionIndex) {
         v8::metadata::cf::Section& section = object.sections[sectionIndex];
-        if (section.isEmpty()) {
+        // Пустой раздел показывается только у «Макетов»: у справочника и
+        // документа макетов может не быть вовсе, а создать первый нужно из
+        // дерева — иначе «Добавить макет…» негде нажать (P6, ADR-0172).
+        const bool firstTemplate = section.isEmpty() &&
+                                   section.kind == v8::metadata::cf::SectionKind::Templates &&
+                                   v8::metadata::isTemplateOwnerKind(object.typeTitle);
+        if (section.isEmpty() && !firstTemplate) {
             continue;
         }
 
@@ -2999,8 +3005,8 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         }
     }
 
-    // Раздел «Макеты» документа, отчёта и обработки создаёт макет объекта —
-    // описатель и пустое тело пишет движок (P6, ADR-0172).
+    // Раздел «Макеты» справочника, документа, отчёта и обработки создаёт макет
+    // объекта — описатель и пустое тело пишет движок (P6, ADR-0172).
     if (kind == static_cast<int>(TreeNodeKind::Section) && cfReader_ != nullptr) {
         const QVariant categoryData = item->data(0, CategoryIndexRole);
         const QVariant objectData = item->data(0, ObjectIndexRole);

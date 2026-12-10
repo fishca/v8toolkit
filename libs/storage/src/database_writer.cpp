@@ -433,7 +433,14 @@ std::unique_ptr<DatabaseEditor> DatabaseEditor::open(const std::filesystem::path
     std::u16string readError;
     const std::unique_ptr<Database> probe = Database::open(path, &readError);
     if (!probe) {
-        setError(error, readError);
+        // Чтение отказало не всегда из-за формата: файл мог быть занят чужой
+        // программой.  У занятого файла совет полезнее, чем «не удалось открыть».
+        std::u16string busyError;
+        if (!options.dryRun && !checkTargetWritable(path, &busyError)) {
+            setError(error, busyError);
+        } else {
+            setError(error, readError);
+        }
         return nullptr;
     }
     const DatabaseInfo& info = probe->info();

@@ -18,7 +18,24 @@
 namespace v8::metadata {
 namespace {
 
-bool platformRunning() {
+/// Имена процессов платформы: толстый клиент и конфигуратор (`1cv8.exe`),
+/// тонкий клиент (`1cv8c.exe`), автономный сервер (`1cv8s.exe`).  Раньше
+/// проверялся только `1cv8.exe`, и сброс кэша мог увести каталог у живого
+/// тонкого клиента — после этого 1С не открывала базу.
+bool isPlatformExecutableName(const wchar_t* name) {
+    constexpr const wchar_t* kNames[] = {L"1cv8.exe", L"1cv8c.exe", L"1cv8s.exe",
+                                         L"1cv8t.exe"};
+    for (const wchar_t* candidate : kNames) {
+        if (_wcsicmp(name, candidate) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+bool isPlatformRunning() {
 #ifdef _WIN32
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snapshot == INVALID_HANDLE_VALUE) {
@@ -29,7 +46,7 @@ bool platformRunning() {
     bool found = false;
     if (Process32FirstW(snapshot, &entry)) {
         do {
-            if (_wcsicmp(entry.szExeFile, L"1cv8.exe") == 0) {
+            if (isPlatformExecutableName(entry.szExeFile)) {
                 found = true;
                 break;
             }
@@ -41,6 +58,8 @@ bool platformRunning() {
     return false;
 #endif
 }
+
+namespace {
 
 std::optional<std::string> readFile(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary);
@@ -121,7 +140,7 @@ std::optional<std::string> configurationUuid(const std::filesystem::path& databa
 std::size_t invalidatePlatformCache(const std::filesystem::path& databaseFile,
                                    std::u16string* error) {
     (void)error;
-    if (platformRunning()) {
+    if (isPlatformRunning()) {
         return 0;  // 1С перезапишет кэш при закрытии — трогать нельзя
     }
     const std::optional<std::string> uuid = configurationUuid(databaseFile);

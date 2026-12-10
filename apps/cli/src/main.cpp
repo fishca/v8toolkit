@@ -354,11 +354,11 @@ void printUsage() {
     printLine(u"  v8tool 1cd setpayload <файл.1CD> <вид> <имя> <суффикс>");
     printLine(u"                                                 (--text <текст>|--file <файл>) "
               u"(--dry-run, --no-backup)");
-    printLine(u"  v8tool 1cd templates <файл.1CD> <вид> <объект>  макеты документа, отчёта, "
-              u"обработки");
+    printLine(u"  v8tool 1cd templates <файл.1CD> <вид> <объект>  макеты справочника, документа, "
+              u"отчёта, обработки");
     printLine(u"  v8tool 1cd addtemplate <файл.1CD> <вид> <объект> <имя> [--type …] [--synonym] "
               u"[--comment] [--uuid]");
-    printLine(u"                                                 вид — Document, Report, "
+    printLine(u"                                                 вид — Catalog, Document, Report, "
               u"DataProcessor; тип — SpreadsheetDocument по умолчанию");
     printLine(u"                                                 (--dry-run, --no-backup)");
     printLine(u"  v8tool 1cd templatepayload <файл.1CD> <вид> <объект> <имя> [--out <файл>]  "

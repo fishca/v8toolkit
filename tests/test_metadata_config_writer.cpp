@@ -4905,7 +4905,11 @@ V8_TEST(metadata_object_template_round_trip) {
     CHECK(v8::metadata::isTemplateOwnerKind(u"Документ"));
     CHECK(v8::metadata::isTemplateOwnerKind(u"DataProcessor"));
     CHECK(v8::metadata::isTemplateOwnerKind(u"Обработка"));
-    CHECK(!v8::metadata::isTemplateOwnerKind(u"Catalog"));
+    // Макеты у справочника платформа тоже держит: замер на УТ 11.5.22
+    // (`Справочник.Номенклатура`, три макета), раскладка та же, что у документа.
+    CHECK(v8::metadata::isTemplateOwnerKind(u"Catalog"));
+    CHECK(v8::metadata::isTemplateOwnerKind(u"Справочник"));
+    CHECK(!v8::metadata::isTemplateOwnerKind(u"Enum"));
 
     v8::metadata::ObjectTemplateDraft draft;
     draft.owner.kind = u"Document";
@@ -4963,7 +4967,7 @@ V8_TEST(metadata_object_template_round_trip) {
         CHECK(error.find(u"уже есть") != std::u16string::npos);
     }
     // Вид без коллекции макетов отклоняется с объяснением.
-    CHECK(!v8::metadata::listObjectTemplates(file.path(), u"Catalog", u"Товары", &templates,
+    CHECK(!v8::metadata::listObjectTemplates(file.path(), u"Enum", u"Товары", &templates,
                                              &error));
     CHECK(error.find(u"Макеты пишутся") != std::u16string::npos);
 
@@ -5056,6 +5060,57 @@ V8_TEST(metadata_object_template_round_trip) {
     CHECK(v8::metadata::readObjectTemplatePayload(file.path(), u"Document", u"Заказ",
                                                  u"Двоичные", &binaryBack, &error));
     CHECK(binaryBack == binaryBytes);
+
+    // Макет справочника: та же запись, что у документа, — описатель в `CONFIG`,
+    // UUID в коллекции `Templates` справочника и тело `<uuid>.0`.
+    std::u16string catalogUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Товары";
+        v8::metadata::CatalogWriteResult catalogResult;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, &catalogResult, &error));
+        catalogUuid = catalogResult.uuid;
+        CHECK(editor->save(&error));
+    }
+    CHECK(!catalogUuid.empty());
+    v8::metadata::ObjectTemplateDraft cart;
+    cart.owner.kind = u"Catalog";
+    cart.owner.name = u"Товары";
+    cart.name = u"Карточка";
+    cart.synonym = u"Карточка товара";
+    v8::metadata::ObjectResult cartCreated;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::addObjectTemplate(*editor, cart, &cartCreated, &error));
+        CHECK(v8::metadata::writeObjectTemplatePayload(*editor, u"Catalog", u"Товары",
+                                                       u"Карточка", platformEmpty, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string cartDescriptor;
+    CHECK(readConfigText(file.path(), cartCreated.uuid, &cartDescriptor, &error));
+    CHECK(cartDescriptor.find(u"{1,\n{2,0,\n{3,\n{1,0," + cartCreated.uuid + u"}") !=
+          std::u16string::npos);
+    std::u16string catalogText;
+    CHECK(readConfigText(file.path(), catalogUuid, &catalogText, &error));
+    CHECK(catalogText.find(u"{3daea016-69b7-4ed4-9453-127911372fe6,1," + cartCreated.uuid) !=
+          std::u16string::npos);
+    std::vector<v8::metadata::ObjectTemplateInfo> cartTemplates;
+    CHECK(v8::metadata::listObjectTemplates(file.path(), u"Справочник", u"Товары", &cartTemplates,
+                                            &error));
+    CHECK_EQ(cartTemplates.size(), 1u);
+    if (cartTemplates.size() == 1u) {
+        CHECK_EQ(cartTemplates.front().name, u"Карточка");
+        CHECK_EQ(cartTemplates.front().type, u"SpreadsheetDocument");
+    }
+    std::vector<std::uint8_t> cartBody;
+    CHECK(v8::metadata::readObjectTemplatePayload(file.path(), u"Catalog", u"Товары", u"Карточка",
+                                                 &cartBody, &error));
+    CHECK(cartBody == platformEmpty);
 }
 
 /// Хранилище настроек: вид без настраиваемых свойств, но с внутренними
