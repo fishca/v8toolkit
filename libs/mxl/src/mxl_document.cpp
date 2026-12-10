@@ -34,7 +34,8 @@ std::u16string NamedArea::boundsText() const {
 }
 
 int Document::maxColumn() const {
-    int maximum = 0;
+    // -1 — колонок нет: пустой макет так и должен считаться пустым.
+    int maximum = -1;
     for (const Row& row : rows) {
         for (const auto& cell : row.cells) {
             if (cell.first > maximum) {
@@ -198,6 +199,10 @@ void CellFormat::syncRaw() {
             return textControl;
         case 18:
             return orientation;
+        case 21:
+            return markNegatives ? 1 : -1;
+        case 24:
+            return numberFormat;
         default:
             return -1;
         }
@@ -206,7 +211,7 @@ void CellFormat::syncRaw() {
     std::uint32_t flags = 0;
     std::vector<int> values;
     for (int bit = 0; bit <= 30; ++bit) {
-        const bool known = bit <= 14 || bit == 18;
+        const bool known = bit <= 14 || bit == 18 || bit == 21 || bit == 24;
         const int value = known ? fieldOf(bit) : (hasRawBit(bit) ? rawBitValue(bit) : -1);
         if (value < 0) {
             continue;
@@ -244,7 +249,7 @@ bool CellFormat::isEmpty() const {
     return font < 0 && borderLeft < 0 && borderTop < 0 && borderRight < 0 &&
            borderBottom < 0 && bordersColor < 0 && height < 0 && width < 0 && hAlign < 0 &&
            vAlign < 0 && textColor < 0 && bgColor < 0 && pattern < 0 && patternColor < 0 &&
-           textControl < 0 && orientation < 0;
+           textControl < 0 && orientation < 0 && numberFormat < 0 && !markNegatives;
 }
 
 bool CellFormat::operator==(const CellFormat& other) const {
@@ -255,7 +260,8 @@ bool CellFormat::operator==(const CellFormat& other) const {
            vAlign == other.vAlign && textColor == other.textColor &&
            bgColor == other.bgColor && pattern == other.pattern &&
            patternColor == other.patternColor && textControl == other.textControl &&
-           orientation == other.orientation && rawFlags == other.rawFlags &&
+           orientation == other.orientation && numberFormat == other.numberFormat &&
+           markNegatives == other.markNegatives && rawFlags == other.rawFlags &&
            rawValues == other.rawValues;
 }
 

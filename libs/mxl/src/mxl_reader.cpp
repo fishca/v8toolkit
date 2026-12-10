@@ -361,6 +361,17 @@ CellFormat formatFromValue(const TextNode& node) {
         case 18:
             format.orientation = value;
             break;
+        case 21:
+            // Отметка отрицательных чисел (измерено: бит 21 у форматов с
+            // числовым форматом и markNegatives в выгрузке платформы).
+            format.markNegatives = value != 0;
+            break;
+        case 24:
+            // Числовой/датовый формат ячейки: значение — 0-базный индекс в
+            // таблице форматов данных (измерено правкой бита в макете и
+            // выгрузкой платформы).
+            format.numberFormat = value;
+            break;
         default:
             break;
         }
@@ -1183,6 +1194,68 @@ bool findFormatAndFontTables(const TextNode& root, std::size_t start,
     return false;
 }
 
+// Таблица форматов без таблицы шрифтов. Макет с одними рамками, выравниванием
+// или цветом пишет форматы, но ни одного шрифта в них нет, и парный признак
+// «форматы + шрифты» не срабатывает. Признак одиночной таблицы — маска: у
+// формата число значений всегда равно числу установленных битов маски.
+bool findFormatTableAlone(const TextNode& root, std::size_t start,
+                          std::vector<CellFormat>* formats, Block* formatsBlock) {
+    for (std::size_t i = start; i + 1 < root.children.size(); ++i) {
+        int count = 0;
+        if (!intAt(root, i, &count) || count <= 0 || count > 10000) {
+            continue;
+        }
+        const std::size_t countSize = static_cast<std::size_t>(count);
+        if (i + countSize >= root.children.size()) {
+            continue;
+        }
+        std::vector<CellFormat> parsed;
+        parsed.reserve(countSize);
+        bool ok = true;
+        bool anyMask = false;
+        for (std::size_t k = 0; k < countSize; ++k) {
+            const TextNode& entry = root.children[i + 1 + k];
+            int mask = 0;
+            if (!entry.isList() || entry.children.empty() ||
+                !nodeInt(childAt(entry, 0), &mask) || mask < 0) {
+                ok = false;
+                break;
+            }
+            int bits = 0;
+            for (int bit = 0; bit < 31; ++bit) {
+                bits += (mask >> bit) & 1;
+            }
+            if (entry.children.size() != static_cast<std::size_t>(bits) + 1) {
+                ok = false;
+                break;
+            }
+            // Значения формата — целые числа. У цвета на месте значения список,
+            // и без этой проверки таблица цветов выглядит как таблица форматов.
+            for (std::size_t value = 1; value < entry.children.size(); ++value) {
+                int ignored = 0;
+                if (!nodeInt(childAt(entry, value), &ignored)) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok) {
+                break;
+            }
+            anyMask = anyMask || mask > 0;
+            parsed.push_back(formatFromValue(entry));
+        }
+        if (!ok || !anyMask) {
+            continue;
+        }
+        *formats = std::move(parsed);
+        if (formatsBlock != nullptr) {
+            formatsBlock->set(static_cast<int>(i), static_cast<int>(i + 1 + countSize));
+        }
+        return true;
+    }
+    return false;
+}
+
 bool dataFormatFromValue(const TextNode& entry, DataFormat* format) {
     // {1, <есть шаблон>, {<язык>, "<шаблон>"}}
     if (!entry.isList() || entry.children.size() < 2) {
@@ -1351,45 +1424,10 @@ void parseTail(const TextNode& root, std::size_t start, Document* document) {
         }
     }
 
-    // Таблицы форматов, шрифтов, форматов данных и цветов.
-    std::vector<CellFormat> formats;
-    std::vector<FontSpec> fonts;
-    if (findFormatAndFontTables(root, index, &formats, &fonts, &layout.formats, &layout.fonts)) {
-        document->formats = std::move(formats);
-        document->fonts = std::move(fonts);
-
-        std::size_t afterFonts = static_cast<std::size_t>(layout.fonts.end);
-        std::vector<DataFormat> dataFormats;
-        if (findDataFormatTable(root, afterFonts, &dataFormats, &layout.dataFormats)) {
-            document->dataFormats = std::move(dataFormats);
-            afterFonts = static_cast<std::size_t>(layout.dataFormats.end);
-        }
-
-        std::vector<Color> colors;
-        if (findColorTable(root, afterFonts, &colors, &layout.colors)) {
-            document->colors = std::move(colors);
-            const bool hasPictures =
-                std::any_of(document->drawings.cbegin(), document->drawings.cend(),
-                            [](const Drawing& drawing) {
-                                return drawing.kind == DrawingKind::Picture;
-                            });
-            if (hasPictures) {
-                std::vector<std::vector<std::uint8_t>> pictures;
-                const std::size_t afterColors = static_cast<std::size_t>(layout.colors.end);
-                if (findPictureTable(root, afterColors, &pictures, &layout.pictures)) {
-                    document->pictures = std::move(pictures);
-                }
-            }
-        }
-    }
-
-    std::vector<LineStyle> lines;
-    if (findLineTable(root, &lines, &layout.lines)) {
-        document->lines = std::move(lines);
-    }
-
     // Именованные области и параметры печати ищутся по форме, а не по позиции:
-    // их наличие/порядок зависит от версии и содержимого макета.
+    // их наличие/порядок зависит от версии и содержимого макета. Ищем их до
+    // таблиц оформления: в замере они стоят между объединениями и форматами, и
+    // по ним видно, откуда начинать поиск таблицы форматов.
     for (std::size_t i = 0; i < root.children.size(); ++i) {
         const TextNode& field = root.children[i];
         std::vector<NamedArea> areas;
@@ -1403,6 +1441,85 @@ void parseTail(const TextNode& root, std::size_t start, Document* document) {
             document->printSettings = std::move(settings);
             layout.printSettings.set(static_cast<int>(i), static_cast<int>(i) + 1);
         }
+    }
+
+    // Таблицы форматов, шрифтов, форматов данных и цветов. Пара «форматы +
+    // непустые шрифты» — самый надёжный признак, но макет с одними рамками
+    // или выравниванием пишет форматы без шрифтов, поэтому таблица форматов
+    // ищется и отдельно, а цвета — независимо от обеих: в макете платформы
+    // они есть всегда (две ссылки на стиль).
+    std::vector<CellFormat> formats;
+    std::vector<FontSpec> fonts;
+    bool tablesFound =
+        findFormatAndFontTables(root, index, &formats, &fonts, &layout.formats, &layout.fonts);
+    if (!tablesFound) {
+        std::size_t scanFrom = index;
+        if (layout.merges.found()) {
+            scanFrom = std::max(scanFrom, static_cast<std::size_t>(layout.merges.end));
+        }
+        if (layout.namedAreas.found()) {
+            scanFrom = std::max(scanFrom, static_cast<std::size_t>(layout.namedAreas.end));
+        }
+        if (layout.printSettings.found()) {
+            scanFrom = std::max(scanFrom, static_cast<std::size_t>(layout.printSettings.end));
+        }
+        tablesFound = findFormatTableAlone(root, scanFrom, &formats, &layout.formats);
+        if (tablesFound) {
+            // За таблицей форматов стоят шрифты и форматы данных. Пустые они
+            // записаны одиночным нулём — место запоминается, чтобы писатель мог
+            // положить туда таблицу, когда шрифт или формат появится.
+            std::size_t next = static_cast<std::size_t>(layout.formats.end);
+            int count = 0;
+            if (intAt(root, next, &count) && count == 0) {
+                layout.fonts.set(static_cast<int>(next), static_cast<int>(next) + 1);
+                ++next;
+                if (intAt(root, next, &count) && count == 0) {
+                    layout.dataFormats.set(static_cast<int>(next), static_cast<int>(next) + 1);
+                }
+            }
+        }
+    }
+    if (tablesFound) {
+        document->formats = std::move(formats);
+        document->fonts = std::move(fonts);
+    }
+
+    std::size_t afterTables = index;
+    if (layout.dataFormats.found()) {
+        afterTables = static_cast<std::size_t>(layout.dataFormats.end);
+    } else if (layout.fonts.found()) {
+        afterTables = static_cast<std::size_t>(layout.fonts.end);
+    } else if (layout.formats.found()) {
+        afterTables = static_cast<std::size_t>(layout.formats.end);
+    } else if (layout.merges.found()) {
+        afterTables = static_cast<std::size_t>(layout.merges.end);
+    }
+    std::vector<DataFormat> dataFormats;
+    if (findDataFormatTable(root, afterTables, &dataFormats, &layout.dataFormats)) {
+        document->dataFormats = std::move(dataFormats);
+        afterTables = static_cast<std::size_t>(layout.dataFormats.end);
+    }
+
+    std::vector<Color> colors;
+    if (findColorTable(root, afterTables, &colors, &layout.colors)) {
+        document->colors = std::move(colors);
+        const bool hasPictures =
+            std::any_of(document->drawings.cbegin(), document->drawings.cend(),
+                        [](const Drawing& drawing) {
+                            return drawing.kind == DrawingKind::Picture;
+                        });
+        if (hasPictures) {
+            std::vector<std::vector<std::uint8_t>> pictures;
+            const std::size_t afterColors = static_cast<std::size_t>(layout.colors.end);
+            if (findPictureTable(root, afterColors, &pictures, &layout.pictures)) {
+                document->pictures = std::move(pictures);
+            }
+        }
+    }
+
+    std::vector<LineStyle> lines;
+    if (findLineTable(root, &lines, &layout.lines)) {
+        document->lines = std::move(lines);
     }
 
     layout.children = static_cast<int>(root.children.size());

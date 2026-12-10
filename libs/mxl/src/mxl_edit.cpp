@@ -186,7 +186,28 @@ void EditSession::markSaved(std::vector<std::uint8_t> bytes) {
 
 bool EditSession::toBytes(std::vector<std::uint8_t>* out, std::u16string* error,
                           const WriteOptions& options) const {
-    return writeBytes(document_, originalBytes_, dirty_, options, out, error);
+    // Макет, собранный на эталоне пустого, ещё не имеет заведённых таблиц
+    // оформления: в разобранном дереве их места не найти (там одиночные нули,
+    // а не таблицы). Такой документ писатель собирает заново — на том же
+    // эталоне, поэтому ничего, кроме правки, не теряется. То же правило для
+    // любого блока, который модель уже заполнила, а место в дереве не найдено.
+    const auto missing = [](bool modelHasContent, const Block& block) {
+        return modelHasContent && !block.found();
+    };
+    bool needSkeleton = !document_.layout.formats.found();
+    needSkeleton = needSkeleton || missing(!document_.fonts.empty(), document_.layout.fonts) ||
+                   missing(!document_.dataFormats.empty(), document_.layout.dataFormats) ||
+                   missing(!document_.colors.empty(), document_.layout.colors) ||
+                   missing(!document_.lines.empty(), document_.layout.lines) ||
+                   missing(!document_.merges.empty(), document_.layout.merges) ||
+                   missing(!document_.namedAreas.empty(), document_.layout.namedAreas) ||
+                   missing(!document_.drawings.empty(), document_.layout.drawings) ||
+                   missing(document_.printSettings.valid, document_.layout.printSettings);
+    Document prepared = document_;
+    if (needSkeleton) {
+        prepared.originalRoot.clear();
+    }
+    return writeBytes(prepared, originalBytes_, dirty_, options, out, error);
 }
 
 Row& EditSession::ensureRow(int index) {
@@ -341,6 +362,262 @@ int EditSession::internFormat(const CellFormat& format) {
     document_.formats.push_back(std::move(prepared));
     touch();
     return static_cast<int>(document_.formats.size());
+}
+
+int EditSession::internFont(const FontSpec& font) {
+    // Сравниваются поля модели, а не запись целиком: у прочитанного шрифта
+    // запись непустая, у собранного правкой — пустая, и одинаковый шрифт иначе
+    // задваивался бы при каждой правке.
+    const auto same = [](const FontSpec& left, const FontSpec& right) {
+        return left.family == right.family && left.sizeTenthPt == right.sizeTenthPt &&
+               left.bold == right.bold && left.italic == right.italic &&
+               left.underline == right.underline && left.strikeout == right.strikeout;
+    };
+    for (std::size_t i = 0; i < document_.fonts.size(); ++i) {
+        if (same(document_.fonts[i], font)) {
+            return static_cast<int>(i);
+        }
+    }
+    document_.fonts.push_back(font);
+    touch();
+    return static_cast<int>(document_.fonts.size()) - 1;
+}
+
+int EditSession::internColor(const Color& color) {
+    for (std::size_t i = 0; i < document_.colors.size(); ++i) {
+        if (document_.colors[i] == color) {
+            return static_cast<int>(i);
+        }
+    }
+    document_.colors.push_back(color);
+    touch();
+    return static_cast<int>(document_.colors.size()) - 1;
+}
+
+int EditSession::internLine(const LineStyle& line) {
+    // У линии сравнивается вид и толщина: GUID — опознаватель записи, а не
+    // свойство стиля, и вторая сплошная линия того же вида не нужна.
+    for (std::size_t i = 0; i < document_.lines.size(); ++i) {
+        if (document_.lines[i].kind == line.kind &&
+            document_.lines[i].thickness == line.thickness) {
+            return static_cast<int>(i);
+        }
+    }
+    document_.lines.push_back(line);
+    touch();
+    return static_cast<int>(document_.lines.size()) - 1;
+}
+
+int EditSession::internDataFormat(const DataFormat& format) {
+    for (std::size_t i = 0; i < document_.dataFormats.size(); ++i) {
+        if (document_.dataFormats[i].language == format.language &&
+            document_.dataFormats[i].pattern == format.pattern) {
+            return static_cast<int>(i);
+        }
+    }
+    document_.dataFormats.push_back(format);
+    touch();
+    return static_cast<int>(document_.dataFormats.size()) - 1;
+}
+
+bool EditSession::setCellNumberFormat(CellAddress at, int dataFormat, bool markNegatives,
+                                      std::u16string* error) {
+    if (!validAddress(at, error)) {
+        return false;
+    }
+    if (dataFormat < -1 || (dataFormat >= 0 &&
+                            static_cast<std::size_t>(dataFormat) >= document_.dataFormats.size())) {
+        return fail(error, u"Нет формата данных с номером " + numberText(dataFormat));
+    }
+    CellFormat format;
+    if (const Cell* cell = document_.cellAt(at.row, at.column); cell != nullptr) {
+        if (const CellFormat* existing = document_.formatAt(cell->format); existing != nullptr) {
+            format = *existing;
+        }
+    }
+    format.numberFormat = dataFormat;
+    format.markNegatives = markNegatives;
+    return setCellFormat(at, format, error);
+}
+
+bool EditSession::applyFormat(CellAddress from, CellAddress to, const FormatPatch& patch,
+                              std::u16string* error) {
+    if (!validAddress(from, error) || !validAddress(to, error)) {
+        return false;
+    }
+    if (patch.empty()) {
+        return fail(error, u"Не указано ни одного свойства формата");
+    }
+    const Rect rect = rectOf(from, to);
+
+    // Линия одна на все стороны диапазона: таблица линий документа общая.
+    int lineIndex = -1;
+    int borderColor = -1;
+    if (patch.borders.setsAnything() && !patch.borders.clear) {
+        LineStyle line;
+        line.kind = patch.borders.kind;
+        line.thickness = patch.borders.thickness;
+        lineIndex = internLine(line);
+        if (patch.borders.hasColor) {
+            Color color;
+            color.kind = Color::Kind::Rgb;
+            color.rgb = patch.borders.color & 0xFFFFFFu;
+            color.rawKind = 0;
+            color.rawValue = static_cast<std::int64_t>(color.rgb);
+            borderColor = internColor(color);
+        }
+    }
+    const auto internRgb = [this](std::uint32_t rgb) {
+        Color color;
+        color.kind = Color::Kind::Rgb;
+        color.rgb = rgb & 0xFFFFFFu;
+        color.rawKind = 0;
+        color.rawValue = static_cast<std::int64_t>(color.rgb);
+        return internColor(color);
+    };
+
+    bool changed = false;
+    for (int row = rect.top; row <= rect.bottom; ++row) {
+        for (int column = rect.left; column <= rect.right; ++column) {
+            // Формат объединения живёт в левой верхней ячейке: остальные его
+            // ячейки при отрисовке берут её формат.
+            const Merge* merge = document_.mergeAt(row, column);
+            if (merge != nullptr && !(merge->top == row && merge->left == column)) {
+                continue;
+            }
+            CellFormat format;
+            if (const Cell* cell = document_.cellAt(row, column); cell != nullptr) {
+                if (const CellFormat* existing = document_.formatAt(cell->format);
+                    existing != nullptr) {
+                    format = *existing;
+                }
+            }
+
+            if (patch.fontFamilySet || patch.fontSizeSet || patch.bold.has_value() ||
+                patch.italic.has_value() || patch.underline.has_value() ||
+                patch.strikeout.has_value()) {
+                FontSpec font;
+                if (format.font >= 0 &&
+                    static_cast<std::size_t>(format.font) < document_.fonts.size()) {
+                    font = document_.fonts[static_cast<std::size_t>(format.font)];
+                }
+                if (patch.fontFamilySet) {
+                    font.family = patch.fontFamily;
+                }
+                if (patch.fontSizeSet) {
+                    font.sizeTenthPt = patch.fontSizeTenthPt;
+                }
+                if (patch.bold.has_value()) {
+                    font.bold = *patch.bold;
+                }
+                if (patch.italic.has_value()) {
+                    font.italic = *patch.italic;
+                }
+                if (patch.underline.has_value()) {
+                    font.underline = *patch.underline;
+                }
+                if (patch.strikeout.has_value()) {
+                    font.strikeout = *patch.strikeout;
+                }
+                // Шрифт пересобирается из полей: неизмеренные позиции записи
+                // теряются, зато известные (кегль, насыщенность, начертание)
+                // не теряются никогда.
+                font.edited = true;
+                format.font = internFont(font);
+            }
+            if (patch.textColor.has_value()) {
+                format.textColor = internRgb(*patch.textColor);
+            }
+            if (patch.fillColor.has_value()) {
+                format.bgColor = internRgb(*patch.fillColor);
+            }
+            if (patch.patternColor.has_value()) {
+                format.patternColor = internRgb(*patch.patternColor);
+            }
+            if (patch.pattern.has_value()) {
+                format.pattern = *patch.pattern;
+            }
+            if (patch.horizontalAlign.has_value()) {
+                format.hAlign = *patch.horizontalAlign;
+            }
+            if (patch.verticalAlign.has_value()) {
+                format.vAlign = *patch.verticalAlign;
+            }
+            if (patch.textControl.has_value()) {
+                format.textControl = *patch.textControl;
+            }
+            if (patch.orientation.has_value()) {
+                format.orientation = *patch.orientation;
+            }
+
+            if (patch.borders.setsAnything()) {
+                if (patch.borders.clear) {
+                    format.borderLeft = -1;
+                    format.borderTop = -1;
+                    format.borderRight = -1;
+                    format.borderBottom = -1;
+                } else {
+                    const bool outerLeft = rect.left == column;
+                    const bool outerRight = rect.right == column;
+                    const bool outerTop = rect.top == row;
+                    const bool outerBottom = rect.bottom == row;
+                    const auto setLeft = patch.borders.all || patch.borders.left ||
+                                         (patch.borders.outer && outerLeft) ||
+                                         (patch.borders.inner && !outerLeft);
+                    const auto setRight = patch.borders.all || patch.borders.right ||
+                                          (patch.borders.outer && outerRight) ||
+                                          (patch.borders.inner && !outerRight);
+                    const auto setTop = patch.borders.all || patch.borders.top ||
+                                        (patch.borders.outer && outerTop) ||
+                                        (patch.borders.inner && !outerTop);
+                    const auto setBottom = patch.borders.all || patch.borders.bottom ||
+                                           (patch.borders.outer && outerBottom) ||
+                                           (patch.borders.inner && !outerBottom);
+                    if (setLeft) {
+                        format.borderLeft = lineIndex;
+                    }
+                    if (setRight) {
+                        format.borderRight = lineIndex;
+                    }
+                    if (setTop) {
+                        format.borderTop = lineIndex;
+                    }
+                    if (setBottom) {
+                        format.borderBottom = lineIndex;
+                    }
+                    if (borderColor >= 0) {
+                        format.bordersColor = borderColor;
+                    }
+                }
+            }
+
+            if (patch.clearNumberFormat) {
+                format.numberFormat = -1;
+            } else if (patch.numberSet) {
+                DataFormat dataFormat;
+                dataFormat.language = patch.numberLanguage;
+                dataFormat.pattern = patch.numberPattern;
+                format.numberFormat = internDataFormat(dataFormat);
+            }
+            if (patch.markNegatives.has_value()) {
+                format.markNegatives = *patch.markNegatives;
+            }
+
+            const int index = format.isEmpty() ? 0 : internFormat(format);
+            Cell& cell = ensureCell(row, column);
+            if (cell.format != index) {
+                cell.format = index;
+                // Запись ячейки хранит прежний номер формата — собираем заново.
+                cell.raw.clear();
+                touch();
+            }
+            changed = true;
+        }
+    }
+    if (!changed) {
+        return fail(error, u"В диапазоне нет ячеек, к которым применим формат");
+    }
+    return true;
 }
 
 bool EditSession::setRowHeight(int row, int height, std::u16string* error) {

@@ -384,7 +384,7 @@ V8_TEST(mxl_lookup_helpers) {
 
     const v8::mxl::Document empty;
     CHECK_EQ(empty.rowCount(), 0);
-    CHECK_EQ(empty.maxColumn(), 0);
+    CHECK_EQ(empty.maxColumn(), -1);
     CHECK_EQ(empty.maxRowIndex(), 0);
     CHECK(empty.formatAt(1) == nullptr);
     std::uint32_t rgb = 0;

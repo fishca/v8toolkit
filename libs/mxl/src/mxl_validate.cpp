@@ -117,6 +117,12 @@ std::vector<Issue> validate(const Document& document) {
                       u", которого нет");
             }
         }
+        // Числовой формат (бит 24 маски) — 0-базный индекс таблицы форматов данных.
+        if (format.numberFormat >= 0 &&
+            static_cast<std::size_t>(format.numberFormat) >= document.dataFormats.size()) {
+            error(u"Формат " + index + u" ссылается на формат данных " +
+                  numberText(format.numberFormat) + u", которого нет");
+        }
     }
 
     // Группы колонок.

@@ -162,10 +162,14 @@ TextNode fontNode(const FontSpec& font) {
     }
     std::u16string family = font.family.empty() ? std::u16string(u"Arial") : font.family;
     const int weight = font.bold ? 700 : 400;
+    // Позиции записи замерены: 3 — кегль, 7 — насыщенность, 8/9/10 — наклон,
+    // подчёркивание и зачёркивание (их же читает читатель). Остальные позиции
+    // (2, 4…6, 11…15, 17, 18) в замерах постоянны.
     return list({number(7), number(0), number(575), number(font.sizeTenthPt), number(0),
-                 number(0), number(0), number(weight), number(0), number(0), number(0),
-                 number(0), number(0), number(0), number(0), number(0), text(family),
-                 number(1), number(100)});
+                 number(0), number(0), number(weight), number(font.italic ? 1 : 0),
+                 number(font.underline ? 1 : 0), number(font.strikeout ? 1 : 0), number(0),
+                 number(0), number(0), number(0), number(0), text(family), number(1),
+                 number(100)});
 }
 
 TextNode dataFormatNode(const DataFormat& format) {

@@ -9,6 +9,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -29,6 +30,66 @@ struct CellAddress {
     }
     bool operator!=(const CellAddress& other) const {
         return !(*this == other);
+    }
+};
+
+// Рамки диапазона: какие стороны задавать и какой линией. «Внешние» и
+// «внутренние» считаются от краёв диапазона, конкретные стороны ставятся у
+// каждой ячейки.
+struct BorderPatch {
+    bool all = false;
+    bool outer = false;
+    bool inner = false;
+    bool left = false;
+    bool top = false;
+    bool right = false;
+    bool bottom = false;
+    bool clear = false; // снять линии
+    int kind = 1;       // 1 сплошная, 2 точечная, 3 двойная, 4 редкий пунктир
+    int thickness = 0;
+    bool hasColor = false;
+    std::uint32_t color = 0; // RGB (R | G<<8 | B<<16)
+
+    bool setsAnything() const {
+        return all || outer || inner || left || top || right || bottom || clear;
+    }
+};
+
+// Изменение формата: заданы только те поля, которые правка меняет. Так
+// `format --bold` не снимает выравнивание и рамки соседних свойств.
+struct FormatPatch {
+    bool fontFamilySet = false;
+    std::u16string fontFamily;
+    bool fontSizeSet = false;
+    int fontSizeTenthPt = 0;
+    std::optional<bool> bold;
+    std::optional<bool> italic;
+    std::optional<bool> underline;
+    std::optional<bool> strikeout;
+    std::optional<std::uint32_t> textColor;
+    std::optional<std::uint32_t> fillColor;
+    std::optional<std::uint32_t> patternColor;
+    std::optional<int> pattern; // 0…17; 255 — узора нет
+    std::optional<int> horizontalAlign;
+    std::optional<int> verticalAlign;
+    std::optional<int> textControl;
+    std::optional<int> orientation;
+    BorderPatch borders;
+    // Числовой/датовый формат строкой 1С: «ЧЦ=15; ЧДЦ=2», «ДФ=dd.MM.yyyy».
+    bool numberSet = false;
+    bool clearNumberFormat = false;
+    std::u16string numberPattern;
+    std::u16string numberLanguage = u"ru";
+    std::optional<bool> markNegatives;
+
+    bool empty() const {
+        return !fontFamilySet && !fontSizeSet && !bold.has_value() && !italic.has_value() &&
+               !underline.has_value() && !strikeout.has_value() && !textColor.has_value() &&
+               !fillColor.has_value() && !patternColor.has_value() && !pattern.has_value() &&
+               !horizontalAlign.has_value() && !verticalAlign.has_value() &&
+               !textControl.has_value() && !orientation.has_value() &&
+               !borders.setsAnything() && !numberSet && !clearNumberFormat &&
+               !markNegatives.has_value();
     }
 };
 
@@ -87,6 +148,24 @@ public:
     // Пересобрать маску формата из полей модели, сохранив незнакомые биты.
     // Возвращает индекс формата (1-based) в таблице документа.
     int internFormat(const CellFormat& format);
+
+    // Формат диапазона: каждая ячейка получает формат, собранный из её текущего
+    // формата и `patch`. У объединения формат живёт в левой верхней ячейке,
+    // поэтому остальные ячейки объединения пропускаются.
+    bool applyFormat(CellAddress from, CellAddress to, const FormatPatch& patch,
+                     std::u16string* error);
+
+    // --- таблицы оформления -------------------------------------------------
+
+    // 0-based индексы в таблицах документа; одинаковые записи переиспользуются.
+    int internFont(const FontSpec& font);
+    int internColor(const Color& color);
+    int internLine(const LineStyle& line);
+    int internDataFormat(const DataFormat& format);
+
+    // Числовой формат ячейки: индекс в таблице форматов данных (-1 — снять).
+    bool setCellNumberFormat(CellAddress at, int dataFormat, bool markNegatives,
+                             std::u16string* error);
 
     // --- геометрия ----------------------------------------------------------
 
