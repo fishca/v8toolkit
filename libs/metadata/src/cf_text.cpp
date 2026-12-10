@@ -628,4 +628,73 @@ std::u16string normalizeGuidText(std::u16string_view text) {
     return result;
 }
 
+namespace {
+
+bool writesOnOneLine(const TextNode& node, const TextWriteOptions& options) {
+    return !node.isList() || options.multilineFrom == 0 ||
+           node.children.size() < options.multilineFrom;
+}
+
+void writeIndent(std::size_t depth, const TextWriteOptions& options, std::u16string& out) {
+    out.append(depth * options.indentWidth, u' ');
+}
+
+// Appends the text of `node`.  `depth` is the nesting level of the node itself,
+// used only when a list is written one child per line.
+void writeNode(const TextNode& node, const TextWriteOptions& options, std::size_t depth,
+               std::u16string& out) {
+    switch (node.kind) {
+    case TextNode::Kind::String: {
+        out.push_back(u'"');
+        for (const char16_t ch : node.value) {
+            if (ch == u'"') {
+                out.push_back(u'"');
+            }
+            out.push_back(ch);
+        }
+        out.push_back(u'"');
+        return;
+    }
+    case TextNode::Kind::Value:
+        out.append(node.value);
+        return;
+    case TextNode::Kind::List:
+        break;
+    }
+
+    out.push_back(u'{');
+    if (writesOnOneLine(node, options)) {
+        for (std::size_t i = 0; i < node.children.size(); ++i) {
+            if (i != 0) {
+                out.push_back(u',');
+            }
+            writeNode(node.children[i], options, depth, out);
+        }
+        out.push_back(u'}');
+        return;
+    }
+
+    // Several children, one per line: the parser skips blanks between values,
+    // so the layout is only a matter of readability.
+    for (std::size_t i = 0; i < node.children.size(); ++i) {
+        if (i != 0) {
+            out.push_back(u',');
+        }
+        out.push_back(u'\n');
+        writeIndent(depth + 1, options, out);
+        writeNode(node.children[i], options, depth + 1, out);
+    }
+    out.push_back(u'\n');
+    writeIndent(depth, options, out);
+    out.push_back(u'}');
+}
+
+} // namespace
+
+std::u16string serializeText(const TextNode& root, const TextWriteOptions& options) {
+    std::u16string out;
+    writeNode(root, options, 0, out);
+    return out;
+}
+
 } // namespace v8::metadata::cf

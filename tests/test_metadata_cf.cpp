@@ -214,6 +214,82 @@ V8_TEST(cf_text_normalizes_guid) {
              u"cf4abea6-37b2-11d4-940f-008048da11f9");
 }
 
+V8_TEST(cf_text_serializes_empty_positions_and_quotes_back) {
+    using v8::metadata::cf::TextNode;
+    using v8::metadata::cf::TextWriteOptions;
+
+    // One value per line off: the written text is the compact spelling, so a
+    // compact input has to come back character for character.  Empty positions
+    // are the interesting part: `{2,}` and `{,}` differ from `{2}`.
+    const std::u16string_view compact[] = {
+        u"{}",
+        u"7",
+        u"-1.5",
+        u"\"x\"",
+        u"\"\"",
+        u"{2,}",
+        u"{,}",
+        u"{,7}",
+        u"{2,{\"a\"\"b\"},,7}",
+        u"{1,{2,{3,4}},{}}",
+        u"cf4abea6-37b2-11d4-940f-008048da11f9",
+    };
+    for (const std::u16string_view input : compact) {
+        TextNode root;
+        CHECK(v8::metadata::cf::parseText(input, root, nullptr));
+        CHECK_EQ(v8::metadata::cf::serializeText(root, TextWriteOptions{0, 0}), input);
+    }
+}
+
+V8_TEST(cf_text_serializes_data_format_table_and_multiline_strings) {
+    using v8::metadata::cf::TextNode;
+    using v8::metadata::cf::TextWriteOptions;
+
+    // The table of data formats of a real template, and a cell text with a
+    // newline inside: the parser keeps the newline, so writing must not fold
+    // it into an escape of any kind.
+    const std::u16string_view inputs[] = {
+        u"{2,{1,1,{\"ru\",\"ЧЦ=15; ЧДЦ=2\"}},{1,1,{\"ru\",\"ДФ=dd.MM.yyyy\"}}}",
+        u"{1,1,{\"ru\",\"Итого\nпо документу\"}}",
+    };
+    for (const std::u16string_view input : inputs) {
+        TextNode root;
+        CHECK(v8::metadata::cf::parseText(input, root, nullptr));
+        const std::u16string text = v8::metadata::cf::serializeText(root, TextWriteOptions{0, 0});
+        CHECK_EQ(text, input);
+
+        TextNode again;
+        CHECK(v8::metadata::cf::parseText(text, again, nullptr));
+        CHECK_EQ(again.children.size(), root.children.size());
+    }
+}
+
+V8_TEST(cf_text_writes_multiline_layout_that_parses_back) {
+    using v8::metadata::cf::TextNode;
+    using v8::metadata::cf::TextWriteOptions;
+
+    TextNode root;
+    CHECK(v8::metadata::cf::parseText(u"{2,}", root, nullptr));
+    const std::u16string spread = v8::metadata::cf::serializeText(root);
+    CHECK(spread.find(u'\n') != std::u16string::npos);
+
+    TextNode again;
+    CHECK(v8::metadata::cf::parseText(spread, again, nullptr));
+    CHECK_EQ(again.children.size(), std::size_t{2});
+    CHECK(again.children[1].isEmpty());
+
+    TextNode nested;
+    CHECK(v8::metadata::cf::parseText(u"{1,{2,3},{4,{5}}}", nested, nullptr));
+    const std::u16string nestedText = v8::metadata::cf::serializeText(nested);
+    CHECK(nestedText.find(u'\n') != std::u16string::npos);
+
+    TextNode nestedAgain;
+    CHECK(v8::metadata::cf::parseText(nestedText, nestedAgain, nullptr));
+    CHECK_EQ(v8::metadata::cf::serializeText(nestedAgain, TextWriteOptions{0, 0}),
+             u"{1,{2,3},{4,{5}}}");
+}
+
+
 V8_TEST(cf_catalog_knows_categories_and_sections) {
     using v8::metadata::cf::SectionKind;
 

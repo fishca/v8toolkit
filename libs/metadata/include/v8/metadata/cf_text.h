@@ -70,6 +70,28 @@ bool parseText(std::u16string_view text, TextNode& root, TextError* error = null
 /// files are written that way.
 bool parseSequence(std::u16string_view text, TextNode& root, TextError* error = nullptr);
 
+/// Layout of the written text.  The default writes one value per line for
+/// lists that have several children, which matches how 1C lays out descriptor
+/// and template files; `multilineFrom = 0` keeps everything on one line.
+struct TextWriteOptions {
+    std::size_t multilineFrom = 2;
+    std::size_t indentWidth = 2;
+};
+
+/// Text form of a value — the inverse of `parseText`.
+///
+/// `parseText(serializeText(node))` yields the same tree: empty positions stay
+/// (`{2,}` has two children, the second one empty), a quote inside a string is
+/// doubled (`"a""b"`) and newlines inside a string are written as they are,
+/// because 1C keeps multi-line cell text that way.
+///
+/// A `Value` node is written as a bare token, so its text must not contain a
+/// comma, a brace or a quote and must not start or end with a blank — those
+/// nodes come from the parser that way.  `String` and `List` nodes are always
+/// safe.
+std::u16string serializeText(const TextNode& root,
+                             const TextWriteOptions& options = TextWriteOptions{});
+
 /// Decodes a descriptor payload.  Handles UTF-8 and UTF-16 with a BOM,
 /// UTF-16 without a BOM, and Windows-1251, which 1C 8.0 wrote for older
 /// configurations.  `encodingName` receives the detected encoding.
