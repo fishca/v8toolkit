@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "v8/base/guid.h"
 #include "v8/mxl/mxl_reader.h"
 
 namespace v8::mxl {
@@ -141,6 +142,7 @@ bool EditSession::createEmpty(int rows, int columns, EditSession* out, std::u16s
         fresh.index = row;
         session.document_.rows.push_back(std::move(fresh));
     }
+    session.document_.defaultGroup.guid = v8::base::Guid::generate().toString();
     session.document_.defaultGroup.columns.reserve(static_cast<std::size_t>(columns));
     for (int column = 0; column < columns; ++column) {
         session.document_.defaultGroup.columns.emplace_back(column, 0);
@@ -169,6 +171,11 @@ bool EditSession::open(std::span<const std::uint8_t> bytes, EditSession* out,
 void EditSession::markSaved(std::vector<std::uint8_t> bytes) {
     originalBytes_ = std::move(bytes);
     dirty_ = false;
+}
+
+bool EditSession::toBytes(std::vector<std::uint8_t>* out, std::u16string* error,
+                          const WriteOptions& options) const {
+    return writeBytes(document_, originalBytes_, dirty_, options, out, error);
 }
 
 Row& EditSession::ensureRow(int index) {
@@ -281,6 +288,8 @@ bool EditSession::setCellFormat(CellAddress at, const CellFormat& format,
     const int index = internFormat(format);
     Cell& cell = ensureCell(at.row, at.column);
     cell.format = index;
+    // Запись ячейки собирается заново: старый сырой текст хранит прежний формат.
+    cell.raw.clear();
     touch();
     return true;
 }
@@ -708,6 +717,9 @@ bool EditSession::addArea(NamedArea area, std::u16string* error) {
     if (area.hasColumns() && area.left > area.right) {
         return fail(error, u"Правая граница области левее левой");
     }
+    if (area.guid.empty()) {
+        area.guid = v8::base::Guid::generate().toString();
+    }
     if (area.hasRows() && area.hasColumns()) {
         area.type = NamedArea::Type::Rectangle;
     } else if (area.hasRows()) {
@@ -741,6 +753,7 @@ bool EditSession::setPrintSettings(const PrintSettings& settings, std::u16string
     }
     PrintSettings prepared = settings;
     prepared.valid = true;
+    prepared.edited = true;
     document_.printSettings = std::move(prepared);
     touch();
     return true;

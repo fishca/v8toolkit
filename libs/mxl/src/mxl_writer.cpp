@@ -1,0 +1,503 @@
+// Запись табличного документа 1С: подстановка блоков модели в исходное дерево.
+
+#include "v8/mxl/mxl_writer.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+#include "v8/base/guid.h"
+#include "v8/base/string_utils.h"
+#include "v8/metadata/cf_text.h"
+#include "v8/mxl/mxl_validate.h"
+
+namespace v8::mxl {
+namespace {
+
+using v8::metadata::cf::TextNode;
+
+bool fail(std::u16string* error, std::u16string_view text) {
+    if (error != nullptr) {
+        *error = std::u16string(text);
+    }
+    return false;
+}
+
+std::u16string numberText(int value) {
+    const std::string text = std::to_string(value);
+    return std::u16string(text.begin(), text.end());
+}
+
+TextNode number(int value) {
+    TextNode node;
+    node.kind = TextNode::Kind::Value;
+    node.value = numberText(value);
+    return node;
+}
+
+TextNode text(std::u16string_view value) {
+    TextNode node;
+    node.kind = TextNode::Kind::String;
+    node.value = std::u16string(value);
+    return node;
+}
+
+// 1С пишет GUID без кавычек — как отдельное значение, а не строку.
+TextNode guidText(std::u16string_view value) {
+    TextNode node;
+    node.kind = TextNode::Kind::Value;
+    node.value = std::u16string(value);
+    return node;
+}
+
+TextNode list(std::vector<TextNode> children) {
+    TextNode node;
+    node.kind = TextNode::Kind::List;
+    node.children = std::move(children);
+    return node;
+}
+
+// Текст 1С, пришедший из файла, возвращается как узел без пересборки.
+bool parseRecord(std::u16string_view payload, TextNode* node) {
+    if (payload.empty()) {
+        return false;
+    }
+    v8::metadata::cf::TextError error;
+    return v8::metadata::cf::parseText(payload, *node, &error);
+}
+
+// ---- блоки ---------------------------------------------------------------
+
+// Ячейка: незнакомая модель запись выкладывается как пришла, иначе собирается
+// из полей — порядок полей замерен (маркер, формат, расшифровка, доп. строка,
+// локализованный текст, завершающее поле).
+TextNode cellNode(const Cell& cell) {
+    TextNode raw;
+    if (!cell.raw.empty() && parseRecord(cell.raw, &raw)) {
+        return raw;
+    }
+
+    const int marker = cellMarker(cell);
+    std::vector<TextNode> fields;
+    fields.push_back(number(marker));
+    fields.push_back(number(cell.format));
+    if ((marker & 4) != 0) {
+        fields.push_back(text(cell.details));
+    }
+    if ((marker & 8) != 0) {
+        fields.push_back(text(cell.extra));
+    }
+    if ((marker & 16) != 0) {
+        fields.push_back(list({number(1), number(1),
+                               list({text(cell.language), text(cell.text)})}));
+        fields.push_back(number(cell.dataFormat));
+    }
+    return list(std::move(fields));
+}
+
+TextNode formatNode(const CellFormat& format) {
+    std::vector<TextNode> fields;
+    fields.push_back(number(static_cast<int>(format.rawFlags)));
+    for (const int value : format.rawValues) {
+        if (value == CellFormat::kUnparsedValue) {
+            // Нечисловое значение маски модель не воспроизводит; такой формат
+            // остаётся как пришёл только через сырую запись выше.
+            fields.push_back(number(0));
+            continue;
+        }
+        fields.push_back(number(value));
+    }
+    return list(std::move(fields));
+}
+
+TextNode fontNode(const FontSpec& font) {
+    TextNode raw;
+    if (!font.edited && !font.raw.empty() && parseRecord(font.raw, &raw)) {
+        return raw;
+    }
+    std::u16string family = font.family.empty() ? std::u16string(u"Arial") : font.family;
+    const int weight = font.bold ? 700 : 400;
+    return list({number(7), number(0), number(575), number(font.sizeTenthPt), number(0),
+                 number(0), number(0), number(weight), number(0), number(0), number(0),
+                 number(0), number(0), number(0), number(0), number(0), text(family),
+                 number(1), number(100)});
+}
+
+TextNode dataFormatNode(const DataFormat& format) {
+    TextNode raw;
+    if (!format.edited && !format.raw.empty() && parseRecord(format.raw, &raw)) {
+        return raw;
+    }
+    if (format.pattern.empty()) {
+        return list({number(1), number(0)});
+    }
+    return list({number(1), number(1), list({text(format.language), text(format.pattern)})});
+}
+
+TextNode colorNode(const Color& color) {
+    if (color.kind == Color::Kind::Rgb) {
+        return list({number(3), number(0),
+                     list({number(static_cast<int>(color.rgb & 0xFFFFFFu))})});
+    }
+    return list({number(3), number(color.rawKind),
+                 list({number(static_cast<int>(color.rawValue))})});
+}
+
+TextNode groupNode(const ColumnGroup& group, int tag) {
+    std::vector<TextNode> fields;
+    fields.push_back(number(tag));
+    fields.push_back(number(0));
+    fields.push_back(guidText(group.guid.empty() ? v8::base::Guid::generate().toString()
+                                                 : group.guid));
+    fields.push_back(number(static_cast<int>(group.columns.size())));
+    for (const auto& column : group.columns) {
+        fields.push_back(number(column.first));
+        fields.push_back(number(column.second));
+    }
+    return list(std::move(fields));
+}
+
+// Запись области — {1, {1, лево, верх, право, низ, guid}, 0}; имя стоит рядом
+// отдельным ребёнком списка областей.
+TextNode areaNode(const NamedArea& area) {
+    return list({number(1),
+                 list({number(1), number(area.left), number(area.top), number(area.right),
+                       number(area.bottom),
+                       guidText(area.guid.empty() ? v8::base::Guid::generate().toString()
+                                                  : area.guid)}),
+                 number(0)});
+}
+
+// ---- чтение исходных блоков ----------------------------------------------
+
+// Первое число исходного блока: метка группы колонок, маркер рисунков и т.п.
+// Модель такие метки не хранит — их берут из исходника. Метка бывает и самим
+// ребёнком корня (маркер рисунков), и первым ребёнком списка (метка группы).
+int labelNumber(const TextNode& root, const Block& block, int fallback) {
+    if (!block.found() || block.begin < 0 ||
+        static_cast<std::size_t>(block.begin) >= root.children.size()) {
+        return fallback;
+    }
+    const TextNode& node = root.children[static_cast<std::size_t>(block.begin)];
+    const TextNode* value = node.isList() ? node.child(0) : &node;
+    if (value == nullptr || !value->isScalar()) {
+        return fallback;
+    }
+    bool ok = false;
+    const std::int64_t parsed = value->toInteger(&ok);
+    return ok ? static_cast<int>(parsed) : fallback;
+}
+
+// ---- сборка блоков -------------------------------------------------------
+
+using Children = std::vector<TextNode>;
+
+Children rowsChildren(const Document& document) {
+    Children children;
+    children.push_back(number(document.rowCount()));
+    for (const Row& row : document.rows) {
+        children.push_back(number(row.index));
+        children.push_back(number(row.format));
+        children.push_back(number(static_cast<int>(row.cells.size())));
+        for (const auto& cell : row.cells) {
+            children.push_back(number(cell.first));
+            children.push_back(cellNode(cell.second));
+        }
+    }
+    return children;
+}
+
+Children formatsChildren(const Document& document) {
+    Children children;
+    children.push_back(number(static_cast<int>(document.formats.size())));
+    for (const CellFormat& format : document.formats) {
+        children.push_back(formatNode(format));
+    }
+    return children;
+}
+
+Children fontsChildren(const Document& document) {
+    Children children;
+    children.push_back(number(static_cast<int>(document.fonts.size())));
+    for (const FontSpec& font : document.fonts) {
+        children.push_back(fontNode(font));
+    }
+    return children;
+}
+
+Children dataFormatsChildren(const Document& document) {
+    Children children;
+    children.push_back(number(static_cast<int>(document.dataFormats.size())));
+    for (const DataFormat& format : document.dataFormats) {
+        children.push_back(dataFormatNode(format));
+    }
+    return children;
+}
+
+Children colorsChildren(const Document& document) {
+    Children children;
+    children.push_back(number(static_cast<int>(document.colors.size())));
+    for (const Color& color : document.colors) {
+        children.push_back(colorNode(color));
+    }
+    return children;
+}
+
+Children mergesChildren(const Document& document) {
+    // Объединения — один ребёнок корня: {<число>, <запись>, …}.
+    std::vector<TextNode> record;
+    record.push_back(number(static_cast<int>(document.merges.size())));
+    for (const Merge& merge : document.merges) {
+        record.push_back(list({number(merge.left), number(merge.top), number(merge.right),
+                               number(merge.bottom), number(0)}));
+    }
+    return Children{list(std::move(record))};
+}
+
+Children groupsChildren(const Document& document, const TextNode& root, int defaultTag) {
+    Children children;
+    const RootLayout& layout = document.layout;
+    // Группа, дубль числа строк, дополнительные группы, пары «строка → группа».
+    if (layout.defaultGroup.found()) {
+        children.push_back(groupNode(document.defaultGroup,
+                                     labelNumber(root, layout.defaultGroup, defaultTag)));
+    }
+    if (layout.rowsCountAgain.found()) {
+        children.push_back(number(document.rowCount()));
+    }
+    if (layout.extraGroups.found()) {
+        children.push_back(number(static_cast<int>(document.extraGroups.size())));
+        for (const ColumnGroup& group : document.extraGroups) {
+            children.push_back(groupNode(group, labelNumber(root, layout.defaultGroup, defaultTag)));
+        }
+    }
+    if (layout.rowGroups.found()) {
+        children.push_back(number(static_cast<int>(document.rowGroups.size())));
+        for (const auto& pair : document.rowGroups) {
+            children.push_back(number(pair.first));
+            children.push_back(number(pair.second));
+        }
+    }
+    return children;
+}
+
+Children drawingsChildren(const Document& document, const TextNode& root) {
+    Children children;
+    children.push_back(number(labelNumber(root, document.layout.drawings, 6)));
+    children.push_back(number(static_cast<int>(document.drawings.size())));
+    for (const Drawing& drawing : document.drawings) {
+        TextNode raw;
+        if (!drawing.raw.empty() && parseRecord(drawing.raw, &raw)) {
+            children.push_back(std::move(raw));
+        }
+    }
+    return children;
+}
+
+Children linesChildren(const Document& document) {
+    Children children;
+    children.push_back(number(static_cast<int>(document.lines.size())));
+    for (const LineStyle& line : document.lines) {
+        children.push_back(number(1));
+        children.push_back(
+            list({number(4), number(0), list({number(0)}), number(line.kind),
+                  number(line.thickness), number(0),
+                  guidText(line.guid.empty() ? v8::base::Guid::generate().toString()
+                                             : line.guid),
+                  number(0)}));
+        children.push_back(number(0));
+    }
+    // В замере таблица линий — один ребёнок корня.
+    return Children{list(std::move(children))};
+}
+
+Children areasChildren(const Document& document) {
+    std::vector<TextNode> record;
+    record.push_back(number(static_cast<int>(document.namedAreas.size())));
+    for (const NamedArea& area : document.namedAreas) {
+        record.push_back(text(area.name));
+        record.push_back(areaNode(area));
+    }
+    return Children{list(std::move(record))};
+}
+
+Children printChildren(const Document& document) {
+    const PrintSettings& settings = document.printSettings;
+    std::vector<TextNode> pairs;
+    const auto addString = [&pairs](int key, std::u16string_view value) {
+        pairs.push_back(number(key));
+        pairs.push_back(list({text(u"S"), text(value)}));
+    };
+    const auto addNumber = [&pairs](int key, int value) {
+        pairs.push_back(number(key));
+        pairs.push_back(list({text(u"N"), number(value)}));
+    };
+    if (!settings.pageSize.empty()) {
+        addString(0, settings.pageSize);
+    }
+    addNumber(1, settings.orientation);
+    addNumber(2, settings.scale);
+    addNumber(6, static_cast<int>(settings.topMarginMm * 100.0 + 0.5));
+    addNumber(7, static_cast<int>(settings.bottomMarginMm * 100.0 + 0.5));
+    addNumber(8, static_cast<int>(settings.leftMarginMm * 100.0 + 0.5));
+    addNumber(9, static_cast<int>(settings.rightMarginMm * 100.0 + 0.5));
+    addNumber(10, static_cast<int>(settings.headerMm * 100.0 + 0.5));
+    addNumber(11, static_cast<int>(settings.footerMm * 100.0 + 0.5));
+    if (settings.pageWidthMm > 0) {
+        addNumber(16, settings.pageWidthMm);
+    }
+    if (settings.pageHeightMm > 0) {
+        addNumber(17, settings.pageHeightMm);
+    }
+
+    // Запись: {маска, число пар, ключ, значение, ключ, значение, …} — первый
+    // ключ идёт сразу за числом пар, отдельного поля для него нет.
+    std::vector<TextNode> record;
+    record.push_back(number(0)); // маска
+    record.push_back(number(static_cast<int>(pairs.size() / 2)));
+    for (TextNode& node : pairs) {
+        record.push_back(std::move(node));
+    }
+    return Children{list({list(std::move(record))})};
+}
+
+struct Replacement {
+    Block where;
+    Children children;
+};
+
+void substitute(TextNode* root, const std::vector<Replacement>& replacements) {
+    std::vector<Replacement> ordered = replacements;
+    // С конца, чтобы номера детей впереди не съезжали.
+    std::sort(ordered.begin(), ordered.end(),
+              [](const Replacement& left, const Replacement& right) {
+                  return left.where.begin > right.where.begin;
+              });
+    for (const Replacement& replacement : ordered) {
+        if (!replacement.where.found()) {
+            continue;
+        }
+        const std::size_t begin = static_cast<std::size_t>(replacement.where.begin);
+        const std::size_t end = static_cast<std::size_t>(
+            std::max(replacement.where.end, replacement.where.begin));
+        if (begin > root->children.size() || end > root->children.size()) {
+            continue;
+        }
+        root->children.erase(root->children.begin() + static_cast<std::ptrdiff_t>(begin),
+                             root->children.begin() + static_cast<std::ptrdiff_t>(end));
+        root->children.insert(root->children.begin() + static_cast<std::ptrdiff_t>(begin),
+                              replacement.children.begin(), replacement.children.end());
+    }
+}
+
+} // namespace
+
+std::u16string buildBody(const Document& document, std::u16string* error) {
+    if (!document.valid) {
+        fail(error, u"Документ не разобран");
+        return std::u16string();
+    }
+    if (document.originalRoot.empty()) {
+        fail(error, u"Сборка макета с нуля ждёт эталон пустого макета, снятого "
+                    u"платформой (P0): без него нечем проверить служебные поля корня.");
+        return std::u16string();
+    }
+    TextNode root;
+    if (!parseRecord(document.originalRoot, &root) || !root.isList()) {
+        fail(error, u"Исходное дерево документа не читается");
+        return std::u16string();
+    }
+
+    const RootLayout& layout = document.layout;
+    std::vector<Replacement> replacements;
+    replacements.push_back({layout.rows, rowsChildren(document)});
+    replacements.push_back({layout.formats, formatsChildren(document)});
+    replacements.push_back({layout.fonts, fontsChildren(document)});
+    replacements.push_back({layout.dataFormats, dataFormatsChildren(document)});
+    replacements.push_back({layout.colors, colorsChildren(document)});
+    replacements.push_back({layout.merges, mergesChildren(document)});
+    replacements.push_back({layout.drawings, drawingsChildren(document, root)});
+    replacements.push_back({layout.lines, linesChildren(document)});
+    replacements.push_back({layout.namedAreas, areasChildren(document)});
+    // Блок печати заменяется только после правки: набор ключей у платформы
+    // свой, и пересборка нетронутого блока меняла бы файл без причины.
+    if (document.printSettings.valid && document.printSettings.edited &&
+        layout.printSettings.found()) {
+        replacements.push_back({layout.printSettings, printChildren(document)});
+    }
+
+    // Раскладка колонок и пары «строка → группа» лежат в нескольких соседних
+    // блоках: заменяем диапазон от группы по умолчанию до пар включительно.
+    if (layout.defaultGroup.found() && layout.rowGroups.found()) {
+        Block span;
+        span.set(layout.defaultGroup.begin, layout.rowGroups.end);
+        replacements.push_back({span, groupsChildren(document, root, 18)});
+    }
+
+    // Два блока не описываются моделью целиком (картинки и незнакомые поля):
+    // они остаются в исходном дереве как есть.
+
+    substitute(&root, replacements);
+    return v8::metadata::cf::serializeText1C(root);
+}
+
+bool writeBytes(const Document& document, std::span<const std::uint8_t> original,
+                bool changed, const WriteOptions& options, std::vector<std::uint8_t>* out,
+                std::u16string* error) {
+    if (out == nullptr) {
+        return fail(error, u"Не передан результат");
+    }
+    out->clear();
+    if (error != nullptr) {
+        error->clear();
+    }
+
+    if (!changed && options.preserveUnchangedBytes && !options.forceRebuild && !original.empty()) {
+        out->assign(original.begin(), original.end());
+        return true;
+    }
+
+    const std::vector<Issue> issues = validate(document);
+    if (hasErrors(issues)) {
+        std::u16string message = u"Документ не записан: " + summarize(issues) + u".";
+        for (const Issue& issue : issues) {
+            if (!issue.isError()) {
+                continue;
+            }
+            message += u"\n  " + issue.text;
+        }
+        return fail(error, message);
+    }
+
+    std::u16string bodyError;
+    const std::u16string body = buildBody(document, &bodyError);
+    if (body.empty()) {
+        return fail(error, bodyError);
+    }
+
+    std::vector<std::uint8_t> bytes;
+    bytes.reserve(16 + body.size() * 2);
+    for (const char ch : std::string("MOXCEL")) {
+        bytes.push_back(static_cast<std::uint8_t>(ch));
+    }
+    bytes.push_back(0); // байт резерва после сигнатуры
+    const auto pushWord = [&bytes](int value) {
+        bytes.push_back(static_cast<std::uint8_t>(value & 0xFF));
+        bytes.push_back(static_cast<std::uint8_t>((value >> 8) & 0xFF));
+    };
+    pushWord(8);
+    pushWord(1);
+    pushWord(options.versionSub > 0 ? options.versionSub : document.versionSub);
+    bytes.push_back(0xEF);
+    bytes.push_back(0xBB);
+    bytes.push_back(0xBF);
+
+    const std::string utf8 = v8::base::toUtf8(body);
+    bytes.insert(bytes.end(), utf8.begin(), utf8.end());
+    *out = std::move(bytes);
+    return true;
+}
+
+} // namespace v8::mxl

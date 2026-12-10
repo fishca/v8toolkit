@@ -92,6 +92,13 @@ struct TextWriteOptions {
 std::u16string serializeText(const TextNode& root,
                              const TextWriteOptions& options = TextWriteOptions{});
 
+/// Text form laid out the way 1C writes it: a nested list starts on a new line
+/// without indentation, and when the last child of a list is itself a list the
+/// closing brace moves to a new line.  Scalars stay on the line where the value
+/// started.  Used for table documents, where the layout must match the platform
+/// so that a rewritten file differs only in what was actually edited.
+std::u16string serializeText1C(const TextNode& root);
+
 /// Decodes a descriptor payload.  Handles UTF-8 and UTF-16 with a BOM,
 /// UTF-16 without a BOM, and Windows-1251, which 1C 8.0 wrote for older
 /// configurations.  `encodingName` receives the detected encoding.

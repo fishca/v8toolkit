@@ -56,9 +56,10 @@ struct LineStyle {
     // 4 — редкий пунктир, 5 — частый пунктир, 6 — большой пунктир.
     int kind = 0;
     int thickness = 0;
+    std::u16string guid; // опознаватель линии; пусто — писатель выдаст новый
 
     bool operator==(const LineStyle& other) const {
-        return kind == other.kind && thickness == other.thickness;
+        return kind == other.kind && thickness == other.thickness && guid == other.guid;
     }
 };
 
@@ -200,9 +201,10 @@ struct Merge {
 // Группа колонок: у разных диапазонов строк могут быть разные ширины.
 struct ColumnGroup {
     std::vector<std::pair<int, int>> columns; // (номер колонки, 1-базный индекс формата)
+    std::u16string guid; // опознаватель группы; пусто — писатель выдаст новый
 
     bool operator==(const ColumnGroup& other) const {
-        return columns == other.columns;
+        return columns == other.columns && guid == other.guid;
     }
 };
 
@@ -221,6 +223,7 @@ struct NamedArea {
     int top = -1;
     int right = -1;
     int bottom = -1;
+    std::u16string guid; // опознаватель области; пусто — писатель выдаст новый
 
     bool hasRows() const {
         return top >= 0 && bottom >= 0;
@@ -231,7 +234,8 @@ struct NamedArea {
     std::u16string boundsText() const;
     bool operator==(const NamedArea& other) const {
         return name == other.name && type == other.type && left == other.left &&
-               top == other.top && right == other.right && bottom == other.bottom;
+               top == other.top && right == other.right && bottom == other.bottom &&
+               guid == other.guid;
     }
 };
 
@@ -249,6 +253,10 @@ struct PrintSettings {
     double footerMm = 10.0;
     int pageWidthMm = 0;  // пользовательский размер страницы (если задан)
     int pageHeightMm = 0;
+
+    // Параметры меняли операциями правки: нетронутый блок писатель оставляет
+    // как пришёл, потому что набор записываемых ключей у платформы свой.
+    bool edited = false;
 
     std::vector<std::pair<int, int>> extra; // нераспознанные пары ключ/значение
 

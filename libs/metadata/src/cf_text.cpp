@@ -697,4 +697,55 @@ std::u16string serializeText(const TextNode& root, const TextWriteOptions& optio
     return out;
 }
 
+namespace {
+
+// Layout of 1C itself: a nested list starts on a new line, the new line has no
+// indentation, and if the last child is a list the closing brace also moves to
+// a new line.  Scalars stay on the line where they started:
+//   {2,1,\r\n{4,0,\r\n{0},1,1,0,<guid>,0},0,1,\r\n{4,...},0}
+void writeNode1C(const TextNode& node, std::u16string& out) {
+    switch (node.kind) {
+    case TextNode::Kind::String: {
+        out.push_back(u'"');
+        for (const char16_t ch : node.value) {
+            if (ch == u'"') {
+                out.push_back(u'"');
+            }
+            out.push_back(ch);
+        }
+        out.push_back(u'"');
+        return;
+    }
+    case TextNode::Kind::Value:
+        out.append(node.value);
+        return;
+    case TextNode::Kind::List:
+        break;
+    }
+
+    out.push_back(u'{');
+    for (std::size_t i = 0; i < node.children.size(); ++i) {
+        if (i != 0) {
+            out.push_back(u',');
+        }
+        const TextNode& child = node.children[i];
+        if (child.isList()) {
+            out.append(u"\r\n");
+        }
+        writeNode1C(child, out);
+    }
+    if (!node.children.empty() && node.children.back().isList()) {
+        out.append(u"\r\n");
+    }
+    out.push_back(u'}');
+}
+
+} // namespace
+
+std::u16string serializeText1C(const TextNode& root) {
+    std::u16string out;
+    writeNode1C(root, out);
+    return out;
+}
+
 } // namespace v8::metadata::cf

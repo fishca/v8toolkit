@@ -36,6 +36,7 @@
 #include "v8/metadata/db_schema.h"
 #include "v8/mxl/mxl_reader.h"
 #include "v8/mxl/mxl_validate.h"
+#include "v8/mxl/mxl_writer.h"
 #include "v8/storage/bytes.h"
 #include "v8/storage/deflate.h"
 #include "v8/storage/container.h"
@@ -1906,8 +1907,9 @@ void printMxlSummary(const v8::mxl::Document& document) {
     }
 }
 
-// Отдельный файл макета: сводка того, что прочитано.
-int runMxlFile(const std::filesystem::path& path) {
+// Отдельный файл макета: сводка того, что прочитано, и необязательная запись.
+int runMxlFile(const std::filesystem::path& path, const std::filesystem::path& outPath,
+               bool rebuild) {
     std::ifstream stream(path, std::ios::binary);
     if (!stream) {
         printError(u"Файл не открыт: " + path.u16string());
@@ -1930,6 +1932,25 @@ int runMxlFile(const std::filesystem::path& path) {
     for (const v8::mxl::Issue& issue : issues) {
         printLine(std::u16string(issue.isError() ? u"  ошибка: " : u"  предупреждение: ") +
                   issue.text);
+    }
+
+    if (!outPath.empty()) {
+        v8::mxl::WriteOptions options;
+        options.forceRebuild = rebuild;
+        std::vector<std::uint8_t> written;
+        if (!v8::mxl::writeBytes(document, bytes, false, options, &written, &error)) {
+            printError(u"Макет не записан: " + error);
+            return 1;
+        }
+        std::ofstream out(outPath, std::ios::binary);
+        if (!out) {
+            printError(u"Файл не создан: " + outPath.u16string());
+            return 1;
+        }
+        out.write(reinterpret_cast<const char*>(written.data()),
+                  static_cast<std::streamsize>(written.size()));
+        printLine(u"Записано: " + outPath.u16string() + u", байт: " +
+                  u16Number(static_cast<std::uint64_t>(written.size())));
     }
     return v8::mxl::hasErrors(issues) ? 1 : 0;
 }
@@ -11256,10 +11277,20 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
     if (command == "mxl") {
         // Отдельный файл макета, а не макет из контейнера.
         if (args.size() < 3 || paths.size() < 3) {
-            printError(u"Использование: v8tool mxl <файл.mxl>");
+            printError(u"Использование: v8tool mxl <файл.mxl> [--write <файл>] [--rebuild]");
             return 2;
         }
-        return runMxlFile(paths[2]);
+        std::filesystem::path outPath;
+        bool rebuild = false;
+        for (std::size_t i = 3; i < args.size(); ++i) {
+            if (args[i] == "--rebuild") {
+                rebuild = true;
+            } else if (args[i] == "--write" && i + 1 < paths.size()) {
+                outPath = paths[i + 1];
+                ++i;
+            }
+        }
+        return runMxlFile(paths[2], outPath, rebuild);
     }
 
     if (command != "check" && command != "lex" && command != "run") {

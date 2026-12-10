@@ -256,6 +256,11 @@ bool columnGroupFromValue(const TextNode& node, ColumnGroup* group) {
     }
 
     ColumnGroup parsed;
+    // Третий ребёнок — опознаватель группы; у 1С он GUID.
+    const TextNode* guid = childAt(node, 2);
+    if (guid != nullptr && guid->isScalar()) {
+        parsed.guid = guid->value;
+    }
     parsed.columns.reserve(static_cast<std::size_t>(count));
     for (int i = 0; i < count; ++i) {
         int column = 0;
@@ -558,6 +563,11 @@ bool lineFromRecord(const TextNode& record, LineStyle* line) {
     }
     line->kind = std::max(0, kind);
     line->thickness = std::max(0, thickness);
+    // Опознаватель линии: в замере один и тот же guid у обеих записей.
+    const TextNode* guid = childAt(record, 6);
+    if (guid != nullptr && guid->isScalar()) {
+        line->guid = guid->value;
+    }
     return true;
 }
 
@@ -934,6 +944,11 @@ bool namedAreasFromValue(const TextNode& node, std::vector<NamedArea>* areas) {
         area.top = top;
         area.right = right;
         area.bottom = bottom;
+        // Шестой ребёнок границ — опознаватель области; у 1С он GUID.
+        const TextNode* areaGuid = childAt(*bounds, 5);
+        if (areaGuid != nullptr && areaGuid->isScalar()) {
+            area.guid = areaGuid->value;
+        }
 
         if (area.hasRows() && area.hasColumns()) {
             area.type = NamedArea::Type::Rectangle;

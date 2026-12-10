@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "v8/mxl/mxl_document.h"
+#include "v8/mxl/mxl_writer.h"
 
 namespace v8::mxl {
 
@@ -59,6 +60,10 @@ public:
     bool dirty() const {
         return dirty_;
     }
+
+    // Байты макета. Нетронутый документ возвращается как пришёл.
+    bool toBytes(std::vector<std::uint8_t>* out, std::u16string* error,
+                 const WriteOptions& options = WriteOptions{}) const;
 
     // Документ записан: исходные байты заменяются записанными, правки сброшены.
     void markSaved(std::vector<std::uint8_t> bytes);

@@ -2,7 +2,8 @@ add_library(v8_mxl STATIC
     src/mxl_document.cpp
     src/mxl_edit.cpp
     src/mxl_reader.cpp
-    src/mxl_validate.cpp)
+    src/mxl_validate.cpp
+    src/mxl_writer.cpp)
 
 add_library(v8::mxl ALIAS v8_mxl)
 
