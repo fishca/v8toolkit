@@ -18,6 +18,49 @@ namespace {
 
 using v8::metadata::cf::TextNode;
 
+// Тело пустого макета, которое пишет сама платформа (8.3.27): снято с объекта
+// CommonTemplate, созданного из выгрузки конфигурации с пустым Template.xml,
+// затем `/UpdateDBCfg` и `1cd payload` — 568 байт с заголовком. Отсюда берутся
+// служебные поля корня, назначение которых не измерено, и порядок блоков при
+// нулевом содержимом: таблиц форматов, шрифтов и форматов данных нет (одно
+// число 0), цветов два — ссылки на стиль, блока рисунков нет (`0,0` и четыре
+// нуля), таблица линий — `{0}`.
+constexpr const char16_t* kEmptyBody =
+    u"{8,1,12,\r\n{\"ru\",\"ru\",1,1,\"ru\",\"Русский\",\"Русский\",0},\r\n{0},\r\n{0},0,"
+    u"\r\n{0,0},\r\n{0,0},\r\n{0,0},\r\n{0,0},\r\n{0,0},\r\n{0,0},0,2,0,"
+    u"\r\n{1,0,00000000-0000-0000-0000-000000000000,0},0,0,0,0,0,0,0,0,0,"
+    u"\r\n{0},\r\n{0},\r\n{0},\r\n{0},\"\","
+    u"\r\n{\r\n{0,6,6,\r\n{\"N\",1000},7,\r\n{\"N\",1000},8,\r\n{\"N\",1000},9,"
+    u"\r\n{\"N\",1000},10,\r\n{\"N\",1000},11,\r\n{\"N\",1000}\r\n}\r\n},"
+    u"\r\n{0,-1,-1,-1,-1,00000000-0000-0000-0000-000000000000},0,0,0,0,0,0,0,1,0,1,"
+    u"0,0,0,0,0,2,\r\n{3,3,\r\n{-1}\r\n},\r\n{3,3,\r\n{-3}\r\n},0,0,0,\"\",0,"
+    u"\r\n{3,0,0,100,1,1,0,1,1,0,0,0,0,0,0,0,0,0,0,0,0,\"\",0,0,0,0,0,0,0},"
+    u"\r\n{0},0,0,0,1,0,0,0}";
+
+// Места блоков в теле пустого макета (индексы детей корня).
+RootLayout emptyLayout() {
+    RootLayout layout;
+    layout.version.set(0, 3);
+    layout.rows.set(15, 16);
+    layout.defaultGroup.set(16, 17);
+    layout.rowsCountAgain.set(17, 18);
+    layout.extraGroups.set(18, 19);
+    layout.rowGroups.set(19, 20);
+    // У рисунков в пустом макете только метка и число: четыре нуля за ними —
+    // незнакомые поля, они остаются как есть.
+    layout.drawings.set(20, 22);
+    layout.merges.set(26, 27);
+    layout.lines.set(5, 6);
+    layout.namedAreas.set(29, 30);
+    layout.printSettings.set(31, 32);
+    layout.formats.set(43, 44);
+    layout.fonts.set(44, 45);
+    layout.dataFormats.set(45, 46);
+    layout.colors.set(48, 51);
+    layout.children = 65;
+    return layout;
+}
+
 bool fail(std::u16string* error, std::u16string_view text) {
     if (error != nullptr) {
         *error = std::u16string(text);
@@ -256,9 +299,9 @@ Children mergesChildren(const Document& document) {
     return Children{list(std::move(record))};
 }
 
-Children groupsChildren(const Document& document, const TextNode& root, int defaultTag) {
+Children groupsChildren(const Document& document, const RootLayout& layout, const TextNode& root,
+                        int defaultTag) {
     Children children;
-    const RootLayout& layout = document.layout;
     // Группа, дубль числа строк, дополнительные группы, пары «строка → группа».
     if (layout.defaultGroup.found()) {
         children.push_back(groupNode(document.defaultGroup,
@@ -283,9 +326,10 @@ Children groupsChildren(const Document& document, const TextNode& root, int defa
     return children;
 }
 
-Children drawingsChildren(const Document& document, const TextNode& root) {
+Children drawingsChildren(const Document& document, const RootLayout& layout,
+                          const TextNode& root) {
     Children children;
-    children.push_back(number(labelNumber(root, document.layout.drawings, 6)));
+    children.push_back(number(labelNumber(root, layout.drawings, 6)));
     children.push_back(number(static_cast<int>(document.drawings.size())));
     for (const Drawing& drawing : document.drawings) {
         TextNode raw;
@@ -399,18 +443,19 @@ std::u16string buildBody(const Document& document, std::u16string* error) {
         fail(error, u"Документ не разобран");
         return std::u16string();
     }
-    if (document.originalRoot.empty()) {
-        fail(error, u"Сборка макета с нуля ждёт эталон пустого макета, снятого "
-                    u"платформой (P0): без него нечем проверить служебные поля корня.");
-        return std::u16string();
-    }
+    // Документ создан с нуля — основой служит тело пустого макета платформы.
+    const bool fromScratch = document.originalRoot.empty();
     TextNode root;
-    if (!parseRecord(document.originalRoot, &root) || !root.isList()) {
-        fail(error, u"Исходное дерево документа не читается");
+    const std::u16string_view source =
+        fromScratch ? std::u16string_view(kEmptyBody) : std::u16string_view(document.originalRoot);
+    if (!parseRecord(source, &root) || !root.isList()) {
+        fail(error, fromScratch ? u"Тело пустого макета не читается"
+                                : u"Исходное дерево документа не читается");
         return std::u16string();
     }
 
-    const RootLayout& layout = document.layout;
+    const RootLayout empty = fromScratch ? emptyLayout() : RootLayout{};
+    const RootLayout& layout = fromScratch ? empty : document.layout;
     std::vector<Replacement> replacements;
     replacements.push_back({layout.rows, rowsChildren(document)});
     replacements.push_back({layout.formats, formatsChildren(document)});
@@ -418,7 +463,7 @@ std::u16string buildBody(const Document& document, std::u16string* error) {
     replacements.push_back({layout.dataFormats, dataFormatsChildren(document)});
     replacements.push_back({layout.colors, colorsChildren(document)});
     replacements.push_back({layout.merges, mergesChildren(document)});
-    replacements.push_back({layout.drawings, drawingsChildren(document, root)});
+    replacements.push_back({layout.drawings, drawingsChildren(document, layout, root)});
     replacements.push_back({layout.lines, linesChildren(document)});
     replacements.push_back({layout.namedAreas, areasChildren(document)});
     // Блок печати заменяется только после правки: набор ключей у платформы
@@ -433,7 +478,7 @@ std::u16string buildBody(const Document& document, std::u16string* error) {
     if (layout.defaultGroup.found() && layout.rowGroups.found()) {
         Block span;
         span.set(layout.defaultGroup.begin, layout.rowGroups.end);
-        replacements.push_back({span, groupsChildren(document, root, 18)});
+        replacements.push_back({span, groupsChildren(document, layout, root, 18)});
     }
 
     // Два блока не описываются моделью целиком (картинки и незнакомые поля):

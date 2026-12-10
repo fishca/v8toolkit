@@ -1,6 +1,8 @@
 // Запись табличного документа (P3).
 
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -222,15 +224,45 @@ V8_TEST(mxl_writer_refuses_broken_document) {
     CHECK(written.empty());
 }
 
-V8_TEST(mxl_writer_build_without_original_is_refused) {
+V8_TEST(mxl_writer_build_new_template) {
+    // Новый макет собирается на теле пустого макета платформы.
     v8::mxl::EditSession session;
     CHECK(v8::mxl::EditSession::createEmpty(2, 2, &session, nullptr));
     CHECK(session.setText({0, 0}, u"Текст", nullptr));
 
     std::vector<std::uint8_t> written;
     std::u16string error;
-    CHECK(!session.toBytes(&written, &error));
-    CHECK(mxl_test::contains(error, u"P0"));
+    CHECK(session.toBytes(&written, &error));
+    CHECK(error.empty());
+
+    v8::mxl::Document again;
+    CHECK(parse(written, &again));
+    CHECK_EQ(again.rowCount(), 2);
+    CHECK_EQ(again.cellAt(0, 0)->text, u"Текст");
+    CHECK_EQ(again.maxColumn() + 1, 2);
+    CHECK(!v8::mxl::hasErrors(v8::mxl::validate(again)));
+}
+
+V8_TEST(mxl_writer_build_matches_platform_empty_template) {
+    // Эталон — файл, который написала сама платформа для пустого макета
+    // (tests/fixtures/mxl/empty-platform.mxl, 568 байт). Наша сборка пустого
+    // документа должна дать те же байты.
+    const std::filesystem::path path = std::filesystem::path(V8_TEST_FIXTURES) / "mxl" /
+                                       "empty-platform.mxl";
+    std::ifstream stream(path, std::ios::binary);
+    CHECK(static_cast<bool>(stream));
+    const std::vector<std::uint8_t> reference((std::istreambuf_iterator<char>(stream)),
+                                              std::istreambuf_iterator<char>());
+    CHECK_EQ(reference.size(), 568u);
+
+    v8::mxl::EditSession session;
+    CHECK(v8::mxl::EditSession::createEmpty(0, 0, &session, nullptr));
+    std::vector<std::uint8_t> written;
+    std::u16string error;
+    CHECK(session.toBytes(&written, &error));
+    CHECK(error.empty());
+
+    CHECK(written == reference);
 }
 
 V8_TEST(mxl_writer_clear_range_roundtrip) {

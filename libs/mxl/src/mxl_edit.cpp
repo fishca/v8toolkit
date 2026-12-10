@@ -127,7 +127,7 @@ bool EditSession::createEmpty(int rows, int columns, EditSession* out, std::u16s
     if (rows < 0 || rows > kMaxRows) {
         return fail(error, u"Число строк вне допустимого диапазона: " + numberText(rows));
     }
-    if (columns < 1 || columns > kMaxColumns) {
+    if (columns < 0 || columns > kMaxColumns) {
         return fail(error, u"Число колонок вне допустимого диапазона: " + numberText(columns));
     }
 
@@ -142,7 +142,18 @@ bool EditSession::createEmpty(int rows, int columns, EditSession* out, std::u16s
         fresh.index = row;
         session.document_.rows.push_back(std::move(fresh));
     }
-    session.document_.defaultGroup.guid = v8::base::Guid::generate().toString();
+    // Как у платформы в пустом макете: нулевой guid группы и два стилевых цвета.
+    session.document_.defaultGroup.guid = v8::base::Guid{}.toString();
+    Color darker;
+    darker.kind = Color::Kind::Style;
+    darker.rawKind = 3;
+    darker.rawValue = -1;
+    Color plain;
+    plain.kind = Color::Kind::Style;
+    plain.rawKind = 3;
+    plain.rawValue = -3;
+    session.document_.colors.push_back(darker);
+    session.document_.colors.push_back(plain);
     session.document_.defaultGroup.columns.reserve(static_cast<std::size_t>(columns));
     for (int column = 0; column < columns; ++column) {
         session.document_.defaultGroup.columns.emplace_back(column, 0);

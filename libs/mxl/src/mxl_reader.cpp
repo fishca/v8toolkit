@@ -238,7 +238,17 @@ RowsParseResult parseRows(const TextNode& root, std::size_t start) {
     }
 
     result.endIndex = index;
-    result.ok = !result.rows.empty();
+    // Пустой макет — это 0 строк: блок строк найден, если за ним стоит группа
+    // колонок (иначе число 0 в преамбуле можно спутать с блоком строк).
+    if (result.rows.empty()) {
+        const TextNode* next = childAt(root, index);
+        int columns = 0;
+        result.ok = next != nullptr && next->isList() && next->children.size() >= 4 &&
+                    nodeInt(childAt(*next, 3), &columns) && columns >= 0 &&
+                    next->children.size() == 4 + 2 * static_cast<std::size_t>(columns);
+    } else {
+        result.ok = true;
+    }
     return result;
 }
 

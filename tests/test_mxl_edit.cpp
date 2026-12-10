@@ -85,7 +85,7 @@ V8_TEST(mxl_edit_create_empty_rejects_bad_size) {
     std::u16string error;
     CHECK(!v8::mxl::EditSession::createEmpty(-1, 3, &session, &error));
     CHECK(!error.empty());
-    CHECK(!v8::mxl::EditSession::createEmpty(3, 0, &session, &error));
+    CHECK(!v8::mxl::EditSession::createEmpty(3, -1, &session, &error));
 }
 
 // ---- ячейка --------------------------------------------------------------
