@@ -184,6 +184,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0183](0183-form-group-record-template.md) | Обычная группа: запись по шаблону платформы, узел расположения группы | implemented, закрывает ограничение [0181](0181-form-field-to-group-and-page.md), продолжает [0179](0179-form-decoration-and-element-class-uuid.md), [0180](0180-form-pages-and-button-in-group.md); заменяет способ записи из [0067](0067-form-add-group.md) |
 | [0184](0184-form-group-properties.md) | Свойства обычной группы в записи: ориентация, поведение, представление, показ заголовка, свёрнутость | implemented, закрывает ограничение [0183](0183-form-group-record-template.md), исправляет запись группы в [0077](0077-object-inspector.md) |
 | [0185](0185-form-group-record-and-layout-properties.md) | Остальные свойства обычной группы: размеры, растяжение, отступы, выравнивания, «через интервал», ширина колонок, цвета | implemented, закрывает перечень «не поддержано» из [0184](0184-form-group-properties.md) |
+| [0186](0186-form-group-title-font-shortcut-format.md) | Шрифт заголовка, сочетание клавиш, формат, текущая строка и путь заголовка группы | implemented, закрывает «шрифт, формат, клавишу и текущую строку не поддержаны» из [0185](0185-form-group-record-and-layout-properties.md) |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
