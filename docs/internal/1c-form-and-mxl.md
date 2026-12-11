@@ -436,6 +436,57 @@ UUID в паре «UUID, элемент» — это **класс элемент
 
 Обоснование — ADR-0184.
 
+## Остальные свойства обычной группы: замер 8.3.27
+
+Протокол тот же.  По одному свойству на группу, затем сочетания; сравнивалась
+вся запись элемента (30 полей) с записью группы без свойств (ADR-0185).
+
+Свойства в **самой записи** элемента (положения до счётчика детей не сдвигаются,
+`22`, `23`, `27` и `28` у группы с детьми сдвинуты на `2 × count`):
+
+| Свойство в XML | Положение | Значения |
+|---|---|---|
+| `<Enabled>` | 10 | `0`/`1`, умолчание 1 |
+| `<ReadOnly>` | 11 | `0`/`1` |
+| `<Width>`, `<Height>` | 12, 13 | число как есть; 0 — авто |
+| `<HorizontalStretch>`, `<VerticalStretch>` | 14, 15 | `0` — нет, `1` — да, `2` — не задано |
+| `<TitleTextColor>` | 16 | запись цвета |
+| `<Visible>` | 22 (+2·count) | `0`/`1`, умолчание 1 |
+| `<ToolTipRepresentation>` | 23 (+2·count) | 1 None, 2 Balloon, 3 Button, 5 ShowTop, 6 ShowLeft, 7 ShowBottom, 8 ShowRight; 0 — авто |
+| `<GroupHorizontalAlign>` | 27 (+2·count) | 0 Left, 1 Center, 2 Right, 3 — не задано |
+| `<GroupVerticalAlign>` | 28 (+2·count) | 0 Top, 1 Center, 2 Bottom, 3 — не задано |
+
+Свойства в **узле расположения** (поле 20):
+
+| Свойство в XML | Положение | Значения |
+|---|---|---|
+| `<ChildItemsWidth>` | 2 | 1 Equal, 2 LeftWide, 3 LeftWidest, 4 LeftNarrow, 5 LeftNarrowest; 0 — не задано |
+| `<BackColor>` | 9 | запись цвета |
+| `<ControlRepresentation>` | 11 | 1 — Picture (у группы допустимо только оно) |
+| `<ShowLeftMargin>` | 13 | `0`/`1`, умолчание 1 |
+| `<CollapsedRepresentationTitle>` | 14 | локализованная запись |
+| `<HorizontalSpacing>`, `<VerticalSpacing>` | 15, 16 | 1 None, 2 Half, 3 Single, 4 OneAndHalf, 5 Double; 0 — не задано |
+| `<HorizontalAlign>` | 17 | 0 Left, 1 Center, 2 Right, 3 — не задано |
+| `<VerticalAlign>` | 18 | 0 Top, 1 Center, 2 Bottom, 3 — не задано |
+| `<ThroughAlign>` | 19 | 0 Use, 1 DontUse, 2 — не задано |
+| `<ChildrenAlign>` | **20** | 1 None (умолчание), 2 ItemsLeftTitlesLeft, 3 ItemsRightTitlesLeft, 5 ItemsRightTitlesRight, 6 TitlesLeftDataAuto |
+
+Запись цвета — `{3, режим, {значение}}`: 4 — не задан (`{3,4,{0}}`), 0 —
+абсолютный (`#123456` = 5 649 426, то есть `R + G·256 + B·65536`), 2 — web-цвет
+номером (`Red` = 119), 3 — ссылка на элемент стиля.
+
+Что платформа **не принимает или игнорирует**: `<United>` и
+`<EnableContentChange>` загружаются, но в запись не попадают;
+`<UserVisible>` и `<ControlRepresentation>` со значениями `Auto`/`Text` —
+отказ загрузки («Исключение XDTO»).
+
+Двадцатое положение (`[20].20`) — выравнивание детей; 21-е у группы всегда `1`,
+и запись туда чужого значения платформа сохраняет, но выгрузка после неё падает
+с «Ошибка формата потока».  Шрифт заголовка (`TitleFont`), `Format`,
+`Shortcut` и `CurrentRowUse` не поддержаны.
+
+Обоснование — ADR-0185.
+
 ## Поле-надпись: ссылка
 
 `<Hiperlink>true</Hiperlink>` поля-надписи (`LabelField`) лежит седьмым полем
