@@ -1802,6 +1802,27 @@ bool addFormButton(v8::storage::DatabaseEditor& editor, const FormButtonDraft& d
                    FormWriteResult* result, std::u16string* error);
 
 
+/// Надпись (декорация) в форме без Конфигуратора.  Запись снята с формы
+/// 8.3.27: код элемента 12, имя — седьмое поле, заголовок — восьмое,
+/// служебное контекстное меню и подсказка — вложенные узлы (ADR-0179).
+struct FormDecorationDraft {
+    std::u16string catalog;
+    std::u16string form;
+    /// Имя надписи; оно же основа имён контекстного меню и подсказки.
+    std::u16string name;
+    /// Текст надписи; пусто — имя.
+    std::u16string title;
+    /// Группа или страница, в которую положить надпись; пусто — верхний
+    /// уровень формы.
+    std::u16string group;
+};
+
+/// Добавляет надпись в конец выбранного контейнера формы.  Ссылка на элемент
+/// коллекции получает UUID класса декораций, как пишет платформа.
+bool addFormDecoration(v8::storage::DatabaseEditor& editor, const FormDecorationDraft& draft,
+                       FormWriteResult* result, std::u16string* error);
+
+
 /// Удаление элемента формы (поля, группы, кнопки, декорации, подменю).
 struct FormItemDelete {
     std::u16string catalog;

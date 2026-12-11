@@ -678,6 +678,90 @@ V8_TEST(metadata_add_button_to_form_without_platform) {
     }
 }
 
+V8_TEST(metadata_add_decoration_to_form_without_platform) {
+    TempFile file("add-decoration");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+
+        // Надпись на верхнем уровне: имя, заголовок, подсказка и служебное
+        // контекстное меню получают номера после последнего элемента формы.
+        v8::metadata::FormDecorationDraft decoration;
+        decoration.catalog = u"Справочник1";
+        decoration.form = u"Цель";
+        decoration.name = u"Надпись1";
+        decoration.title = u"Наша надпись";
+        CHECK(v8::metadata::addFormDecoration(*editor, decoration, &form, &error));
+
+        // Имя элемента в форме уникально.
+        v8::metadata::FormWriteResult rejected;
+        CHECK(!v8::metadata::addFormDecoration(*editor, decoration, &rejected, &error));
+        CHECK(error.find(u"уже есть в форме") != std::u16string::npos);
+
+        // Группа, и в неё — вторая надпись: контейнер с полями принимает
+        // декорацию, ссылка на элемент коллекции у неё своя.
+        v8::metadata::FormGroupDraft group;
+        group.catalog = u"Справочник1";
+        group.form = u"Цель";
+        group.name = u"Группа1";
+        group.title = u"Группа 1";
+        CHECK(v8::metadata::addFormGroup(*editor, group, &form, &error));
+        v8::metadata::FormDecorationDraft nested = decoration;
+        nested.name = u"Надпись2";
+        nested.group = u"Группа1";
+        CHECK(v8::metadata::addFormDecoration(*editor, nested, &form, &error));
+
+        // Надпись в надпись не кладётся: контейнером может быть только
+        // группа или страница.
+        v8::metadata::FormDecorationDraft wrongParent = decoration;
+        wrongParent.name = u"Надпись3";
+        wrongParent.group = u"Надпись1";
+        CHECK(!v8::metadata::addFormDecoration(*editor, wrongParent, &rejected, &error));
+        CHECK(error.find(u"не группа и не страница") != std::u16string::npos);
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        bool decorations = false;
+        for (const FileRecord& row : rows) {
+            if (row.name != form.uuid + u".0") {
+                continue;
+            }
+            const std::string text = textOf(row);
+            decorations =
+                text.find("\"Надпись1\"") != std::string::npos &&
+                text.find("\"Наша надпись\"") != std::string::npos &&
+                text.find("\"Надпись1РасширеннаяПодсказка\"") != std::string::npos &&
+                text.find("\"Надпись2\"") != std::string::npos &&
+                // UUID ссылки на элемент коллекции различает класс элемента:
+                // у декораций он свой, у групп другой.
+                text.find("3d3cb80c-508b-41fa-8a18-680cdf5f1712") != std::string::npos;
+        }
+        CHECK(decorations);
+    }
+}
+
 V8_TEST(metadata_remove_and_move_form_item_without_platform) {
     TempFile file("item-order");
     CHECK(file.write(v8test::buildConfigDatabase()));

@@ -5726,6 +5726,28 @@ constexpr std::u16string_view kFormCommandTemplate =
     u"{9,{1,409b9a53-7f7e-4178-86c1-33176c7c7a7a},\"CMD\",{1,1,{\"ru\",\"TITLE\"}},{1,0},{0,{0,{\"B\"," 
     u"1},0}},{0,0,0},{4,0,{0},\"\",-1,-1,1,0,\"\"},\"ACTION\",3,0,0,{0,0},1,0,1,0,0,2}";
 
+/// Ссылка на элемент коллекции у декораций: платформа пишет её у каждой
+/// надписи.  UUID различает не контейнер, а класс элемента — группы и
+/// страницы идут с cd5394d0, поля с 77ffcc29, кнопки с a9f3b1ac (замер
+/// ADR-0179).  Поле 22 контейнера при этом не переписывается: у группы с
+/// полями и надписью там остаётся класс полей, и платформа такую смешанную
+/// коллекцию читает.
+constexpr std::u16string_view kDecorationCollection =
+    u"3d3cb80c-508b-41fa-8a18-680cdf5f1712";
+
+/// Узел надписи, снятый с формы 8.3.27: седьмое поле — имя, восьмое —
+/// заголовок, двадцать первое — служебное контекстное меню (запись вида 22 с
+/// пустым номером), двадцать седьмое — подсказка, вложенная декорация.
+constexpr std::u16string_view kFormDecorationTemplate =
+    u"{12,{12,02023637-7868-4a5f-8576-835a76e0c9ba},0,0,0,0,\"DEC\",{1,1,{\"ru\",\"TITLE\"}},"
+    u"{1,0},1,0,0,2,2,{3,4,{0}},{7,3,0,1,100},{0,0,0},1,{5,0,0,3,0,{0,1,0},{3,4,{0}},{3,4,{0}},"
+    u"{3,0,{0},0,1,0,48312c09-257f-4b29-b280-284dd89efc1e}},1,{22,{0},0,0,0,8,\"DECCTX\",{1,0},"
+    u"{1,0},0,1,0,0,0,2,2,{3,4,{0}},{7,3,0,1,100},{0,0,0},1,{1,1},0,1,0,0,0,3,3,0},1,2,"
+    u"{1,{1,1,{\"ru\",\"TITLE\"}},0},0,1,{12,{13,02023637-7868-4a5f-8576-835a76e0c9ba},0,0,0,0,"
+    u"\"DECTIP\",{1,0},{1,0},1,0,0,2,2,{3,4,{0}},{7,3,0,1,100},{0,0,0},1,{5,0,0,3,0,{0,1,0},"
+    u"{3,4,{0}},{3,4,{0}},{3,0,{0},0,1,0,48312c09-257f-4b29-b280-284dd89efc1e}},0,1,2,{1,{1,0},0},"
+    u"0,0,1,0,0,1,0,3,3,0,0},1,0,0,1,0,3,3,0,0}";
+
 /// Место элемента в бинарном payload формы: список-контейнер, индекс узла,
 /// индекс счётчика элементов и начало пар «UUID коллекции, элемент».
 struct FormItemLocation {
@@ -6149,6 +6171,123 @@ bool addFormButton(DatabaseEditor& editor, const FormButtonDraft& draft, FormWri
         return false;
     }
     return true;
+}
+
+bool addFormDecoration(DatabaseEditor& editor, const FormDecorationDraft& draft,
+                       FormWriteResult* result, std::u16string* error) {
+    if (result != nullptr) {
+        *result = FormWriteResult{};
+    }
+    const std::u16string owner = v8::base::trim(draft.catalog);
+    const std::u16string formWanted = v8::base::trim(draft.form);
+    const std::u16string name = v8::base::trim(draft.name);
+    const std::u16string groupWanted = v8::base::trim(draft.group);
+    if (name.empty() || !isValidCatalogName(name, error)) {
+        if (error != nullptr && error->empty()) {
+            *error = u"Недопустимое имя надписи: «" + name + u"»";
+        }
+        return false;
+    }
+    std::vector<FileRow> stagedRows;
+    std::vector<FileRow> rows;
+    std::size_t payloadIndex = 0;
+    std::u16string formUuid;
+    TextNode root;
+    if (!readFormPayloadForWrite(editor, owner, formWanted, &stagedRows, &rows, &payloadIndex,
+                                 &formUuid, &root, error)) {
+        return false;
+    }
+    TextNode* header = root.child(1);
+    if (header == nullptr || !header->isList()) {
+        setError(error, u"В форме нет заголовка");
+        return false;
+    }
+    FormItemLocation existing;
+    if (locateFormItem(*header, name, &existing)) {
+        setError(error, u"Элемент «" + name + u"» уже есть в форме");
+        return false;
+    }
+    TextNode* container = nullptr;
+    std::size_t countIndex = 0;
+    std::size_t pairStart = 0;
+    if (!groupWanted.empty()) {
+        FormItemLocation location;
+        if (!locateFormItem(*header, groupWanted, &location)) {
+            setError(error, u"Элемент «" + groupWanted + u"» не найден: надпись кладётся "
+                                 u"в группу, страницу или на верхний уровень");
+            return false;
+        }
+        TextNode& groupNode = location.list->children[location.itemIndex];
+        if (!groupNode.isList() || groupNode.children.size() <= 22 ||
+            groupNode.children[0].scalar() != u"22" || !groupNode.children[21].isInteger()) {
+            setError(error, u"«" + groupWanted + u"» не группа и не страница: надпись в неё "
+                                 u"не кладётся");
+            return false;
+        }
+        container = &groupNode;
+        countIndex = 21;
+        pairStart = 22;
+    } else {
+        const std::size_t bar = commandBarItemIndex(*header);
+        if (bar + 1 >= header->children.size() || !header->children[bar + 1].isInteger()) {
+            setError(error, u"В форме нет контейнера элементов");
+            return false;
+        }
+        container = header;
+        countIndex = bar + 1;
+        pairStart = bar + 2;
+    }
+    std::int64_t maximumId = 0;
+    collectFormItemIds(*header, &maximumId);
+    const std::u16string decorationId = numberText(static_cast<std::uint64_t>(maximumId + 1));
+    const std::u16string tooltipId = numberText(static_cast<std::uint64_t>(maximumId + 2));
+    const std::u16string title = v8::base::trim(draft.title).empty()
+                                     ? name
+                                     : v8::base::trim(draft.title);
+    std::u16string decorationText(kFormDecorationTemplate);
+    replaceTemplateToken(&decorationText, u"DECCTX", name + u"КонтекстноеМеню");
+    replaceTemplateToken(&decorationText, u"DECTIP", name + u"РасширеннаяПодсказка");
+    replaceTemplateToken(&decorationText, u"DEC", name);
+    // Заголовок надписи стоит в узле дважды: в собственном заголовке и в
+    // заголовке ссылки на данные.
+    if (!replaceTemplateToken(&decorationText, u"TITLE", title) ||
+        !replaceTemplateToken(&decorationText, u"TITLE", title)) {
+        setError(error, u"Не разобран шаблон надписи формы");
+        return false;
+    }
+    TextNode decorationNode;
+    v8::metadata::cf::TextError parseError;
+    if (!v8::metadata::cf::parseText(decorationText, decorationNode, &parseError)) {
+        setError(error, u"Не разобран шаблон надписи формы: " + parseError.toString());
+        return false;
+    }
+    if (decorationNode.children.size() <= 26 || !decorationNode.children[1].isList() ||
+        !decorationNode.children[26].isList() ||
+        decorationNode.children[26].children.size() <= 1 ||
+        !decorationNode.children[26].children[1].isList()) {
+        setError(error, u"Шаблон надписи формы не соответствует замеру");
+        return false;
+    }
+    decorationNode.children[1].children[0] =
+        TextNode{TextNode::Kind::Value, decorationId, {}};
+    decorationNode.children[26].children[1].children[0] =
+        TextNode{TextNode::Kind::Value, tooltipId, {}};
+    const std::int64_t count = container->children[countIndex].toInteger();
+    const std::size_t insertAt = pairStart + static_cast<std::size_t>(count) * 2;
+    if (insertAt > container->children.size()) {
+        setError(error, u"Повреждён контейнер элементов формы");
+        return false;
+    }
+    container->children.insert(container->children.begin() +
+                                   static_cast<std::ptrdiff_t>(insertAt),
+                               TextNode{TextNode::Kind::Value,
+                                        std::u16string(kDecorationCollection), {}});
+    container->children.insert(container->children.begin() +
+                                   static_cast<std::ptrdiff_t>(insertAt + 1),
+                               decorationNode);
+    container->children[countIndex] = TextNode{
+        TextNode::Kind::Value, numberText(static_cast<std::uint64_t>(count + 1)), {}};
+    return writeFormPayload(editor, stagedRows, rows, payloadIndex, root, formUuid, result, error);
 }
 
 bool removeFormItem(DatabaseEditor& editor, const FormItemDelete& draft, FormWriteResult* result,

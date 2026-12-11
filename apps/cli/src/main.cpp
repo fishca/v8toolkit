@@ -460,6 +460,8 @@ void printUsage() {
               u"<группа> [--apply]");
     printLine(u"  v8tool form add-button-db <база> <владелец> <форма> <кнопка> "
               u"[--title текст] [--command команда] [--action обработчик] [--apply]");
+    printLine(u"  v8tool form add-decoration-db <база> <владелец> <форма> <надпись> "
+              u"[--title текст] [--group группа] [--apply]");
     printLine(u"  v8tool form remove-item-db <база> <владелец> <форма> <элемент> [--apply]");
     printLine(u"  v8tool form move-item-db <база> <владелец> <форма> <элемент> "
               u"--up|--down [--apply]");
@@ -10819,6 +10821,67 @@ int runFormAddButtonDb(const std::vector<std::string>& args,
     return 0;
 }
 
+/// «v8tool form add-decoration-db»: надпись в форму базы.
+int runFormAddDecorationDb(const std::vector<std::string>& args,
+                           const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 7 || paths.size() < 7) {
+        printError(u"Использование: v8tool form add-decoration-db <база> <владелец> "
+                   u"<форма> <надпись> [--title текст] [--group группа] [--apply]");
+        return 2;
+    }
+    v8::metadata::FormDecorationDraft draft;
+    draft.catalog = v8::base::fromUtf8(args[4]);
+    draft.form = v8::base::fromUtf8(args[5]);
+    draft.name = v8::base::fromUtf8(args[6]);
+    bool apply = false;
+    for (std::size_t i = 7; i < args.size(); ++i) {
+        if (args[i] == "--title" && i + 1 < args.size()) {
+            draft.title = v8::base::fromUtf8(args[++i]);
+            continue;
+        }
+        if (args[i] == "--group" && i + 1 < args.size()) {
+            draft.group = v8::base::fromUtf8(args[++i]);
+            continue;
+        }
+        if (args[i] == "--apply") {
+            apply = true;
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+        return 2;
+    }
+    v8::storage::WriteOptions options;
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(paths[3], options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::addFormDecoration(*editor, draft, &result, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    if (apply) {
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
+            printError(u"Надпись записана в CONFIGSAVE, но применить не удалось: " + error);
+            editor->discard();
+            return 1;
+        }
+        printField(u"Применено файлов:", u16Number(static_cast<std::uint32_t>(applied.filesApplied)));
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printField(u"UUID формы:", result.uuid);
+    printField(u"Состояние:", apply ? u"применена в CONFIG" : u"ожидает применения (CONFIGSAVE)");
+    return 0;
+}
+
 /// «v8tool form remove-item-db»: удаление элемента формы из базы.
 int runFormRemoveItemDb(const std::vector<std::string>& args,
                         const std::vector<std::filesystem::path>& paths) {
@@ -11551,6 +11614,9 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
         }
         if (args.size() >= 3 && args[2] == "add-button-db") {
             return runFormAddButtonDb(args, paths);
+        }
+        if (args.size() >= 3 && args[2] == "add-decoration-db") {
+            return runFormAddDecorationDb(args, paths);
         }
         if (args.size() >= 3 && args[2] == "remove-item-db") {
             return runFormRemoveItemDb(args, paths);
