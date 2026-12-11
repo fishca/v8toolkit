@@ -1742,11 +1742,15 @@ bool removeFormGroup(v8::storage::DatabaseEditor& editor, const FormGroupDelete&
                      FormWriteResult* result, std::u16string* error);
 
 
-/// Перенос поля ввода в пустую пользовательскую группу формы.
+/// Перенос поля ввода в группу или на страницу формы.  И поле, и приёмник
+/// ищутся по всему дереву: поле обычно лежит в «Основной», а страница — внутри
+/// группы страниц.  Приёмником может быть обычная группа (вид 5) или страница
+/// (вид 4); группа страниц, группа кнопок и панель отклоняются.
 struct FormFieldGroupMove {
     std::u16string catalog;
     std::u16string form;
     std::u16string field;
+    /// Имя группы или страницы; пусто — перенос отклоняется.
     std::u16string group;
 };
 

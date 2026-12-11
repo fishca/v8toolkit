@@ -67,6 +67,10 @@ constexpr std::u16string_view kCatalogClassId = u"cf4abea6-37b2-11d4-940f-008048
 /// Default `Код` and `Наименование` lengths of a catalog without attributes.
 constexpr std::uint32_t kCatalogCodeLength = 9;
 constexpr std::uint32_t kCatalogDescriptionLength = 25;
+/// Ссылка на элемент коллекции у групп и страниц: UUID в паре различает класс
+/// элемента, а не контейнер (замер ADR-0179).
+constexpr std::u16string_view kGroupsCollection =
+    u"cd5394d0-7dda-4b56-8927-93ccbe967a01";
 /// Width of a string field inside an index key: `3 * length + 2`, see
 /// 1cd-format.md §9.4.
 constexpr std::uint32_t stringKeyWidth(std::uint32_t length) {
@@ -4741,10 +4745,35 @@ bool addFormGroup(DatabaseEditor& editor, const FormGroupDraft& draft, FormWrite
         return false;
     }
     TextNode group = header->children[*groupIndexValue];
+    if (group.children.size() < 22 || !group.children[21].isInteger()) {
+        setError(error, u"Повреждён узел группы «Основная»");
+        return false;
+    }
+    // Клон «Основной» приходит вместе с её элементами: у новой группы
+    // элементов нет.  Остаются поля 0–20 и хвост
+    // `1,0,1,<подсказка>,0,3,3,0` — подсказка сдвигается на двадцать шестое
+    // поле, как у пустой группы 8.3.27 (замер ADR-0181).
+    const std::int64_t copiedItems = group.children[21].toInteger();
+    const std::size_t pairEnd =
+        22 + static_cast<std::size_t>(copiedItems > 0 ? copiedItems : 0) * 2;
+    if (pairEnd + 8 > group.children.size()) {
+        setError(error, u"Повреждён узел группы «Основная»");
+        return false;
+    }
+    group.children.erase(group.children.begin() + 22,
+                         group.children.begin() + static_cast<std::ptrdiff_t>(pairEnd));
+    group.children[21] = TextNode{TextNode::Kind::Value, u"0", {}};
     std::int64_t maximumId = 0;
     collectElementIds(targetRoot, &maximumId);
+    if (group.children[1].children.empty() || group.children[25].children.size() <= 6 ||
+        group.children[25].children[1].children.empty()) {
+        setError(error, u"Повреждён узел группы «Основная»");
+        return false;
+    }
     group.children[1].children[0] =
         TextNode{TextNode::Kind::Value, numberText(static_cast<std::uint64_t>(maximumId + 1)), {}};
+    group.children[25].children[1].children[0] =
+        TextNode{TextNode::Kind::Value, numberText(static_cast<std::uint64_t>(maximumId + 2)), {}};
     group.children[6] = TextNode{TextNode::Kind::String, groupName, {}};
     group.children[25].children[6] =
         TextNode{TextNode::Kind::String, groupName + u"РасширеннаяПодсказка", {}};
@@ -4758,11 +4787,36 @@ bool addFormGroup(DatabaseEditor& editor, const FormGroupDraft& draft, FormWrite
         title.children.push_back(std::move(pair));
         group.children[7] = std::move(title);
     }
-    const std::u16string collectionUuid = header->children[*groupIndexValue - 1].scalar();
-    std::int64_t count = header->children[*groupIndexValue - 2].toInteger();
-    header->children[*groupIndexValue - 2] =
+    // Счётчик и UUID коллекции стоят прямо перед первым элементом верхнего
+    // уровня.  «Основная» не обязана быть первой: поля и группы могли
+    // добавиться раньше, и тогда «индекс Основной минус два» — не счётчик, а
+    // элемент (ADR-0181).
+    std::size_t firstItem = header->children.size();
+    for (std::size_t i = 0; i < header->children.size(); ++i) {
+        const TextNode& child = header->children[i];
+        if (!isItemList(child) || child.children.size() < 2) {
+            continue;
+        }
+        const bool fieldItem = child.children[0].scalar() == u"37";
+        const bool groupItem = child.children[0].scalar() == u"22" &&
+                               child.children.size() > 5 && child.children[5].scalar() != u"9";
+        if (fieldItem || groupItem) {
+            firstItem = i;
+            break;
+        }
+    }
+    if (firstItem >= header->children.size() || firstItem < 2) {
+        setError(error, u"Не найдено место счётчика элементов формы");
+        return false;
+    }
+    std::int64_t count = header->children[firstItem - 2].toInteger();
+    header->children[firstItem - 2] =
         TextNode{TextNode::Kind::Value, numberText(static_cast<std::uint64_t>(count + 1)), {}};
-    TextNode trailing{TextNode::Kind::Value, collectionUuid, {}};
+    // Пара новой группы несёт класс групп, а не класс соседа: у смешанного
+    // верхнего уровня UUID первой пары может быть полевым.
+    header->children[*groupIndexValue - 1] =
+        TextNode{TextNode::Kind::Value, std::u16string(kGroupsCollection), {}};
+    TextNode trailing{TextNode::Kind::Value, std::u16string(kGroupsCollection), {}};
     header->children.insert(header->children.begin() +
                                 static_cast<std::ptrdiff_t>(*groupIndexValue),
                             group);
@@ -5486,218 +5540,6 @@ bool moveFormFieldInGroup(DatabaseEditor& editor, const FormFieldGroupReorder& d
     return true;
 }
 
-bool moveFormFieldToGroup(DatabaseEditor& editor, const FormFieldGroupMove& draft,
-                          FormWriteResult* result, std::u16string* error) {
-    if (result != nullptr) {
-        *result = FormWriteResult{};
-    }
-    const Table* appliedTable = editor.findTable(kConfigTable);
-    const Table* stagedTable = editor.findTable(kStagedTable);
-    if (appliedTable == nullptr || stagedTable == nullptr) {
-        setError(error, u"В базе нет таблиц CONFIG/CONFIGSAVE — это не информационная база 1C");
-        return false;
-    }
-    std::vector<FileRow> appliedRows;
-    std::vector<FileRow> stagedRows;
-    if (!readFileRows(*appliedTable, appliedRows, error) ||
-        !readFileRows(*stagedTable, stagedRows, error)) {
-        return false;
-    }
-    std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
-    const std::u16string catalogWanted = v8::base::trim(draft.catalog);
-    const std::u16string formWanted = v8::base::trim(draft.form);
-    const std::u16string fieldWanted = v8::base::trim(draft.field);
-    const std::u16string groupWanted = v8::base::trim(draft.group);
-    std::size_t formIndex = rows.size();
-    std::u16string formUuid;
-    for (std::size_t i = 0; i < rows.size(); ++i) {
-        const std::optional<std::u16string> text = decodePayload(rows[i].stored, nullptr);
-        if (!text.has_value()) {
-            continue;
-        }
-        const std::optional<std::u16string> value = formDescriptorName(*text);
-        if (value.has_value() && v8::base::equalsIgnoreCase(*value, formWanted)) {
-            formIndex = i;
-            formUuid = rows[i].name;
-            break;
-        }
-    }
-    if (!selectObjectForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
-        return false;
-    }
-    if (formIndex == rows.size()) {
-        setError(error, u"Форма «" + formWanted + u"» не найдена");
-        return false;
-    }
-    std::size_t payloadIndex = rows.size();
-    for (std::size_t i = 0; i < rows.size(); ++i) {
-        if (rows[i].name == formUuid + u".0") {
-            payloadIndex = i;
-            break;
-        }
-    }
-    if (payloadIndex == rows.size()) {
-        setError(error, u"У формы «" + formWanted + u"» нет payload");
-        return false;
-    }
-    std::u16string targetText;
-    if (!decodeStoredText(rows[payloadIndex], &targetText, error)) {
-        return false;
-    }
-    TextNode targetRoot;
-    TextError parseError;
-    if (!v8::metadata::cf::parseText(targetText, targetRoot, &parseError)) {
-        setError(error, u"Форма «" + formWanted + u"» не разобрана: " + parseError.toString());
-        return false;
-    }
-    TextNode* header = targetRoot.child(1);
-    if (header == nullptr || !header->isList()) {
-        setError(error, u"В форме нет заголовка");
-        return false;
-    }
-    const std::optional<std::size_t> groupIndexValue = groupIndex(*header, groupWanted);
-    if (!groupIndexValue.has_value() || *groupIndexValue < 2) {
-        setError(error, u"Группа «" + groupWanted + u"» не найдена");
-        return false;
-    }
-    if (header->children[*groupIndexValue].children.size() < 23) {
-        setError(error, u"Повреждён узел группы «" + groupWanted + u"»");
-        return false;
-    }
-    std::size_t fieldIndex = header->children.size();
-    std::size_t firstItem = header->children.size();
-    for (std::size_t i = 0; i < header->children.size(); ++i) {
-        const TextNode& child = header->children[i];
-        if (!isItemList(child) || child.children.size() < 2) {
-            continue;
-        }
-        const bool group = child.children[0].scalar() == u"22" &&
-                           child.children.size() > 5 && child.children[5].scalar() != u"9";
-        const bool field = child.children[0].scalar() == u"37";
-        if ((group || field) && firstItem == header->children.size()) {
-            firstItem = i;
-        }
-        if (field && child.children.size() > 6 &&
-            child.children[6].scalar() == fieldWanted) {
-            fieldIndex = i;
-        }
-    }
-    if (fieldIndex == header->children.size() || firstItem == header->children.size() ||
-        firstItem < 2) {
-        setError(error, u"Поле «" + fieldWanted + u"» не найдено на верхнем уровне");
-        return false;
-    }
-    if (fieldIndex + 1 >= header->children.size() ||
-        !header->children[fieldIndex + 1].isGuid()) {
-        setError(error, u"У поля нет служебного UUID");
-        return false;
-    }
-    const std::u16string collectionUuid = header->children[firstItem - 1].scalar();
-    const std::u16string fieldTrailing = header->children[fieldIndex + 1].scalar();
-    std::int64_t topCount = header->children[firstItem - 2].toInteger();
-    const TextNode field = header->children[fieldIndex];
-    const std::int64_t groupTooltipId = field.children[1].children[0].toInteger() + 3;
-    header->children.erase(header->children.begin() + static_cast<std::ptrdiff_t>(fieldIndex),
-                           header->children.begin() +
-                               static_cast<std::ptrdiff_t>(fieldIndex + 2));
-    header->children[firstItem - 2] =
-        TextNode{TextNode::Kind::Value, numberText(static_cast<std::uint64_t>(topCount - 1)), {}};
-
-    const std::optional<std::size_t> newGroupIndex = groupIndex(*header, groupWanted);
-    if (!newGroupIndex.has_value()) {
-        setError(error, u"Группа «" + groupWanted + u"» исчезла после удаления поля");
-        return false;
-    }
-    TextNode& group = header->children[*newGroupIndex];
-    if (group.children.size() < 26) {
-        setError(error, u"Повреждён узел группы «" + groupWanted + u"»");
-        return false;
-    }
-    for (TextNode& child : group.children) {
-        if (child.isList() && child.children.size() > 1 &&
-            child.children[0].scalar() == u"12") {
-            child.children[1].children[0] =
-                TextNode{TextNode::Kind::Value,
-                         numberText(static_cast<std::uint64_t>(groupTooltipId)), {}};
-        }
-    }
-    const std::int64_t groupCount = group.children[21].toInteger();
-    if (groupCount == 0) {
-        group.children[21] = TextNode{TextNode::Kind::Value, u"1", {}};
-        group.children[22] = TextNode{TextNode::Kind::Value, collectionUuid, {}};
-        group.children[23] = field;
-        group.children.insert(group.children.begin() + 25,
-                              TextNode{TextNode::Kind::Value, u"0", {}});
-        group.children.insert(group.children.begin() + 26,
-                              TextNode{TextNode::Kind::Value, u"1", {}});
-    } else {
-        std::size_t lastField = group.children.size();
-        for (std::size_t i = 23; i < group.children.size(); ++i) {
-            if (isItemList(group.children[i]) && group.children[i].children.size() > 6 &&
-                group.children[i].children[0].scalar() == u"37") {
-                lastField = i;
-            }
-        }
-        if (lastField == group.children.size()) {
-            setError(error, u"В группе «" + groupWanted + u"» не найдено поле");
-            return false;
-        }
-        group.children[21] =
-            TextNode{TextNode::Kind::Value,
-                     numberText(static_cast<std::uint64_t>(groupCount + 1)), {}};
-        group.children.insert(group.children.begin() +
-                                  static_cast<std::ptrdiff_t>(lastField + 1),
-                              TextNode{TextNode::Kind::Value, collectionUuid, {}});
-        group.children.insert(group.children.begin() +
-                                  static_cast<std::ptrdiff_t>(lastField + 2),
-                              field);
-    }
-    header->children[firstItem - 1] =
-        TextNode{TextNode::Kind::Value, fieldTrailing, {}};
-    // У «Основной» нет отдельного UUID-хвоста в заголовке (после неё идут
-    // пустые строки); UUID есть только у пользовательских групп.
-    if (newGroupIndex.has_value() && *newGroupIndex + 1 < header->children.size() &&
-        header->children[*newGroupIndex + 1].isGuid()) {
-        header->children[*newGroupIndex + 1] =
-            TextNode{TextNode::Kind::Value, fieldTrailing, {}};
-    }
-
-    const std::vector<std::uint8_t> payload = encodePayload(serializeTextNode(targetRoot));
-    rows[payloadIndex].stored = v8::storage::deflateStored(payload);
-    rows[payloadIndex].dataSize = numberText(payload.size());
-    std::size_t versionsIndex = rows.size();
-    for (std::size_t i = 0; i < rows.size(); ++i) {
-        if (rows[i].name == kVersionsFile) {
-            versionsIndex = i;
-            break;
-        }
-    }
-    if (versionsIndex == rows.size()) {
-        setError(error, u"В конфигурации нет файла versions");
-        return false;
-    }
-    const std::optional<std::u16string> versionsText = decodePayload(rows[versionsIndex].stored, error);
-    if (!versionsText.has_value()) {
-        return false;
-    }
-    const std::optional<std::u16string> updatedVersions =
-        upsertVersion(*versionsText, formUuid + u".0", error);
-    if (!updatedVersions.has_value()) {
-        return false;
-    }
-    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
-    rows[versionsIndex].stored = v8::storage::deflateStored(versionsPayload);
-    rows[versionsIndex].dataSize = numberText(versionsPayload.size());
-
-    if (!rewriteStagedRows(editor, stagedRows, rows, error)) {
-        return false;
-    }
-    if (result != nullptr) {
-        result->uuid = formUuid;
-    }
-    return true;
-}
-
 namespace {
 
 /// Коллекция команд формы: GUID один и тот же у всех исследованных форм
@@ -5747,11 +5589,6 @@ constexpr std::u16string_view kFormDecorationTemplate =
     u"\"DECTIP\",{1,0},{1,0},1,0,0,2,2,{3,4,{0}},{7,3,0,1,100},{0,0,0},1,{5,0,0,3,0,{0,1,0},"
     u"{3,4,{0}},{3,4,{0}},{3,0,{0},0,1,0,48312c09-257f-4b29-b280-284dd89efc1e}},0,1,2,{1,{1,0},0},"
     u"0,0,1,0,0,1,0,3,3,0,0},1,0,0,1,0,3,3,0,0}";
-
-/// Ссылка на элемент коллекции у групп и страниц: та же схема классов, что у
-/// декораций (замер ADR-0179).
-constexpr std::u16string_view kGroupsCollection =
-    u"cd5394d0-7dda-4b56-8927-93ccbe967a01";
 
 /// Группа страниц, снятая с формы 8.3.27: код 22, вид группы 3, поле 20 —
 /// блок закладок `{4,1,{0,1,0},2,0,1}` (TabsOnTop).  По форме запись совпадает
@@ -6665,6 +6502,119 @@ bool moveFormItem(DatabaseEditor& editor, const FormItemMove& draft, FormWriteRe
     const std::size_t second = location.pairStart + static_cast<std::size_t>(target) * 2;
     for (std::size_t i = 0; i < 2; ++i) {
         std::swap(location.list->children[first + i], location.list->children[second + i]);
+    }
+    return writeFormPayload(editor, stagedRows, rows, payloadIndex, root, formUuid, result, error);
+}
+
+namespace {
+
+/// Объясняет, почему элемент «name» не может быть приёмником поля: имени нет,
+/// это группа страниц, панель или вообще не группа.
+void describeWrongContainer(TextNode& header, const std::u16string& name,
+                            std::u16string* error) {
+    // Командная панель не лежит в парах элементов заголовка: её имя видно
+    // только в самом узле панели.
+    const std::size_t bar = commandBarItemIndex(header);
+    if (bar < header.children.size() && formItemName(header.children[bar]) == name) {
+        setError(error, u"«" + name + u"» — командная панель, а не группа формы");
+        return;
+    }
+    FormItemLocation found;
+    if (!locateFormItem(header, name, &found)) {
+        setError(error, u"Группа «" + name + u"» не найдена");
+        return;
+    }
+    switch (groupViewOf(found.list->children[found.itemIndex])) {
+        case 3:
+            setError(error, u"«" + name +
+                                u"» — группа страниц: поле кладут на страницу, а не в группу "
+                                u"страниц");
+            return;
+        case 6:
+            setError(error, u"«" + name + u"» — группа кнопок: поле в неё не кладётся");
+            return;
+        default:
+            setError(error, u"«" + name +
+                                u"» — не группа и не страница: приёмником поля может быть "
+                                u"только группа или страница");
+            return;
+    }
+}
+
+} // namespace
+
+bool moveFormFieldToGroup(DatabaseEditor& editor, const FormFieldGroupMove& draft,
+                          FormWriteResult* result, std::u16string* error) {
+    if (result != nullptr) {
+        *result = FormWriteResult{};
+    }
+    const std::u16string owner = v8::base::trim(draft.catalog);
+    const std::u16string formWanted = v8::base::trim(draft.form);
+    const std::u16string fieldWanted = v8::base::trim(draft.field);
+    const std::u16string groupWanted = v8::base::trim(draft.group);
+    std::vector<FileRow> stagedRows;
+    std::vector<FileRow> rows;
+    std::size_t payloadIndex = 0;
+    std::u16string formUuid;
+    TextNode root;
+    if (!readFormPayloadForWrite(editor, owner, formWanted, &stagedRows, &rows, &payloadIndex,
+                                 &formUuid, &root, error)) {
+        return false;
+    }
+    TextNode* header = root.child(1);
+    if (header == nullptr || !header->isList()) {
+        setError(error, u"В форме нет заголовка");
+        return false;
+    }
+    // Источник и приёмник ищутся по всему дереву: поля обычно лежат в
+    // «Основной», а страницы — внутри группы страниц, поэтому поиск только по
+    // верхнему уровню (как в ADR-0068) ни поля, ни страницу не находит.
+    FormItemLocation source;
+    if (!locateFormItem(*header, fieldWanted, &source)) {
+        setError(error, u"Поле «" + fieldWanted + u"» не найдено");
+        return false;
+    }
+    const TextNode& found = source.list->children[source.itemIndex];
+    if (!isItemList(found) || found.children.size() <= 6 ||
+        found.children[0].scalar() != u"37") {
+        setError(error, u"«" + fieldWanted + u"» — не поле ввода");
+        return false;
+    }
+    FormItemContainer destination;
+    if (!namedContainer(*header, groupWanted, {4, 5}, &destination)) {
+        describeWrongContainer(*header, groupWanted, error);
+        return false;
+    }
+    if (destination.list == source.list) {
+        setError(error, u"Поле «" + fieldWanted + u"» уже в «" + groupWanted + u"»");
+        return false;
+    }
+    if (source.itemIndex == 0 || !source.list->children[source.countIndex].isInteger() ||
+        source.list->children[source.countIndex].toInteger() <= 0 ||
+        !source.list->children[source.itemIndex - 1].isGuid()) {
+        setError(error, u"Повреждён контейнер поля «" + fieldWanted + u"»");
+        return false;
+    }
+    // Перенос — это отсоединение и присоединение теми же правилами, что у
+    // `removeFormItem` и `addFormDecoration`: пара «UUID класса, элемент»
+    // уходит из источника со сдвигом счётчика, а в приёмник дописывается
+    // последней.  Класс поля — UUID его собственной пары.
+    const std::u16string classUuid = source.list->children[source.itemIndex - 1].scalar();
+    const std::int64_t sourceCount = source.list->children[source.countIndex].toInteger();
+    TextNode detached = found;
+    source.list->children.erase(
+        source.list->children.begin() + static_cast<std::ptrdiff_t>(source.itemIndex - 1),
+        source.list->children.begin() + static_cast<std::ptrdiff_t>(source.itemIndex + 1));
+    source.list->children[source.countIndex] = TextNode{
+        TextNode::Kind::Value, numberText(static_cast<std::uint64_t>(sourceCount - 1)), {}};
+    // Узлы заголовка после удаления сдвинулись: приёмник находится заново.
+    FormItemContainer target;
+    if (!namedContainer(*header, groupWanted, {4, 5}, &target)) {
+        setError(error, u"«" + groupWanted + u"» исчезла после переноса поля");
+        return false;
+    }
+    if (!appendToContainer(target, classUuid, detached, error)) {
+        return false;
     }
     return writeFormPayload(editor, stagedRows, rows, payloadIndex, root, formUuid, result, error);
 }

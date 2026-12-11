@@ -11,6 +11,7 @@
 #include "test_framework.h"
 #include "v8/base/guid.h"
 #include "v8/base/string_utils.h"
+#include "v8/form/form.h"
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/config_writer.h"
 #include "v8/metadata/object_kinds.h"
@@ -128,6 +129,38 @@ std::string textOf(const FileRecord& file) {
         text.erase(0, 3);
     }
     return text;
+}
+
+/// Разбирает форму из строки CONFIGSAVE тем же разборщиком, что у `cf form`:
+/// тесту о переносе элементов нужны имена и вложенность, а не текст payload.
+bool parseStagedForm(const std::vector<FileRecord>& rows, const std::u16string& uuid,
+                     v8::form::Form* form, std::u16string* error) {
+    for (const FileRecord& row : rows) {
+        if (row.name != uuid + u".0") {
+            continue;
+        }
+        std::vector<std::uint8_t> payload = {0xEF, 0xBB, 0xBF};
+        const std::string text = textOf(row);
+        payload.insert(payload.end(), text.begin(), text.end());
+        return v8::form::parseForm(payload, form, error);
+    }
+    return false;
+}
+
+/// Элемент формы по имени в любом контейнере: вложенность у групп, страниц и
+/// командной панели.
+const v8::form::Item* findFormItem(const std::vector<v8::form::Item>& items,
+                                   std::u16string_view name) {
+    for (const v8::form::Item& item : items) {
+        if (item.name == name) {
+            return &item;
+        }
+        if (const v8::form::Item* nested = findFormItem(item.children, name);
+            nested != nullptr) {
+            return nested;
+        }
+    }
+    return nullptr;
 }
 
 v8::storage::WriteOptions optionsNoBackup() {
@@ -856,6 +889,145 @@ V8_TEST(metadata_add_pages_to_form_without_platform) {
                     text.find("cd5394d0-7dda-4b56-8927-93ccbe967a01") != std::string::npos;
         }
         CHECK(pages);
+    }
+}
+
+V8_TEST(metadata_move_field_to_group_and_page_without_platform) {
+    TempFile file("move-field-page");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+
+        // Приёмники: две группы подряд и страница в группе страниц.  Вторая
+        // группа остаётся пустой — клон «Основной» не приносит её элементов,
+        // а вторая подряд addFormGroup не затирает первую (ADR-0181).
+        v8::metadata::FormGroupDraft group;
+        group.catalog = u"Справочник1";
+        group.form = u"Цель";
+        group.name = u"Группа1";
+        group.title = u"Группа 1";
+        CHECK(v8::metadata::addFormGroup(*editor, group, &form, &error));
+        group.name = u"ГруппаПустая";
+        group.title = u"Пустая";
+        CHECK(v8::metadata::addFormGroup(*editor, group, &form, &error));
+        v8::metadata::FormPagesDraft pages;
+        pages.catalog = u"Справочник1";
+        pages.form = u"Цель";
+        pages.name = u"Страницы1";
+        pages.title = u"Наши страницы";
+        CHECK(v8::metadata::addFormPages(*editor, pages, &form, &error));
+        v8::metadata::FormPageDraft page;
+        page.catalog = u"Справочник1";
+        page.form = u"Цель";
+        page.pages = u"Страницы1";
+        page.name = u"Страница1";
+        page.title = u"Первая";
+        CHECK(v8::metadata::addFormPage(*editor, page, &form, &error));
+
+        // Два поля: addFormField кладёт их на верхний уровень формы.
+        v8::metadata::FormFieldDraft field;
+        field.catalog = u"Справочник1";
+        field.form = u"Цель";
+        field.name = u"Код";
+        CHECK(v8::metadata::addFormField(*editor, field, &form, &error));
+        field.name = u"Наименование";
+        CHECK(v8::metadata::addFormField(*editor, field, &form, &error));
+
+        // Поле в группу, затем оно же на страницу, затем второе поле в группу:
+        // и поле, и приёмник ищутся по всему дереву, страница лежит в группе
+        // страниц.
+        v8::metadata::FormFieldGroupMove move;
+        move.catalog = u"Справочник1";
+        move.form = u"Цель";
+        move.field = u"Код";
+        move.group = u"Группа1";
+        CHECK(v8::metadata::moveFormFieldToGroup(*editor, move, &form, &error));
+        move.group = u"Страница1";
+        CHECK(v8::metadata::moveFormFieldToGroup(*editor, move, &form, &error));
+        move.field = u"Наименование";
+        move.group = u"Группа1";
+        CHECK(v8::metadata::moveFormFieldToGroup(*editor, move, &form, &error));
+
+        // Отказы: группа страниц, недопустимый приёмник, повтор, не то поле.
+        v8::metadata::FormWriteResult rejected;
+        move.field = u"Наименование";
+        move.group = u"Страницы1";
+        CHECK(!v8::metadata::moveFormFieldToGroup(*editor, move, &rejected, &error));
+        CHECK(error.find(u"группа страниц") != std::u16string::npos);
+        move.group = u"Код";
+        CHECK(!v8::metadata::moveFormFieldToGroup(*editor, move, &rejected, &error));
+        CHECK(error.find(u"не группа и не страница") != std::u16string::npos);
+        move.field = u"Группа1";
+        move.group = u"Страница1";
+        CHECK(!v8::metadata::moveFormFieldToGroup(*editor, move, &rejected, &error));
+        CHECK(error.find(u"не поле ввода") != std::u16string::npos);
+        move.field = u"Код";
+        move.group = u"Страница1";
+        CHECK(!v8::metadata::moveFormFieldToGroup(*editor, move, &rejected, &error));
+        CHECK(error.find(u"уже в") != std::u16string::npos);
+        move.group = u"НетТакой";
+        CHECK(!v8::metadata::moveFormFieldToGroup(*editor, move, &rejected, &error));
+        CHECK(error.find(u"не найдена") != std::u16string::npos);
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        v8::form::Form stagedForm;
+        CHECK(parseStagedForm(rows, form.uuid, &stagedForm, &error));
+        CHECK(findFormItem(stagedForm.items, u"Код") != nullptr);
+        CHECK(findFormItem(stagedForm.items, u"Наименование") != nullptr);
+
+        // Поле на странице: вид группы 4 — страница, 5 — обычная группа.
+        const v8::form::Item* page = findFormItem(stagedForm.items, u"Страница1");
+        CHECK(page != nullptr);
+        if (page != nullptr) {
+            CHECK_EQ(page->groupKind, 4);
+            CHECK(findFormItem(page->children, u"Код") != nullptr);
+            CHECK(findFormItem(page->children, u"Наименование") == nullptr);
+        }
+        const v8::form::Item* group = findFormItem(stagedForm.items, u"Группа1");
+        CHECK(group != nullptr);
+        if (group != nullptr) {
+            CHECK_EQ(group->groupKind, 5);
+            CHECK(findFormItem(group->children, u"Наименование") != nullptr);
+            CHECK(findFormItem(group->children, u"Код") == nullptr);
+        }
+        // Пустая группа: клон «Основной» не приносит её элементов (ADR-0181).
+        const v8::form::Item* empty = findFormItem(stagedForm.items, u"ГруппаПустая");
+        CHECK(empty != nullptr);
+        if (empty != nullptr) {
+            CHECK(findFormItem(empty->children, u"Код") == nullptr);
+            CHECK(findFormItem(empty->children, u"Наименование") == nullptr);
+        }
+        // Оба поля ушли из «Основной»: источник остался пустым.
+        for (const v8::form::Item& item : stagedForm.items) {
+            if (item.name != u"Основная") {
+                continue;
+            }
+            CHECK(findFormItem(item.children, u"Код") == nullptr);
+            CHECK(findFormItem(item.children, u"Наименование") == nullptr);
+        }
     }
 }
 
