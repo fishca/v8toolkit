@@ -443,11 +443,14 @@ void printUsage() {
               u"[--title текст] [--tooltip текст] [--visible true|false] "
               u"[--enabled true|false] [--read-only true|false] [--multi-line true|false] "
               u"[--title-location 0..5] [--width N] [--height N] "
-              u"[--show-title true|false] [--orientation 0|1] "
+              u"[--show-title true|false] [--orientation 0..3] "
               u"[--representation 0..3] [--behavior 0..2] "
               u"[--collapsed true|false] [--apply]");
     printLine(u"  v8tool form add-group-db <база> <справочник> <форма> <группа> "
-              u"[--title текст] [--apply]");
+              u"[--title текст] [--orientation Vertical|Horizontal|AlwaysHorizontal|"
+              u"HorizontalIfPossible] [--behavior Usual|Collapsible|PopUp] "
+              u"[--representation None|Strong|Weak|Normal] [--show-title true|false] "
+              u"[--collapsed true|false] [--apply]");
     printLine(u"  v8tool form move-field-group-db <база> <справочник> <форма> "
               u"<поле> <группа|страница> [--apply]");
     printLine(u"  v8tool form move-field-in-group-db <база> <справочник> "
@@ -10631,19 +10634,23 @@ int runFormSetItemDb(const std::vector<std::string>& args,
             }
             draft.updateHeight = true;
         } else if (option == "--orientation") {
-            if (!parseInt(value, &draft.orientation)) {
-                printError(u"Для --orientation ожидается 0 или 1");
+            if (!parseInt(value, &draft.orientation) || draft.orientation < 0 ||
+                draft.orientation > 3) {
+                printError(u"Для --orientation ожидается 0..3 "
+                           u"(0 — вертикальная, 1 — горизонтальная, "
+                           u"2 — всегда горизонтальная, 3 — если помещается)");
                 return 2;
             }
             draft.updateOrientation = true;
         } else if (option == "--representation") {
-            if (!parseInt(value, &draft.representation)) {
+            if (!parseInt(value, &draft.representation) || draft.representation < 0 ||
+                draft.representation > 3) {
                 printError(u"Для --representation ожидается 0..3");
                 return 2;
             }
             draft.updateRepresentation = true;
         } else if (option == "--behavior") {
-            if (!parseInt(value, &draft.behavior)) {
+            if (!parseInt(value, &draft.behavior) || draft.behavior < 0 || draft.behavior > 2) {
                 printError(u"Для --behavior ожидается 0..2");
                 return 2;
             }
@@ -10759,7 +10766,6 @@ int runFormSetFieldDb(const std::vector<std::string>& args,
     return 0;
 }
 
-/// «v8tool form add-group-db»: создание обычной группы в форме базы.
 /// «v8tool form add-button-db»: кнопка командной панели с командой формы.
 int runFormAddButtonDb(const std::vector<std::string>& args,
                        const std::vector<std::filesystem::path>& paths) {
@@ -11129,11 +11135,18 @@ int runFormMoveItemDb(const std::vector<std::string>& args,
     return 0;
 }
 
+/// «v8tool form add-group-db»: создание обычной группы в форме базы вместе с
+/// её свойствами — ориентацией, поведением, представлением, показом заголовка
+/// и свёрнутостью (замер записи — ADR-0184).
 int runFormAddGroupDb(const std::vector<std::string>& args,
                       const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 7 || paths.size() < 7) {
         printError(u"Использование: v8tool form add-group-db <база> <справочник> "
-                   u"<форма> <группа> [--title текст] [--apply]");
+                   u"<форма> <группа> [--title текст] "
+                   u"[--orientation Vertical|Horizontal|AlwaysHorizontal|HorizontalIfPossible] "
+                   u"[--behavior Usual|Collapsible|PopUp] "
+                   u"[--representation None|Strong|Weak|Normal] "
+                   u"[--show-title true|false] [--collapsed true|false] [--apply]");
         return 2;
     }
     v8::metadata::FormGroupDraft draft;
@@ -11141,9 +11154,62 @@ int runFormAddGroupDb(const std::vector<std::string>& args,
     draft.form = v8::base::fromUtf8(args[5]);
     draft.name = v8::base::fromUtf8(args[6]);
     bool apply = false;
+    // Слова платформенной выгрузки и числа 0..3 равнозначны: так же устроены
+    // `form set-item-db` (числа) и правка Form.xml (слова).
+    auto parseOrientation = [](const std::string& value, int* out) {
+        if (value == "Vertical" || value == "0") { *out = 0; return true; }
+        if (value == "Horizontal" || value == "1") { *out = 1; return true; }
+        if (value == "AlwaysHorizontal" || value == "2") { *out = 2; return true; }
+        if (value == "HorizontalIfPossible" || value == "3") { *out = 3; return true; }
+        return false;
+    };
+    auto parseBehavior = [](const std::string& value, int* out) {
+        if (value == "Usual" || value == "0") { *out = 0; return true; }
+        if (value == "Collapsible" || value == "1") { *out = 1; return true; }
+        if (value == "PopUp" || value == "2") { *out = 2; return true; }
+        return false;
+    };
+    auto parseRepresentation = [](const std::string& value, int* out) {
+        if (value == "None" || value == "0") { *out = 0; return true; }
+        if (value == "Strong" || value == "1") { *out = 1; return true; }
+        if (value == "Weak" || value == "2") { *out = 2; return true; }
+        if (value == "Normal" || value == "3") { *out = 3; return true; }
+        return false;
+    };
     for (std::size_t i = 7; i < args.size(); ++i) {
         if (args[i] == "--title" && i + 1 < args.size()) {
             draft.title = v8::base::fromUtf8(args[++i]);
+            continue;
+        }
+        if (args[i] == "--orientation" && i + 1 < args.size()) {
+            if (!parseOrientation(args[++i], &draft.orientation)) {
+                printError(u"Для --orientation ожидается Vertical, Horizontal, "
+                           u"AlwaysHorizontal, HorizontalIfPossible или 0..3");
+                return 2;
+            }
+            continue;
+        }
+        if (args[i] == "--behavior" && i + 1 < args.size()) {
+            if (!parseBehavior(args[++i], &draft.behavior)) {
+                printError(u"Для --behavior ожидается Usual, Collapsible, PopUp или 0..2");
+                return 2;
+            }
+            continue;
+        }
+        if (args[i] == "--representation" && i + 1 < args.size()) {
+            if (!parseRepresentation(args[++i], &draft.representation)) {
+                printError(u"Для --representation ожидается None, Strong, Weak, "
+                           u"Normal или 0..3");
+                return 2;
+            }
+            continue;
+        }
+        if (args[i] == "--show-title" && i + 1 < args.size()) {
+            draft.showTitle = (args[++i] == "true" || args[i] == "1") ? 1 : 0;
+            continue;
+        }
+        if (args[i] == "--collapsed" && i + 1 < args.size()) {
+            draft.collapsed = (args[++i] == "true" || args[i] == "1") ? 1 : 0;
             continue;
         }
         if (args[i] == "--apply") {

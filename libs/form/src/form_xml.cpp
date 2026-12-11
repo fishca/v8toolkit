@@ -420,18 +420,26 @@ Item parseItem(const Node* node) {
         // «ГруппаИтогИЭДО» (вложенные группы) — в столбец.  Ориентацию
         // решает formui::layout::isHorizontal().
         const std::u16string group = elementText(node, u"Group");
+        item.groupMode = -1;
         if (group.empty()) {
             item.orientation = -1;
         } else {
-            // Horizontal, AlwaysHorizontal, HorizontalIfPossible, InCell —
-            // всё это раскладка в строку; Vertical — в столбец.
-            item.orientation = group.find(u"Horizontal") != std::u16string::npos ||
-                                       group == u"InCell"
-                                   ? 1
-                                   : 0;
+            // Режим ориентации — то же значение, что в поле 27 узла
+            // расположения (ADR-0184): 0 — вертикальная, 1 — горизонтальная,
+            // 2 — всегда горизонтальная, 3 — горизонтальная «если
+            // помещается».  В строку встаёт всё, кроме вертикальной.
+            if (group == u"Vertical") {
+                item.groupMode = 0;
+            } else if (group == u"AlwaysHorizontal") {
+                item.groupMode = 2;
+            } else if (group == u"HorizontalIfPossible") {
+                item.groupMode = 3;
+            } else {
+                item.groupMode = 1;
+            }
+            item.orientation = item.groupMode == 0 ? 0 : 1;
         }
         const std::u16string behavior = elementText(node, u"Behavior");
-        item.groupMode = item.orientation;
         item.behavior = behavior == u"Collapsible" ? GroupBehavior::Collapsible
                          : behavior == u"PopUp"     ? GroupBehavior::PopUp
                                                     : GroupBehavior::Usual;

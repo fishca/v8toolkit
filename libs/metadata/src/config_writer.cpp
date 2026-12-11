@@ -4434,6 +4434,84 @@ bool setIntegerChild(TextNode& item, std::size_t index, int value) {
     return true;
 }
 
+/// Свойства обычной группы в узле расположения (поле 20): что писать и чем
+/// это измерено — ADR-0184.  Значение -1 означает «не трогать».
+struct FormGroupLayout {
+    int orientation = -1;
+    int behavior = -1;
+    int representation = -1;
+    int showTitle = -1;
+    int collapsed = -1;
+};
+
+/// Пишет свойства группы в узел расположения.  Замер 8.3.27 дал такое
+/// соответствие: ориентация — поля 1, 22 и 27 (вертикальная — `0,0,0`,
+/// горизонтальная — `1,1,1`, всегда горизонтальная — `1,1,3`, «если
+/// помещается» — `1,2,2`); представление — поле 3 (нет — 0, сильное — 1,
+/// слабое — 2, обычное — 3); показ заголовка — поле 4 (0 скрыт, 1 показан);
+/// поведение — поля 10, 24 и 28 (обычное — `0,0,0`, сворачиваемое — `1,1,1`,
+/// всплывающее — `1,2,2`); свёрнутость — поле 12 (0 раскрыта, 1 свёрнута).
+bool patchFormGroupLayout(TextNode* item, const FormGroupLayout& props, std::u16string* error) {
+    if (props.orientation < 0 && props.behavior < 0 && props.representation < 0 &&
+        props.showTitle < 0 && props.collapsed < 0) {
+        return true;
+    }
+    if (props.orientation > 3) {
+        setError(error, u"Недопустимая ориентация группы: " +
+                            numberText(static_cast<std::uint64_t>(props.orientation)));
+        return false;
+    }
+    if (props.behavior > 2) {
+        setError(error, u"Недопустимое поведение группы: " +
+                            numberText(static_cast<std::uint64_t>(props.behavior)));
+        return false;
+    }
+    if (props.representation > 3) {
+        setError(error, u"Недопустимое представление группы: " +
+                            numberText(static_cast<std::uint64_t>(props.representation)));
+        return false;
+    }
+    TextNode* layout = item == nullptr ? nullptr : findFormLayoutNode(*item, u"29");
+    if (layout == nullptr || layout->children.size() < 29) {
+        setError(error, u"У группы нет узла расположения");
+        return false;
+    }
+    // Ориентация: положение 1 — «горизонтальная», 22 и 27 повторяют её с
+    // уточнением вида.  У платформенного умолчания (нет `<Group>` в XML)
+    // запись `1,2,2` — это «горизонтальная, если помещается».
+    static constexpr int kOrientation[4][3] = {
+        {0, 0, 0},  // вертикальная
+        {1, 1, 1},  // горизонтальная
+        {1, 1, 3},  // всегда горизонтальная
+        {1, 2, 2},  // горизонтальная, если помещается
+    };
+    static constexpr int kBehavior[3][3] = {
+        {0, 0, 0},  // обычное
+        {1, 1, 1},  // сворачиваемое
+        {1, 2, 2},  // всплывающее
+    };
+    if (props.orientation >= 0) {
+        setIntegerChild(*layout, 1, kOrientation[props.orientation][0]);
+        setIntegerChild(*layout, 22, kOrientation[props.orientation][1]);
+        setIntegerChild(*layout, 27, kOrientation[props.orientation][2]);
+    }
+    if (props.behavior >= 0) {
+        setIntegerChild(*layout, 10, kBehavior[props.behavior][0]);
+        setIntegerChild(*layout, 24, kBehavior[props.behavior][1]);
+        setIntegerChild(*layout, 28, kBehavior[props.behavior][2]);
+    }
+    if (props.representation >= 0) {
+        setIntegerChild(*layout, 3, props.representation);
+    }
+    if (props.showTitle >= 0) {
+        setIntegerChild(*layout, 4, props.showTitle != 0 ? 1 : 0);
+    }
+    if (props.collapsed >= 0) {
+        setIntegerChild(*layout, 12, props.collapsed != 0 ? 1 : 0);
+    }
+    return true;
+}
+
 /// Индексы двух локализованных записей после имени элемента у групп,
 /// кнопок, декораций и таблиц: {1,0} — пустой заголовок/подсказка,
 /// {1,1,{"ru","…"}} — заполненный.
@@ -4590,35 +4668,29 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
             setError(error, u"У группы «" + itemWanted + u"» нет узла макета");
             return false;
         }
+        FormGroupLayout props;
         if (draft.updateOrientation) {
-            setIntegerChild(*layout, 1, draft.orientation != 0 ? 1 : 0);
-            setIntegerChild(*layout, 27, draft.orientation != 0 ? 1 : 0);
+            props.orientation = draft.orientation;
         }
         if (draft.updateRepresentation) {
-            setIntegerChild(*layout, 3, draft.representation);
+            props.representation = draft.representation;
         }
         if (draft.updateShowTitle) {
-            setIntegerChild(*layout, 4, draft.showTitle ? 1 : 0);
+            props.showTitle = draft.showTitle ? 1 : 0;
         }
-        if (draft.updateBehavior || draft.updateCollapsed) {
-            // В бинарной раскладке обычной группы Behavior=Collapsible — это
-            // поля 10 и 24; состояние «свёрнута» — поле 12.  Поле 10 само по
-            // себе (без 24) встречается у старых форм и не означает
-            // раскрываемую группу.
-            const int behavior = draft.updateBehavior ? draft.behavior : 0;
-            if (behavior == 1) {
-                setIntegerChild(*layout, 10, 1);
-                setIntegerChild(*layout, 24, 1);
-                setIntegerChild(*layout, 28, 1);
-            } else {
-                setIntegerChild(*layout, 10, 0);
-                setIntegerChild(*layout, 24, 0);
-                setIntegerChild(*layout, 28, 3);
-            }
+        if (draft.updateBehavior) {
+            props.behavior = draft.behavior;
+        }
+        if (draft.updateCollapsed) {
+            props.collapsed = draft.collapsed ? 1 : 0;
+        }
+        if (!patchFormGroupLayout(item, props, error)) {
+            return false;
+        }
+        if (draft.updateBehavior) {
+            // Поле 11 — старый признак «свёрнутая группа» у форм прежних
+            // версий платформы; вместе с поведением оно сбрасывается.
             setIntegerChild(*layout, 11, 0);
-            if (draft.updateCollapsed) {
-                setIntegerChild(*layout, 12, draft.collapsed ? 1 : 0);
-            }
         }
     }
     if (!draft.updateTitle && !draft.updateTooltip && !draft.updateTitleLocation &&
@@ -5886,6 +5958,19 @@ bool addFormGroup(DatabaseEditor& editor, const FormGroupDraft& draft, FormWrite
         return false;
     }
     groupNode.children[7] = formItemTitle(v8::base::trim(draft.title));
+    if (draft.collapsed >= 0 && draft.behavior != 1) {
+        setError(error, u"Свернуть при открытии можно только сворачиваемую группу");
+        return false;
+    }
+    FormGroupLayout props;
+    props.orientation = draft.orientation;
+    props.behavior = draft.behavior;
+    props.representation = draft.representation;
+    props.showTitle = draft.showTitle;
+    props.collapsed = draft.collapsed;
+    if (!patchFormGroupLayout(&groupNode, props, error)) {
+        return false;
+    }
     if (!appendToContainer(container, kGroupsCollection, groupNode, error)) {
         return false;
     }

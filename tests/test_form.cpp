@@ -945,6 +945,42 @@ V8_TEST(form_xml_parses_stretch_grid_and_scroll) {
 }
 
 
+V8_TEST(form_xml_group_orientation_modes) {
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <ChildItems>
+        <UsualGroup name="Верт" id="1"><Group>Vertical</Group></UsualGroup>
+        <UsualGroup name="Гор" id="2"><Group>Horizontal</Group></UsualGroup>
+        <UsualGroup name="Всегда" id="3"><Group>AlwaysHorizontal</Group></UsualGroup>
+        <UsualGroup name="Если" id="4"><Group>HorizontalIfPossible</Group></UsualGroup>
+        <UsualGroup name="КакПолучится" id="5"/>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 5u);
+    if (form.items.size() != 5u) {
+        return;
+    }
+    // Режим ориентации — то же значение, что в поле 27 узла расположения
+    // (ADR-0184): 0 — вертикальная, 1 — горизонтальная, 2 — всегда
+    // горизонтальная, 3 — горизонтальная «если помещается».  У группы без
+    // `<Group>` режим не задан, а ориентацию решает раскладка по содержимому.
+    CHECK_EQ(form.items[0].groupMode, 0);
+    CHECK_EQ(form.items[0].orientation, 0);
+    CHECK_EQ(form.items[1].groupMode, 1);
+    CHECK_EQ(form.items[1].orientation, 1);
+    CHECK_EQ(form.items[2].groupMode, 2);
+    CHECK_EQ(form.items[2].orientation, 1);
+    CHECK_EQ(form.items[3].groupMode, 3);
+    CHECK_EQ(form.items[3].orientation, 1);
+    CHECK_EQ(form.items[4].groupMode, -1);
+    CHECK_EQ(form.items[4].orientation, -1);
+}
+
+
 V8_TEST(form_xml_parses_column_header_picture) {
     // Колонка-значок: `<PictureField>` без подписи с `<HeaderPicture>`.
     // Платформа рисует в шапке пиктограмму общей картинки конфигурации

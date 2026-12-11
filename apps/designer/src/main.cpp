@@ -329,6 +329,10 @@ int main(int argc, char** argv) {
             i += 3;
             continue;
         }
+        if (argument == QStringLiteral("--form-add-group")) {
+            i += 3;
+            continue;
+        }
         if (argument == QStringLiteral("--form-remove-item")) {
             i += 3;
             continue;
@@ -580,6 +584,34 @@ int main(int argc, char** argv) {
                 arguments.at(formAddDecorationIndex + 1),
                 arguments.at(formAddDecorationIndex + 2),
                 arguments.at(formAddDecorationIndex + 3), optional(4), optional(5))) {
+            catalogFailed = true;
+        }
+    }
+
+    // `--form-add-group <объект> <форма> <группа> [<заголовок>] [<ориентация 0..3>]`:
+    // группа тем же писателем, что пункт «Добавить группу…» у формы из базы;
+    // ориентация — 0 вертикальная, 1 горизонтальная, 2 всегда горизонтальная,
+    // 3 горизонтальная «если помещается», по умолчанию вертикальная (ADR-0184).
+    const int formAddGroupIndex = arguments.indexOf(QStringLiteral("--form-add-group"));
+    if (formAddGroupIndex >= 0 && formAddGroupIndex + 3 < arguments.size()) {
+        const auto optional = [&arguments, formAddGroupIndex](int offset) {
+            if (formAddGroupIndex + offset >= arguments.size()) {
+                return QString();
+            }
+            const QString value = arguments.at(formAddGroupIndex + offset);
+            return value.startsWith(QStringLiteral("--")) ? QString() : value;
+        };
+        const QString orientationText = optional(5);
+        bool orientationOk = true;
+        const int orientation = orientationText.isEmpty() ? 0 : orientationText.toInt(&orientationOk);
+        if (!orientationOk || orientation < 0 || orientation > 3) {
+            qWarning("v8designer: --form-add-group ждёт ориентацию 0..3, получено: %s",
+                     qUtf8Printable(orientationText));
+            catalogFailed = true;
+        } else if (!window.addFormGroupByName(arguments.at(formAddGroupIndex + 1),
+                                             arguments.at(formAddGroupIndex + 2),
+                                             arguments.at(formAddGroupIndex + 3),
+                                             optional(4), orientation)) {
             catalogFailed = true;
         }
     }

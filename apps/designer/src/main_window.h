@@ -229,6 +229,14 @@ public:
                              const QString& buttonName, const QString& title,
                              const QString& command, const QString& action,
                              const QString& container = QString());
+    /// Группа формы из базы: диалог (имя, заголовок, ориентация) и общий
+    /// писатель, которым пользуется и smoke-путь `--form-add-group`.
+    bool writeGroupToFormInDatabase(const QString& objectName, const QString& formName,
+                                    const QString& name, const QString& title, int orientation,
+                                    int behavior, int representation, int showTitle,
+                                    int collapsed, QString* error);
+    bool addFormGroupByName(const QString& objectName, const QString& formName,
+                            const QString& groupName, const QString& title, int orientation);
     /// Smoke-путь удаления и порядка элемента формы (`--form-remove-item`,
     /// `--form-move-item`).
     bool removeFormItemByName(const QString& objectName, const QString& formName,

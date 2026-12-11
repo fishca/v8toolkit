@@ -718,6 +718,31 @@ V8_TEST(metadata_add_group_writes_platform_record) {
         const v8::metadata::FormGroupDraft duplicate = group;
         CHECK(!v8::metadata::addFormGroup(*editor, duplicate, &rejected, &error));
         CHECK(error.find(u"уже есть в форме") != std::u16string::npos);
+
+        // Свойства группы (ADR-0184): ориентация «всегда горизонтальная»,
+        // обычное поведение, обычное представление, скрытый заголовок.
+        v8::metadata::FormGroupDraft styled;
+        styled.catalog = u"Справочник1";
+        styled.form = u"Цель";
+        styled.name = u"Группа2";
+        styled.orientation = 2;
+        styled.behavior = 0;
+        styled.representation = 3;
+        styled.showTitle = 0;
+        CHECK(v8::metadata::addFormGroup(*editor, styled, &form, &error));
+
+        // Свёрнутой может быть только сворачиваемая группа.
+        v8::metadata::FormGroupDraft collapsedOnly = styled;
+        collapsedOnly.name = u"Группа3";
+        collapsedOnly.collapsed = 1;
+        CHECK(!v8::metadata::addFormGroup(*editor, collapsedOnly, &rejected, &error));
+        CHECK(error.find(u"только сворачиваемую") != std::u16string::npos);
+
+        v8::metadata::FormGroupDraft folding = styled;
+        folding.name = u"Группа4";
+        folding.behavior = 1;
+        folding.collapsed = 1;
+        CHECK(v8::metadata::addFormGroup(*editor, folding, &form, &error));
         CHECK(editor->save(&error));
     }
     const std::unique_ptr<v8::storage::Database> database =
@@ -762,9 +787,19 @@ V8_TEST(metadata_add_group_writes_platform_record) {
     CHECK(layout.isList());
     CHECK_EQ(layout.children.size(), 29u);
     CHECK_EQ(layout.children[0].toInteger(), 29);
-    CHECK_EQ(layout.children[1].toInteger(), 1);
-    CHECK_EQ(layout.children[22].toInteger(), 2);
-    CHECK_EQ(layout.children[27].toInteger(), 2);
+    // Ориентация пишется всегда (поля 1, 22, 27): у группы по умолчанию она
+    // вертикальная, как у созданной в Конфигураторе.
+    CHECK_EQ(layout.children[1].toInteger(), 0);
+    CHECK_EQ(layout.children[22].toInteger(), 0);
+    CHECK_EQ(layout.children[27].toInteger(), 0);
+    // Поле 3 — представление, поле 4 — показ заголовка, поля 10, 24, 28 —
+    // поведение; у группы по умолчанию в записи остаются платформенные
+    // пометки «не задано»: 2 (слабое разделение) и 1,0,3.
+    CHECK_EQ(layout.children[3].toInteger(), 2);
+    CHECK_EQ(layout.children[4].toInteger(), 1);
+    CHECK_EQ(layout.children[10].toInteger(), 1);
+    CHECK_EQ(layout.children[24].toInteger(), 0);
+    CHECK_EQ(layout.children[28].toInteger(), 3);
     // Поле 21 — счётчик детей пустой группы, дальше хвост `1,0,1`.
     CHECK_EQ(group->children[21].toInteger(), 0);
     CHECK_EQ(group->children[22].toInteger(), 1);
@@ -782,6 +817,33 @@ V8_TEST(metadata_add_group_writes_platform_record) {
     CHECK_EQ(group->children[27].toInteger(), 3);
     CHECK_EQ(group->children[28].toInteger(), 3);
     CHECK_EQ(group->children[29].toInteger(), 0);
+
+    // Свойства группы: «всегда горизонтальная» (поля 1, 22, 27 — 1, 1, 3),
+    // обычное поведение (0, 0, 0), обычное представление (3), скрытый
+    // заголовок (0).
+    const v8::metadata::cf::TextNode* styled = findFormItemRecord(root, u"Группа2");
+    CHECK(styled != nullptr);
+    if (styled != nullptr && styled->children.size() > 20) {
+        const v8::metadata::cf::TextNode& node = styled->children[20];
+        CHECK_EQ(node.children[1].toInteger(), 1);
+        CHECK_EQ(node.children[22].toInteger(), 1);
+        CHECK_EQ(node.children[27].toInteger(), 3);
+        CHECK_EQ(node.children[3].toInteger(), 3);
+        CHECK_EQ(node.children[4].toInteger(), 0);
+        CHECK_EQ(node.children[10].toInteger(), 0);
+        CHECK_EQ(node.children[24].toInteger(), 0);
+        CHECK_EQ(node.children[28].toInteger(), 0);
+    }
+    // Сворачиваемая группа: поведение `1,1,1` и признак «свёрнута» в поле 12.
+    const v8::metadata::cf::TextNode* folding = findFormItemRecord(root, u"Группа4");
+    CHECK(folding != nullptr);
+    if (folding != nullptr && folding->children.size() > 20) {
+        const v8::metadata::cf::TextNode& node = folding->children[20];
+        CHECK_EQ(node.children[10].toInteger(), 1);
+        CHECK_EQ(node.children[24].toInteger(), 1);
+        CHECK_EQ(node.children[28].toInteger(), 1);
+        CHECK_EQ(node.children[12].toInteger(), 1);
+    }
 }
 
 V8_TEST(metadata_add_button_to_form_without_platform) {

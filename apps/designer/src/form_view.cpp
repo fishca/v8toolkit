@@ -1098,9 +1098,13 @@ void FormView::updateInspector(const v8::form::Item* item) {
         boolProperty(QStringLiteral("showTitle"), QStringLiteral("Показывать заголовок"),
                      categoryBehavior, item->showTitle, xmlSource || binarySource);
         choiceProperty(QStringLiteral("orientation"), QStringLiteral("Ориентация"),
-                       categoryLayout, item->orientation == 1 ? 1 : 0,
-                       {QStringLiteral("Вертикальная"), QStringLiteral("Горизонтальная")},
-                       {0, 1}, xmlSource || binarySource);
+                       categoryLayout,
+                       item->groupMode >= 0 ? item->groupMode
+                                            : (item->orientation == 1 ? 1 : 0),
+                       {QStringLiteral("Вертикальная"), QStringLiteral("Горизонтальная"),
+                        QStringLiteral("Всегда горизонтальная"),
+                        QStringLiteral("Горизонтальная при возможности")},
+                       {0, 1, 2, 3}, xmlSource || binarySource);
         choiceProperty(QStringLiteral("representation"), QStringLiteral("Оформление"),
                        categoryAppearance, static_cast<int>(item->representation),
                        {QStringLiteral("Нет"), QStringLiteral("Сильная"),
@@ -1108,8 +1112,9 @@ void FormView::updateInspector(const v8::form::Item* item) {
                        {0, 1, 2, 3}, xmlSource || binarySource);
         choiceProperty(QStringLiteral("behavior"), QStringLiteral("Поведение группы"),
                        categoryBehavior, static_cast<int>(item->behavior),
-                       {QStringLiteral("Обычное"), QStringLiteral("Раскрываемое")},
-                       {0, 1}, xmlSource || binarySource);
+                       {QStringLiteral("Обычное"), QStringLiteral("Раскрываемое"),
+                        QStringLiteral("Всплывающее")},
+                       {0, 1, 2}, xmlSource || binarySource);
         boolProperty(QStringLiteral("collapsed"), QStringLiteral("Свёрнута"),
                      categoryBehavior, item->collapsed, xmlSource || binarySource);
     }
@@ -1199,8 +1204,10 @@ void FormView::applyInspectorProperty(const QString& key, const QVariant& value)
     } else if (key == QStringLiteral("showTitle")) {
         item->showTitle = value.toBool();
     } else if (key == QStringLiteral("orientation")) {
-        item->orientation = value.toInt() != 0 ? 1 : 0;
-        item->groupMode = item->orientation;
+        // 0 — вертикальная, 1 — горизонтальная, 2 — всегда горизонтальная,
+        // 3 — горизонтальная «если помещается» (ADR-0184).
+        item->groupMode = value.toInt();
+        item->orientation = item->groupMode == 0 ? 0 : 1;
     } else if (key == QStringLiteral("representation")) {
         item->representation = static_cast<v8::form::GroupRepresentation>(value.toInt());
     } else if (key == QStringLiteral("behavior")) {
@@ -1264,7 +1271,20 @@ bool FormView::saveInspectorToXml() {
         edit.updateShowTitle = true;
         edit.showTitle = item.showTitle;
         edit.updateOrientation = true;
-        edit.orientation = item.orientation == 1 ? u"Horizontal" : u"Vertical";
+        switch (item.groupMode >= 0 ? item.groupMode : item.orientation) {
+        case 2:
+            edit.orientation = u"AlwaysHorizontal";
+            break;
+        case 3:
+            edit.orientation = u"HorizontalIfPossible";
+            break;
+        case 1:
+            edit.orientation = u"Horizontal";
+            break;
+        default:
+            edit.orientation = u"Vertical";
+            break;
+        }
         edit.updateRepresentation = true;
         switch (item.representation) {
         case v8::form::GroupRepresentation::Strong:

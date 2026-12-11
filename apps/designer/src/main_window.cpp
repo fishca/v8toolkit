@@ -8154,7 +8154,8 @@ bool MainWindow::updateFormItemInDatabase(const QString& catalogName,
         draft.updateShowTitle = true;
         draft.showTitle = item.showTitle;
         draft.updateOrientation = true;
-        draft.orientation = item.orientation == 1 ? 1 : 0;
+        draft.orientation = item.groupMode >= 0 ? item.groupMode
+                                                : (item.orientation == 1 ? 1 : 0);
         draft.updateRepresentation = true;
         draft.representation = static_cast<int>(item.representation);
         draft.updateBehavior = true;
@@ -8851,10 +8852,58 @@ void MainWindow::addGroupToFormInDatabase(const QString& catalogName,
     if (!ok) {
         return;
     }
+    // Ориентация группы (ADR-0184): по умолчанию вертикальная — так же, как у
+    // группы, созданной в Конфигураторе.  Остальные свойства (поведение,
+    // оформление, показ заголовка, свёрнутость) правятся в инспекторе свойств.
+    const QString orientations[4] = {
+        QStringLiteral("Вертикальная"), QStringLiteral("Горизонтальная"),
+        QStringLiteral("Всегда горизонтальная"),
+        QStringLiteral("Горизонтальная при возможности")};
+    const QString orientationLabel = QInputDialog::getItem(
+        this, QStringLiteral("Добавить группу"), QStringLiteral("Ориентация:"),
+        {orientations[0], orientations[1], orientations[2], orientations[3]}, 0,
+        false, &ok);
+    if (!ok) {
+        return;
+    }
+    const int orientation =
+        orientationLabel == orientations[3]
+            ? 3
+            : (orientationLabel == orientations[2] ? 2
+                                                   : (orientationLabel == orientations[1] ? 1 : 0));
+    QString writeError;
+    if (!writeGroupToFormInDatabase(catalogName, formName, name, title, orientation, -1, -1,
+                                    -1, -1, &writeError)) {
+        QMessageBox::warning(this, QStringLiteral("Добавить группу"), writeError);
+    }
+}
+
+bool MainWindow::writeGroupToFormInDatabase(const QString& catalogName, const QString& formName,
+                                            const QString& name, const QString& title,
+                                            int orientation, int behavior, int representation,
+                                            int showTitle, int collapsed, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("База не открыта.");
+        }
+        return false;
+    }
+    if (name.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Укажите имя группы.");
+        }
+        return false;
+    }
     const std::filesystem::path database =
         CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
     if (database.empty()) {
-        return;
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось определить файл базы.");
+        }
+        return false;
     }
     cfReader_.reset();
     v8::storage::WriteOptions options;
@@ -8863,36 +8912,58 @@ void MainWindow::addGroupToFormInDatabase(const QString& catalogName,
         v8::storage::DatabaseEditor::open(database, options, &failure);
     if (editor == nullptr) {
         reloadConfigurationSilently();
-        QMessageBox::warning(this, QStringLiteral("Добавить группу"), toQString(failure));
-        return;
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
     }
     v8::metadata::FormGroupDraft draft;
     draft.catalog = catalogName.toStdU16String();
     draft.form = formName.toStdU16String();
     draft.name = name.trimmed().toStdU16String();
     draft.title = title.toStdU16String();
+    draft.orientation = orientation;
+    draft.behavior = behavior;
+    draft.representation = representation;
+    draft.showTitle = showTitle;
+    draft.collapsed = collapsed;
     v8::metadata::FormWriteResult result;
     if (!v8::metadata::addFormGroup(*editor, draft, &result, &failure)) {
         editor->discard();
         reloadConfigurationSilently();
-        QMessageBox::warning(this, QStringLiteral("Добавить группу"), toQString(failure));
-        return;
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
     }
     v8::metadata::ApplyResult applied;
     if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
         !editor->save(&failure)) {
         editor->discard();
         reloadConfigurationSilently();
-        QMessageBox::warning(this, QStringLiteral("Добавить группу"),
-                             QStringLiteral("Не удалось применить изменение:\n%1")
-                                 .arg(toQString(failure)));
-        return;
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось применить изменение:\n%1").arg(toQString(failure));
+        }
+        return false;
     }
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     refreshOpenFormView(result.uuid, formName, name.trimmed());
     appendOutput(QStringLiteral("В форму «%1» добавлена группа «%2»")
                      .arg(formName, name.trimmed()));
+    return true;
+}
+
+bool MainWindow::addFormGroupByName(const QString& objectName, const QString& formName,
+                                    const QString& groupName, const QString& title,
+                                    int orientation) {
+    QString error;
+    if (!writeGroupToFormInDatabase(objectName, formName, groupName, title, orientation, -1,
+                                    -1, -1, -1, &error)) {
+        appendOutput(error);
+        return false;
+    }
+    return true;
 }
 
 void MainWindow::addButtonToFormInDatabase(const QString& catalogName,
