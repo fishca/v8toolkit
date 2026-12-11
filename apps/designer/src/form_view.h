@@ -136,6 +136,9 @@ public:
         QString command;
         /// Пусто — имя команды.
         QString action;
+        /// Пусто — командная панель формы; иначе группа, страница или группа
+        /// кнопок, в которую положить кнопку (ADR-0180).
+        QString container;
     };
     void setAddButtonHandler(std::function<void(const NewButton&)> handler);
 
@@ -149,6 +152,26 @@ public:
         QString container;
     };
     void setAddDecorationHandler(std::function<void(const NewDecoration&)> handler);
+
+    /// Группа страниц формы из базы: запись снята с платформы 8.3.27, вид
+    /// группы 3 и блок закладок (ADR-0180).  Контейнер выбирает дерево —
+    /// обычная группа или страница кладут страницы внутрь себя.
+    struct NewPages {
+        QString name;
+        QString title;
+        /// Пусто — верхний уровень формы.
+        QString container;
+    };
+    void setAddPagesHandler(std::function<void(const NewPages&)> handler);
+
+    /// Страница в выбранную группу страниц; заголовок виден на закладке.
+    struct NewPage {
+        QString name;
+        QString title;
+        /// Имя группы страниц, в которую положить страницу.
+        QString pages;
+    };
+    void setAddPageHandler(std::function<void(const NewPage&)> handler);
 
     /// Удаление и порядок элемента формы из базы.  Обработчик получает имя
     /// элемента и возвращает false с текстом ошибки; открытую вкладку после
@@ -191,6 +214,8 @@ private:
     void addGroupToForm();
     void addButtonToForm();
     void addDecorationToForm();
+    void addPagesToForm();
+    void addPageToForm();
     void removeSelectedItem();
     void moveSelectedItem(int offset);
     /// Правка элемента формы из дерева: контекстное меню правой кнопкой,
@@ -319,6 +344,8 @@ private:
     std::function<void(const QString&)> addGroupHandler_;
     std::function<void(const NewButton&)> addButtonHandler_;
     std::function<void(const NewDecoration&)> addDecorationHandler_;
+    std::function<void(const NewPages&)> addPagesHandler_;
+    std::function<void(const NewPage&)> addPageHandler_;
     std::function<bool(const QString&, QString*)> removeItemHandler_;
     std::function<bool(const QString&, int, QString*)> moveItemHandler_;
     std::function<bool(const v8::form::Item&, QString*)> saveItemHandler_;

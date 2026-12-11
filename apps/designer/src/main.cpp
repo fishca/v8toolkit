@@ -32,6 +32,7 @@
 #include "catalog_attribute_dialog.h"
 #include "form_decoration_dialog.h"
 #include "form_field_dialog.h"
+#include "form_pages_dialog.h"
 #include "formdesign/form_designer.h"
 #include "formdesign/form_inspector.h"
 #include "formui/form_style.h"
@@ -332,6 +333,14 @@ int main(int argc, char** argv) {
             i += 3;
             continue;
         }
+        if (argument == QStringLiteral("--form-add-pages")) {
+            i += 3;
+            continue;
+        }
+        if (argument == QStringLiteral("--form-add-page")) {
+            i += 4;
+            continue;
+        }
         if (argument == QStringLiteral("--form-move-item")) {
             i += 4;
             continue;
@@ -530,7 +539,7 @@ int main(int argc, char** argv) {
         if (!window.addFormButtonByName(arguments.at(formAddButtonIndex + 1),
                                         arguments.at(formAddButtonIndex + 2),
                                         arguments.at(formAddButtonIndex + 3), optional(4),
-                                        optional(5), optional(6))) {
+                                        optional(5), optional(6), optional(7))) {
             catalogFailed = true;
         }
     }
@@ -553,6 +562,43 @@ int main(int argc, char** argv) {
                 arguments.at(formAddDecorationIndex + 1),
                 arguments.at(formAddDecorationIndex + 2),
                 arguments.at(formAddDecorationIndex + 3), optional(4), optional(5))) {
+            catalogFailed = true;
+        }
+    }
+
+    // `--form-add-pages <объект> <форма> <страницы> [<заголовок>]
+    // [<контейнер>]` и `--form-add-page <объект> <форма> <страницы> <страница>
+    // [<заголовок>]`: страницы тем же писателем, что пункты «Добавить
+    // страницы…» и «Добавить страницу…» (ADR-0180).
+    const int formAddPagesIndex = arguments.indexOf(QStringLiteral("--form-add-pages"));
+    if (formAddPagesIndex >= 0 && formAddPagesIndex + 3 < arguments.size()) {
+        const auto optional = [&arguments, formAddPagesIndex](int offset) {
+            if (formAddPagesIndex + offset >= arguments.size()) {
+                return QString();
+            }
+            const QString value = arguments.at(formAddPagesIndex + offset);
+            return value.startsWith(QStringLiteral("--")) ? QString() : value;
+        };
+        if (!window.addFormPagesByName(arguments.at(formAddPagesIndex + 1),
+                                       arguments.at(formAddPagesIndex + 2),
+                                       arguments.at(formAddPagesIndex + 3), optional(4),
+                                       optional(5))) {
+            catalogFailed = true;
+        }
+    }
+    const int formAddPageIndex = arguments.indexOf(QStringLiteral("--form-add-page"));
+    if (formAddPageIndex >= 0 && formAddPageIndex + 4 < arguments.size()) {
+        const auto optional = [&arguments, formAddPageIndex](int offset) {
+            if (formAddPageIndex + offset >= arguments.size()) {
+                return QString();
+            }
+            const QString value = arguments.at(formAddPageIndex + offset);
+            return value.startsWith(QStringLiteral("--")) ? QString() : value;
+        };
+        if (!window.addFormPageByName(arguments.at(formAddPageIndex + 1),
+                                      arguments.at(formAddPageIndex + 2),
+                                      arguments.at(formAddPageIndex + 3),
+                                      arguments.at(formAddPageIndex + 4), optional(5))) {
             catalogFailed = true;
         }
     }
@@ -1078,6 +1124,12 @@ int main(int argc, char** argv) {
             } else if (dialogName == QStringLiteral("decoration")) {
                 // Диалог надписи формы из базы: имя и текст (ADR-0179).
                 dialog = new FormDecorationDialog(&window);
+            } else if (dialogName == QStringLiteral("pages")) {
+                // Диалог группы страниц формы из базы: имя и заголовок
+                // (ADR-0180).
+                dialog = new FormPagesDialog(FormPagesDialog::Mode::Pages, &window);
+            } else if (dialogName == QStringLiteral("page")) {
+                dialog = new FormPagesDialog(FormPagesDialog::Mode::Page, &window);
             } else if (dialogName == QStringLiteral("field")) {
                 dialog = new FormFieldDialog(&window);
             } else if (dialogName == QStringLiteral("template")) {

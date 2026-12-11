@@ -223,10 +223,12 @@ public:
                             const QString& group = QString());
 
     /// Smoke-путь кнопки формы (`--form-add-button`): команда и кнопка в
-    /// командной панели тем же писателем, что у пункта «Добавить кнопку…».
+    /// командной панели или в выбранном контейнере тем же писателем, что у
+    /// пункта «Добавить кнопку…».
     bool addFormButtonByName(const QString& objectName, const QString& formName,
                              const QString& buttonName, const QString& title,
-                             const QString& command, const QString& action);
+                             const QString& command, const QString& action,
+                             const QString& container = QString());
     /// Smoke-путь удаления и порядка элемента формы (`--form-remove-item`,
     /// `--form-move-item`).
     bool removeFormItemByName(const QString& objectName, const QString& formName,
@@ -237,6 +239,12 @@ public:
     bool addFormDecorationByName(const QString& objectName, const QString& formName,
                                  const QString& name, const QString& title,
                                  const QString& container);
+    /// Smoke-путь страниц формы (`--form-add-pages`, `--form-add-page`).
+    bool addFormPagesByName(const QString& objectName, const QString& formName,
+                            const QString& name, const QString& title,
+                            const QString& container);
+    bool addFormPageByName(const QString& objectName, const QString& formName,
+                           const QString& pages, const QString& name, const QString& title);
 
     /// Smoke-путь: создать графу журнала (`--add-journal-column`).
     bool addDocumentJournalColumnByName(const QString& journal, const QString& name,
@@ -588,12 +596,20 @@ private:
     bool writeButtonToFormInDatabase(const QString& objectName, const QString& formName,
                                      const QString& name, const QString& title,
                                      const QString& command, const QString& action,
-                                     QString* error);
+                                     const QString& container, QString* error);
     /// Надпись формы из базы: тот же путь, что у кнопки, но контейнер
     /// выбирает дерево — группа кладёт надпись внутрь себя (ADR-0179).
     bool writeDecorationToFormInDatabase(const QString& objectName, const QString& formName,
                                          const QString& name, const QString& title,
                                          const QString& container, QString* error);
+    /// Группа страниц и страница формы из базы (ADR-0180): запись снята с
+    /// платформы, контейнер (группа или страница) выбирает дерево.
+    bool writePagesToFormInDatabase(const QString& objectName, const QString& formName,
+                                    const QString& name, const QString& title,
+                                    const QString& container, QString* error);
+    bool writePageToFormInDatabase(const QString& objectName, const QString& formName,
+                                   const QString& pages, const QString& name,
+                                   const QString& title, QString* error);
     /// Удаление и порядок элемента формы из базы (ADR-0177): их вызывают
     /// дерево структуры формы (ADR-0178) и smoke-пути `--form-remove-item`/
     /// `--form-move-item`.  Открытая вкладка перечитывается внутри.

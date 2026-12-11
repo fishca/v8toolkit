@@ -8,6 +8,7 @@
 #include "form_group_dialog.h"
 #include "form_button_dialog.h"
 #include "form_decoration_dialog.h"
+#include "form_pages_dialog.h"
 #include "object_inspector.h"
 
 #include <algorithm>
@@ -1416,6 +1417,14 @@ void FormView::setAddDecorationHandler(std::function<void(const NewDecoration&)>
     addDecorationHandler_ = std::move(handler);
 }
 
+void FormView::setAddPagesHandler(std::function<void(const NewPages&)> handler) {
+    addPagesHandler_ = std::move(handler);
+}
+
+void FormView::setAddPageHandler(std::function<void(const NewPage&)> handler) {
+    addPageHandler_ = std::move(handler);
+}
+
 void FormView::setRemoveItemHandler(std::function<bool(const QString&, QString*)> handler) {
     removeItemHandler_ = std::move(handler);
 }
@@ -1584,6 +1593,11 @@ void FormView::addButtonToForm() {
         request.title = dialog.buttonTitle();
         request.command = dialog.customCommandName();
         request.action = dialog.actionName();
+        // Выбранная группа или страница — контейнер кнопки; командная панель
+        // формы означает обычное место кнопки (ADR-0180).
+        if (selectedItem_->type == v8::form::ItemType::Group) {
+            request.container = toQString(selectedItem_->name);
+        }
         addButtonHandler_(request);
         return;
     }
@@ -1650,6 +1664,62 @@ void FormView::addDecorationToForm() {
         request.container = toQString(selectedItem_->name);
     }
     addDecorationHandler_(request);
+}
+
+void FormView::addPagesToForm() {
+    // Группа страниц пишется только в форму из базы: у XML-выгрузки нет ни
+    // писателя, ни замеренной записи (ADR-0180).
+    if (addPagesHandler_ == nullptr) {
+        return;
+    }
+    FormPagesDialog dialog(FormPagesDialog::Mode::Pages, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const QString name = dialog.itemName();
+    if (name.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Новые страницы"),
+                             QStringLiteral("Укажите имя группы страниц."));
+        return;
+    }
+    NewPages request;
+    request.name = name;
+    request.title = dialog.itemTitle();
+    // Обычная группа или страница принимают страницы внутрь себя, любой
+    // другой элемент оставляет их на верхнем уровне формы.
+    if (selectedItem_ != nullptr && selectedItem_->type == v8::form::ItemType::Group &&
+        (selectedItem_->groupKind == 4 || selectedItem_->groupKind == 5)) {
+        request.container = toQString(selectedItem_->name);
+    }
+    addPagesHandler_(request);
+}
+
+void FormView::addPageToForm() {
+    if (addPageHandler_ == nullptr) {
+        return;
+    }
+    if (selectedItem_ == nullptr || selectedItem_->type != v8::form::ItemType::Group ||
+        selectedItem_->groupKind != 3) {
+        QMessageBox::information(
+            this, QStringLiteral("Новая страница"),
+            QStringLiteral("Выберите группу страниц, в которую добавить страницу."));
+        return;
+    }
+    FormPagesDialog dialog(FormPagesDialog::Mode::Page, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const QString name = dialog.itemName();
+    if (name.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Новая страница"),
+                             QStringLiteral("Укажите имя страницы."));
+        return;
+    }
+    NewPage request;
+    request.name = name;
+    request.title = dialog.itemTitle();
+    request.pages = toQString(selectedItem_->name);
+    addPageHandler_(request);
 }
 
 void FormView::removeSelectedItem() {
@@ -1808,6 +1878,16 @@ void FormView::showStructureMenu(const QPoint& position) {
     QAction* addDecoration = menu.addAction(QStringLiteral("Добавить надпись…"));
     addDecoration->setEnabled(!xmlSource && addDecorationHandler_ != nullptr);
     connect(addDecoration, &QAction::triggered, this, [this] { addDecorationToForm(); });
+    // Страницы тоже есть только у формы из базы: группа страниц ложится в
+    // выбранную группу или страницу, страница — в выбранную группу страниц
+    // (ADR-0180).
+    const bool pagesSelected = group && item->groupKind == 3;
+    QAction* addPages = menu.addAction(QStringLiteral("Добавить страницы…"));
+    addPages->setEnabled(!xmlSource && addPagesHandler_ != nullptr);
+    connect(addPages, &QAction::triggered, this, [this] { addPagesToForm(); });
+    QAction* addPage = menu.addAction(QStringLiteral("Добавить страницу…"));
+    addPage->setEnabled(!xmlSource && addPageHandler_ != nullptr && pagesSelected);
+    connect(addPage, &QAction::triggered, this, [this] { addPageToForm(); });
     menu.addSeparator();
 
     QAction* properties = menu.addAction(QStringLiteral("Свойства"));

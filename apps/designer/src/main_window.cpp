@@ -8784,7 +8784,7 @@ void MainWindow::addButtonToFormInDatabase(const QString& catalogName,
     }
     QString writeError;
     if (!writeButtonToFormInDatabase(catalogName, formName, name, title, command, action,
-                                     &writeError)) {
+                                     QString(), &writeError)) {
         QMessageBox::warning(this, QStringLiteral("Добавить кнопку"), writeError);
     }
 }
@@ -8792,7 +8792,8 @@ void MainWindow::addButtonToFormInDatabase(const QString& catalogName,
 bool MainWindow::writeButtonToFormInDatabase(const QString& catalogName,
                                              const QString& formName, const QString& name,
                                              const QString& title, const QString& command,
-                                             const QString& action, QString* error) {
+                                             const QString& action, const QString& container,
+                                             QString* error) {
     if (error != nullptr) {
         error->clear();
     }
@@ -8835,6 +8836,7 @@ bool MainWindow::writeButtonToFormInDatabase(const QString& catalogName,
     draft.title = title.trimmed().toStdU16String();
     draft.command = command.trimmed().toStdU16String();
     draft.action = action.trimmed().toStdU16String();
+    draft.group = container.trimmed().toStdU16String();
     v8::metadata::FormWriteResult result;
     if (!v8::metadata::addFormButton(*editor, draft, &result, &failure)) {
         editor->discard();
@@ -8932,6 +8934,156 @@ bool MainWindow::writeDecorationToFormInDatabase(const QString& catalogName,
     reloadConfigurationSilently();
     refreshOpenFormView(result.uuid, formName, toQString(draft.name));
     appendOutput(QStringLiteral("В форму «%1» добавлена надпись «%2»")
+                     .arg(formName, toQString(draft.name)));
+    return true;
+}
+
+bool MainWindow::writePagesToFormInDatabase(const QString& catalogName, const QString& formName,
+                                            const QString& name, const QString& title,
+                                            const QString& container, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("База не открыта.");
+        }
+        return false;
+    }
+    if (name.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Укажите имя группы страниц.");
+        }
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось определить файл базы.");
+        }
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::FormPagesDraft draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.name = name.trimmed().toStdU16String();
+    draft.title = title.trimmed().toStdU16String();
+    draft.group = container.trimmed().toStdU16String();
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::addFormPages(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось применить изменение:\n%1")
+                         .arg(toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    refreshOpenFormView(result.uuid, formName, toQString(draft.name));
+    appendOutput(QStringLiteral("В форму «%1» добавлены страницы «%2»")
+                     .arg(formName, toQString(draft.name)));
+    return true;
+}
+
+bool MainWindow::writePageToFormInDatabase(const QString& catalogName, const QString& formName,
+                                           const QString& pages, const QString& name,
+                                           const QString& title, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("База не открыта.");
+        }
+        return false;
+    }
+    if (name.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Укажите имя страницы.");
+        }
+        return false;
+    }
+    if (pages.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Не указана группа страниц.");
+        }
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось определить файл базы.");
+        }
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::FormPageDraft draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.pages = pages.trimmed().toStdU16String();
+    draft.name = name.trimmed().toStdU16String();
+    draft.title = title.trimmed().toStdU16String();
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::addFormPage(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось применить изменение:\n%1")
+                         .arg(toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    refreshOpenFormView(result.uuid, formName, toQString(draft.name));
+    appendOutput(QStringLiteral("В форму «%1» добавлена страница «%2»")
                      .arg(formName, toQString(draft.name)));
     return true;
 }
@@ -9082,10 +9234,11 @@ bool MainWindow::moveFormItemInDatabase(const QString& catalogName, const QStrin
 
 bool MainWindow::addFormButtonByName(const QString& objectName, const QString& formName,
                                      const QString& buttonName, const QString& title,
-                                     const QString& command, const QString& action) {
+                                     const QString& command, const QString& action,
+                                     const QString& container) {
     QString error;
     if (!writeButtonToFormInDatabase(objectName, formName, buttonName, title, command, action,
-                                     &error)) {
+                                     container, &error)) {
         appendOutput(QStringLiteral("Не удалось добавить кнопку «%1»: %2")
                          .arg(buttonName, error));
         qWarning("v8designer: кнопка «%s» не добавлена в форму «%s»: %s",
@@ -9102,6 +9255,32 @@ bool MainWindow::addFormDecorationByName(const QString& objectName, const QStrin
     if (!writeDecorationToFormInDatabase(objectName, formName, name, title, container, &error)) {
         appendOutput(QStringLiteral("Не удалось добавить надпись «%1»: %2").arg(name, error));
         qWarning("v8designer: надпись «%s» не добавлена в форму «%s»: %s",
+                 qUtf8Printable(name), qUtf8Printable(formName), qUtf8Printable(error));
+        return false;
+    }
+    return true;
+}
+
+bool MainWindow::addFormPagesByName(const QString& objectName, const QString& formName,
+                                    const QString& name, const QString& title,
+                                    const QString& container) {
+    QString error;
+    if (!writePagesToFormInDatabase(objectName, formName, name, title, container, &error)) {
+        appendOutput(QStringLiteral("Не удалось добавить страницы «%1»: %2").arg(name, error));
+        qWarning("v8designer: страницы «%s» не добавлены в форму «%s»: %s",
+                 qUtf8Printable(name), qUtf8Printable(formName), qUtf8Printable(error));
+        return false;
+    }
+    return true;
+}
+
+bool MainWindow::addFormPageByName(const QString& objectName, const QString& formName,
+                                   const QString& pages, const QString& name,
+                                   const QString& title) {
+    QString error;
+    if (!writePageToFormInDatabase(objectName, formName, pages, name, title, &error)) {
+        appendOutput(QStringLiteral("Не удалось добавить страницу «%1»: %2").arg(name, error));
+        qWarning("v8designer: страница «%s» не добавлена в форму «%s»: %s",
                  qUtf8Printable(name), qUtf8Printable(formName), qUtf8Printable(error));
         return false;
     }
@@ -9953,7 +10132,8 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
         view->setAddButtonHandler([this, ownerName, formName](const FormView::NewButton& button) {
             QString error;
             if (!writeButtonToFormInDatabase(ownerName, formName, button.name, button.title,
-                                             button.command, button.action, &error)) {
+                                             button.command, button.action, button.container,
+                                             &error)) {
                 QMessageBox::warning(this, QStringLiteral("Новая кнопка"), error);
             }
         });
@@ -9969,6 +10149,23 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
                     QMessageBox::warning(this, QStringLiteral("Новая надпись"), error);
                 }
             });
+        // Страницы: группа страниц ложится в выбранную группу или страницу,
+        // страница — в выбранную группу страниц (ADR-0180).
+        view->setAddPagesHandler(
+            [this, ownerName, formName](const FormView::NewPages& pages) {
+                QString error;
+                if (!writePagesToFormInDatabase(ownerName, formName, pages.name, pages.title,
+                                                pages.container, &error)) {
+                    QMessageBox::warning(this, QStringLiteral("Новые страницы"), error);
+                }
+            });
+        view->setAddPageHandler([this, ownerName, formName](const FormView::NewPage& page) {
+            QString error;
+            if (!writePageToFormInDatabase(ownerName, formName, page.pages, page.name, page.title,
+                                           &error)) {
+                QMessageBox::warning(this, QStringLiteral("Новая страница"), error);
+            }
+        });
         view->setRemoveItemHandler(
             [this, ownerName, formName](const QString& item, QString* error) {
                 return removeFormItemFromDatabase(ownerName, formName, item, error);
