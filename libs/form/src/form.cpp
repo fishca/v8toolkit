@@ -1108,19 +1108,45 @@ void readFieldGeometry(const TextNode& node, Item* item) {
     }
 }
 
+/// Положение `<Font>` в узле расположения по виду поля: замер 8.3.27
+/// (ADR-0187 — поле ввода, ADR-0188 — остальные виды).  Код узла расположения
+/// вид поля не различает (у надписи и флажка общий код 11), поэтому место
+/// шрифта задаётся видом: поле ввода — 40, надпись — 10, флажок — 7,
+/// поле-картинка — 12, календарь — 10.
+std::size_t fieldFontSlot(FieldKind kind, std::u16string_view code) {
+    switch (kind) {
+    case FieldKind::Input:
+        return code == u"36" ? 40 : kNoIndex;
+    case FieldKind::Label:
+        return code == u"11" ? 10 : kNoIndex;
+    case FieldKind::CheckBox:
+        return code == u"11" ? 7 : kNoIndex;
+    case FieldKind::Picture:
+        return code == u"10" ? 12 : kNoIndex;
+    case FieldKind::Calendar:
+        return code == u"6" ? 10 : kNoIndex;
+    default:
+        return kNoIndex;
+    }
+}
+
 /// Шрифт элемента `<Font>` лежит в разных местах записи (замер 8.3.27,
-/// ADR-0187): у поля ввода — сороковое поле узла расположения `{36,…}`, у
-/// кнопки — двадцать второе поле записи, у надписи (вид 12) — пятнадцатое.
-/// У остальных видов место не измерено, поэтому шрифт не читается и элемент
-/// наследует шрифт родителя.
+/// ADR-0187 и ADR-0188): у поля — в узле расположения на месте, которое знает
+/// вид поля, у кнопки — двадцать второе поле записи, у надписи (вид 12) —
+/// пятнадцатое.  У группы, страницы и таблицы место не измерено, поэтому
+/// шрифт не читается и элемент наследует шрифт родителя.
 void readItemFont(const TextNode& node, Item* item) {
     if (isFieldCode(item->typeCode)) {
         std::u16string code;
         const TextNode* layout = findFieldLayoutRecord(node, item->fieldKind, &code);
-        if (layout == nullptr || code != u"36") {
+        if (layout == nullptr) {
             return;
         }
-        if (const TextNode* font = layout->child(40); font != nullptr) {
+        const std::size_t index = fieldFontSlot(item->fieldKind, code);
+        if (index == kNoIndex) {
+            return;
+        }
+        if (const TextNode* font = layout->child(index); font != nullptr) {
             readFontRecord(*font, &item->font);
         }
         return;

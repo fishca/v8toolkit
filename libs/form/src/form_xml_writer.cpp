@@ -682,11 +682,13 @@ bool saveFormItemProperties(const std::filesystem::path& path,
                              || edit.font.heightTenths > 0 || edit.font.hasFlags;
         if (defined) {
             // Платформа пишет `<Font>` после `ExtendedEditMultipleValues` у поля
-            // ввода и после `CommandName` у кнопки, а у надписи (`ExtendedTooltip`)
-            // тег первый (ADR-0187).
+            // ввода, после `CheckBoxType` у флажка и после `CommandName` у
+            // кнопки, а у остальных видов полей и у надписи-подсказки
+            // (`ExtendedTooltip`) тег идёт первым в своей части записи
+            // (ADR-0187, ADR-0188).
             Node& font = insertElementAfter(
                 *item, u"Font",
-                findAnchor(*item, {u"ExtendedEditMultipleValues", u"EditMode",
+                findAnchor(*item, {u"CheckBoxType", u"ExtendedEditMultipleValues", u"EditMode",
                                    u"CommandName", u"Type", u"DataPath"}));
             const bool styleItem = !edit.font.styleRef.empty();
             if (styleItem) {

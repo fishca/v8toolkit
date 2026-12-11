@@ -1750,6 +1750,15 @@ V8_TEST(form_xml_writer_item_font) {
         "<EditMode>EnterOnInput</EditMode>"
         "<ExtendedEditMultipleValues>true</ExtendedEditMultipleValues>"
         "<ContextMenu name=\"ПолеКонтекстноеМеню\" id=\"8\"/></InputField>\n"
+        "    <CheckBoxField name=\"Флажок\" id=\"10\"><DataPath>Объект.Флажок</DataPath>"
+        "<CheckBoxType>Auto</CheckBoxType>"
+        "<ContextMenu name=\"ФлажокКонтекстноеМеню\" id=\"11\"/></CheckBoxField>\n"
+        "    <PictureField name=\"Картинка\" id=\"13\"><DataPath>Объект.Картинка</DataPath>"
+        "<ContextMenu name=\"КартинкаКонтекстноеМеню\" id=\"14\"/></PictureField>\n"
+        "    <CalendarField name=\"Календарь\" id=\"16\"><DataPath>Объект.Календарь</DataPath>"
+        "<ContextMenu name=\"КалендарьКонтекстноеМеню\" id=\"17\"/></CalendarField>\n"
+        "    <LabelField name=\"Надпись\" id=\"19\"><DataPath>Объект.Надпись</DataPath>"
+        "<ContextMenu name=\"НадписьКонтекстноеМеню\" id=\"20\"/></LabelField>\n"
         "  </ChildItems>\n"
         "</Form>\n";
     {
@@ -1808,12 +1817,61 @@ V8_TEST(form_xml_writer_item_font) {
         CHECK(saved.find("scale=\"100\"") != std::string::npos);
     }
 
-    // `--font auto`: тег удаляется.
+    // Остальные виды полей (ADR-0188): у флажка тег `<Font>` стоит после
+    // `CheckBoxType`, у поля-картинки, календаря и надписи — после `DataPath`,
+    // во всех случаях до `ContextMenu` — так их пишет платформа 8.3.27.
+    struct KindCase {
+        const char16_t* id;
+        const char* open;
+        const char* anchor;
+        const char* menu;
+    };
+    const KindCase cases[] = {
+        {u"10", "<CheckBoxField name=\"Флажок\"", "<CheckBoxType>Auto</CheckBoxType>",
+         "ФлажокКонтекстноеМеню"},
+        {u"13", "<PictureField name=\"Картинка\"", "<DataPath>Объект.Картинка</DataPath>",
+         "КартинкаКонтекстноеМеню"},
+        {u"16", "<CalendarField name=\"Календарь\"", "<DataPath>Объект.Календарь</DataPath>",
+         "КалендарьКонтекстноеМеню"},
+        {u"19", "<LabelField name=\"Надпись\"", "<DataPath>Объект.Надпись</DataPath>",
+         "НадписьКонтекстноеМеню"},
+    };
+    for (const KindCase& kindCase : cases) {
+        v8::form::FormItemEdit kindEdit = own;
+        kindEdit.id = kindCase.id;
+        v8::form::FormSaveResult kindResult;
+        CHECK(v8::form::saveFormItemProperties(path, kindEdit, &kindResult));
+        CHECK(kindResult.ok);
+        std::ifstream input(path, std::ios::binary);
+        const std::string saved((std::istreambuf_iterator<char>(input)),
+                                std::istreambuf_iterator<char>());
+        input.close();
+        const std::size_t open = saved.find(kindCase.open);
+        CHECK(open != std::string::npos);
+        const std::size_t anchor = saved.find(kindCase.anchor, open);
+        const std::size_t fontPos = saved.find("<Font", open);
+        const std::size_t menu = saved.find(kindCase.menu, open);
+        CHECK(anchor != std::string::npos);
+        CHECK(fontPos != std::string::npos);
+        CHECK(menu != std::string::npos);
+        CHECK(anchor < fontPos);
+        CHECK(fontPos < menu);
+        CHECK(saved.find("faceName=\"Courier New\"", open) < menu);
+    }
+
+    // `--font auto`: тег удаляется у всех пяти видов.
     v8::form::FormItemEdit clear = edit;
     clear.font = v8::form::FontSpec();
     v8::form::FormSaveResult cleared;
     CHECK(v8::form::saveFormItemProperties(path, clear, &cleared));
     CHECK(cleared.ok);
+    for (const KindCase& kindCase : cases) {
+        v8::form::FormItemEdit kindClear = clear;
+        kindClear.id = kindCase.id;
+        v8::form::FormSaveResult kindCleared;
+        CHECK(v8::form::saveFormItemProperties(path, kindClear, &kindCleared));
+        CHECK(kindCleared.ok);
+    }
     {
         std::ifstream input(path, std::ios::binary);
         const std::string saved((std::istreambuf_iterator<char>(input)),
@@ -2661,6 +2719,50 @@ V8_TEST(form_binary_item_fonts) {
     CHECK(decoration.font.defined);
     CHECK_EQ(decoration.font.styleRef, u"style:NormalTextFont");
     CHECK(decoration.font.bold);
+}
+
+V8_TEST(form_binary_item_fonts_other_kinds) {
+    // `<Font>` у остальных видов полей из замера 8.3.27 (ADR-0188).  Код узла
+    // расположения вид поля не различает (у надписи и флажка общий код 11),
+    // поэтому место шрифта задаётся видом: флажок `{11,…}` — седьмое поле,
+    // надпись `{11,…}` — десятое, поле-картинка `{10,…}` — двенадцатое,
+    // календарь `{6,…}` — десятое.
+    const std::u16string font =
+        u"{7,0,3,1300,0,0,0,400,0,0,0,0,0,0,0,0,\"Courier New\",1,100}";
+    auto layoutWithFont = [&font](std::u16string_view code, std::size_t size,
+                                  std::size_t index) {
+        std::vector<std::u16string> fields(size, u"0");
+        fields[0] = std::u16string(code);
+        fields[index] = font;
+        return joinSlots(fields);
+    };
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"ФлажокШрифт", 3, u"", 0, true, {}, {},
+                  {layoutWithFont(u"11", 13, 7)}),
+        fieldItem(2, u"НадписьШрифт", 1, u"", 0, true, {}, {},
+                  {layoutWithFont(u"11", 20, 10)}),
+        fieldItem(3, u"КартинкаШрифт", 4, u"", 0, true, {}, {},
+                  {layoutWithFont(u"10", 24, 12)}),
+        fieldItem(4, u"КалендарьШрифт", 8, u"", 0, true, {}, {},
+                  {layoutWithFont(u"6", 24, 10)}),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 4u);
+    if (form.items.size() != 4u) {
+        return;
+    }
+    for (const v8::form::Item& item : form.items) {
+        CHECK(item.font.defined);
+        CHECK(!item.font.styleItem);
+        CHECK_EQ(item.font.faceName, u"Courier New");
+        CHECK_EQ(item.font.heightTenths, 130);
+    }
 }
 
 V8_TEST(form_binary_item_font_default_is_not_defined) {

@@ -5210,10 +5210,14 @@ bool patchFormGroupRecord(TextNode* item, const FormGroupRecord& props, std::u16
     return true;
 }
 
-/// Шрифт элемента `<Font>` — замер 8.3.27 (ADR-0187): у поля ввода узел
-/// расположения `{36,…}` и сороковое поле, у кнопки — двадцать второе поле
-/// записи, у надписи (вид 12) — пятнадцатое.  У остальных видов место не
-/// измерено, поэтому писатель отказывает, а не пишет шрифт наугад.
+/// Шрифт элемента `<Font>` — замер 8.3.27 (ADR-0187, ADR-0188): у поля он
+/// лежит в узле расположения, а место зависит от вида поля — поле ввода
+/// (узел `{36,…}`) сороковое, надпись и флажок (общий узел `{11,…}`)
+/// десятое и седьмое, поле-картинка (`{10,…}`) двенадцатое, календарь
+/// (`{6,…}`) десятое; у кнопки — двадцать второе поле записи, у надписи
+/// (вид 12) — пятнадцатое.  У группы, страницы, таблицы и остальных видов
+/// полей место не измерено, поэтому писатель отказывает, а не пишет шрифт
+/// наугад.
 bool patchItemFont(TextNode* item, const FormFontSpec& spec, std::u16string* error) {
     if (item == nullptr || item->children.empty() || !item->children[0].isInteger()) {
         setError(error, u"Элемент формы не записан: шрифт писать некуда");
@@ -5222,13 +5226,46 @@ bool patchItemFont(TextNode* item, const FormFontSpec& spec, std::u16string* err
     const std::int64_t typeCode = item->children[0].toInteger();
     TextNode* slot = nullptr;
     if (typeCode == 37) {
-        TextNode* layout = findFormLayoutNode(*item, u"36");
-        if (layout == nullptr) {
-            setError(error, u"У поля нет узла расположения {36,…}: шрифт не пишется");
+        // Вид поля — шестое поле записи: 1 — надпись, 2 — ввод, 3 — флажок,
+        // 4 — картинка, 8 — календарь.
+        const int fieldKind = item->children.size() > 5 && item->children[5].isInteger()
+                                  ? static_cast<int>(item->children[5].toInteger())
+                                  : -1;
+        std::u16string_view layoutCode;
+        std::size_t fontIndex = 0;
+        switch (fieldKind) {
+        case 2:
+            layoutCode = u"36";
+            fontIndex = 40;
+            break;
+        case 1:
+            layoutCode = u"11";
+            fontIndex = 10;
+            break;
+        case 3:
+            layoutCode = u"11";
+            fontIndex = 7;
+            break;
+        case 4:
+            layoutCode = u"10";
+            fontIndex = 12;
+            break;
+        case 8:
+            layoutCode = u"6";
+            fontIndex = 10;
+            break;
+        default:
+            setError(error, u"У поля этого вида место шрифта не измерено: шрифт не пишется");
             return false;
         }
-        if (layout->children.size() > 40) {
-            slot = &layout->children[40];
+        TextNode* layout = findFormLayoutNode(*item, layoutCode);
+        if (layout == nullptr) {
+            setError(error, u"У поля нет узла расположения {" + std::u16string(layoutCode) +
+                                u",…}: шрифт не пишется");
+            return false;
+        }
+        if (layout->children.size() > fontIndex) {
+            slot = &layout->children[fontIndex];
         }
     } else if (typeCode == 31) {
         if (item->children.size() > 22) {
@@ -5239,7 +5276,7 @@ bool patchItemFont(TextNode* item, const FormFontSpec& spec, std::u16string* err
             slot = &item->children[15];
         }
     } else {
-        setError(error, u"Шрифт пишется только у поля ввода, кнопки и надписи");
+        setError(error, u"Шрифт пишется только у поля, кнопки и надписи");
         return false;
     }
     if (slot == nullptr) {
@@ -5454,8 +5491,9 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
             return false;
         }
     }
-    // Шрифт элемента `<Font>` — замер 8.3.27 (ADR-0187): поле ввода, кнопка и
-    // надпись; у групп, страниц и таблиц место не измерено.
+    // Шрифт элемента `<Font>` — замер 8.3.27 (ADR-0187, ADR-0188): поле любого
+    // из пяти измеренных видов, кнопка и надпись; у групп, страниц и таблиц
+    // место не измерено.
     if (draft.font.write) {
         if (!patchItemFont(item, draft.font, error)) {
             return false;
