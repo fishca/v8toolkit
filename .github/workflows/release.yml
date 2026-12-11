@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Тег релиза (например v0.24.0)'
+        description: 'Тег релиза (например v0.44.0)'
         required: true
         default: 'v0.44.0'
 
@@ -16,7 +16,14 @@ permissions:
 
 env:
   RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+# Файлы релиза попадают в GitHub Release сразу из сборочных джоб: промежуточный
+# upload-artifact не используется, потому что хранилище артефактов Actions имеет
+# квоту, и при её исчерпании релиз встаёт целиком («Artifact storage quota has
+# been hit»). Ассеты релиза под эту квоту не попадают. Черновик релиза создаётся
+# первой джобой, которая дошла до конца; последняя джоба дописывает SHA256SUMS,
+# ставит заметки и публикует.
 jobs:
   windows:
     name: Windows portable ZIP
@@ -113,12 +120,15 @@ jobs:
             ./v8designer.exe --smoke-test
           PATH="/c/Windows/System32:/c/Windows" ./v8tool.exe version
 
-      - name: Upload Windows package
-        uses: actions/upload-artifact@v5
-        with:
-          name: windows-portable
-          path: ${{ env.PACKAGE }}
-          if-no-files-found: error
+      - name: Upload package to draft release
+        shell: bash
+        run: |
+          set -e
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || \
+            gh release create "$RELEASE_TAG" --draft \
+              --title "v8toolkit ${RELEASE_TAG}" \
+              --notes "Черновик ${RELEASE_TAG}: файлы ещё собираются."
+          gh release upload "$RELEASE_TAG" "$PACKAGE" --clobber
 
   linux:
     name: Linux AppImage and tarball
@@ -204,14 +214,14 @@ jobs:
           echo "=== содержимое tar.gz (первые строки) ==="
           tar -tzf "$TARBALL" | head -25
 
-      - name: Upload Linux packages
-        uses: actions/upload-artifact@v5
-        with:
-          name: linux-packages
-          path: |
-            ${{ env.APPIMAGE_NAME }}
-            ${{ env.TARBALL }}
-          if-no-files-found: error
+      - name: Upload packages to draft release
+        run: |
+          set -e
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || \
+            gh release create "$RELEASE_TAG" --draft \
+              --title "v8toolkit ${RELEASE_TAG}" \
+              --notes "Черновик ${RELEASE_TAG}: файлы ещё собираются."
+          gh release upload "$RELEASE_TAG" "$APPIMAGE_NAME" "$TARBALL" --clobber
 
   release:
     name: Publish GitHub Release
@@ -223,24 +233,22 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
 
-      - name: Download packages
-        uses: actions/download-artifact@v5
-        with:
-          path: artifacts
-
       - name: Collect assets and checksums
         run: |
           set -e
+          rm -rf release
           mkdir -p release
-          find artifacts -type f -maxdepth 3 -exec cp {} release/ \;
+          gh release download "$RELEASE_TAG" --dir release --clobber
           cd release
+          rm -f SHA256SUMS
           ls -lh
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
 
-      - name: Create release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upload checksums
+        run: gh release upload "$RELEASE_TAG" release/SHA256SUMS --clobber
+
+      - name: Publish release
         run: |
           set -e
           NOTES_FILE="docs/release-notes-${RELEASE_TAG}.md"
@@ -274,18 +282,7 @@ jobs:
           NOTES
           fi
 
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" release/* --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$RELEASE_TAG" \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "v8toolkit ${RELEASE_TAG}" \
-              --notes-file notes.md
-          else
-            gh release create "$RELEASE_TAG" \
-              --repo "$GITHUB_REPOSITORY" \
-              --title "v8toolkit ${RELEASE_TAG}" \
-              --notes-file notes.md \
-              --target "$GITHUB_SHA" \
-              release/*
-          fi
-
+          gh release edit "$RELEASE_TAG" \
+            --title "v8toolkit ${RELEASE_TAG}" \
+            --notes-file notes.md \
+            --draft=false
