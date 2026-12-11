@@ -18,6 +18,7 @@
 namespace v8::metadata {
 namespace {
 
+#ifdef _WIN32
 /// Имена процессов платформы: толстый клиент и конфигуратор (`1cv8.exe`),
 /// тонкий клиент (`1cv8c.exe`), автономный сервер (`1cv8s.exe`).  Раньше
 /// проверялся только `1cv8.exe`, и сброс кэша мог увести каталог у живого
@@ -32,6 +33,7 @@ bool isPlatformExecutableName(const wchar_t* name) {
     }
     return false;
 }
+#endif
 
 }  // namespace
 
