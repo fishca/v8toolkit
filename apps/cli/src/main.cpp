@@ -459,9 +459,14 @@ void printUsage() {
     printLine(u"  v8tool form remove-group-db <база> <справочник> <форма> "
               u"<группа> [--apply]");
     printLine(u"  v8tool form add-button-db <база> <владелец> <форма> <кнопка> "
-              u"[--title текст] [--command команда] [--action обработчик] [--apply]");
+              u"[--title текст] [--command команда] [--action обработчик] "
+              u"[--group контейнер] [--apply]");
     printLine(u"  v8tool form add-decoration-db <база> <владелец> <форма> <надпись> "
               u"[--title текст] [--group группа] [--apply]");
+    printLine(u"  v8tool form add-pages-db <база> <владелец> <форма> <страницы> "
+              u"[--title текст] [--group группа] [--apply]");
+    printLine(u"  v8tool form add-page-db <база> <владелец> <форма> <страницы> "
+              u"<страница> [--title текст] [--apply]");
     printLine(u"  v8tool form remove-item-db <база> <владелец> <форма> <элемент> [--apply]");
     printLine(u"  v8tool form move-item-db <база> <владелец> <форма> <элемент> "
               u"--up|--down [--apply]");
@@ -10761,7 +10766,7 @@ int runFormAddButtonDb(const std::vector<std::string>& args,
     if (args.size() < 7 || paths.size() < 7) {
         printError(u"Использование: v8tool form add-button-db <база> <владелец> "
                    u"<форма> <кнопка> [--title текст] [--command команда] "
-                   u"[--action обработчик] [--apply]");
+                   u"[--action обработчик] [--group контейнер] [--apply]");
         return 2;
     }
     v8::metadata::FormButtonDraft draft;
@@ -10780,6 +10785,10 @@ int runFormAddButtonDb(const std::vector<std::string>& args,
         }
         if (args[i] == "--action" && i + 1 < args.size()) {
             draft.action = v8::base::fromUtf8(args[++i]);
+            continue;
+        }
+        if (args[i] == "--group" && i + 1 < args.size()) {
+            draft.group = v8::base::fromUtf8(args[++i]);
             continue;
         }
         if (args[i] == "--apply") {
@@ -10868,6 +10877,125 @@ int runFormAddDecorationDb(const std::vector<std::string>& args,
         v8::metadata::ApplyResult applied;
         if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
             printError(u"Надпись записана в CONFIGSAVE, но применить не удалось: " + error);
+            editor->discard();
+            return 1;
+        }
+        printField(u"Применено файлов:", u16Number(static_cast<std::uint32_t>(applied.filesApplied)));
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printField(u"UUID формы:", result.uuid);
+    printField(u"Состояние:", apply ? u"применена в CONFIG" : u"ожидает применения (CONFIGSAVE)");
+    return 0;
+}
+
+/// «v8tool form add-pages-db»: группа страниц в форму базы.
+int runFormAddPagesDb(const std::vector<std::string>& args,
+                      const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 7 || paths.size() < 7) {
+        printError(u"Использование: v8tool form add-pages-db <база> <владелец> "
+                   u"<форма> <страницы> [--title текст] [--group группа] [--apply]");
+        return 2;
+    }
+    v8::metadata::FormPagesDraft draft;
+    draft.catalog = v8::base::fromUtf8(args[4]);
+    draft.form = v8::base::fromUtf8(args[5]);
+    draft.name = v8::base::fromUtf8(args[6]);
+    bool apply = false;
+    for (std::size_t i = 7; i < args.size(); ++i) {
+        if (args[i] == "--title" && i + 1 < args.size()) {
+            draft.title = v8::base::fromUtf8(args[++i]);
+            continue;
+        }
+        if (args[i] == "--group" && i + 1 < args.size()) {
+            draft.group = v8::base::fromUtf8(args[++i]);
+            continue;
+        }
+        if (args[i] == "--apply") {
+            apply = true;
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+        return 2;
+    }
+    v8::storage::WriteOptions options;
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(paths[3], options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::addFormPages(*editor, draft, &result, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    if (apply) {
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
+            printError(u"Страницы записаны в CONFIGSAVE, но применить не удалось: " + error);
+            editor->discard();
+            return 1;
+        }
+        printField(u"Применено файлов:", u16Number(static_cast<std::uint32_t>(applied.filesApplied)));
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printField(u"UUID формы:", result.uuid);
+    printField(u"Состояние:", apply ? u"применена в CONFIG" : u"ожидает применения (CONFIGSAVE)");
+    return 0;
+}
+
+/// «v8tool form add-page-db»: страница в группу страниц формы базы.
+int runFormAddPageDb(const std::vector<std::string>& args,
+                     const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 8 || paths.size() < 8) {
+        printError(u"Использование: v8tool form add-page-db <база> <владелец> "
+                   u"<форма> <страницы> <страница> [--title текст] [--apply]");
+        return 2;
+    }
+    v8::metadata::FormPageDraft draft;
+    draft.catalog = v8::base::fromUtf8(args[4]);
+    draft.form = v8::base::fromUtf8(args[5]);
+    draft.pages = v8::base::fromUtf8(args[6]);
+    draft.name = v8::base::fromUtf8(args[7]);
+    bool apply = false;
+    for (std::size_t i = 8; i < args.size(); ++i) {
+        if (args[i] == "--title" && i + 1 < args.size()) {
+            draft.title = v8::base::fromUtf8(args[++i]);
+            continue;
+        }
+        if (args[i] == "--apply") {
+            apply = true;
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+        return 2;
+    }
+    v8::storage::WriteOptions options;
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(paths[3], options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::addFormPage(*editor, draft, &result, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    if (apply) {
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
+            printError(u"Страница записана в CONFIGSAVE, но применить не удалось: " + error);
             editor->discard();
             return 1;
         }
@@ -11617,6 +11745,12 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
         }
         if (args.size() >= 3 && args[2] == "add-decoration-db") {
             return runFormAddDecorationDb(args, paths);
+        }
+        if (args.size() >= 3 && args[2] == "add-pages-db") {
+            return runFormAddPagesDb(args, paths);
+        }
+        if (args.size() >= 3 && args[2] == "add-page-db") {
+            return runFormAddPageDb(args, paths);
         }
         if (args.size() >= 3 && args[2] == "remove-item-db") {
             return runFormRemoveItemDb(args, paths);

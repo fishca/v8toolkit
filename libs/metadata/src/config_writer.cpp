@@ -5748,6 +5748,35 @@ constexpr std::u16string_view kFormDecorationTemplate =
     u"{3,4,{0}},{3,4,{0}},{3,0,{0},0,1,0,48312c09-257f-4b29-b280-284dd89efc1e}},0,1,2,{1,{1,0},0},"
     u"0,0,1,0,0,1,0,3,3,0,0},1,0,0,1,0,3,3,0,0}";
 
+/// Ссылка на элемент коллекции у групп и страниц: та же схема классов, что у
+/// декораций (замер ADR-0179).
+constexpr std::u16string_view kGroupsCollection =
+    u"cd5394d0-7dda-4b56-8927-93ccbe967a01";
+
+/// Группа страниц, снятая с формы 8.3.27: код 22, вид группы 3, поле 20 —
+/// блок закладок `{4,1,{0,1,0},2,0,1}` (TabsOnTop).  По форме запись совпадает
+/// с обычной группой и страницей: поля 0–19 общие, дальше идут счётчик
+/// элементов (поле 21) и пары «UUID класса, элемент», затем хвост
+/// `1,0,1,<подсказка>,0,3,3,0` (замер ADR-0180).
+constexpr std::u16string_view kFormPagesTemplate =
+    u"{22,{12,02023637-7868-4a5f-8576-835a76e0c9ba},0,0,0,3,\"PG\",{1,0},{1,0},0,1,0,0,0,2,2,"
+    u"{3,4,{0}},{7,3,0,1,100},{0,0,0},1,{4,1,{0,1,0},2,0,1},0,1,0,1,"
+    u"{12,{13,02023637-7868-4a5f-8576-835a76e0c9ba},0,0,0,0,\"PGTIP\",{1,0},{1,0},1,0,0,2,2,"
+    u"{3,4,{0}},{7,3,0,1,100},{0,0,0},1,{5,0,0,3,0,{0,1,0},{3,4,{0}},{3,4,{0}},"
+    u"{3,0,{0},0,1,0,48312c09-257f-4b29-b280-284dd89efc1e}},0,1,2,{1,{1,0},0},0,0,1,0,0,1,0,3,3,0,0},"
+    u"0,3,3,0}";
+
+/// Страница внутри группы страниц: тот же код 22 и вид группы 4, но поле 20
+/// занято не закладками, а узлом макета `{18,…}` (замер ADR-0180).
+constexpr std::u16string_view kFormPageTemplate =
+    u"{22,{14,02023637-7868-4a5f-8576-835a76e0c9ba},0,0,0,4,\"PG\",{1,0},{1,0},0,1,0,0,0,2,2,"
+    u"{3,4,{0}},{7,3,0,1,100},{0,0,0},1,{18,{4,0,{0},\"\",-1,-1,1,0,\"\"},0,0,{0},{1,0},1,"
+    u"{\"Pattern\"},\"\",{3,4,{0}},0,0,3,3,0,0,0,0,{3,4,{0}},{7,3,0,1,100}},0,1,0,1,"
+    u"{12,{13,02023637-7868-4a5f-8576-835a76e0c9ba},0,0,0,0,\"PGTIP\",{1,0},{1,0},1,0,0,2,2,"
+    u"{3,4,{0}},{7,3,0,1,100},{0,0,0},1,{5,0,0,3,0,{0,1,0},{3,4,{0}},{3,4,{0}},"
+    u"{3,0,{0},0,1,0,48312c09-257f-4b29-b280-284dd89efc1e}},0,1,2,{1,{1,0},0},0,0,1,0,0,1,0,3,3,0,0},"
+    u"0,3,3,0}";
+
 /// Место элемента в бинарном payload формы: список-контейнер, индекс узла,
 /// индекс счётчика элементов и начало пар «UUID коллекции, элемент».
 struct FormItemLocation {
@@ -5830,6 +5859,134 @@ bool locateFormItem(TextNode& header, std::u16string_view name, FormItemLocation
     // самой панели — у неё счётчик двадцать первый, пары идут с двадцать
     // второго поля.
     return locateFormItemInList(header.children[bar], 21, 22, name, out);
+}
+
+/// Место контейнера дочерних элементов: счётчик элементов и начало пар
+/// «UUID класса, элемент».  У верхнего уровня формы пары идут сразу за
+/// командной панелью, у групп, страниц и панелей — с двадцать второго поля.
+struct FormItemContainer {
+    TextNode* list = nullptr;
+    std::size_t countIndex = 0;
+    std::size_t pairStart = 0;
+};
+
+/// Вид группы или страницы (поле 6 записи кода 22): 3 — страницы, 4 —
+/// страница, 5 — обычная группа, 6 — группа кнопок, 9 — командная панель.
+int groupViewOf(const TextNode& item) {
+    if (!isItemList(item) || item.children.size() <= 5 ||
+        item.children[0].scalar() != u"22" || !item.children[5].isInteger()) {
+        return -1;
+    }
+    return static_cast<int>(item.children[5].toInteger());
+}
+
+/// Контейнер элемента по индексу узла внутри заголовка формы.
+FormItemContainer containerOfList(TextNode& list, std::size_t countIndex,
+                                  std::size_t pairStart) {
+    FormItemContainer container;
+    container.list = &list;
+    container.countIndex = countIndex;
+    container.pairStart = pairStart;
+    return container;
+}
+
+/// Верхний уровень формы: счётчик элементов стоит за командной панелью.
+bool topLevelContainer(TextNode& header, FormItemContainer* out) {
+    const std::size_t bar = commandBarItemIndex(header);
+    if (bar + 1 >= header.children.size() || !header.children[bar + 1].isInteger()) {
+        return false;
+    }
+    *out = containerOfList(header, bar + 1, bar + 2);
+    return true;
+}
+
+/// Контейнер именованного элемента: `views` — допустимые виды группы, пустой
+/// набор — любой элемент с детьми.  Узел без счётчика детей не контейнер.
+bool namedContainer(TextNode& header, std::u16string_view name,
+                    const std::vector<int>& views, FormItemContainer* out) {
+    FormItemLocation location;
+    if (!locateFormItem(header, name, &location)) {
+        return false;
+    }
+    TextNode& node = location.list->children[location.itemIndex];
+    if (node.children.size() <= 22 || !node.children[21].isInteger()) {
+        return false;
+    }
+    if (!views.empty()) {
+        const int view = groupViewOf(node);
+        bool allowed = false;
+        for (const int candidate : views) {
+            if (candidate == view) {
+                allowed = true;
+                break;
+            }
+        }
+        if (!allowed) {
+            return false;
+        }
+    }
+    *out = containerOfList(node, 21, 22);
+    return true;
+}
+
+/// Дописывает пару «UUID класса, элемент» в конец контейнера.
+bool appendToContainer(FormItemContainer& container, std::u16string_view classUuid,
+                       const TextNode& item, std::u16string* error) {
+    const std::int64_t count = container.list->children[container.countIndex].toInteger();
+    const std::size_t insertAt =
+        container.pairStart + static_cast<std::size_t>(count) * 2;
+    if (insertAt > container.list->children.size()) {
+        setError(error, u"Повреждён контейнер элементов формы");
+        return false;
+    }
+    container.list->children.insert(container.list->children.begin() +
+                                        static_cast<std::ptrdiff_t>(insertAt),
+                                    TextNode{TextNode::Kind::Value,
+                                             std::u16string(classUuid), {}});
+    container.list->children.insert(container.list->children.begin() +
+                                        static_cast<std::ptrdiff_t>(insertAt + 1),
+                                    item);
+    container.list->children[container.countIndex] = TextNode{
+        TextNode::Kind::Value, numberText(static_cast<std::uint64_t>(count + 1)), {}};
+    return true;
+}
+
+/// Заголовок элемента формы: локализованная строка `{1,1,{"ru","текст"}}` или
+/// пустая `{1,0}`.  У групп, страниц и декораций заголовок стоит седьмым полем.
+TextNode formItemTitle(const std::u16string& title) {
+    TextNode node{TextNode::Kind::List, {}, {}};
+    node.children.push_back(TextNode{TextNode::Kind::Value, u"1", {}});
+    if (title.empty()) {
+        node.children.push_back(TextNode{TextNode::Kind::Value, u"0", {}});
+        return node;
+    }
+    node.children.push_back(TextNode{TextNode::Kind::Value, u"1", {}});
+    TextNode pair{TextNode::Kind::List, {}, {}};
+    pair.children.push_back(TextNode{TextNode::Kind::String, u"ru", {}});
+    pair.children.push_back(TextNode{TextNode::Kind::String, title, {}});
+    node.children.push_back(std::move(pair));
+    return node;
+}
+
+/// Номер и UUID подсказки в только что разобранном шаблоне: подсказка лежит
+/// хвостом контейнера, её номер — «+1» от номера элемента.  Индекс подсказки
+/// свой у каждого вида: у надписи это двадцать седьмое поле, у группы и
+/// страницы — двадцать шестое (замеры ADR-0179, ADR-0180).
+bool patchGroupLikeNumbers(TextNode* node, const std::u16string& id,
+                           const std::u16string& tooltipId, std::size_t tooltipIndex,
+                           std::u16string* error) {
+    if (node == nullptr || node->children.size() <= tooltipIndex ||
+        !node->children[1].isList() || node->children[1].children.empty() ||
+        !node->children[tooltipIndex].isList() ||
+        node->children[tooltipIndex].children.size() <= 1 ||
+        !node->children[tooltipIndex].children[1].isList()) {
+        setError(error, u"Шаблон элемента формы не соответствует замеру");
+        return false;
+    }
+    node->children[1].children[0] = TextNode{TextNode::Kind::Value, id, {}};
+    node->children[tooltipIndex].children[1].children[0] =
+        TextNode{TextNode::Kind::Value, tooltipId, {}};
+    return true;
 }
 
 bool hasFormButtons(const TextNode& node) {
@@ -6100,14 +6257,26 @@ bool addFormButton(DatabaseEditor& editor, const FormButtonDraft& draft, FormWri
     if (!hasFormButtons(*header)) {
         patchHeaderForFirstButton(header);
     }
-    const std::size_t barIndex = commandBarItemIndex(*header);
-    if (barIndex == header->children.size()) {
-        setError(error, u"В форме нет командной панели");
-        return false;
-    }
-    TextNode& bar = header->children[barIndex];
-    if (bar.children.size() <= 23 || !bar.children[21].isInteger()) {
-        setError(error, u"Повреждён узел командной панели формы");
+    // Контейнер кнопки: командная панель формы или названная группа, страница
+    // или группа кнопок (замер ADR-0180 — запись кнопки от контейнера не
+    // зависит, пара получает класс кнопок).
+    FormItemContainer container;
+    const std::u16string containerWanted = v8::base::trim(draft.group);
+    if (containerWanted.empty()) {
+        const std::size_t barIndex = commandBarItemIndex(*header);
+        if (barIndex == header->children.size()) {
+            setError(error, u"В форме нет командной панели");
+            return false;
+        }
+        TextNode& bar = header->children[barIndex];
+        if (bar.children.size() <= 23 || !bar.children[21].isInteger()) {
+            setError(error, u"Повреждён узел командной панели формы");
+            return false;
+        }
+        container = containerOfList(bar, 21, 22);
+    } else if (!namedContainer(*header, containerWanted, {4, 5, 6}, &container)) {
+        setError(error, u"«" + containerWanted + u"» не группа, страница или группа кнопок: "
+                        u"кнопка в неё не кладётся");
         return false;
     }
     std::int64_t maximumId = 0;
@@ -6154,18 +6323,9 @@ bool addFormButton(DatabaseEditor& editor, const FormButtonDraft& draft, FormWri
     buttonNode.children[32].children[1].children[0] =
         TextNode{TextNode::Kind::Value, tooltipId, {}};
 
-    const std::int64_t barCount = bar.children[21].toInteger();
-    const std::u16string collectionUuid =
-        barCount > 0 && bar.children.size() > 22 && bar.children[22].isGuid()
-            ? bar.children[22].scalar()
-            : std::u16string(kCommandBarChildCollection);
-    const std::size_t insertAt = 22 + static_cast<std::size_t>(barCount) * 2;
-    bar.children.insert(bar.children.begin() + static_cast<std::ptrdiff_t>(insertAt),
-                        TextNode{TextNode::Kind::Value, collectionUuid, {}});
-    bar.children.insert(bar.children.begin() + static_cast<std::ptrdiff_t>(insertAt + 1),
-                        buttonNode);
-    bar.children[21] = TextNode{TextNode::Kind::Value,
-                                numberText(static_cast<std::uint64_t>(barCount + 1)), {}};
+    if (!appendToContainer(container, kCommandBarChildCollection, buttonNode, error)) {
+        return false;
+    }
 
     if (!writeFormPayload(editor, stagedRows, rows, payloadIndex, root, formUuid, result, error)) {
         return false;
@@ -6211,31 +6371,24 @@ bool addFormDecoration(DatabaseEditor& editor, const FormDecorationDraft& draft,
     std::size_t countIndex = 0;
     std::size_t pairStart = 0;
     if (!groupWanted.empty()) {
-        FormItemLocation location;
-        if (!locateFormItem(*header, groupWanted, &location)) {
-            setError(error, u"Элемент «" + groupWanted + u"» не найден: надпись кладётся "
-                                 u"в группу, страницу или на верхний уровень");
-            return false;
-        }
-        TextNode& groupNode = location.list->children[location.itemIndex];
-        if (!groupNode.isList() || groupNode.children.size() <= 22 ||
-            groupNode.children[0].scalar() != u"22" || !groupNode.children[21].isInteger()) {
+        FormItemContainer found;
+        if (!namedContainer(*header, groupWanted, {4, 5}, &found)) {
             setError(error, u"«" + groupWanted + u"» не группа и не страница: надпись в неё "
-                                 u"не кладётся");
+                            u"не кладётся");
             return false;
         }
-        container = &groupNode;
-        countIndex = 21;
-        pairStart = 22;
+        container = found.list;
+        countIndex = found.countIndex;
+        pairStart = found.pairStart;
     } else {
-        const std::size_t bar = commandBarItemIndex(*header);
-        if (bar + 1 >= header->children.size() || !header->children[bar + 1].isInteger()) {
+        FormItemContainer found;
+        if (!topLevelContainer(*header, &found)) {
             setError(error, u"В форме нет контейнера элементов");
             return false;
         }
-        container = header;
-        countIndex = bar + 1;
-        pairStart = bar + 2;
+        container = found.list;
+        countIndex = found.countIndex;
+        pairStart = found.pairStart;
     }
     std::int64_t maximumId = 0;
     collectFormItemIds(*header, &maximumId);
@@ -6261,32 +6414,147 @@ bool addFormDecoration(DatabaseEditor& editor, const FormDecorationDraft& draft,
         setError(error, u"Не разобран шаблон надписи формы: " + parseError.toString());
         return false;
     }
-    if (decorationNode.children.size() <= 26 || !decorationNode.children[1].isList() ||
-        !decorationNode.children[26].isList() ||
-        decorationNode.children[26].children.size() <= 1 ||
-        !decorationNode.children[26].children[1].isList()) {
-        setError(error, u"Шаблон надписи формы не соответствует замеру");
+    if (!patchGroupLikeNumbers(&decorationNode, decorationId, tooltipId, 26, error)) {
         return false;
     }
-    decorationNode.children[1].children[0] =
-        TextNode{TextNode::Kind::Value, decorationId, {}};
-    decorationNode.children[26].children[1].children[0] =
-        TextNode{TextNode::Kind::Value, tooltipId, {}};
-    const std::int64_t count = container->children[countIndex].toInteger();
-    const std::size_t insertAt = pairStart + static_cast<std::size_t>(count) * 2;
-    if (insertAt > container->children.size()) {
-        setError(error, u"Повреждён контейнер элементов формы");
+    FormItemContainer target{container, countIndex, pairStart};
+    if (!appendToContainer(target, kDecorationCollection, decorationNode, error)) {
         return false;
     }
-    container->children.insert(container->children.begin() +
-                                   static_cast<std::ptrdiff_t>(insertAt),
-                               TextNode{TextNode::Kind::Value,
-                                        std::u16string(kDecorationCollection), {}});
-    container->children.insert(container->children.begin() +
-                                   static_cast<std::ptrdiff_t>(insertAt + 1),
-                               decorationNode);
-    container->children[countIndex] = TextNode{
-        TextNode::Kind::Value, numberText(static_cast<std::uint64_t>(count + 1)), {}};
+    return writeFormPayload(editor, stagedRows, rows, payloadIndex, root, formUuid, result, error);
+}
+
+bool addFormPages(DatabaseEditor& editor, const FormPagesDraft& draft, FormWriteResult* result,
+                  std::u16string* error) {
+    if (result != nullptr) {
+        *result = FormWriteResult{};
+    }
+    const std::u16string owner = v8::base::trim(draft.catalog);
+    const std::u16string formWanted = v8::base::trim(draft.form);
+    const std::u16string name = v8::base::trim(draft.name);
+    const std::u16string groupWanted = v8::base::trim(draft.group);
+    if (name.empty() || !isValidCatalogName(name, error)) {
+        if (error != nullptr && error->empty()) {
+            *error = u"Недопустимое имя группы страниц: «" + name + u"»";
+        }
+        return false;
+    }
+    std::vector<FileRow> stagedRows;
+    std::vector<FileRow> rows;
+    std::size_t payloadIndex = 0;
+    std::u16string formUuid;
+    TextNode root;
+    if (!readFormPayloadForWrite(editor, owner, formWanted, &stagedRows, &rows, &payloadIndex,
+                                 &formUuid, &root, error)) {
+        return false;
+    }
+    TextNode* header = root.child(1);
+    if (header == nullptr || !header->isList()) {
+        setError(error, u"В форме нет заголовка");
+        return false;
+    }
+    FormItemLocation existing;
+    if (locateFormItem(*header, name, &existing)) {
+        setError(error, u"Элемент «" + name + u"» уже есть в форме");
+        return false;
+    }
+    FormItemContainer container;
+    if (!groupWanted.empty()) {
+        if (!namedContainer(*header, groupWanted, {4, 5}, &container)) {
+            setError(error, u"«" + groupWanted + u"» не группа и не страница: страницы в неё "
+                            u"не кладутся");
+            return false;
+        }
+    } else if (!topLevelContainer(*header, &container)) {
+        setError(error, u"В форме нет контейнера элементов");
+        return false;
+    }
+    std::int64_t maximumId = 0;
+    collectFormItemIds(*header, &maximumId);
+    const std::u16string pagesId = numberText(static_cast<std::uint64_t>(maximumId + 1));
+    const std::u16string tooltipId = numberText(static_cast<std::uint64_t>(maximumId + 2));
+    std::u16string pagesText(kFormPagesTemplate);
+    replaceTemplateToken(&pagesText, u"PGTIP", name + u"РасширеннаяПодсказка");
+    replaceTemplateToken(&pagesText, u"PG", name);
+    TextNode pagesNode;
+    v8::metadata::cf::TextError parseError;
+    if (!v8::metadata::cf::parseText(pagesText, pagesNode, &parseError)) {
+        setError(error, u"Не разобран шаблон группы страниц: " + parseError.toString());
+        return false;
+    }
+    if (!patchGroupLikeNumbers(&pagesNode, pagesId, tooltipId, 25, error)) {
+        return false;
+    }
+    pagesNode.children[7] = formItemTitle(v8::base::trim(draft.title));
+    if (!appendToContainer(container, kGroupsCollection, pagesNode, error)) {
+        return false;
+    }
+    return writeFormPayload(editor, stagedRows, rows, payloadIndex, root, formUuid, result, error);
+}
+
+bool addFormPage(DatabaseEditor& editor, const FormPageDraft& draft, FormWriteResult* result,
+                 std::u16string* error) {
+    if (result != nullptr) {
+        *result = FormWriteResult{};
+    }
+    const std::u16string owner = v8::base::trim(draft.catalog);
+    const std::u16string formWanted = v8::base::trim(draft.form);
+    const std::u16string pagesWanted = v8::base::trim(draft.pages);
+    const std::u16string name = v8::base::trim(draft.name);
+    if (name.empty() || !isValidCatalogName(name, error)) {
+        if (error != nullptr && error->empty()) {
+            *error = u"Недопустимое имя страницы: «" + name + u"»";
+        }
+        return false;
+    }
+    if (pagesWanted.empty()) {
+        setError(error, u"Не указана группа страниц");
+        return false;
+    }
+    std::vector<FileRow> stagedRows;
+    std::vector<FileRow> rows;
+    std::size_t payloadIndex = 0;
+    std::u16string formUuid;
+    TextNode root;
+    if (!readFormPayloadForWrite(editor, owner, formWanted, &stagedRows, &rows, &payloadIndex,
+                                 &formUuid, &root, error)) {
+        return false;
+    }
+    TextNode* header = root.child(1);
+    if (header == nullptr || !header->isList()) {
+        setError(error, u"В форме нет заголовка");
+        return false;
+    }
+    FormItemLocation existing;
+    if (locateFormItem(*header, name, &existing)) {
+        setError(error, u"Элемент «" + name + u"» уже есть в форме");
+        return false;
+    }
+    FormItemContainer container;
+    if (!namedContainer(*header, pagesWanted, {3}, &container)) {
+        setError(error, u"«" + pagesWanted + u"» не группа страниц: страница в неё не кладётся");
+        return false;
+    }
+    std::int64_t maximumId = 0;
+    collectFormItemIds(*header, &maximumId);
+    const std::u16string pageId = numberText(static_cast<std::uint64_t>(maximumId + 1));
+    const std::u16string tooltipId = numberText(static_cast<std::uint64_t>(maximumId + 2));
+    std::u16string pageText(kFormPageTemplate);
+    replaceTemplateToken(&pageText, u"PGTIP", name + u"РасширеннаяПодсказка");
+    replaceTemplateToken(&pageText, u"PG", name);
+    TextNode pageNode;
+    v8::metadata::cf::TextError parseError;
+    if (!v8::metadata::cf::parseText(pageText, pageNode, &parseError)) {
+        setError(error, u"Не разобран шаблон страницы: " + parseError.toString());
+        return false;
+    }
+    if (!patchGroupLikeNumbers(&pageNode, pageId, tooltipId, 25, error)) {
+        return false;
+    }
+    pageNode.children[7] = formItemTitle(v8::base::trim(draft.title));
+    if (!appendToContainer(container, kGroupsCollection, pageNode, error)) {
+        return false;
+    }
     return writeFormPayload(editor, stagedRows, rows, payloadIndex, root, formUuid, result, error);
 }
 

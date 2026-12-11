@@ -120,8 +120,9 @@ struct Item {
     /// Element class code from the form serialization (22 — group, 37 — field,
     /// 31 — button, 48..55 — table, ...).  Kept for diagnostics.
     int typeCode = 0;
-    /// Group kind (5 — usual group, 4 — pages, 6 — button group, 9 — command
-    /// bar, ...); -1 when the element is not a group or the code is absent.
+    /// Group kind (3 — pages, 4 — page, 5 — usual group, 6 — button group,
+    /// 9 — command bar, ...); -1 when the element is not a group or the code
+    /// is absent.
     int groupKind = -1;
     int fieldKindCode = 0;
     FieldKind fieldKind = FieldKind::Unknown;

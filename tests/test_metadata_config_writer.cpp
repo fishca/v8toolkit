@@ -762,6 +762,103 @@ V8_TEST(metadata_add_decoration_to_form_without_platform) {
     }
 }
 
+V8_TEST(metadata_add_pages_to_form_without_platform) {
+    TempFile file("add-pages");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+
+        // Группа страниц: вид 3 и блок закладок, заголовок над закладками.
+        v8::metadata::FormPagesDraft pages;
+        pages.catalog = u"Справочник1";
+        pages.form = u"Цель";
+        pages.name = u"Страницы1";
+        pages.title = u"Наши страницы";
+        CHECK(v8::metadata::addFormPages(*editor, pages, &form, &error));
+
+        // Имя элемента в форме уникально.
+        v8::metadata::FormWriteResult rejected;
+        CHECK(!v8::metadata::addFormPages(*editor, pages, &rejected, &error));
+        CHECK(error.find(u"уже есть в форме") != std::u16string::npos);
+
+        // Страница ложится только в группу страниц: группа — не контейнер.
+        v8::metadata::FormGroupDraft group;
+        group.catalog = u"Справочник1";
+        group.form = u"Цель";
+        group.name = u"Группа1";
+        group.title = u"Группа 1";
+        CHECK(v8::metadata::addFormGroup(*editor, group, &form, &error));
+        v8::metadata::FormPageDraft page;
+        page.catalog = u"Справочник1";
+        page.form = u"Цель";
+        page.pages = u"Группа1";
+        page.name = u"СтраницаМимо";
+        CHECK(!v8::metadata::addFormPage(*editor, page, &rejected, &error));
+        CHECK(error.find(u"не группа страниц") != std::u16string::npos);
+
+        page.pages = u"Страницы1";
+        page.name = u"Страница1";
+        page.title = u"Первая";
+        CHECK(v8::metadata::addFormPage(*editor, page, &form, &error));
+        page.name = u"Страница2";
+        page.title.clear();
+        CHECK(v8::metadata::addFormPage(*editor, page, &form, &error));
+
+        // Кнопка внутри страницы: запись та же, что в панели, а первая кнопка
+        // формы дописывает в заголовок четыре поля интерфейса (ADR-0177).
+        v8::metadata::FormButtonDraft button;
+        button.catalog = u"Справочник1";
+        button.form = u"Цель";
+        button.name = u"КнопкаСтраницы";
+        button.group = u"Страница1";
+        CHECK(v8::metadata::addFormButton(*editor, button, &form, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        bool pages = false;
+        for (const FileRecord& row : rows) {
+            if (row.name != form.uuid + u".0") {
+                continue;
+            }
+            const std::string text = textOf(row);
+            pages = text.find("\"Страницы1\"") != std::string::npos &&
+                    text.find("\"Наши страницы\"") != std::string::npos &&
+                    text.find("\"Страницы1РасширеннаяПодсказка\"") != std::string::npos &&
+                    text.find("\"Страница1\"") != std::string::npos &&
+                    text.find("\"Страница2\"") != std::string::npos &&
+                    text.find("\"КнопкаСтраницы\"") != std::string::npos &&
+                    // Вид группы отличает страницы (3) и страницу (4).
+                    text.find("0,3,\"Страницы1\"") != std::string::npos &&
+                    text.find("0,4,\"Страница1\"") != std::string::npos &&
+                    // Ссылка на элемент коллекции у групп и страниц одна.
+                    text.find("cd5394d0-7dda-4b56-8927-93ccbe967a01") != std::string::npos;
+        }
+        CHECK(pages);
+    }
+}
+
 V8_TEST(metadata_remove_and_move_form_item_without_platform) {
     TempFile file("item-order");
     CHECK(file.write(v8test::buildConfigDatabase()));

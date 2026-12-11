@@ -1793,11 +1793,14 @@ struct FormButtonDraft {
     std::u16string command;
     /// Имя обработчика команды; пусто — имя команды.
     std::u16string action;
+    /// Группа, страница или группа кнопок, в которую положить кнопку; пусто —
+    /// командная панель формы.
+    std::u16string group;
 };
 
-/// Добавляет кнопку в командную панель формы и команду в раздел команд.
-/// Заголовок кнопки берётся из команды; панель получает запись интерфейса,
-/// которую платформа пишет при первой кнопке.
+/// Добавляет кнопку в командную панель формы (или в выбранный контейнер) и
+/// команду в раздел команд.  Заголовок кнопки берётся из команды; при первой
+/// кнопке форма получает запись интерфейса, которую пишет платформа.
 bool addFormButton(v8::storage::DatabaseEditor& editor, const FormButtonDraft& draft,
                    FormWriteResult* result, std::u16string* error);
 
@@ -1821,6 +1824,44 @@ struct FormDecorationDraft {
 /// коллекции получает UUID класса декораций, как пишет платформа.
 bool addFormDecoration(v8::storage::DatabaseEditor& editor, const FormDecorationDraft& draft,
                        FormWriteResult* result, std::u16string* error);
+
+
+/// Группа страниц в форме без Конфигуратора.  Запись снята с формы 8.3.27:
+/// код элемента 22, вид группы 3, поле 20 — блок закладок (ADR-0180).
+struct FormPagesDraft {
+    std::u16string catalog;
+    std::u16string form;
+    /// Имя группы страниц; оно же основа имени подсказки.
+    std::u16string name;
+    /// Заголовок группы страниц; пусто — без заголовка.
+    std::u16string title;
+    /// Обычная группа или страница, в которую положить страницы; пусто —
+    /// верхний уровень формы.
+    std::u16string group;
+};
+
+/// Добавляет пустую группу страниц (закладки сверху) в конец выбранного
+/// контейнера формы.  Страницы в группу добавляет `addFormPage`.
+bool addFormPages(v8::storage::DatabaseEditor& editor, const FormPagesDraft& draft,
+                  FormWriteResult* result, std::u16string* error);
+
+
+/// Страница внутри группы страниц.
+struct FormPageDraft {
+    std::u16string catalog;
+    std::u16string form;
+    /// Имя группы страниц, в которую добавить страницу.
+    std::u16string pages;
+    /// Имя страницы; оно же основа имени подсказки.
+    std::u16string name;
+    /// Заголовок на закладке; пусто — без заголовка.
+    std::u16string title;
+};
+
+/// Добавляет страницу в конец группы страниц; повторы имён элементов формы и
+/// чужие контейнеры отклоняются.
+bool addFormPage(v8::storage::DatabaseEditor& editor, const FormPageDraft& draft,
+                 FormWriteResult* result, std::u16string* error);
 
 
 /// Удаление элемента формы (поля, группы, кнопки, декорации, подменю).

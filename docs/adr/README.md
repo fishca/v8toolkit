@@ -178,6 +178,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0177](0177-form-buttons-and-item-editing.md) | Форма из базы: кнопка с командой формы, удаление и порядок элементов; измерения записи кнопки и заголовка | implemented, дополняет [0063](0063-form-add-field-in-database.md), [0067](0067-form-add-group.md), [0165](0165-document-forms.md), [0168](0168-form-structure-editing.md) |
 | [0178](0178-designer-form-button-remove-and-reorder.md) | Конфигуратор: кнопки, удаление и порядок элементов формы из базы, перечитывание вкладки | implemented, дополняет [0167](0167-form-panels-in-docks.md), [0168](0168-form-structure-editing.md), [0177](0177-form-buttons-and-item-editing.md) |
 | [0179](0179-form-decoration-and-element-class-uuid.md) | Форма из базы: надпись (декорация) и UUID класса элемента в контейнере | implemented, продолжает [0177](0177-form-buttons-and-item-editing.md), [0178](0178-designer-form-button-remove-and-reorder.md) |
+| [0180](0180-form-pages-and-button-in-group.md) | Форма из базы: страницы (группа и страница) и кнопка в контейнере | implemented, продолжает [0177](0177-form-buttons-and-item-editing.md), [0179](0179-form-decoration-and-element-class-uuid.md) |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
