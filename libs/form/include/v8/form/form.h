@@ -260,6 +260,16 @@ struct Item {
     /// `<TitleDataPath>` всплывающей группы: заголовок берётся из реквизита
     /// формы («Итого» панели сумм).
     std::u16string titleDataPath;
+    /// `<TitleFont>` группы (ADR-0186): ссылка на элемент стиля или собственный
+    /// шрифт; у страницы и группы кнопок тег не встречается.
+    FontSpec titleFont;
+    bool hasTitleFont = false;
+    /// `<Shortcut>`: сочетание клавиш текстом выгрузки (`Ctrl+S`, `F5`).
+    std::u16string shortcut;
+    /// `<Format>`: локализованный текст формата группы.
+    std::u16string format;
+    /// `<CurrentRowUse>`: 0 — Use, 1 — DontUse, 2 — Auto (умолчание платформы).
+    int currentRowUse = 2;
     /// `<LocationInCommandBar>`: `InAdditionalSubmenu` — команда спрятана в
     /// «Еще», а не стоит на панели.
     std::u16string locationInCommandBar;

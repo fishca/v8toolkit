@@ -1628,6 +1628,107 @@ V8_TEST(form_xml_writer_inserts_title_once) {
 }
 
 
+V8_TEST(form_xml_writer_group_title_font_and_shortcut) {
+    // Правка XML-выгрузки свойствами ADR-0186: шрифт заголовка, сочетание
+    // клавиш, формат, текущая строка и путь заголовка пишутся словами
+    // платформы, а «не задано» удаляет тег.
+    const auto path = std::filesystem::temp_directory_path() / "v8_form_writer_group_font_test.xml";
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find(
+                "v8_form_writer_group_font_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+    const std::string xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\" "
+        "xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+        "  <ChildItems>\n"
+        "    <UsualGroup name=\"Группа\" id=\"5\"><Title><v8:item><v8:lang>ru</v8:lang>"
+        "<v8:content>Группа</v8:content></v8:item></Title></UsualGroup>\n"
+        "  </ChildItems>\n"
+        "</Form>\n";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    }
+
+    v8::form::FormItemEdit edit;
+    edit.id = u"5";
+    edit.updateTitle = false;
+    edit.updateVisible = false;
+    edit.updateWidth = false;
+    edit.updateHeight = false;
+    edit.updateTitleFont = true;
+    edit.titleFont.defined = true;
+    edit.titleFont.styleRef = u"style:NormalTextFont";
+    edit.titleFont.bold = true;
+    edit.titleFont.hasFlags = true;
+    edit.updateShortcut = true;
+    edit.shortcut = u"Ctrl+S";
+    edit.updateFormat = true;
+    edit.format = u"ЧДЦ=2";
+    edit.updateCurrentRowUse = true;
+    edit.currentRowUse = 1;
+    edit.updateTitleDataPath = true;
+    edit.titleDataPath = u"Объект.Наименование";
+    v8::form::FormSaveResult result;
+    CHECK(v8::form::saveFormItemProperties(path, edit, &result));
+    CHECK(result.ok);
+
+    {
+        std::ifstream input(path, std::ios::binary);
+        const std::string saved((std::istreambuf_iterator<char>(input)),
+                                std::istreambuf_iterator<char>());
+        input.close();
+        CHECK(saved.find("<TitleFont ref=\"style:NormalTextFont\" bold=\"true\"") !=
+              std::string::npos);
+        CHECK(saved.find("kind=\"StyleItem\"") != std::string::npos);
+        CHECK(saved.find("<Shortcut>Ctrl+S</Shortcut>") != std::string::npos);
+        CHECK(saved.find("<v8:content>ЧДЦ=2</v8:content>") != std::string::npos);
+        CHECK(saved.find("<TitleDataPath>Объект.Наименование</TitleDataPath>") !=
+              std::string::npos);
+        CHECK(saved.find("<CurrentRowUse>DontUse</CurrentRowUse>") != std::string::npos);
+    }
+
+    // Снятие значений удаляет теги — так платформа пишет умолчания.
+    v8::form::FormItemEdit clear;
+    clear.id = u"5";
+    clear.updateTitle = false;
+    clear.updateVisible = false;
+    clear.updateWidth = false;
+    clear.updateHeight = false;
+    clear.updateTitleFont = true;
+    clear.updateShortcut = true;
+    clear.updateFormat = true;
+    clear.updateCurrentRowUse = true;
+    clear.currentRowUse = 2;
+    clear.updateTitleDataPath = true;
+    v8::form::FormSaveResult cleared;
+    CHECK(v8::form::saveFormItemProperties(path, clear, &cleared));
+    CHECK(cleared.ok);
+    {
+        std::ifstream input(path, std::ios::binary);
+        const std::string saved((std::istreambuf_iterator<char>(input)),
+                                std::istreambuf_iterator<char>());
+        input.close();
+        CHECK(saved.find("<TitleFont") == std::string::npos);
+        CHECK(saved.find("<Shortcut") == std::string::npos);
+        CHECK(saved.find("<Format") == std::string::npos);
+        CHECK(saved.find("<TitleDataPath") == std::string::npos);
+        CHECK(saved.find("<CurrentRowUse") == std::string::npos);
+    }
+
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find(
+                "v8_form_writer_group_font_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+}
+
 V8_TEST(form_xml_writer_adds_usual_group) {
     const auto path = std::filesystem::temp_directory_path() / "v8_form_writer_group_test.xml";
     std::filesystem::remove(path);
@@ -1933,6 +2034,59 @@ V8_TEST(form_xml_parses_group_and_field_layout_properties) {
     CHECK_EQ(totals.titleDataPath, u"МультивалютныеСуммы");
     CHECK_EQ(totals.backColor, u"style:ИтогиФон");
     CHECK_EQ(totals.widthUnits, 40);
+}
+
+V8_TEST(form_xml_parses_group_title_font_and_shortcut) {
+    // Шрифт заголовка, сочетание клавиш, формат и текущая строка группы —
+    // замер 8.3.27 (ADR-0186): те же значения, что платформа пишет в записи.
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+    <ChildItems>
+        <UsualGroup name="Заголовок" id="1">
+            <TitleFont ref="style:NormalTextFont" bold="true" italic="false" underline="false" strikeout="false" kind="StyleItem"/>
+            <Shortcut>Ctrl+Shift+F5</Shortcut>
+            <Format>
+                <v8:item>
+                    <v8:lang>ru</v8:lang>
+                    <v8:content>ЧДЦ=2</v8:content>
+                </v8:item>
+            </Format>
+            <TitleDataPath>Объект.Наименование</TitleDataPath>
+            <CurrentRowUse>DontUse</CurrentRowUse>
+        </UsualGroup>
+        <UsualGroup name="Свой" id="2">
+            <TitleFont faceName="Courier New" height="130" bold="false" italic="true" underline="false" strikeout="false" kind="Absolute" scale="150"/>
+            <CurrentRowUse>Use</CurrentRowUse>
+        </UsualGroup>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 2u);
+    if (form.items.size() != 2u) {
+        return;
+    }
+    const v8::form::Item& styled = form.items[0];
+    CHECK(styled.hasTitleFont);
+    CHECK_EQ(styled.titleFont.styleRef, u"style:NormalTextFont");
+    CHECK(styled.titleFont.styleItem);
+    CHECK(styled.titleFont.bold);
+    CHECK(!styled.titleFont.italic);
+    CHECK(styled.titleFont.hasFlags);
+    CHECK_EQ(styled.shortcut, u"Ctrl+Shift+F5");
+    CHECK_EQ(styled.format, u"ЧДЦ=2");
+    CHECK_EQ(styled.titleDataPath, u"Объект.Наименование");
+    CHECK_EQ(styled.currentRowUse, 1);
+    const v8::form::Item& absolute = form.items[1];
+    CHECK(absolute.hasTitleFont);
+    CHECK(absolute.titleFont.styleRef.empty());
+    CHECK_EQ(absolute.titleFont.faceName, u"Courier New");
+    CHECK_EQ(absolute.titleFont.heightTenths, 130);
+    CHECK(absolute.titleFont.italic);
+    CHECK(absolute.shortcut.empty());
+    CHECK_EQ(absolute.currentRowUse, 0);
 }
 
 V8_TEST(form_xml_parses_attribute_value_kinds) {
@@ -2254,6 +2408,89 @@ V8_TEST(form_binary_group_width_alignment_and_style) {
     configuration.categories.push_back(category);
     v8::form::applyStyleNames(v8::form::styleNamesFromConfiguration(configuration), &form);
     CHECK_EQ(form.items[0].backColor, u"style:ИтогиФон");
+}
+
+V8_TEST(form_binary_group_title_font_shortcut_and_layout_extras) {
+    // Свойства обычной группы из замера 8.3.27 (ADR-0186): шрифт заголовка —
+    // 17-е поле записи `{7, режим, …}`, сочетание клавиш — 18-е
+    // `{0, клавиша, модификаторы}`, формат и текущая строка — 6-е и 25-е поля
+    // узла расположения `{29,…}`.
+    auto layoutWith = [](const std::u16string& format, const std::u16string& rowUse) {
+        std::vector<std::u16string> fields(29, u"0");
+        fields[0] = u"29";
+        fields[1] = u"1";
+        fields[6] = format;
+        fields[25] = rowUse;
+        return joinSlots(fields);
+    };
+    auto recordWith = [](int id, std::u16string_view name, const std::u16string& font,
+                         const std::u16string& shortcut, const std::u16string& layout) {
+        std::vector<std::u16string> fields(22, u"0");
+        fields[0] = u"22";
+        fields[1] = itemRef(id);
+        fields[5] = u"5";
+        fields[6] = std::u16string(name);
+        fields[7] = localized(u"Группа");
+        fields[8] = localized(u"");
+        fields[14] = u"2";
+        fields[15] = u"2";
+        fields[16] = u"{3,4,{0}}";
+        fields[17] = font;
+        fields[18] = shortcut;
+        fields[19] = u"1";
+        fields[20] = layout;
+        fields[21] = u"0";
+        return joinSlots(fields);
+    };
+    const std::vector<std::u16string> items = {
+        recordWith(1, u"ГруппаШрифт", u"{7,2,62,{-31},1500,700,1,1,1,1,100}", u"{0,83,8}",
+                   layoutWith(u"{1,1,{\"ru\",\"ЧДЦ=2\"}}", u"1")),
+        recordWith(2, u"ГруппаАбсолютный",
+                   u"{7,0,3,1200,0,0,0,700,0,0,0,0,0,0,0,0,\"Courier New\",1,100}",
+                   u"{0,0,0}", layoutWith(u"{1,0}", u"2")),
+        recordWith(3, u"ГруппаПоУмолчанию", u"{7,3,0,1,100}", u"{0,0,0}",
+                   layoutWith(u"{1,0}", u"2")),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 3u);
+    if (form.items.size() != 3u) {
+        return;
+    }
+    // Ссылка на элемент стиля: номер -31 раскрывается именем, начертания
+    // уточняют элемент стиля, кегль — 150 десятых пункта.
+    const v8::form::Item& styled = form.items[0];
+    CHECK(styled.hasTitleFont);
+    CHECK_EQ(styled.titleFont.styleRef, u"style:NormalTextFont");
+    CHECK(styled.titleFont.styleItem);
+    CHECK_EQ(styled.titleFont.heightTenths, 150);
+    CHECK(styled.titleFont.bold);
+    CHECK(styled.titleFont.italic);
+    CHECK(styled.titleFont.underline);
+    CHECK(styled.titleFont.strikeout);
+    CHECK_EQ(styled.shortcut, u"Ctrl+S");
+    CHECK_EQ(styled.format, u"ЧДЦ=2");
+    CHECK_EQ(styled.currentRowUse, 1);
+    // Собственный шрифт: кегль в сотых пункта, семейство — 16-е поле.
+    const v8::form::Item& absolute = form.items[1];
+    CHECK(absolute.hasTitleFont);
+    CHECK(absolute.titleFont.styleRef.empty());
+    CHECK_EQ(absolute.titleFont.faceName, u"Courier New");
+    CHECK_EQ(absolute.titleFont.heightTenths, 120);
+    CHECK(absolute.titleFont.bold);
+    CHECK(absolute.shortcut.empty());
+    CHECK(absolute.format.empty());
+    CHECK_EQ(absolute.currentRowUse, 2);
+    // Режим 3 — шрифт не задан; сочетание клавиш {0,0,0} — пустое.
+    const v8::form::Item& plain = form.items[2];
+    CHECK(!plain.hasTitleFont);
+    CHECK(plain.shortcut.empty());
+    CHECK_EQ(plain.currentRowUse, 2);
 }
 
 V8_TEST(form_binary_defined_type_attribute_becomes_number) {

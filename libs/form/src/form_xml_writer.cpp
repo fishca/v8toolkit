@@ -125,6 +125,11 @@ Node* insertValueAfter(Node& parent, const std::u16string& name,
     return &element;
 }
 
+Node& insertElementAfter(Node& parent, const std::u16string& name, Node* after) {
+    const std::size_t index = after != nullptr ? childIndex(parent, after) + 1 : 0;
+    return parent.insertElement(index, name);
+}
+
 void removeIfPresent(Node& parent, const std::u16string& name) {
     if (Node* existing = parent.childLocal(name)) {
         parent.removeChild(existing);
@@ -637,6 +642,60 @@ bool saveFormItemProperties(const std::filesystem::path& path,
     if (edit.updateCollapsedTitle) {
         writeLocalizedTag(*item, u"CollapsedRepresentationTitle", edit.collapsedTitle,
                           findAnchor(*item, {u"Collapsed", u"Behavior", u"Title"}));
+    }
+    // Шрифт заголовка, сочетание клавиш, формат, текущая строка и путь
+    // заголовка — замер 8.3.27 (ADR-0186).  Снятие значения удаляет тег: так
+    // платформа пишет только отличия от умолчаний.
+    if (edit.updateTitleFont) {
+        removeIfPresent(*item, u"TitleFont");
+        const bool defined = edit.titleFont.defined || !edit.titleFont.styleRef.empty() ||
+                             !edit.titleFont.faceName.empty()
+                             || edit.titleFont.heightTenths > 0 || edit.titleFont.hasFlags;
+        if (defined) {
+            Node& font = insertElementAfter(*item, u"TitleFont",
+                                            findAnchor(*item, {u"Title", u"DataPath"}));
+            const bool styleItem = !edit.titleFont.styleRef.empty();
+            if (styleItem) {
+                font.setAttribute(u"ref", edit.titleFont.styleRef);
+            } else {
+                font.setAttribute(u"faceName", edit.titleFont.faceName);
+            }
+            if (edit.titleFont.heightTenths > 0) {
+                font.setAttribute(u"height", numberText(edit.titleFont.heightTenths));
+            }
+            if (edit.titleFont.hasFlags || !styleItem) {
+                font.setAttribute(u"bold", edit.titleFont.bold ? u"true" : u"false");
+                font.setAttribute(u"italic", edit.titleFont.italic ? u"true" : u"false");
+                font.setAttribute(u"underline", edit.titleFont.underline ? u"true" : u"false");
+                font.setAttribute(u"strikeout", edit.titleFont.strikeout ? u"true" : u"false");
+            }
+            font.setAttribute(u"kind", styleItem ? u"StyleItem" : u"Absolute");
+            if (edit.titleFontScale != 100) {
+                font.setAttribute(u"scale", numberText(edit.titleFontScale));
+            }
+        }
+    }
+    if (edit.updateShortcut) {
+        writeTextTag(*item, u"Shortcut", edit.shortcut,
+                     findAnchor(*item, {u"TitleFont", u"Enabled", u"Title"}));
+    }
+    if (edit.updateFormat) {
+        writeLocalizedTag(*item, u"Format", edit.format,
+                          findAnchor(*item, {u"Shortcut", u"TitleFont", u"Behavior", u"Title"}));
+    }
+    if (edit.updateCurrentRowUse) {
+        Node& itemNode = *item;
+        if (edit.currentRowUse == 2) {
+            removeIfPresent(itemNode, u"CurrentRowUse");
+        } else {
+            insertValueAfter(itemNode, u"CurrentRowUse",
+                             edit.currentRowUse == 1 ? u"DontUse" : u"Use",
+                             findAnchor(itemNode, {u"Format", u"Shortcut", u"Behavior", u"Title"}));
+        }
+    }
+    if (edit.updateTitleDataPath) {
+        writeTextTag(*item, u"TitleDataPath", edit.titleDataPath,
+                     findAnchor(*item, {u"Format", u"Shortcut", u"Behavior", u"Title"}));
     }
 
     if (edit.updateWidth) {

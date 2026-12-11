@@ -966,6 +966,138 @@ V8_TEST(metadata_add_group_writes_platform_record) {
     }
 }
 
+/// Шрифт заголовка, сочетание клавиш, формат, текущая строка и путь заголовка
+/// — замер 8.3.27 (ADR-0186): шрифт и сочетание клавиш лежат в самой записи
+/// элемента (поля 17 и 18), остальные три — в узле расположения (поля 5, 6 и
+/// 25).  Проверяются и отказы: неизвестный элемент стиля, недопустимая клавиша
+/// и путь не к реквизиту объекта.
+V8_TEST(metadata_group_title_font_shortcut_and_layout_extras) {
+    TempFile file("group-font");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+
+        v8::metadata::FormGroupDraft group;
+        group.catalog = u"Справочник1";
+        group.form = u"Цель";
+        group.name = u"ГруппаШрифт";
+        group.title = u"Шрифт";
+        group.titleFont.write = true;
+        group.titleFont.styleRef = u"style:NormalTextFont";
+        group.titleFont.hasFlags = true;
+        group.titleFont.bold = true;
+        group.titleFont.scale = 150;
+        group.writeShortcut = true;
+        group.shortcut = u"Ctrl+S";
+        group.writeFormat = true;
+        group.format = u"ЧДЦ=2";
+        group.currentRowUse = 1;
+        group.writeTitleDataPath = true;
+        group.titleDataPath = u"Объект.Наименование";
+        CHECK(v8::metadata::addFormGroup(*editor, group, &form, &error));
+
+        v8::metadata::FormWriteResult rejected;
+        v8::metadata::FormGroupDraft badStyle = group;
+        badStyle.name = u"ГруппаСтиль";
+        badStyle.titleFont.styleRef = u"style:КрупныйШрифт";
+        CHECK(!v8::metadata::addFormGroup(*editor, badStyle, &rejected, &error));
+        CHECK(error.find(u"не записывается") != std::u16string::npos);
+
+        v8::metadata::FormGroupDraft badKey = group;
+        badKey.name = u"ГруппаКлавиша";
+        badKey.shortcut = u"Delete";
+        CHECK(!v8::metadata::addFormGroup(*editor, badKey, &rejected, &error));
+        CHECK(error.find(u"неизвестна") != std::u16string::npos);
+
+        v8::metadata::FormGroupDraft badPath = group;
+        badPath.name = u"ГруппаПуть";
+        badPath.titleDataPath = u"Объект.Артикул.Вид";
+        CHECK(!v8::metadata::addFormGroup(*editor, badPath, &rejected, &error));
+        CHECK(error.find(u"только реквизит объекта") != std::u16string::npos);
+        CHECK(editor->save(&error));
+    }
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database == nullptr) {
+        return;
+    }
+    const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+    CHECK(staged != nullptr);
+    if (staged == nullptr) {
+        return;
+    }
+    std::vector<FileRecord> rows;
+    CHECK(readFiles(*staged, rows, &error));
+    v8::metadata::cf::TextNode root;
+    if (!parseStagedFormText(rows, form.uuid, &root, &error)) {
+        CHECK(false);
+        std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+    const v8::metadata::cf::TextNode* record = findFormItemRecord(root, u"ГруппаШрифт");
+    CHECK(record != nullptr);
+    if (record == nullptr || record->children.size() < 29) {
+        return;
+    }
+    // Поле 17 — шрифт: режим 2 (ссылка на элемент стиля), биты начертаний
+    // 4|8|16|32 = 60 плюс 512 — масштаб не умолчательный, номер
+    // NormalTextFont (-31), значения по битам (жирность 700, остальные 0) и
+    // пара «1, масштаб».
+    const v8::metadata::cf::TextNode& font = record->children[17];
+    CHECK(font.isList());
+    CHECK_EQ(font.children.size(), 10u);
+    if (font.children.size() == 10u) {
+        CHECK_EQ(font.children[0].toInteger(), 7);
+        CHECK_EQ(font.children[1].toInteger(), 2);
+        CHECK_EQ(font.children[2].toInteger(), 572);
+        CHECK_EQ(font.children[3].children[0].toInteger(), -31);
+        CHECK_EQ(font.children[4].toInteger(), 700);
+        CHECK_EQ(font.children[5].toInteger(), 0);
+        CHECK_EQ(font.children[6].toInteger(), 0);
+        CHECK_EQ(font.children[7].toInteger(), 0);
+        CHECK_EQ(font.children[8].toInteger(), 1);
+        CHECK_EQ(font.children[9].toInteger(), 150);
+    }
+    // Поле 18 — сочетание клавиш: Ctrl+S → {0, 83, 8}.
+    const v8::metadata::cf::TextNode& shortcut = record->children[18];
+    CHECK(shortcut.isList());
+    CHECK_EQ(shortcut.children.size(), 3u);
+    if (shortcut.children.size() == 3u) {
+        CHECK_EQ(shortcut.children[0].toInteger(), 0);
+        CHECK_EQ(shortcut.children[1].toInteger(), 83);
+        CHECK_EQ(shortcut.children[2].toInteger(), 8);
+    }
+    // Поле 5 — путь заголовка `{2,{1},{-3}}`, поле 6 — формат
+    // `{1,1,{"ru","ЧДЦ=2"}}`, поле 25 — текущая строка (DontUse = 1).
+    const v8::metadata::cf::TextNode& layout = record->children[20];
+    CHECK(layout.isList());
+    CHECK_EQ(layout.children.size(), 29u);
+    if (layout.children.size() == 29u) {
+        CHECK_EQ(layout.children[5].children.size(), 3u);
+        CHECK_EQ(layout.children[5].children[0].toInteger(), 2);
+        CHECK_EQ(layout.children[5].children[1].children[0].toInteger(), 1);
+        CHECK_EQ(layout.children[5].children[2].children[0].toInteger(), -3);
+        CHECK_EQ(layout.children[6].children[2].children[1].scalar(), u"ЧДЦ=2");
+        CHECK_EQ(layout.children[25].toInteger(), 1);
+    }
+}
+
 /// Запись в базу принимает и папку файловой базы, и сам файл: команды чтения
 /// так умели всегда, а запись папку отдавала в проверку занятости, Windows
 /// отказывал в эксклюзивном открытии каталога, и пользователь видел «файл базы

@@ -10,6 +10,7 @@
 #include "v8/form/form_styles.h"
 #include "v8/base/string_utils.h"
 #include "v8/metadata/cf_text.h"
+#include "v8/metadata/config_writer.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -675,6 +676,195 @@ std::u16string colorFromRecord(const TextNode& record) {
 std::u16string colorAt(const TextNode& record, std::size_t index) {
     const TextNode* child = record.child(index);
     return child == nullptr ? std::u16string() : colorFromRecord(*child);
+}
+
+// ------------------------------------------------ шрифт и сочетание клавиш ---
+
+/// Имя клавиши по коду записи: буквы, цифры, F1..F24, Enter, Esc, Tab, Space,
+/// Home, End, Left, Up, Right, Down (замер 8.3.27, ADR-0186).  Пусто —
+/// клавиша неизвестна.
+std::u16string shortcutKeyName(int key) {
+    if (key >= 65 && key <= 90) {
+        return std::u16string(1, static_cast<char16_t>(u'A' + (key - 65)));
+    }
+    if (key >= 48 && key <= 57) {
+        return std::u16string(1, static_cast<char16_t>(u'0' + (key - 48)));
+    }
+    if (key >= 112 && key <= 135) {
+        const int number = key - 111;
+        std::u16string text = u"F";
+        if (number >= 10) {
+            text.push_back(static_cast<char16_t>(u'0' + number / 10));
+        }
+        text.push_back(static_cast<char16_t>(u'0' + number % 10));
+        return text;
+    }
+    switch (key) {
+    case 13:
+        return u"Enter";
+    case 27:
+        return u"Esc";
+    case 9:
+        return u"Tab";
+    case 32:
+        return u"Space";
+    case 36:
+        return u"Home";
+    case 35:
+        return u"End";
+    case 37:
+        return u"Left";
+    case 38:
+        return u"Up";
+    case 39:
+        return u"Right";
+    case 40:
+        return u"Down";
+    default:
+        return {};
+    }
+}
+
+/// Сочетание клавиш из записи — `{0, клавиша, модификаторы}`: бит 8 — Ctrl,
+/// 4 — Shift, 16 — Alt (ADR-0186).  Пустая строка — сочетания нет.
+std::u16string shortcutText(const TextNode& record) {
+    if (!record.isList() || record.children.size() < 3) {
+        return {};
+    }
+    const TextNode* keyNode = record.child(1);
+    const TextNode* modifiersNode = record.child(2);
+    if (keyNode == nullptr || !keyNode->isInteger() || modifiersNode == nullptr ||
+        !modifiersNode->isInteger()) {
+        return {};
+    }
+    const int key = toInt(keyNode->toInteger());
+    const int modifiers = toInt(modifiersNode->toInteger());
+    if (key == 0) {
+        return {};
+    }
+    const std::u16string name = shortcutKeyName(key);
+    if (name.empty()) {
+        return {};
+    }
+    std::u16string text;
+    if ((modifiers & 8) != 0) {
+        text += u"Ctrl+";
+    }
+    if ((modifiers & 4) != 0) {
+        text += u"Shift+";
+    }
+    if ((modifiers & 16) != 0) {
+        text += u"Alt+";
+    }
+    return text + name;
+}
+
+/// Шрифт заголовка из записи группы — `{7, режим, …}`, замер 8.3.27
+/// (ADR-0186).  Режим 3 — шрифт не задан; 2 — ссылка на элемент стиля (номер
+/// раскрывается таблицей `standardFontStyleName`) с уточнением начертаний;
+/// 0 — собственный шрифт: кегль в сотых пункта, жирность, начертания и
+/// семейство шестнадцатым полем.
+bool readTitleFont(const TextNode& record, Item* item) {
+    if (!record.isList() || record.children.size() < 2) {
+        return false;
+    }
+    const TextNode* modeNode = record.child(1);
+    if (modeNode == nullptr || !modeNode->isInteger()) {
+        return false;
+    }
+    const int mode = toInt(modeNode->toInteger());
+    if (mode == 3) {
+        return false;
+    }
+    const auto value = [&record](std::size_t index) -> const TextNode* {
+        return record.child(index);
+    };
+    FontSpec& font = item->titleFont;
+    font = FontSpec();
+    font.defined = true;
+    font.styleItem = mode == 2;
+    int flags = 0;
+    std::size_t index = 2;
+    if (const TextNode* flagsNode = value(index);
+        flagsNode != nullptr && flagsNode->isInteger()) {
+        flags = toInt(flagsNode->toInteger());
+    }
+    ++index;
+    if (mode == 2) {
+        if (const TextNode* code = value(index); code != nullptr && code->isList()) {
+            if (const TextNode* first = code->child(0);
+                first != nullptr && first->isInteger()) {
+                const int number = toInt(first->toInteger());
+                const std::u16string name = v8::metadata::standardFontStyleName(number);
+                if (!name.empty()) {
+                    font.styleRef = u"style:" + name;
+                }
+            }
+        }
+        ++index;
+    }
+    const auto takeString = [&]() -> std::u16string {
+        const TextNode* node = value(index++);
+        return node != nullptr && node->isString() ? node->scalar() : std::u16string();
+    };
+    const auto takeInteger = [&]() -> int {
+        const TextNode* node = value(index++);
+        return node != nullptr && node->isInteger() ? toInt(node->toInteger()) : 0;
+    };
+    if (mode == 0) {
+        // Собственный шрифт пишет все поля подряд, независимо от битов.
+        if (const TextNode* height = value(3); height != nullptr && height->isInteger()) {
+            const int hundredths = toInt(height->toInteger());
+            if (hundredths > 0) {
+                font.heightTenths = hundredths / 10;
+            }
+        }
+        if (const TextNode* weightNode = value(7);
+            weightNode != nullptr && weightNode->isInteger()) {
+            font.bold = toInt(weightNode->toInteger()) >= 600;
+        }
+        if (const TextNode* italic = value(8); italic != nullptr && italic->isInteger()) {
+            font.italic = toInt(italic->toInteger()) != 0;
+        }
+        if (const TextNode* underline = value(9);
+            underline != nullptr && underline->isInteger()) {
+            font.underline = toInt(underline->toInteger()) != 0;
+        }
+        if (const TextNode* strikeout = value(10);
+            strikeout != nullptr && strikeout->isInteger()) {
+            font.strikeout = toInt(strikeout->toInteger()) != 0;
+        }
+        if (const TextNode* face = value(16); face != nullptr && face->isString()) {
+            font.faceName = face->scalar();
+        }
+        font.hasFlags = true;
+        item->hasTitleFont = true;
+        return true;
+    }
+    if ((flags & 1) != 0) {
+        font.faceName = takeString();
+    }
+    if ((flags & 2) != 0) {
+        const int hundredths = takeInteger();
+        if (hundredths > 0) {
+            font.heightTenths = hundredths / 10;
+        }
+    }
+    if ((flags & 4) != 0) {
+        font.bold = takeInteger() >= 600;
+    }
+    if ((flags & 8) != 0) {
+        font.italic = takeInteger() != 0;
+    }
+    if ((flags & 16) != 0) {
+        font.underline = takeInteger() != 0;
+    }
+    if ((flags & 32) != 0) {
+        font.strikeout = takeInteger() != 0;
+    }
+    font.hasFlags = (flags & (4 | 8 | 16 | 32)) != 0;
+    item->hasTitleFont = true;
+    return true;
 }
 
 // ------------------------------------------------------------- картинки ----
@@ -1452,10 +1642,35 @@ Item parseItem(const TextNode& node) {
             if (childrenAlign >= 1 && childrenAlign <= 6 && childrenAlign != 4) {
                 item.childrenAlign = childrenAlign;
             }
+            // Формат и текущая строка — шестое и двадцать пятое поля узла
+            // расположения (замер 8.3.27, ADR-0186).  Путь заголовка (пятое
+            // поле) хранится кодом реквизита и текстом не раскрывается: это
+            // требует описания объекта, которого у разбора записи нет.
+            if (const TextNode* format = layout->child(6);
+                format != nullptr && format->isList()) {
+                item.format = localizedText(*format);
+            }
+            const int currentRowUse = layoutInteger(*layout, 25);
+            if (currentRowUse >= 0 && currentRowUse <= 2) {
+                item.currentRowUse = currentRowUse;
+            }
         }
         // Доступность, «только чтение» и цвет текста заголовка стоят до
         // счётчика детей: их смещения постоянны (ADR-0185).  Представление
         // подсказки лежит после пар детей, поэтому считается от их числа.
+        if (nameIndex != kNoIndex && item.groupKind == 5) {
+            // Шрифт заголовка и сочетание клавиш — одиннадцатое и двенадцатое
+            // поле после имени (замер 8.3.27, ADR-0186); у страницы и группы
+            // кнопок те же места заняты другим, поэтому читаются только у
+            // обычной группы.
+            if (const TextNode* font = node.child(nameIndex + 11); font != nullptr) {
+                readTitleFont(*font, &item);
+            }
+            if (const TextNode* shortcut = node.child(nameIndex + 12);
+                shortcut != nullptr) {
+                item.shortcut = shortcutText(*shortcut);
+            }
+        }
         if (nameIndex != kNoIndex) {
             const int enabled = integerChild(node, nameIndex + 4);
             if (enabled == 0 || enabled == 1) {

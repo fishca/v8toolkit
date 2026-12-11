@@ -4,6 +4,8 @@
 #include <string>
 #include <string_view>
 
+#include "v8/form/form.h"
+
 namespace v8::form {
 
 /// Правка свойств одного элемента управляемой формы в XML-выгрузке.
@@ -94,6 +96,23 @@ struct FormItemEdit {
     bool updateBackColor = false;
     bool updateTitleTextColor = false;
     bool updateCollapsedTitle = false;
+    /// Шрифт заголовка группы (ADR-0186): `<TitleFont>`; ссылка на элемент
+    /// стиля — `ref` и `kind="StyleItem"`, иначе собственный шрифт.
+    FontSpec titleFont;
+    int titleFontScale = 100;
+    /// `<Shortcut>`: сочетание клавиш выгрузки (`Ctrl+S`); пусто — снять.
+    std::u16string shortcut;
+    /// `<Format>`: локализованный текст; пусто — снять.
+    std::u16string format;
+    /// `<CurrentRowUse>`: 0 — Use, 1 — DontUse, 2 — Auto.
+    int currentRowUse = 2;
+    /// `<TitleDataPath>`: путь к данным заголовка; пусто — снять.
+    std::u16string titleDataPath;
+    bool updateTitleFont = false;
+    bool updateShortcut = false;
+    bool updateFormat = false;
+    bool updateCurrentRowUse = false;
+    bool updateTitleDataPath = false;
 };
 
 struct FormItemCreate {

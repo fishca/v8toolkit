@@ -450,7 +450,10 @@ void printUsage() {
               u"[--title текст] [--orientation Vertical|Horizontal|AlwaysHorizontal|"
               u"HorizontalIfPossible] [--behavior Usual|Collapsible|PopUp] "
               u"[--representation None|Strong|Weak|Normal] [--show-title true|false] "
-              u"[--collapsed true|false] [--apply]");
+              u"[--collapsed true|false] [--hspacing 0..5] [--halign 0..3] "
+              u"[--title-font style:NormalTextFont|face:Arial,size:12] "
+              u"[--shortcut Ctrl+S] [--format текст] [--current-row-use Use|DontUse|Auto] "
+              u"[--title-data-path Объект.Наименование] [--apply]");
     printLine(u"  v8tool form move-field-group-db <база> <справочник> <форма> "
               u"<поле> <группа|страница> [--apply]");
     printLine(u"  v8tool form move-field-in-group-db <база> <справочник> "
@@ -10560,6 +10563,15 @@ struct GroupCliProperties {
     std::u16string titleTextColor;
     bool writeCollapsedTitle = false;
     std::u16string collapsedTitle;
+    /// Шрифт заголовка (ADR-0186): спека `--title-font`.
+    v8::metadata::FormFontSpec titleFont;
+    bool writeShortcut = false;
+    std::u16string shortcut;
+    bool writeFormat = false;
+    std::u16string format;
+    int currentRowUse = -1;
+    bool writeTitleDataPath = false;
+    std::u16string titleDataPath;
 };
 
 enum class GroupOptionResult {
@@ -10804,6 +10816,149 @@ bool groupRepresentationValue(const std::string& value, int* out) {
     return false;
 }
 
+/// Разбор `--title-font` (ADR-0186).  Спека — токены через запятую: первый
+/// задаёт источник (`auto`, `style:Имя` или `face:Имя`), остальные уточняют
+/// шрифт — `size:<пункты>`, `scale:<проценты>` и начертания `bold`, `italic`,
+/// `underline`, `strikeout` (с явным значением `bold:false`, чтобы снять
+/// начертание элемента стиля).
+bool parseFontOption(const std::string& raw, v8::metadata::FormFontSpec* out,
+                     std::u16string* error) {
+    const std::u16string text = v8::base::fromUtf8(raw);
+    std::vector<std::u16string> parts;
+    std::size_t start = 0;
+    while (true) {
+        const std::size_t comma = text.find(u',', start);
+        parts.push_back(v8::base::trim(text.substr(
+            start, comma == std::u16string::npos ? std::u16string::npos : comma - start)));
+        if (comma == std::u16string::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    *out = v8::metadata::FormFontSpec{};
+    out->write = true;
+    if (parts[0].empty() || v8::base::equalsIgnoreCase(parts[0], u"auto") ||
+        v8::base::equalsIgnoreCase(parts[0], u"none")) {
+        return true;
+    }
+    const auto hasPrefix = [&](std::u16string_view prefix, std::u16string* value) {
+        if (parts[0].size() <= prefix.size() ||
+            parts[0].compare(0, prefix.size(), prefix) != 0) {
+            return false;
+        }
+        *value = parts[0].substr(prefix.size());
+        return true;
+    };
+    std::u16string styleName;
+    std::u16string faceName;
+    if (hasPrefix(u"style:", &styleName)) {
+        // Префикс сохраняется: в XML он часть значения `ref`, а писатель
+        // записи снимает его сам и ищет номер элемента стиля.
+        out->styleRef = u"style:" + styleName;
+    } else if (hasPrefix(u"face:", &faceName)) {
+        out->faceName = faceName;
+    } else {
+        *error = u"Для --title-font ожидается auto, style:Имя или face:Имя (получено «" +
+                 parts[0] + u"»)";
+        return false;
+    }
+    for (std::size_t i = 1; i < parts.size(); ++i) {
+        std::u16string name = parts[i];
+        std::u16string argument;
+        bool hasArgument = false;
+        const std::size_t colon = parts[i].find(u':');
+        if (colon != std::u16string::npos) {
+            name = parts[i].substr(0, colon);
+            argument = parts[i].substr(colon + 1);
+            hasArgument = true;
+        }
+        if (name == u"bold" || name == u"italic" || name == u"underline" ||
+            name == u"strikeout") {
+            bool value = true;
+            if (hasArgument) {
+                if (argument == u"true" || argument == u"1") {
+                    value = true;
+                } else if (argument == u"false" || argument == u"0") {
+                    value = false;
+                } else {
+                    *error = u"Для начертания «" + name + u"» ожидается true или false";
+                    return false;
+                }
+            }
+            if (name == u"bold") {
+                out->bold = value;
+            } else if (name == u"italic") {
+                out->italic = value;
+            } else if (name == u"underline") {
+                out->underline = value;
+            } else {
+                out->strikeout = value;
+            }
+            out->hasFlags = true;
+            continue;
+        }
+        if (name == u"size") {
+            if (!hasArgument || argument.empty()) {
+                *error = u"Для size ожидается кегль в пунктах, например size:12";
+                return false;
+            }
+            double points = 0.0;
+            try {
+                points = std::stod(v8::base::toUtf8(argument));
+            } catch (...) {
+                *error = u"Кегль шрифта не число: «" + argument + u"»";
+                return false;
+            }
+            if (points <= 0.0 || points > 200.0) {
+                *error = u"Кегль шрифта: ожидается от 0 до 200 пунктов";
+                return false;
+            }
+            out->heightTenths = static_cast<int>(points * 10.0 + 0.5);
+            continue;
+        }
+        if (name == u"scale") {
+            if (!hasArgument || argument.empty()) {
+                *error = u"Для scale ожидается процент, например scale:150";
+                return false;
+            }
+            int scale = 0;
+            try {
+                scale = std::stoi(v8::base::toUtf8(argument));
+            } catch (...) {
+                *error = u"Масштаб шрифта не число: «" + argument + u"»";
+                return false;
+            }
+            if (scale < 10 || scale > 1000) {
+                *error = u"Масштаб шрифта: ожидается 10..1000 процентов";
+                return false;
+            }
+            out->scale = scale;
+            continue;
+        }
+        *error = u"Для --title-font неизвестен токен «" + parts[i] +
+                 u"» (поддержаны size, scale, bold, italic, underline, strikeout)";
+        return false;
+    }
+    return true;
+}
+
+/// Текущая строка группы: 0 — Use, 1 — DontUse, 2 — Auto (ADR-0186).
+bool groupCurrentRowUseValue(const std::string& value, int* out) {
+    if (value == "Use" || value == "0") {
+        *out = 0;
+        return true;
+    }
+    if (value == "DontUse" || value == "1") {
+        *out = 1;
+        return true;
+    }
+    if (value == "Auto" || value == "2") {
+        *out = 2;
+        return true;
+    }
+    return false;
+}
+
 /// Разбор одного параметра свойства группы: `--имя значение` (ADR-0185).
 GroupOptionResult parseGroupCliOption(const std::string& option, const std::string& value,
                                       GroupCliProperties* out, std::u16string* error) {
@@ -11021,6 +11176,34 @@ GroupOptionResult parseGroupCliOption(const std::string& option, const std::stri
         out->collapsedTitle = v8::base::fromUtf8(value);
         return GroupOptionResult::Applied;
     }
+    if (optionName == "--title-font") {
+        if (!parseFontOption(value, &out->titleFont, error)) {
+            return GroupOptionResult::Failed;
+        }
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--shortcut") {
+        out->writeShortcut = true;
+        out->shortcut = v8::base::fromUtf8(value);
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--format") {
+        out->writeFormat = true;
+        out->format = v8::base::fromUtf8(value);
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--current-row-use") {
+        if (!groupCurrentRowUseValue(value, &out->currentRowUse)) {
+            *error = u"Для --current-row-use ожидается Use, DontUse, Auto или 0..2";
+            return GroupOptionResult::Failed;
+        }
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--title-data-path") {
+        out->writeTitleDataPath = true;
+        out->titleDataPath = v8::base::fromUtf8(value);
+        return GroupOptionResult::Applied;
+    }
     return GroupOptionResult::Unknown;
 }
 
@@ -11041,7 +11224,9 @@ int runFormSetItemDb(const std::vector<std::string>& args,
                    u"[--children-align 1,2,3,5,6] [--hstretch true|false|auto] "
                    u"[--vstretch true|false|auto] [--tooltip-representation 0..3,5..8] "
                    u"[--back-color #RRGGBB|auto] [--title-text-color #RRGGBB|auto] "
-                   u"[--collapsed-title текст] [--apply]");
+                   u"[--collapsed-title текст] [--title-font спека] [--shortcut сочетание] "
+                   u"[--format текст] [--current-row-use Use|DontUse|Auto] "
+                   u"[--title-data-path путь] [--apply]");
         return 2;
     }
     v8::metadata::FormItemUpdate draft;
@@ -11221,6 +11406,25 @@ int runFormSetItemDb(const std::vector<std::string>& args,
     if (groupProps.writeCollapsedTitle) {
         draft.updateCollapsedTitle = true;
         draft.collapsedTitle = groupProps.collapsedTitle;
+    }
+    if (groupProps.titleFont.write) {
+        draft.titleFont = groupProps.titleFont;
+    }
+    if (groupProps.writeShortcut) {
+        draft.updateShortcut = true;
+        draft.shortcut = groupProps.shortcut;
+    }
+    if (groupProps.writeFormat) {
+        draft.updateFormat = true;
+        draft.format = groupProps.format;
+    }
+    if (groupProps.currentRowUse >= 0) {
+        draft.updateCurrentRowUse = true;
+        draft.currentRowUse = groupProps.currentRowUse;
+    }
+    if (groupProps.writeTitleDataPath) {
+        draft.updateTitleDataPath = true;
+        draft.titleDataPath = groupProps.titleDataPath;
     }
     v8::storage::WriteOptions options;
     std::u16string error;
@@ -11721,7 +11925,9 @@ int runFormAddGroupDb(const std::vector<std::string>& args,
                    u"[--enabled true|false] [--read-only true|false] "
                    u"[--tooltip-representation None|Balloon|Button|ShowTop|ShowLeft|"
                    u"ShowBottom|ShowRight|Auto] [--back-color #RRGGBB|auto] "
-                   u"[--title-text-color #RRGGBB|auto] [--collapsed-title текст] [--apply]");
+                   u"[--title-text-color #RRGGBB|auto] [--collapsed-title текст] "
+                   u"[--title-font спека] [--shortcut сочетание] [--format текст] "
+                   u"[--current-row-use Use|DontUse|Auto] [--title-data-path путь] [--apply]");
         return 2;
     }
     v8::metadata::FormGroupDraft draft;
@@ -11788,6 +11994,14 @@ int runFormAddGroupDb(const std::vector<std::string>& args,
     draft.titleTextColor = groupProps.titleTextColor;
     draft.writeCollapsedTitle = groupProps.writeCollapsedTitle;
     draft.collapsedTitle = groupProps.collapsedTitle;
+    draft.titleFont = groupProps.titleFont;
+    draft.writeShortcut = groupProps.writeShortcut;
+    draft.shortcut = groupProps.shortcut;
+    draft.writeFormat = groupProps.writeFormat;
+    draft.format = groupProps.format;
+    draft.currentRowUse = groupProps.currentRowUse;
+    draft.writeTitleDataPath = groupProps.writeTitleDataPath;
+    draft.titleDataPath = groupProps.titleDataPath;
     v8::storage::WriteOptions options;
     std::u16string error;
     const std::unique_ptr<v8::storage::DatabaseEditor> editor =
@@ -12167,7 +12381,9 @@ int runFormSet(const std::vector<std::string>& args,
                    u"[--orientation Vertical|Horizontal] "
                    u"[--representation None|Strong|Weak|Normal] "
                    u"[--behavior Usual|Collapsible] [--collapsed true|false] "
-                   u"[--columns N] [--width N] [--height N]");
+                   u"[--columns N] [--width N] [--height N] "
+                   u"[--title-font спека] [--shortcut сочетание] [--format текст] "
+                   u"[--current-row-use Use|DontUse|Auto] [--title-data-path путь]");
         return 2;
     }
 
@@ -12278,6 +12494,59 @@ int runFormSet(const std::vector<std::string>& args,
                 return 2;
             }
             edit.updateHeight = true;
+            continue;
+        }
+        if (option == "--title-font" && i + 1 < args.size()) {
+            const std::string value = args[++i];
+            v8::metadata::FormFontSpec font;
+            std::u16string fontError;
+            if (!parseFontOption(value, &font, &fontError)) {
+                printError(fontError);
+                return 2;
+            }
+            edit.titleFont = v8::form::FontSpec();
+            edit.titleFont.styleRef = font.styleRef;
+            edit.titleFont.faceName = font.faceName;
+            edit.titleFont.heightTenths = font.heightTenths > 0 ? font.heightTenths : -1;
+            edit.titleFont.bold = font.bold;
+            edit.titleFont.italic = font.italic;
+            edit.titleFont.underline = font.underline;
+            edit.titleFont.strikeout = font.strikeout;
+            edit.titleFont.hasFlags = font.hasFlags;
+            edit.titleFont.styleItem = !font.styleRef.empty();
+            // `defined` не поднимается: пустая спека (`auto`) снимает шрифт,
+            // и тег `<TitleFont>` из выгрузки удаляется.
+            edit.titleFontScale = font.scale;
+            edit.updateTitleFont = true;
+            continue;
+        }
+        if (option == "--shortcut" && i + 1 < args.size()) {
+            edit.shortcut = v8::base::fromUtf8(args[++i]);
+            if (v8::base::equalsIgnoreCase(edit.shortcut, u"none")) {
+                edit.shortcut.clear();
+            }
+            edit.updateShortcut = true;
+            continue;
+        }
+        if (option == "--format" && i + 1 < args.size()) {
+            edit.format = v8::base::fromUtf8(args[++i]);
+            edit.updateFormat = true;
+            continue;
+        }
+        if (option == "--current-row-use" && i + 1 < args.size()) {
+            const std::string value = args[++i];
+            int code = 2;
+            if (!groupCurrentRowUseValue(value, &code)) {
+                printError(u"Для --current-row-use ожидается Use, DontUse, Auto или 0..2");
+                return 2;
+            }
+            edit.currentRowUse = code;
+            edit.updateCurrentRowUse = true;
+            continue;
+        }
+        if (option == "--title-data-path" && i + 1 < args.size()) {
+            edit.titleDataPath = v8::base::fromUtf8(args[++i]);
+            edit.updateTitleDataPath = true;
             continue;
         }
         printError(u"Неизвестный параметр: " + v8::base::fromUtf8(option));

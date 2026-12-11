@@ -471,6 +471,56 @@ Item parseItem(const Node* node) {
         item.textColor = elementText(node, u"TitleTextColor");
     }
     item.titleDataPath = elementText(node, u"TitleDataPath");
+    // Свойства группы из замера 8.3.27 (ADR-0186): шрифт заголовка, сочетание
+    // клавиш, формат и текущая строка.  Шрифт повторяет `<Font>`: ссылка на
+    // элемент стиля с уточнением начертаний или собственный шрифт.
+    if (const Node* font = elementChild(node, u"TitleFont")) {
+        item.hasTitleFont = true;
+        item.titleFont.defined = true;
+        item.titleFont.styleRef = font->attributeValue(u"ref");
+        item.titleFont.styleItem = font->attributeValue(u"kind") == u"StyleItem";
+        item.titleFont.faceName = font->attributeValue(u"faceName");
+        item.titleFont.bold = font->attributeValue(u"bold") == u"true";
+        item.titleFont.italic = font->attributeValue(u"italic") == u"true";
+        item.titleFont.underline = font->attributeValue(u"underline") == u"true";
+        item.titleFont.strikeout = font->attributeValue(u"strikeout") == u"true";
+        item.titleFont.hasFlags = font->hasAttribute(u"bold") ||
+                                  font->hasAttribute(u"italic") ||
+                                  font->hasAttribute(u"underline") ||
+                                  font->hasAttribute(u"strikeout");
+        const std::u16string height = font->attributeValue(u"height");
+        if (!height.empty()) {
+            int tenths = 0;
+            bool digits = false;
+            for (const char16_t ch : height) {
+                if (ch < u'0' || ch > u'9') {
+                    break;
+                }
+                tenths = tenths * 10 + static_cast<int>(ch - u'0');
+                digits = true;
+            }
+            if (digits && tenths > 0) {
+                item.titleFont.heightTenths = tenths;
+            }
+        }
+        if (item.titleFont.styleRef == u"0") {
+            // Платформа пишет `ref="0"`, когда элемент стиля не найден.
+            item.titleFont.styleRef.clear();
+        }
+    }
+    item.shortcut = elementText(node, u"Shortcut");
+    // `<Format>` — либо локализованный текст (`<v8:item>`), либо строка формата
+    // числового поля; в первом случае платформа пишет вложенный элемент.
+    if (const Node* format = elementChild(node, u"Format")) {
+        item.format = localized(format);
+        if (item.format.empty()) {
+            item.format = format->textContent();
+        }
+    }
+    const std::u16string currentRowUse = elementText(node, u"CurrentRowUse");
+    item.currentRowUse = currentRowUse == u"Use"      ? 0
+                         : currentRowUse == u"DontUse" ? 1
+                                                       : 2;
     item.locationInCommandBar = elementText(node, u"LocationInCommandBar");
     item.hyperlink = boolOf(node, u"Hiperlink", boolOf(node, u"Hyperlink", false));
     item.choiceButton = boolOf(node, u"ChoiceButton", false);

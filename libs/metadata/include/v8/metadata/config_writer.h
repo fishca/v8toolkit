@@ -1667,6 +1667,44 @@ bool updateFormField(v8::storage::DatabaseEditor& editor, const FormFieldUpdate&
 /// Имя элемента уникально в форме; поддерживаются поля, группы, кнопки и
 /// декорации.  Флаги `update*` позволяют менять только выбранные свойства —
 /// инспектор объектов посылает один изменённый ключ.
+/// Номер платформенного элемента стиля-шрифта в записи формы: `NormalTextFont`
+/// — -31, `SmallTextFont` — -30, `LargeTextFont` — -32,
+/// `ExtraLargeTextFont` — -33, `TextFont` — -20 (замер 8.3.27, ADR-0186).
+/// `nullopt` — имени нет среди измеренных: элемент стиля конфигурации номера в
+/// записи не имеет, и писать его нельзя.
+std::optional<int> standardFontStyleCode(std::u16string_view name);
+
+/// Имя платформенного элемента стиля-шрифта по номеру записи; пусто — номер
+/// неизвестен (элемент стиля конфигурации или другая версия платформы).
+std::u16string standardFontStyleName(int code);
+
+/// Шрифт элемента формы в записи — замер 8.3.27, ADR-0186.  Платформа пишет
+/// `{7, режим, …}`: режим 3 — шрифт не задан (умолчание), 2 — ссылка на
+/// элемент стиля с уточнением начертаний, 0 — собственный шрифт.  У ссылки на
+/// стандартный элемент стиля платформа пишет отрицательный номер элемента
+/// (`NormalTextFont` — -31, `SmallTextFont` — -30, `LargeTextFont` — -32,
+/// `ExtraLargeTextFont` — -33, `TextFont` — -20); элемент стиля конфигурации
+/// номера в замере не имеет и не пишется.
+struct FormFontSpec {
+    /// `style:Имя` для шрифта-элемента стиля; пусто у собственного шрифта.
+    std::u16string styleRef;
+    /// `faceName` собственного шрифта.
+    std::u16string faceName;
+    /// Кегль в десятых пункта (120 — 12 pt); 0 — не задан.
+    int heightTenths = 0;
+    bool bold = false;
+    bool italic = false;
+    bool underline = false;
+    bool strikeout = false;
+    /// Начертания заданы явно: у ссылки на элемент стиля тогда пишется и
+    /// значение `false` — оно снимает начертание стиля.
+    bool hasFlags = false;
+    /// Масштаб в процентах; 100 — умолчание платформы.
+    int scale = 100;
+    /// Писать ли шрифт: без флага запись и узел расположения не трогаются.
+    bool write = false;
+};
+
 struct FormItemUpdate {
     std::u16string catalog;
     std::u16string form;
@@ -1752,6 +1790,23 @@ struct FormItemUpdate {
     int width = -1;
     bool updateHeight = false;
     int height = -1;
+    /// Шрифт заголовка группы (ADR-0186): `{7, …}` в записи элемента.
+    FormFontSpec titleFont;
+    /// Сочетание клавиш (`Ctrl+Shift+F5`, `F5`, `Esc`); пустая строка снимает
+    /// значение, как и на платформе.  Положение 18 записи — ADR-0186.
+    bool updateShortcut = false;
+    std::u16string shortcut;
+    /// Формат: локализованный текст в поле 6 узла расположения; пусто снимает.
+    bool updateFormat = false;
+    std::u16string format;
+    /// Текущая строка: 0 — Use, 1 — DontUse, 2 — Auto (умолчание платформы);
+    /// поле 25 узла расположения.
+    bool updateCurrentRowUse = false;
+    int currentRowUse = 2;
+    /// Путь к данным заголовка (`Объект.Наименование`): поле 5 узла
+    /// расположения; пусто снимает значение.
+    bool updateTitleDataPath = false;
+    std::u16string titleDataPath;
 };
 
 bool updateFormItem(v8::storage::DatabaseEditor& editor, const FormItemUpdate& draft,
@@ -1835,6 +1890,20 @@ struct FormGroupDraft {
     /// платформы — доступна и не «только чтение»).
     int enabled = -1;
     int readOnly = -1;
+    /// Шрифт заголовка группы (ADR-0186): `{7, …}` в записи элемента.
+    FormFontSpec titleFont;
+    /// Сочетание клавиш: положение 18 записи; пустая строка — снять.
+    bool writeShortcut = false;
+    std::u16string shortcut;
+    /// Формат (поле 6 узла расположения): локализованный текст.
+    bool writeFormat = false;
+    std::u16string format;
+    /// Текущая строка (поле 25 узла расположения): 0 — Use, 1 — DontUse,
+    /// 2 — Auto; -1 — не писать.
+    int currentRowUse = -1;
+    /// Путь к данным заголовка (поле 5 узла расположения).
+    bool writeTitleDataPath = false;
+    std::u16string titleDataPath;
 };
 
 bool addFormGroup(v8::storage::DatabaseEditor& editor, const FormGroupDraft& draft,

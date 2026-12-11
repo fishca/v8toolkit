@@ -3474,6 +3474,68 @@ std::optional<std::u16string> documentStandardPathCode(std::u16string_view name)
     return std::nullopt;
 }
 
+/// Код пути к реквизиту объекта в записи формы.  Путь поля ввода (ADR-0166) и
+/// путь заголовка группы (ADR-0186) кодируются одинаково — `{2,{1},{…}}`, —
+/// поэтому таблица кодов одна: у справочника стандартные Код (-2) и
+/// Наименование (-3), у документа Номер (-2), Дата (-3) и остальные по списку
+/// его стандартных реквизитов, пользовательский реквизит — `0,GUID`.  Пустая
+/// строка означает «путь не задан»: платформа пишет `{0}`.
+bool formObjectPathCode(std::u16string_view path, std::u16string_view ownerText,
+                        FormOwnerKind ownerKind, std::u16string* code, std::u16string* error) {
+    std::u16string attribute = v8::base::trim(path);
+    code->clear();
+    if (attribute.empty() || v8::base::equalsIgnoreCase(attribute, u"auto") ||
+        v8::base::equalsIgnoreCase(attribute, u"нет")) {
+        return true;
+    }
+    const std::u16string objectPrefix = u"Объект.";
+    if (attribute.size() > objectPrefix.size() &&
+        attribute.compare(0, objectPrefix.size(), objectPrefix) == 0) {
+        attribute = attribute.substr(objectPrefix.size());
+    }
+    if (attribute.empty()) {
+        setError(error, u"Путь к данным заголовка не задан: после «Объект.» нет реквизита");
+        return false;
+    }
+    if (attribute.find(u'.') != std::u16string::npos ||
+        attribute.find(u'[') != std::u16string::npos) {
+        setError(error, u"Путь «" + std::u16string(path) +
+                            u"» не записывается: поддержан только реквизит объекта "
+                            u"(«Объект.Наименование»), но не поля и колонки");
+        return false;
+    }
+    if (ownerKind == FormOwnerKind::Document) {
+        if (const std::optional<std::u16string> standard =
+                documentStandardPathCode(attribute);
+            standard.has_value()) {
+            *code = *standard;
+            return true;
+        }
+        const std::optional<std::u16string> uuid = documentAttributeUuid(ownerText, attribute);
+        if (!uuid.has_value()) {
+            setError(error, u"Реквизит «" + attribute + u"» не найден у документа");
+            return false;
+        }
+        *code = u"0," + *uuid;
+        return true;
+    }
+    if (attribute == u"Код" || attribute == u"Code") {
+        *code = u"-2";
+        return true;
+    }
+    if (attribute == u"Наименование" || attribute == u"Description") {
+        *code = u"-3";
+        return true;
+    }
+    const std::optional<std::u16string> uuid = catalogAttributeUuid(ownerText, attribute);
+    if (!uuid.has_value()) {
+        setError(error, u"Реквизит «" + attribute + u"» не найден у справочника");
+        return false;
+    }
+    *code = u"0," + *uuid;
+    return true;
+}
+
 bool decodeStoredText(const FileRow& row, std::u16string* text, std::u16string* error) {
     if (v8::metadata::cf::isGuidText(row.name)) {
         const std::optional<std::u16string> decoded = decodePayload(row.stored, error);
@@ -4370,6 +4432,36 @@ bool updateFormField(DatabaseEditor& editor, const FormFieldUpdate& draft,
 
 namespace {
 
+/// Номера платформенных элементов стиля-шрифта в записи формы — замер 8.3.27
+/// (ADR-0186).  Таблица нужна обеим сторонам: писатель по имени находит номер,
+/// читатель по номеру — имя.
+const std::pair<std::u16string_view, int> kFontStyleCodes[] = {
+    {u"NormalTextFont", -31},     {u"SmallTextFont", -30}, {u"LargeTextFont", -32},
+    {u"ExtraLargeTextFont", -33}, {u"TextFont", -20},
+};
+
+}  // namespace
+
+std::optional<int> standardFontStyleCode(std::u16string_view name) {
+    for (const auto& [styleName, code] : kFontStyleCodes) {
+        if (v8::base::equalsIgnoreCase(name, styleName)) {
+            return code;
+        }
+    }
+    return std::nullopt;
+}
+
+std::u16string standardFontStyleName(int code) {
+    for (const auto& [styleName, styleCode] : kFontStyleCodes) {
+        if (styleCode == code) {
+            return std::u16string(styleName);
+        }
+    }
+    return {};
+}
+
+namespace {
+
 TextNode* findFormItemNode(TextNode& node, std::u16string_view name) {
     // У кнопок имя стоит пятым полем, у полей, групп и декораций — шестым.
     if (isItemList(node) && node.children.size() > 6 &&
@@ -4481,6 +4573,20 @@ struct FormGroupLayout {
     /// запись.
     bool writeCollapsedTitle = false;
     std::u16string collapsedTitle;
+    /// Формат (шестое положение): локализованная запись.  Платформа пишет
+    /// `{1,0}`, когда формат не задан, и `{1,1,{"ru","…"}}` с текстом —
+    /// ADR-0186; пустая строка при поднятом флаге снимает значение.
+    bool writeFormat = false;
+    std::u16string format;
+    /// Текущая строка (двадцать пятое положение): 0 — использовать,
+    /// 1 — не использовать, 2 — авто (умолчание платформы); -1 — не писать.
+    int currentRowUse = -1;
+    /// Путь к данным заголовка (пятое положение): уже разобранный путь без
+    /// `Объект.` — код стандартного реквизита (`-3`) или `0,GUID` для
+    /// пользовательского.  Пустая строка при поднятом флаге снимает значение
+    /// (платформа пишет `{0}`).
+    bool writeTitleDataPath = false;
+    std::u16string titleDataPathCode;
 };
 
 /// Свойства обычной группы в самой записи элемента, вне узла расположения
@@ -4509,6 +4615,12 @@ struct FormGroupRecord {
     /// Цвет текста заголовка: запись цвета.
     bool writeTitleTextColor = false;
     std::u16string titleTextColor;
+    /// Шрифт заголовка (семнадцатое положение): `{7, режим, …}` — ADR-0186.
+    FormFontSpec titleFont;
+    /// Сочетание клавиш (восемнадцатое положение): `{0, клавиша, модификаторы}`;
+    /// пустая строка при поднятом флаге снимает значение.
+    bool writeShortcut = false;
+    std::u16string shortcut;
 };
 
 /// Цвет в записи формы — `{3, режим, {значение}}`.  Замер 8.3.27 (ADR-0185):
@@ -4568,6 +4680,280 @@ bool formColorNode(const std::u16string& text, TextNode* out, std::u16string* er
     return false;
 }
 
+namespace {
+
+std::u16string signedNumberText(std::int64_t value) {
+    if (value < 0) {
+        return u"-" + numberText(static_cast<std::uint64_t>(-value));
+    }
+    return numberText(static_cast<std::uint64_t>(value));
+}
+
+TextNode integerNode(std::int64_t value) {
+    return TextNode{TextNode::Kind::Value, signedNumberText(value), {}};
+}
+
+}  // namespace
+
+/// Шрифт в записи формы — `{7, режим, …}`, замер 8.3.27 (ADR-0186).  Режим 3
+/// — шрифт не задан (так платформа пишет умолчание и так снимается значение),
+/// 2 — ссылка на элемент стиля, 0 — собственный шрифт.  Биты начертаний:
+/// 1 — семейство, 2 — кегль, 4 — жирность, 8 — курсив, 16 — подчёркивание,
+/// 32 — зачёркивание, 512 — масштаб; значения идут в порядке возрастания
+/// битов.  Собственный шрифт всегда занимает девятнадцать полей: кегль в
+/// сотых пункта (120 десятых → 1200), жирность 400 или 700, начертания 0/1,
+/// семейство — шестнадцатым полем; за ним пара `1, масштаб`.
+bool formFontNode(const FormFontSpec& spec, TextNode* out, std::u16string* error) {
+    if (spec.scale < 10 || spec.scale > 1000) {
+        setError(error, u"Масштаб шрифта: ожидается 10..1000 процентов");
+        return false;
+    }
+    TextNode node{TextNode::Kind::List, {}, {}};
+    node.children.push_back(integerNode(7));
+    // Начертания считаются заданными и тогда, когда спецификация их называет
+    // по отдельности: биты пишутся все четыре, как у платформенной выгрузки.
+    const bool flagsSpecified =
+        spec.hasFlags || spec.bold || spec.italic || spec.underline || spec.strikeout;
+    if (spec.styleRef.empty() && spec.faceName.empty() && spec.heightTenths <= 0 &&
+        !flagsSpecified) {
+        // Пустая спецификация — шрифт снят: {7,3,0,1,100}.
+        node.children.push_back(integerNode(3));
+        node.children.push_back(integerNode(0));
+        node.children.push_back(integerNode(1));
+        node.children.push_back(integerNode(spec.scale));
+        *out = std::move(node);
+        return true;
+    }
+    if (spec.heightTenths < 0) {
+        setError(error, u"Кегль шрифта не может быть отрицательным");
+        return false;
+    }
+    int flags = 0;
+    if (!spec.faceName.empty()) {
+        flags |= 1;
+    }
+    if (spec.heightTenths > 0) {
+        flags |= 2;
+    }
+    if (flagsSpecified) {
+        flags |= 4 | 8 | 16 | 32;
+    }
+    if (spec.scale != 100) {
+        flags |= 512;
+    }
+    if (!spec.styleRef.empty()) {
+        std::u16string name = spec.styleRef;
+        if (name.size() > 6 && v8::base::equalsIgnoreCase(name.substr(0, 6), u"style:")) {
+            name = name.substr(6);
+        }
+        name = v8::base::trim(name);
+        const std::optional<int> code = standardFontStyleCode(name);
+        if (!code.has_value()) {
+            setError(error, u"Шрифт «" + spec.styleRef +
+                                u"» не записывается: номер элемента стиля конфигурации в "
+                                u"записи не измерен, поддержаны стандартные NormalTextFont, "
+                                u"SmallTextFont, LargeTextFont, ExtraLargeTextFont и TextFont");
+            return false;
+        }
+        node.children.push_back(integerNode(2));
+        node.children.push_back(integerNode(flags));
+        TextNode codeNode{TextNode::Kind::List, {}, {}};
+        codeNode.children.push_back(integerNode(*code));
+        node.children.push_back(std::move(codeNode));
+        if ((flags & 1) != 0) {
+            node.children.push_back(TextNode{TextNode::Kind::String, spec.faceName, {}});
+        }
+        if ((flags & 2) != 0) {
+            node.children.push_back(integerNode(spec.heightTenths * 10));
+        }
+        if ((flags & 4) != 0) {
+            node.children.push_back(integerNode(spec.bold ? 700 : 400));
+        }
+        if ((flags & 8) != 0) {
+            node.children.push_back(integerNode(spec.italic ? 1 : 0));
+        }
+        if ((flags & 16) != 0) {
+            node.children.push_back(integerNode(spec.underline ? 1 : 0));
+        }
+        if ((flags & 32) != 0) {
+            node.children.push_back(integerNode(spec.strikeout ? 1 : 0));
+        }
+        node.children.push_back(integerNode(1));
+        node.children.push_back(integerNode(spec.scale));
+        *out = std::move(node);
+        return true;
+    }
+    node.children.push_back(integerNode(0));
+    node.children.push_back(integerNode(flags));
+    node.children.push_back(integerNode(spec.heightTenths * 10));
+    node.children.push_back(integerNode(0));
+    node.children.push_back(integerNode(0));
+    node.children.push_back(integerNode(0));
+    node.children.push_back(integerNode(spec.bold ? 700 : 400));
+    node.children.push_back(integerNode(spec.italic ? 1 : 0));
+    node.children.push_back(integerNode(spec.underline ? 1 : 0));
+    node.children.push_back(integerNode(spec.strikeout ? 1 : 0));
+    for (int i = 0; i < 5; ++i) {
+        node.children.push_back(integerNode(0));
+    }
+    node.children.push_back(TextNode{TextNode::Kind::String, spec.faceName, {}});
+    node.children.push_back(integerNode(1));
+    node.children.push_back(integerNode(spec.scale));
+    *out = std::move(node);
+    return true;
+}
+
+namespace {
+
+/// Код клавиши сочетания — виртуальный код Windows: F1..F24 — 112..135,
+/// буквы — коды заглавных латинских (A — 65), цифры — 48..57, Enter — 13,
+/// Esc — 27, Tab — 9, Space — 32, Home/End/Left/Up/Right/Down — 36, 35,
+/// 37, 38, 39, 40 (замер ADR-0186).  Остальные клавиши платформа в сочетании
+/// не принимает: на `Delete`, `Insert`, `Backspace`, `PageUp` и `PageDown`
+/// загрузка выгрузки отвечает «Недопустимая комбинация клавиш».
+bool shortcutKeyCode(const std::u16string& name, int* out) {
+    if (name.size() == 1) {
+        const char16_t ch = name[0];
+        if (ch >= u'A' && ch <= u'Z') {
+            *out = 65 + (ch - u'A');
+            return true;
+        }
+        if (ch >= u'a' && ch <= u'z') {
+            *out = 65 + (ch - u'a');
+            return true;
+        }
+        if (ch >= u'0' && ch <= u'9') {
+            *out = 48 + (ch - u'0');
+            return true;
+        }
+    }
+    if ((name[0] == u'F' || name[0] == u'f') && name.size() > 1) {
+        int number = 0;
+        bool digitsOnly = true;
+        for (std::size_t i = 1; i < name.size(); ++i) {
+            if (name[i] < u'0' || name[i] > u'9') {
+                digitsOnly = false;
+                break;
+            }
+            number = number * 10 + (name[i] - u'0');
+        }
+        if (digitsOnly && number >= 1 && number <= 24) {
+            *out = 111 + number;
+            return true;
+        }
+    }
+    const std::pair<std::u16string_view, int> named[] = {
+        {u"Enter", 13}, {u"Return", 13},  {u"Space", 32}, {u"Esc", 27},
+        {u"Escape", 27}, {u"Tab", 9},     {u"Home", 36},  {u"End", 35},
+        {u"Left", 37},   {u"Up", 38},     {u"Right", 39}, {u"Down", 40},
+    };
+    for (const auto& [keyName, code] : named) {
+        if (v8::base::equalsIgnoreCase(name, keyName)) {
+            *out = code;
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+/// Сочетание клавиш в записи формы — `{0, клавиша, модификаторы}`, замер
+/// 8.3.27 (ADR-0186): бит 8 — Ctrl, 4 — Shift, 16 — Alt; пустое сочетание
+/// платформа пишет `{0,0,0}`.  Текст разбирается как в выгрузке — `Ctrl+S`,
+/// `Shift+F5`, `Alt+2`, `F5`, `Esc`; `none` и пустая строка снимают значение.
+bool formShortcutNode(const std::u16string& text, TextNode* out, std::u16string* error) {
+    const std::u16string value = v8::base::trim(text);
+    TextNode node{TextNode::Kind::List, {}, {}};
+    node.children.push_back(integerNode(0));
+    if (value.empty() || v8::base::equalsIgnoreCase(value, u"none") ||
+        v8::base::equalsIgnoreCase(value, u"нет")) {
+        node.children.push_back(integerNode(0));
+        node.children.push_back(integerNode(0));
+        *out = std::move(node);
+        return true;
+    }
+    std::vector<std::u16string> parts;
+    std::size_t start = 0;
+    while (true) {
+        const std::size_t plus = value.find(u'+', start);
+        parts.push_back(
+            v8::base::trim(value.substr(start, plus == std::u16string::npos
+                                                    ? std::u16string::npos
+                                                    : plus - start)));
+        if (plus == std::u16string::npos) {
+            break;
+        }
+        start = plus + 1;
+    }
+    if (parts.back().empty()) {
+        setError(error, u"Сочетание клавиш «" + value + u"» не разобрано: нет клавиши");
+        return false;
+    }
+    int modifiers = 0;
+    for (std::size_t i = 0; i + 1 < parts.size(); ++i) {
+        if (v8::base::equalsIgnoreCase(parts[i], u"Ctrl")) {
+            modifiers |= 8;
+        } else if (v8::base::equalsIgnoreCase(parts[i], u"Shift")) {
+            modifiers |= 4;
+        } else if (v8::base::equalsIgnoreCase(parts[i], u"Alt")) {
+            modifiers |= 16;
+        } else {
+            setError(error, u"Сочетание клавиш «" + value + u"» не разобрано: модификатор «" +
+                                parts[i] + u"» неизвестен (поддержаны Ctrl, Shift и Alt)");
+            return false;
+        }
+    }
+    int key = 0;
+    if (!shortcutKeyCode(parts.back(), &key)) {
+        setError(error, u"Сочетание клавиш «" + value + u"» не разобрано: клавиша «" +
+                            parts.back() +
+                            u"» неизвестна (буквы, цифры, F1..F24, Enter, Esc, Tab, "
+                            u"Space, Home, End, Left, Up, Right, Down)");
+        return false;
+    }
+    node.children.push_back(integerNode(key));
+    node.children.push_back(integerNode(modifiers));
+    *out = std::move(node);
+    return true;
+}
+
+/// Путь к данным заголовка в узле расположения (пятое поле).  Платформа пишет
+/// `{0}`, когда пути нет, и `{2,{1},{…}}` с путём — так же, как у поля ввода
+/// (ADR-0186).  Код пути — код стандартного реквизита (`-3`) или `0,GUID`
+/// пользовательского.
+void setTitleDataPathChild(TextNode& layout, const std::u16string& code) {
+    if (layout.children.size() <= 5) {
+        return;
+    }
+    TextNode path{TextNode::Kind::List, {}, {}};
+    if (code.empty()) {
+        path.children.push_back(integerNode(0));
+        layout.children[5] = std::move(path);
+        return;
+    }
+    path.children.push_back(integerNode(2));
+    TextNode source{TextNode::Kind::List, {}, {}};
+    source.children.push_back(integerNode(1));
+    path.children.push_back(std::move(source));
+    TextNode leaf{TextNode::Kind::List, {}, {}};
+    std::size_t start = 0;
+    while (start <= code.size()) {
+        const std::size_t comma = code.find(u',', start);
+        leaf.children.push_back(TextNode{
+            TextNode::Kind::Value,
+            code.substr(start, comma == std::u16string::npos ? std::u16string::npos
+                                                            : comma - start),
+            {}});
+        if (comma == std::u16string::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    path.children.push_back(std::move(leaf));
+    layout.children[5] = std::move(path);
+}
+
 /// Проверка «значение из таблицы замера»: -1 — не писать, иначе 0..maximum.
 bool groupPropertyInRange(int value, int maximum, const char16_t* what,
                           std::u16string* error) {
@@ -4596,7 +4982,8 @@ bool patchFormGroupLayout(TextNode* item, const FormGroupLayout& props, std::u16
         props.verticalSpacing < 0 && props.horizontalAlign < 0 &&
         props.verticalAlign < 0 && props.throughAlign < 0 && props.showLeftMargin < 0 &&
         props.childItemsWidth < 0 && props.controlRepresentation < 0 &&
-        props.childrenAlign < 0 && !props.writeBackColor && !props.writeCollapsedTitle) {
+        props.childrenAlign < 0 && !props.writeBackColor && !props.writeCollapsedTitle &&
+        !props.writeFormat && props.currentRowUse < 0 && !props.writeTitleDataPath) {
         return true;
     }
     if (!groupPropertyInRange(props.orientation, 3, u"Ориентация группы", error) ||
@@ -4619,6 +5006,9 @@ bool patchFormGroupLayout(TextNode* item, const FormGroupLayout& props, std::u16
         setError(error, u"Выравнивание детей: значение " +
                             numberText(static_cast<std::uint64_t>(props.childrenAlign)) +
                             u" не измерено (поддержаны 1, 2, 3, 5 и 6)");
+        return false;
+    }
+    if (!groupPropertyInRange(props.currentRowUse, 2, u"Текущая строка", error)) {
         return false;
     }
     TextNode* layout = item == nullptr ? nullptr : findFormLayoutNode(*item, u"29");
@@ -4698,6 +5088,17 @@ bool patchFormGroupLayout(TextNode* item, const FormGroupLayout& props, std::u16
     if (props.childrenAlign >= 0) {
         setIntegerChild(*layout, 20, props.childrenAlign);
     }
+    if (props.writeTitleDataPath) {
+        setTitleDataPathChild(*layout, props.titleDataPathCode);
+    }
+    if (props.writeFormat) {
+        // Формат — локализованная запись: {1,0} без формата и
+        // {1,1,{"ru","…"}} с текстом (ADR-0186).
+        setLocalizedText(*layout, 6, props.format);
+    }
+    if (props.currentRowUse >= 0) {
+        setIntegerChild(*layout, 25, props.currentRowUse);
+    }
     return true;
 }
 
@@ -4715,7 +5116,8 @@ bool patchFormGroupRecord(TextNode* item, const FormGroupRecord& props, std::u16
     if (props.enabled < 0 && props.readOnly < 0 && props.width < 0 && props.height < 0 &&
         props.horizontalStretch < 0 && props.verticalStretch < 0 && props.visible < 0 &&
         props.toolTipRepresentation < 0 && props.groupHorizontalAlign < 0 &&
-        props.groupVerticalAlign < 0 && !props.writeTitleTextColor) {
+        props.groupVerticalAlign < 0 && !props.writeTitleTextColor &&
+        !props.titleFont.write && !props.writeShortcut) {
         return true;
     }
     if (item == nullptr || item->children.size() < 29) {
@@ -4784,6 +5186,27 @@ bool patchFormGroupRecord(TextNode* item, const FormGroupRecord& props, std::u16
     if (props.groupVerticalAlign >= 0) {
         setIntegerChild(*item, 28, props.groupVerticalAlign);
     }
+    // Шрифт заголовка и сочетание клавиш — положения 17 и 18 записи: замер
+    // 8.3.27 (ADR-0186).  У шаблона группы там умолчания платформы
+    // `{7,3,0,1,100}` и `{0,0,0}`, поэтому снятие значения возвращает их.
+    if (props.titleFont.write) {
+        TextNode font;
+        if (!formFontNode(props.titleFont, &font, error)) {
+            return false;
+        }
+        if (item->children.size() > 17) {
+            item->children[17] = std::move(font);
+        }
+    }
+    if (props.writeShortcut) {
+        TextNode shortcut;
+        if (!formShortcutNode(props.shortcut, &shortcut, error)) {
+            return false;
+        }
+        if (item->children.size() > 18) {
+            item->children[18] = std::move(shortcut);
+        }
+    }
     return true;
 }
 
@@ -4835,6 +5258,8 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
     }
     std::size_t formIndex = rows.size();
     std::u16string formUuid;
+    std::u16string ownerText;
+    FormOwnerKind ownerKind = FormOwnerKind::None;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const std::optional<std::u16string> text = decodePayload(rows[i].stored, nullptr);
         if (!text.has_value()) {
@@ -4847,7 +5272,8 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
             break;
         }
     }
-    if (!selectObjectForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error)) {
+    if (!selectObjectForm(rows, catalogWanted, formWanted, &formIndex, &formUuid, error,
+                          &ownerText, &ownerKind)) {
         return false;
     }
     if (formIndex == rows.size()) {
@@ -4973,6 +5399,13 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
             record.writeTitleTextColor = true;
             record.titleTextColor = draft.titleTextColor;
         }
+        if (draft.titleFont.write) {
+            record.titleFont = draft.titleFont;
+        }
+        if (draft.updateShortcut) {
+            record.writeShortcut = true;
+            record.shortcut = draft.shortcut;
+        }
         if (!patchFormGroupRecord(item, record, error)) {
             return false;
         }
@@ -4984,7 +5417,8 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
         draft.updateThroughAlign || draft.updateShowLeftMargin ||
         draft.updateChildItemsWidth || draft.updateChildrenAlign ||
         draft.updateControlRepresentation || draft.updateBackColor ||
-        draft.updateCollapsedTitle) {
+        draft.updateCollapsedTitle || draft.updateFormat || draft.updateCurrentRowUse ||
+        draft.updateTitleDataPath) {
         if (!group) {
             setError(error, u"«" + itemWanted + u"» — не группа: свойство группы не пишется");
             return false;
@@ -5044,6 +5478,21 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
             props.writeCollapsedTitle = true;
             props.collapsedTitle = draft.collapsedTitle;
         }
+        if (draft.updateFormat) {
+            props.writeFormat = true;
+            props.format = draft.format;
+        }
+        if (draft.updateCurrentRowUse) {
+            props.currentRowUse = draft.currentRowUse;
+        }
+        if (draft.updateTitleDataPath) {
+            std::u16string code;
+            if (!formObjectPathCode(draft.titleDataPath, ownerText, ownerKind, &code, error)) {
+                return false;
+            }
+            props.writeTitleDataPath = true;
+            props.titleDataPathCode = code;
+        }
         if (!patchFormGroupLayout(item, props, error)) {
             return false;
         }
@@ -5066,7 +5515,9 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
         !draft.updateChildrenAlign && !draft.updateControlRepresentation &&
         !draft.updateStretch &&
         !draft.updateToolTipRepresentation && !draft.updateBackColor &&
-        !draft.updateTitleTextColor && !draft.updateCollapsedTitle) {
+        !draft.updateTitleTextColor && !draft.updateCollapsedTitle &&
+        !draft.titleFont.write && !draft.updateShortcut && !draft.updateFormat &&
+        !draft.updateCurrentRowUse && !draft.updateTitleDataPath) {
         setError(error, u"Не указаны изменения элемента формы");
         return false;
     }
@@ -5820,7 +6271,9 @@ bool readFormPayloadForWrite(DatabaseEditor& editor, const std::u16string& owner
                              std::vector<FileRow>* stagedRowsOut,
                              std::vector<FileRow>* rowsOut, std::size_t* payloadIndexOut,
                              std::u16string* formUuidOut, TextNode* root,
-                             std::u16string* error) {
+                             std::u16string* error,
+                             std::u16string* ownerTextOut = nullptr,
+                             FormOwnerKind* ownerKindOut = nullptr) {
     const Table* appliedTable = editor.findTable(kConfigTable);
     const Table* stagedTable = editor.findTable(kStagedTable);
     if (appliedTable == nullptr || stagedTable == nullptr) {
@@ -5836,7 +6289,8 @@ bool readFormPayloadForWrite(DatabaseEditor& editor, const std::u16string& owner
     std::vector<FileRow> rows = stagedRows.empty() ? appliedRows : stagedRows;
     std::size_t formIndex = rows.size();
     std::u16string formUuid;
-    if (!selectObjectForm(rows, owner, form, &formIndex, &formUuid, error)) {
+    if (!selectObjectForm(rows, owner, form, &formIndex, &formUuid, error, ownerTextOut,
+                          ownerKindOut)) {
         return false;
     }
     std::size_t payloadIndex = rows.size();
@@ -6289,9 +6743,11 @@ bool addFormGroup(DatabaseEditor& editor, const FormGroupDraft& draft, FormWrite
     std::vector<FileRow> rows;
     std::size_t payloadIndex = 0;
     std::u16string formUuid;
+    std::u16string ownerText;
+    FormOwnerKind ownerKind = FormOwnerKind::None;
     TextNode root;
     if (!readFormPayloadForWrite(editor, owner, formWanted, &stagedRows, &rows, &payloadIndex,
-                                 &formUuid, &root, error)) {
+                                 &formUuid, &root, error, &ownerText, &ownerKind)) {
         return false;
     }
     TextNode* header = root.child(1);
@@ -6349,6 +6805,17 @@ bool addFormGroup(DatabaseEditor& editor, const FormGroupDraft& draft, FormWrite
     props.backColor = draft.backColor;
     props.writeCollapsedTitle = draft.writeCollapsedTitle;
     props.collapsedTitle = draft.collapsedTitle;
+    props.writeFormat = draft.writeFormat;
+    props.format = draft.format;
+    props.currentRowUse = draft.currentRowUse;
+    if (draft.writeTitleDataPath) {
+        std::u16string code;
+        if (!formObjectPathCode(draft.titleDataPath, ownerText, ownerKind, &code, error)) {
+            return false;
+        }
+        props.writeTitleDataPath = true;
+        props.titleDataPathCode = code;
+    }
     if (!patchFormGroupLayout(&groupNode, props, error)) {
         return false;
     }
@@ -6364,6 +6831,9 @@ bool addFormGroup(DatabaseEditor& editor, const FormGroupDraft& draft, FormWrite
     record.groupVerticalAlign = draft.groupVerticalAlign;
     record.writeTitleTextColor = draft.writeTitleTextColor;
     record.titleTextColor = draft.titleTextColor;
+    record.titleFont = draft.titleFont;
+    record.writeShortcut = draft.writeShortcut;
+    record.shortcut = draft.shortcut;
     if (!patchFormGroupRecord(&groupNode, record, error)) {
         return false;
     }
