@@ -75,7 +75,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0074](0074-form-add-field-to-group.md) | Добавление поля сразу в группу формы | implemented |
 | [0075](0075-form-view-add-field-database.md) | Добавление поля в форму из редактора формы базы | implemented |
 | [0076](0076-binary-form-datapath-title.md) | DataPath и заголовки бинарной формы в v8toolkit | implemented |
-| [0077](0077-object-inspector.md) | Object Inspector для элементов управляемой формы | implemented |
+| [0077](0077-object-inspector.md) | Object Inspector для элементов управляемой формы | implemented, запись свойств группы уточнена в [0184](0184-form-group-properties.md) |
 | [0078](0078-dockable-metadata-tree.md) | Док-панели дерева, инспектора и сообщений, компактная оболочка | implemented |
 | [0079](0079-metadata-properties-inspector.md) | Свойства метаданных — в инспекторе объектов | implemented |
 | [0080](0080-command-toolbar.md) | Командная панель под основным меню | implemented; панель убрана в [0169](0169-command-menu-instead-of-header.md) |
@@ -182,6 +182,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0181](0181-form-field-to-group-and-page.md) | Поле в группу и на страницу: поиск по всему дереву, пустая группа без детей клона | implemented, продолжает [0180](0180-form-pages-and-button-in-group.md), [0177](0177-form-buttons-and-item-editing.md); заменяет способ переноса из [0068](0068-form-move-field-to-group.md) |
 | [0182](0182-form-field-out-of-group-and-order.md) | Возврат поля на верхний уровень и порядок в группе: общие примитивы, класс поля в паре верхнего уровня | implemented, продолжает [0181](0181-form-field-to-group-and-page.md), [0180](0180-form-pages-and-button-in-group.md); заменяет реализацию [0072](0072-form-move-field-out-of-group.md), [0073](0073-form-move-field-in-group.md) |
 | [0183](0183-form-group-record-template.md) | Обычная группа: запись по шаблону платформы, узел расположения группы | implemented, закрывает ограничение [0181](0181-form-field-to-group-and-page.md), продолжает [0179](0179-form-decoration-and-element-class-uuid.md), [0180](0180-form-pages-and-button-in-group.md); заменяет способ записи из [0067](0067-form-add-group.md) |
+| [0184](0184-form-group-properties.md) | Свойства обычной группы в записи: ориентация, поведение, представление, показ заголовка, свёрнутость | implemented, закрывает ограничение [0183](0183-form-group-record-template.md), исправляет запись группы в [0077](0077-object-inspector.md) |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
