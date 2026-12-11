@@ -1708,7 +1708,9 @@ bool updateFormItem(v8::storage::DatabaseEditor& editor, const FormItemUpdate& d
                     FormWriteResult* result, std::u16string* error);
 
 
-/// Создание обычной группы в форме без Конфигуратора.
+/// Создание обычной группы в форме без Конфигуратора.  Запись группы — шаблон,
+/// снятый с платформы 8.3.27 (ADR-0183): «Основная» для этого не клонируется,
+/// поэтому вид, дети и подсказка контейнера писцу безразличны.
 struct FormGroupDraft {
     std::u16string catalog;
     std::u16string form;

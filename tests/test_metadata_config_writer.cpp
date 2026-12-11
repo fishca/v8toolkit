@@ -13,6 +13,7 @@
 #include "v8/base/string_utils.h"
 #include "v8/form/form.h"
 #include "v8/metadata/cf_configuration.h"
+#include "v8/metadata/cf_text.h"
 #include "v8/metadata/config_writer.h"
 #include "v8/metadata/object_kinds.h"
 #include "v8/metadata/object_templates.h"
@@ -640,6 +641,147 @@ V8_TEST(metadata_add_group_to_form_without_platform) {
         }
         CHECK(group);
     }
+}
+
+namespace {
+
+/// Payload формы из строки CONFIGSAVE как дерево текстового формата: проверке
+/// записи группы нужны поля узла, а не разобранное дерево элементов.
+bool parseStagedFormText(const std::vector<FileRecord>& rows, const std::u16string& uuid,
+                         v8::metadata::cf::TextNode* root, std::u16string* error) {
+    for (const FileRecord& row : rows) {
+        if (row.name != uuid + u".0") {
+            continue;
+        }
+        v8::metadata::cf::TextError parseError;
+        if (!v8::metadata::cf::parseText(v8::base::fromUtf8(textOf(row)), *root, &parseError)) {
+            *error = parseError.toString();
+            return false;
+        }
+        return true;
+    }
+    *error = u"У формы «" + uuid + u"» нет payload";
+    return false;
+}
+
+/// Запись элемента формы по имени: узел кода 22, имя — седьмое поле.
+const v8::metadata::cf::TextNode* findFormItemRecord(const v8::metadata::cf::TextNode& node,
+                                                     std::u16string_view name) {
+    if (node.isList() && node.children.size() > 6 && node.children[0].scalar() == u"22" &&
+        node.children[6].isString() && node.children[6].scalar() == name) {
+        return &node;
+    }
+    for (const v8::metadata::cf::TextNode& child : node.children) {
+        if (const v8::metadata::cf::TextNode* found = findFormItemRecord(child, name);
+            found != nullptr) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+/// Новая группа пишется шаблоном записи, снятым с платформы 8.3.27 (замер
+/// ADR-0183), а не клоном «Основной»: у платформы поле 20 обычной группы —
+/// узел расположения `{29,…}` с 1/2/2 в позициях 1/22/27, а у контейнера
+/// «Основная» там же нули.  Проверка идёт разбором payload по полям, а не
+/// поиском подстрок.
+V8_TEST(metadata_add_group_writes_platform_record) {
+    TempFile file("add-group-record");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+        v8::metadata::FormGroupDraft group;
+        group.catalog = u"Справочник1";
+        group.form = u"Цель";
+        group.name = u"Группа1";
+        group.title = u"Группа 1";
+        CHECK(v8::metadata::addFormGroup(*editor, group, &form, &error));
+        // Имя элемента в форме уникально: повтор отклоняется, как у кнопки.
+        v8::metadata::FormWriteResult rejected;
+        const v8::metadata::FormGroupDraft duplicate = group;
+        CHECK(!v8::metadata::addFormGroup(*editor, duplicate, &rejected, &error));
+        CHECK(error.find(u"уже есть в форме") != std::u16string::npos);
+        CHECK(editor->save(&error));
+    }
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database == nullptr) {
+        return;
+    }
+    const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+    CHECK(staged != nullptr);
+    if (staged == nullptr) {
+        return;
+    }
+    std::vector<FileRecord> rows;
+    CHECK(readFiles(*staged, rows, &error));
+    v8::metadata::cf::TextNode root;
+    if (!parseStagedFormText(rows, form.uuid, &root, &error)) {
+        CHECK(false);
+        std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+    const v8::metadata::cf::TextNode* group = findFormItemRecord(root, u"Группа1");
+    CHECK(group != nullptr);
+    if (group == nullptr) {
+        return;
+    }
+    CHECK_EQ(group->children.size(), 30u);
+    if (group->children.size() != 30) {
+        return;
+    }
+    // Поле 1 — номер и UUID класса элемента; у группы это пара, а не голый
+    // номер, как у группы без номера в выгрузке.
+    CHECK(group->children[1].isList());
+    CHECK_EQ(group->children[1].children.size(), 2u);
+    CHECK(group->children[1].children[1].scalar() == u"02023637-7868-4a5f-8576-835a76e0c9ba");
+    // Поле 5 — вид 5 (обычная группа), поле 7 — заголовок `{1,1,{"ru","…"}}`.
+    CHECK_EQ(group->children[5].toInteger(), 5);
+    CHECK_EQ(group->children[7].children.size(), 3u);
+    CHECK(group->children[7].children[2].children[1].scalar() == u"Группа 1");
+    // Поле 20 — узел расположения из двадцати девяти полей.
+    const v8::metadata::cf::TextNode& layout = group->children[20];
+    CHECK(layout.isList());
+    CHECK_EQ(layout.children.size(), 29u);
+    CHECK_EQ(layout.children[0].toInteger(), 29);
+    CHECK_EQ(layout.children[1].toInteger(), 1);
+    CHECK_EQ(layout.children[22].toInteger(), 2);
+    CHECK_EQ(layout.children[27].toInteger(), 2);
+    // Поле 21 — счётчик детей пустой группы, дальше хвост `1,0,1`.
+    CHECK_EQ(group->children[21].toInteger(), 0);
+    CHECK_EQ(group->children[22].toInteger(), 1);
+    CHECK_EQ(group->children[23].toInteger(), 0);
+    CHECK_EQ(group->children[24].toInteger(), 1);
+    // Поле 25 — подсказка, вложенная декорация из тридцати четырёх полей.
+    const v8::metadata::cf::TextNode& tooltip = group->children[25];
+    CHECK(tooltip.isList());
+    CHECK_EQ(tooltip.children.size(), 34u);
+    CHECK_EQ(tooltip.children[0].toInteger(), 12);
+    CHECK(tooltip.children[6].scalar() == u"Группа1РасширеннаяПодсказка");
+    CHECK_EQ(tooltip.children[1].children[0].toInteger(),
+             group->children[1].children[0].toInteger() + 1);
+    CHECK_EQ(group->children[26].toInteger(), 0);
+    CHECK_EQ(group->children[27].toInteger(), 3);
+    CHECK_EQ(group->children[28].toInteger(), 3);
+    CHECK_EQ(group->children[29].toInteger(), 0);
 }
 
 V8_TEST(metadata_add_button_to_form_without_platform) {
