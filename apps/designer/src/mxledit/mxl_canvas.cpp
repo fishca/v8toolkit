@@ -1108,6 +1108,35 @@ void MxlEditCanvas::insertDrawing(const v8::mxl::Drawing& drawing) {
     viewport()->update();
 }
 
+void MxlEditCanvas::insertPicture(const QByteArray& data, int pictureSize,
+                                  const QString& sourceName) {
+    if (host_ == nullptr || !layout_.valid() || data.isEmpty()) {
+        return;
+    }
+    std::vector<std::uint8_t> bytes(data.begin(), data.end());
+    const v8::mxl::CellAddress from{selection_.top, selection_.left};
+    const v8::mxl::CellAddress to{selection_.bottom, selection_.right};
+    if (!runEditHere(
+            QStringLiteral("Вставить картинку"), 0, -1,
+            [bytes = std::move(bytes), pictureSize, from, to](v8::mxl::EditSession& session,
+                                                              std::u16string* error) {
+                const int index = session.addPicture(bytes, error);
+                if (index <= 0) {
+                    return false;
+                }
+                v8::mxl::Drawing drawing = v8::mxl::drawingForRange(
+                    v8::mxl::DrawingKind::Picture, from, to);
+                drawing.picture = index;
+                drawing.pictureSize = pictureSize;
+                return session.addDrawing(drawing, error);
+            })) {
+        return;
+    }
+    selectedDrawing_ = static_cast<int>(host_->editDocument().drawings.size()) - 1;
+    viewport()->update();
+    host_->editStatus(QStringLiteral("Вставлена картинка %1").arg(sourceName));
+}
+
 void MxlEditCanvas::removeSelectedDrawing() {
     if (host_ == nullptr || selectedDrawing_ < 0) {
         return;

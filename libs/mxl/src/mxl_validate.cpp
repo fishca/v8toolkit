@@ -232,10 +232,17 @@ std::vector<Issue> validate(const Document& document) {
             error(u"Графический объект " + index + u" ссылается на формат " +
                   numberText(drawing.format) + u", которого нет");
         }
-        if (drawing.kind == DrawingKind::Picture && drawing.picture > 0 &&
-            static_cast<std::size_t>(drawing.picture) > document.pictures.size()) {
-            error(u"Графический объект " + index + u" ссылается на картинку " +
-                  numberText(drawing.picture) + u", которой нет");
+        if (drawing.kind == DrawingKind::Picture) {
+            if (drawing.picture > 0 &&
+                static_cast<std::size_t>(drawing.picture) > document.pictures.size()) {
+                error(u"Графический объект " + index + u" ссылается на картинку " +
+                      numberText(drawing.picture) + u", которой нет");
+            } else if (drawing.picture <= 0 && drawing.edited) {
+                error(u"У картинки " + index + u" не задан номер в таблице картинок");
+            }
+            if (drawing.pictureSize < 0) {
+                error(u"У картинки " + index + u" не задан способ вписывания");
+            }
         }
         // Координаты проверяются только у понятных видов: у остальных порядок
         // полей не измерен, и «конец раньше начала» у них — не ошибка модели.

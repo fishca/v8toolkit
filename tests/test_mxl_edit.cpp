@@ -761,3 +761,60 @@ V8_TEST(mxl_edit_moves_drawing) {
     CHECK_EQ(session.document().drawings.at(0).offsetLeft, 30);
     CHECK_EQ(session.document().drawings.at(0).id, 1); // номер сохранился
 }
+
+// ---- картинки --------------------------------------------------------------
+
+V8_TEST(mxl_edit_pictures_and_references) {
+    v8::mxl::EditSession session = createGrid(3, 3);
+    CHECK_EQ(session.pictureCount(), 0);
+
+    const int first = session.addPicture({1, 2, 3}, nullptr);
+    CHECK_EQ(first, 1);
+    CHECK_EQ(session.addPicture({4, 5}, nullptr), 2);
+    CHECK_EQ(session.pictureCount(), 2);
+    CHECK(session.document().picturesEdited);
+
+    // Рисунок ссылается на первую картинку: удалить её нельзя, пока есть ссылка.
+    v8::mxl::Drawing picture =
+        v8::mxl::drawingForRange(v8::mxl::DrawingKind::Picture, {0, 0}, {1, 1});
+    picture.picture = first;
+    CHECK(session.addDrawing(picture, nullptr));
+    std::u16string error;
+    CHECK(!session.removePicture(first, &error));
+    CHECK(!error.empty());
+
+    // Вторая картинка не занята — удаляется, а пустые байты отклоняются.
+    CHECK(session.removePicture(2, nullptr));
+    CHECK_EQ(session.pictureCount(), 1);
+    CHECK(!session.setPicture(1, {}, &error));
+    CHECK(session.addPicture({}, &error) <= 0);
+
+    // Замена байтов картинки, на которую ссылается рисунок.
+    CHECK(session.setPicture(1, {9, 8, 7}, nullptr));
+    CHECK(session.document().pictures.at(0).data == std::vector<std::uint8_t>({9, 8, 7}));
+
+    // Запись и обратное чтение: картинка и рисунок на месте.
+    std::vector<std::uint8_t> bytes;
+    CHECK(session.toBytes(&bytes, &error));
+    CHECK(error.empty());
+    v8::mxl::Document again;
+    CHECK(v8::mxl::parseBytes(bytes, &again, &error));
+    CHECK_EQ(again.pictures.size(), 1u);
+    CHECK(again.pictures.at(0).data == std::vector<std::uint8_t>({9, 8, 7}));
+    CHECK_EQ(again.drawings.size(), 1u);
+    CHECK_EQ(again.drawings.at(0).picture, 1);
+}
+
+V8_TEST(mxl_edit_snapshot_restores_pictures) {
+    // Отмена добавления картинки: снимок участка хранит и таблицу картинок,
+    // иначе рисунок ссылался бы на несуществующую картинку.
+    v8::mxl::EditSession session = createGrid(2, 2);
+    CHECK_EQ(session.addPicture({1}, nullptr), 1);
+    const v8::mxl::DocumentSnapshot before = session.snapshot(0, v8::mxl::kToEndOfDocument);
+    CHECK_EQ(session.addPicture({2}, nullptr), 2);
+    CHECK_EQ(session.pictureCount(), 2);
+
+    CHECK(session.restore(before, nullptr));
+    CHECK_EQ(session.pictureCount(), 1);
+    CHECK(session.document().picturesEdited); // первая картинка уже добавлена правкой
+}

@@ -56,8 +56,7 @@ inline std::vector<std::uint8_t> withBody(const std::vector<std::uint8_t>& heade
 }
 
 inline std::u16string measuredBody() {
-    return std::u16string(
-        u"{8,1,12,"
+    return std::u16string(        u"{8,1,12,"
         u"{\"ru\",\"ru\",0,1,\"ru\",\"Русский\",\"Русский\",0},"
         u"{128,72},"
         // таблица линий: <число>, затем на запись (1, <запись>, 0)
@@ -124,6 +123,35 @@ inline std::u16string measuredBody() {
 
 inline std::vector<std::uint8_t> measuredMxl() {
     return withBody(moxcelHeader(8, 1, 12, true), measuredBody());
+}
+
+// Тело с рисунком-картинкой и встроенной картинкой: формы записей сняты с
+// макетов БП 8.3.27 (приложение Б плана и docs/internal/1c-mxl-format.md):
+//   рисунок  — {{0,71},5,1,31,27,39,32,86,42,0,5,1,1,0}
+//   картинка — {4,3,{0},"",-1,-1,0,{{#base64:QUJD}}}
+// Всё в одну строку: `rebuild` без правок обязан вернуть те же байты.
+inline std::u16string pictureBody() {
+    return std::u16string(
+        u"{8,1,12,"
+        u"{0},{0},{0},{0},{0},{0},{0},{0},{0},{0},{0},{0},"
+        u"1,"
+        u"0,0,1,"
+        u"0,{2,1,{\"S\",\"Рисунок\"}},"
+        u"{2,0,00000000-0000-0000-0000-000000000000,2,0,1,1,2},"
+        u"1,"
+        u"0,"
+        u"0,"
+        u"0,1,"
+        u"{{0,0},5,1,31,27,39,32,86,42,0,5,1,1,0},"
+        u"1,{0},"
+        u"1,{7,0,575,100,0,0,0,400},"
+        u"1,{3,0,{255}},"
+        u"1,{4,3,{0},\"\",-1,-1,0,{{#base64:QUJD}}}"
+        u"}");
+}
+
+inline std::vector<std::uint8_t> pictureMxl() {
+    return withBody(moxcelHeader(8, 1, 12, true), pictureBody());
 }
 
 } // namespace mxl_test

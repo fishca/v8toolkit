@@ -395,3 +395,93 @@ V8_TEST(mxl_writer_rebuild_keeps_drawing_record) {
     CHECK_EQ(again.drawings.size(), 1u);
     CHECK_EQ(again.drawings.at(0).raw, document.drawings.at(0).raw);
 }
+
+V8_TEST(mxl_writer_picture_document_is_stable) {
+    // Макет с картинкой, собранный нашим писателем, читается обратно и
+    // пересобирается в те же байты: таблица картинок стоит на месте платформы
+    // (сразу за цветами), а запись рисунка несёт индекс и способ вписывания.
+    v8::mxl::EditSession session;
+    CHECK(v8::mxl::EditSession::createEmpty(0, 0, &session, nullptr));
+    const std::vector<std::uint8_t> image = {0x41, 0x42, 0x43};
+    CHECK_EQ(session.addPicture(image, nullptr), 1);
+    v8::mxl::Drawing drawing =
+        v8::mxl::drawingForRange(v8::mxl::DrawingKind::Picture, {0, 0}, {1, 1});
+    drawing.picture = 1;
+    CHECK(session.addDrawing(drawing, nullptr));
+
+    std::vector<std::uint8_t> first;
+    std::u16string error;
+    CHECK(session.toBytes(&first, &error));
+    CHECK(error.empty());
+
+    v8::mxl::Document parsed;
+    CHECK(parse(first, &parsed));
+    v8::mxl::WriteOptions options;
+    options.forceRebuild = true;
+    std::vector<std::uint8_t> second;
+    CHECK(v8::mxl::writeBytes(parsed, first, false, options, &second, &error));
+    CHECK(error.empty());
+    CHECK(first == second);
+}
+
+V8_TEST(mxl_writer_adds_picture_and_drawing) {
+    // Новая картинка и рисунок к ней в пустом макете: таблица картинок
+    // появляется на своём месте (сразу за цветами), рисунок ссылается на неё.
+    v8::mxl::EditSession session;
+    CHECK(v8::mxl::EditSession::createEmpty(0, 0, &session, nullptr));
+    const std::vector<std::uint8_t> image = {0x41, 0x42, 0x43}; // base64 "QUJD"
+    const int picture = session.addPicture(image, nullptr);
+    CHECK_EQ(picture, 1);
+
+    v8::mxl::Drawing drawing =
+        v8::mxl::drawingForRange(v8::mxl::DrawingKind::Picture, {0, 0}, {1, 1});
+    drawing.picture = picture;
+    CHECK(session.addDrawing(drawing, nullptr));
+
+    std::vector<std::uint8_t> written;
+    std::u16string error;
+    CHECK(session.toBytes(&written, &error));
+    CHECK(error.empty());
+
+    v8::mxl::Document again;
+    CHECK(parse(written, &again));
+    CHECK_EQ(again.pictures.size(), 1u);
+    CHECK(again.pictures.at(0).data == image);
+    CHECK(again.layout.pictures.found());
+    CHECK_EQ(again.layout.pictures.begin, again.layout.colors.end);
+    CHECK_EQ(again.drawings.size(), 1u);
+    CHECK_EQ(again.drawings.at(0).kind, v8::mxl::DrawingKind::Picture);
+    CHECK_EQ(again.drawings.at(0).picture, 1);
+    CHECK_EQ(again.drawings.at(0).pictureSize, 1);
+
+    const std::string text(written.begin(), written.end());
+    CHECK(text.find("{4,3,") != std::string::npos);
+    CHECK(text.find("#base64:QUJD") != std::string::npos);
+    CHECK(text.find(",1,1,1,0}") != std::string::npos); // номер, картинка, способ, авто
+}
+
+V8_TEST(mxl_writer_writes_high_format_mask_as_unsigned) {
+    // Маска со старшим битом пишется десятичным числом, а не отрицательным:
+    // иначе платформа прочитает мусор.
+    v8::mxl::EditSession session;
+    CHECK(v8::mxl::EditSession::createEmpty(0, 0, &session, nullptr));
+    v8::mxl::CellFormat format;
+    format.rawFlags = 2147483648u; // только старший бит
+    format.rawValues = {1};
+    const int index = session.internFormat(format);
+    CHECK_EQ(index, 1);
+
+    std::vector<std::uint8_t> written;
+    std::u16string error;
+    CHECK(session.toBytes(&written, &error));
+    CHECK(error.empty());
+    const std::string text(written.begin(), written.end());
+    CHECK(text.find("2147483648") != std::string::npos);
+    CHECK(text.find("-2147483") == std::string::npos);
+
+    v8::mxl::Document again;
+    CHECK(parse(written, &again));
+    CHECK_EQ(again.formats.size(), 1u);
+    CHECK_EQ(again.formats.at(0).rawFlags, 2147483648u);
+    CHECK(again.formats.at(0).hasRawBit(31));
+}

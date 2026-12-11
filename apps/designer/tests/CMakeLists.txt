@@ -68,6 +68,10 @@ target_include_directories(v8_designer_tests PRIVATE
 
 target_link_libraries(v8_designer_tests PRIVATE v8::formdesign v8::metadata v8::mxl
     Qt6::Widgets)
+if(TARGET Qt6::Svg)
+    target_link_libraries(v8_designer_tests PRIVATE Qt6::Svg)
+    target_compile_definitions(v8_designer_tests PRIVATE V8_WITH_QT_SVG=1)
+endif()
 if(WIN32)
     target_link_libraries(v8_designer_tests PRIVATE dwmapi)
 endif()

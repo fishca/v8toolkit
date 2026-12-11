@@ -408,6 +408,103 @@ int integerValue(const Node* node, int fallback) {
     return value.has_value() ? static_cast<int>(*value) : fallback;
 }
 
+// ---- рисунки и картинки ----------------------------------------------------
+
+/// Base64 из выгрузки: строки переносятся по ширине столбца, переводы строк и
+/// прочие пробелы внутри не значат ничего.
+std::vector<std::uint8_t> decodeBase64(std::u16string_view text) {
+    std::vector<std::uint8_t> result;
+    int accumulator = 0;
+    int bits = 0;
+    for (const char16_t ch : text) {
+        int value = -1;
+        if (ch >= u'A' && ch <= u'Z') {
+            value = static_cast<int>(ch - u'A');
+        } else if (ch >= u'a' && ch <= u'z') {
+            value = static_cast<int>(ch - u'a') + 26;
+        } else if (ch >= u'0' && ch <= u'9') {
+            value = static_cast<int>(ch - u'0') + 52;
+        } else if (ch == u'+') {
+            value = 62;
+        } else if (ch == u'/') {
+            value = 63;
+        } else if (ch == u'=') {
+            break;
+        } else {
+            continue; // переводы строк, пробелы, отступы
+        }
+        accumulator = (accumulator << 6) | value;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            result.push_back(static_cast<std::uint8_t>((accumulator >> bits) & 0xFF));
+        }
+    }
+    return result;
+}
+
+/// `<picture><index>0</index><picture t="false">…</picture></picture>`: либо
+/// встроенные байты, либо ссылка на картинку платформы.
+v8::mxl::Picture parsePicture(const Node& element) {
+    v8::mxl::Picture picture;
+    const Node* data = element.childLocal(u"picture");
+    if (data == nullptr) {
+        return picture;
+    }
+    picture.ref = data->attributeValue(u"ref");
+    if (picture.ref.empty()) {
+        picture.data = decodeBase64(data->textContent());
+    }
+    return picture;
+}
+
+v8::mxl::DrawingKind drawingKindOf(std::u16string_view name) {
+    const std::u16string value = trim(name);
+    if (equalsIgnoreCase(value, u"Line")) {
+        return v8::mxl::DrawingKind::Line;
+    }
+    if (equalsIgnoreCase(value, u"Rectangle")) {
+        return v8::mxl::DrawingKind::Rectangle;
+    }
+    if (equalsIgnoreCase(value, u"Text")) {
+        return v8::mxl::DrawingKind::Text;
+    }
+    if (equalsIgnoreCase(value, u"Picture")) {
+        return v8::mxl::DrawingKind::Picture;
+    }
+    return v8::mxl::DrawingKind::Other;
+}
+
+/// `<drawing>`: вид, номер, формат, начало и конец в клетках со смещениями
+/// (смещения — в 1/288 дюйма), авторасширение, способ вписывания картинки.
+v8::mxl::Drawing parseDrawing(const Node& element) {
+    v8::mxl::Drawing drawing;
+    drawing.kind = drawingKindOf(childText(element, u"drawingType"));
+    drawing.id = integerValue(element.childLocal(u"id"), 0);
+    drawing.format = integerValue(element.childLocal(u"formatIndex"), 0);
+    drawing.colStart = integerValue(element.childLocal(u"beginColumn"), 0);
+    drawing.rowStart = integerValue(element.childLocal(u"beginRow"), 0);
+    drawing.offsetLeft = integerValue(element.childLocal(u"beginColumnOffset"), 0);
+    drawing.offsetTop = integerValue(element.childLocal(u"beginRowOffset"), 0);
+    drawing.colEnd = integerValue(element.childLocal(u"endColumn"), 0);
+    drawing.rowEnd = integerValue(element.childLocal(u"endRow"), 0);
+    drawing.offsetRight = integerValue(element.childLocal(u"endColumnOffset"), 0);
+    drawing.offsetBottom = integerValue(element.childLocal(u"endRowOffset"), 0);
+    drawing.autoSize = toBool(childText(element, u"autoSize"));
+    drawing.pictureSize =
+        equalsIgnoreCase(trim(childText(element, u"pictureSize")), u"RealSize") ? 0 : 1;
+    drawing.picture = integerValue(element.childLocal(u"pictureIndex"), -1);
+    if (drawing.kind == v8::mxl::DrawingKind::Text) {
+        if (const Node* text = element.childLocal(u"text")) {
+            const std::vector<LocalizedText> items = localizedItems(*text);
+            if (!items.empty()) {
+                drawing.text = items.front().text;
+            }
+        }
+    }
+    return drawing;
+}
+
 } // namespace
 
 bool parseTemplateXml(std::u16string_view text, v8::mxl::Document* document,
@@ -584,11 +681,17 @@ bool parseTemplateXml(std::u16string_view text, v8::mxl::Document* document,
         document->namedAreas.push_back(std::move(named));
     }
 
+    // Картинки: таблица `<picture><index>…</index><picture>base64</picture>`.
+    for (const Node* picture : childrenLocal(*root, u"picture")) {
+        document->pictures.push_back(parsePicture(*picture));
+    }
+
+    // Рисунки: линия, прямоугольник, надпись и картинка.
+    for (const Node* drawing : childrenLocal(*root, u"drawing")) {
+        document->drawings.push_back(parseDrawing(*drawing));
+    }
+
     if (warnings != nullptr) {
-        const std::size_t drawings = childrenLocal(*root, u"drawing").size();
-        if (drawings != 0) {
-            warnings->push_back(u"Рисунки не показываются: это шаг P7 плана.");
-        }
         if (root->childLocal(u"printSettings") != nullptr) {
             warnings->push_back(u"Параметры печати из выгрузки пока не переносятся.");
         }

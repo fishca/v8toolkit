@@ -194,8 +194,9 @@ bool EditSession::toBytes(std::vector<std::uint8_t>* out, std::u16string* error,
     const auto missing = [](bool modelHasContent, const Block& block) {
         return modelHasContent && !block.found();
     };
-    bool needSkeleton = !document_.layout.formats.found();
-    needSkeleton = needSkeleton || missing(!document_.fonts.empty(), document_.layout.fonts) ||
+    bool needSkeleton = false;
+    needSkeleton = needSkeleton || missing(!document_.formats.empty(), document_.layout.formats) ||
+                   missing(!document_.fonts.empty(), document_.layout.fonts) ||
                    missing(!document_.dataFormats.empty(), document_.layout.dataFormats) ||
                    missing(!document_.colors.empty(), document_.layout.colors) ||
                    missing(!document_.lines.empty(), document_.layout.lines) ||
@@ -203,6 +204,12 @@ bool EditSession::toBytes(std::vector<std::uint8_t>* out, std::u16string* error,
                    missing(!document_.namedAreas.empty(), document_.layout.namedAreas) ||
                    missing(!document_.drawings.empty(), document_.layout.drawings) ||
                    missing(document_.printSettings.valid, document_.layout.printSettings);
+    // Картинки без места в дереве: писатель вставляет их сразу за цветами,
+    // поэтому эталон нужен, только когда и таблицы цветов в дереве нет.
+    if (document_.picturesEdited && !document_.pictures.empty() &&
+        !document_.layout.pictures.found() && !document_.layout.colors.found()) {
+        needSkeleton = true;
+    }
     Document prepared = document_;
     if (needSkeleton) {
         prepared.originalRoot.clear();
@@ -1098,6 +1105,12 @@ bool EditSession::validateDrawing(const Drawing& drawing, std::u16string* error)
     if (drawing.kind == DrawingKind::Text && drawing.text.empty()) {
         return fail(error, u"У надписи нет текста");
     }
+    if (drawing.kind == DrawingKind::Picture && drawing.picture <= 0) {
+        return fail(error, u"У картинки не задан номер в таблице картинок");
+    }
+    if (drawing.pictureSize < 0) {
+        return fail(error, u"Не задан способ вписывания картинки");
+    }
     return true;
 }
 
@@ -1171,6 +1184,64 @@ bool EditSession::setDrawing(int index, const Drawing& drawing, std::u16string* 
     return true;
 }
 
+int EditSession::addPicture(std::vector<std::uint8_t> data, std::u16string* error) {
+    if (data.empty()) {
+        fail(error, u"Картинка пустая: нет данных изображения");
+        return -1;
+    }
+    Picture picture;
+    picture.data = std::move(data);
+    picture.edited = true;
+    document_.pictures.push_back(std::move(picture));
+    document_.picturesEdited = true;
+    touch();
+    return static_cast<int>(document_.pictures.size());
+}
+
+bool EditSession::setPicture(int index1based, std::vector<std::uint8_t> data,
+                             std::u16string* error) {
+    if (index1based <= 0 ||
+        static_cast<std::size_t>(index1based) > document_.pictures.size()) {
+        return fail(error, u"Картинки с таким номером нет");
+    }
+    if (data.empty()) {
+        return fail(error, u"Картинка пустая: нет данных изображения");
+    }
+    Picture& picture = document_.pictures[static_cast<std::size_t>(index1based - 1)];
+    picture.data = std::move(data);
+    picture.ref.clear();
+    picture.edited = true;
+    picture.raw.clear();
+    document_.picturesEdited = true;
+    touch();
+    return true;
+}
+
+bool EditSession::removePicture(int index1based, std::u16string* error) {
+    if (index1based <= 0 ||
+        static_cast<std::size_t>(index1based) > document_.pictures.size()) {
+        return fail(error, u"Картинки с таким номером нет");
+    }
+    for (const Drawing& drawing : document_.drawings) {
+        if (drawing.picture == index1based) {
+            return fail(error, u"На картинку ссылается рисунок: сначала удалите его");
+        }
+    }
+    document_.pictures.erase(document_.pictures.begin() + (index1based - 1));
+    // Номера картинок у ссылок после удалённой сдвигаются.
+    for (Drawing& drawing : document_.drawings) {
+        if (drawing.picture > index1based) {
+            --drawing.picture;
+            if (drawing.edited) {
+                drawing.raw.clear();
+            }
+        }
+    }
+    document_.picturesEdited = true;
+    touch();
+    return true;
+}
+
 DocumentSnapshot EditSession::snapshot(int firstRow, int lastRow) const {
     DocumentSnapshot snapshot;
     snapshot.firstRow = firstRow;
@@ -1192,6 +1263,8 @@ DocumentSnapshot EditSession::snapshot(int firstRow, int lastRow) const {
     snapshot.extraGroups = document_.extraGroups;
     snapshot.rowGroups = document_.rowGroups;
     snapshot.drawings = document_.drawings;
+    snapshot.pictures = document_.pictures;
+    snapshot.picturesEdited = document_.picturesEdited;
     return snapshot;
 }
 
@@ -1227,6 +1300,8 @@ bool EditSession::restore(const DocumentSnapshot& snapshot, std::u16string* erro
     document_.extraGroups = snapshot.extraGroups;
     document_.rowGroups = snapshot.rowGroups;
     document_.drawings = snapshot.drawings;
+    document_.pictures = snapshot.pictures;
+    document_.picturesEdited = snapshot.picturesEdited;
     touch();
     return true;
 }

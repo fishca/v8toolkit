@@ -5,8 +5,11 @@ qt_standard_project_setup()
 # тесты собираются без Qt, если UI выключен.  Версия зафиксирована тегом и
 # SHA256, чтобы вид приложения не менялся от пересборки к пересборке.
 option(V8_USE_QLEMENTINE "Build the Qt configurator with the Qlementine style" ON)
+# SVG нужен не только стилю: картинки макетов платформы бывают SVG, а
+# QImage::fromData читает их лишь через плагин формата, которого в пакете нет.
+# Рисуем через Qt Svg напрямую, если модуль есть; иначе SVG будет заглушкой.
+find_package(Qt6 QUIET COMPONENTS Svg)
 if(V8_USE_QLEMENTINE)
-    find_package(Qt6 QUIET COMPONENTS Svg)
     if(NOT TARGET Qt6::Svg)
         message(STATUS "Qt6 Svg not found: Qlementine disabled")
         set(V8_USE_QLEMENTINE OFF)
@@ -214,6 +217,11 @@ target_include_directories(v8designer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 
 target_link_libraries(v8designer PRIVATE Qt6::Widgets v8::bsl v8::metadata v8::form
     v8::formdesign v8::mxl)
+
+if(TARGET Qt6::Svg)
+    target_link_libraries(v8designer PRIVATE Qt6::Svg)
+    target_compile_definitions(v8designer PRIVATE V8_WITH_QT_SVG=1)
+endif()
 
 if(TARGET qlementine)
     target_link_libraries(v8designer PRIVATE qlementine)

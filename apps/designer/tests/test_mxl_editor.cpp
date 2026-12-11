@@ -14,6 +14,7 @@
 #include <QTemporaryDir>
 
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -487,8 +488,36 @@ V8_TEST(mxl_editor_insert_drawing_and_undo) {
     CHECK_EQ(editor.editDocument().drawings.size(), 1u);
 }
 
-V8_TEST(mxl_editor_deletes_selected_drawing) {
+V8_TEST(mxl_editor_insert_picture_and_undo) {
     MxlEditor editor;
+    showEditor(editor);
+    editor.newDocument(3, 2);
+    MxlEditCanvas* canvas = editor.canvas();
+    CHECK(canvas != nullptr);
+    canvas->selectRange(0, 0, 1, 1);
+
+    // base64 "QUJD" = байты "ABC": картинка встраивается в макет и рисунок
+    // ссылается на неё по номеру в таблице картинок.
+    const QByteArray data = QByteArray::fromBase64("QUJD");
+    canvas->insertPicture(data, 1, QStringLiteral("image.png"));
+    const v8::mxl::Document& document = editor.editDocument();
+    CHECK_EQ(document.pictures.size(), 1u);
+    CHECK(document.pictures.at(0).data == std::vector<std::uint8_t>({0x41, 0x42, 0x43}));
+    CHECK_EQ(document.drawings.size(), 1u);
+    CHECK_EQ(document.drawings.at(0).kind, v8::mxl::DrawingKind::Picture);
+    CHECK_EQ(document.drawings.at(0).picture, 1);
+    CHECK_EQ(canvas->selectedDrawing(), 0);
+
+    // Одна команда отмены убирает и рисунок, и картинку из таблицы.
+    editor.undo();
+    CHECK(editor.editDocument().drawings.empty());
+    CHECK(editor.editDocument().pictures.empty());
+    editor.redo();
+    CHECK_EQ(editor.editDocument().pictures.size(), 1u);
+    CHECK_EQ(editor.editDocument().drawings.size(), 1u);
+}
+
+V8_TEST(mxl_editor_deletes_selected_drawing) {    MxlEditor editor;
     showEditor(editor);
     editor.newDocument(3, 3);
     MxlEditCanvas* canvas = editor.canvas();

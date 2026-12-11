@@ -6,6 +6,10 @@
 #include <QFontMetricsF>
 #include <QPen>
 
+#ifdef V8_WITH_QT_SVG
+#include <QSvgRenderer>
+#endif
+
 namespace v8::mxledit {
 namespace {
 
@@ -450,14 +454,95 @@ void MxlRenderer::drawDrawings(QPainter& painter, const QRectF& visible) const {
             }
             break;
         }
-        case v8::mxl::DrawingKind::Picture:
+        case v8::mxl::DrawingKind::Picture: {
+            const v8::mxl::Picture* picture = document.pictureAt(drawing.picture);
+            const QImage* image = picture != nullptr ? pictureImage(*picture) : nullptr;
+            if (image != nullptr && !image->isNull()) {
+                painter.save();
+                if (drawing.pictureSize == 0) {
+                    // «Реальный размер» — картинка не масштабируется и
+                    // обрезается рамкой рисунка.
+                    painter.setClipRect(rect, Qt::IntersectClip);
+                    painter.drawImage(rect.topLeft(), *image);
+                } else {
+                    painter.drawImage(rect, *image);
+                }
+                painter.restore();
+            } else {
+                // Байтов нет (ссылка на картинку платформы) или файл не
+                // декодируется: видно, что рисунок есть, но откуда он — нет.
+                painter.save();
+                painter.setPen(QPen(QColor(150, 150, 150), 1.0, Qt::DashLine));
+                painter.setBrush(QColor(245, 245, 245));
+                painter.drawRect(rect.adjusted(0.5, 0.5, -0.5, -0.5));
+                painter.setPen(QColor(120, 120, 120));
+                const QString text =
+                    picture != nullptr && !picture->ref.empty()
+                        ? QStringLiteral("картинка %1 (ссылка)").arg(drawing.picture)
+                        : QStringLiteral("картинка %1").arg(drawing.picture);
+                const QRectF inner = rect.adjusted(2, 2, -2, -2);
+                if (inner.width() >= 80 && inner.height() >= 18) {
+                    painter.drawText(inner, Qt::AlignCenter, text);
+                } else {
+                    // Маленький рисунок: подпись не влезает — рисуем крестик.
+                    painter.drawLine(inner.topLeft(), inner.bottomRight());
+                    painter.drawLine(inner.topRight(), inner.bottomLeft());
+                }
+                painter.restore();
+            }
+            if (format != nullptr) {
+                drawBorders(painter, rect, *format);
+            }
+            break;
+        }
         case v8::mxl::DrawingKind::Other:
-            // Индекс картинки в записи рисунка не измерен (P0), а незнакомый
-            // вид модель не рисует: такие рисунки остаются нетронутыми при
-            // записи, но в листе пока не видны.
+            // Незнакомый вид модель не рисует: такие рисунки остаются
+            // нетронутыми при записи, но в листе не видны.
             break;
         }
     }
+}
+
+const QImage* MxlRenderer::pictureImage(const v8::mxl::Picture& picture) const {
+    if (picture.data.empty()) {
+        return nullptr;
+    }
+    const quint64 key =
+        (static_cast<quint64>(reinterpret_cast<quintptr>(picture.data.data())) << 1) ^
+        static_cast<quint64>(picture.data.size());
+    const auto found = pictures_.constFind(key);
+    if (found != pictures_.constEnd()) {
+        return found->isNull() ? nullptr : &found.value();
+    }
+    QImage image;
+    if (!image.loadFromData(picture.data.data(), static_cast<int>(picture.data.size()))) {
+        image = QImage();
+    }
+#ifdef V8_WITH_QT_SVG
+    if (image.isNull()) {
+        // SVG: QImage::fromData читает его только через плагин формата, которого
+        // в собранном пакете нет, поэтому рисуем через Qt Svg напрямую.
+        const QByteArray bytes(reinterpret_cast<const char*>(picture.data.data()),
+                               static_cast<qsizetype>(picture.data.size()));
+        QSvgRenderer renderer(bytes);
+        if (renderer.isValid()) {
+            QSize size = renderer.defaultSize();
+            if (!size.isValid() || size.isEmpty()) {
+                size = QSize(256, 256);
+            }
+            constexpr int kMaxSide = 2048;
+            if (size.width() > kMaxSide || size.height() > kMaxSide) {
+                size.scale(kMaxSide, kMaxSide, Qt::KeepAspectRatio);
+            }
+            image = QImage(size, QImage::Format_ARGB32_Premultiplied);
+            image.fill(Qt::transparent);
+            QPainter painter(&image);
+            renderer.render(&painter);
+        }
+    }
+#endif
+    const auto inserted = pictures_.insert(key, std::move(image));
+    return inserted->isNull() ? nullptr : &inserted.value();
 }
 
 void MxlRenderer::drawNamedAreas(QPainter& painter, const QRectF& visible,

@@ -119,6 +119,8 @@ private:
     void openColumnWidthDialog();
     /// «Рисунок»: прямоугольник, надпись или линия по выделению.
     void openDrawingDialog();
+    /// «Картинка»: файл изображения встраивается в макет по выделению.
+    void openPictureDialog();
     void addAreaFromSelection();
     void editAreaFromList();
     void removeAreaFromList();

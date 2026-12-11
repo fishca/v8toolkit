@@ -144,6 +144,13 @@ const DataFormat* Document::dataFormatAt(int index) const {
     return &dataFormats[static_cast<std::size_t>(index)];
 }
 
+const Picture* Document::pictureAt(int index1based) const {
+    if (index1based <= 0 || static_cast<std::size_t>(index1based) > pictures.size()) {
+        return nullptr;
+    }
+    return &pictures[static_cast<std::size_t>(index1based - 1)];
+}
+
 int CellFormat::rawBitValue(int bit) const {
     if (!hasRawBit(bit)) {
         return -1;
@@ -210,7 +217,8 @@ void CellFormat::syncRaw() {
 
     std::uint32_t flags = 0;
     std::vector<int> values;
-    for (int bit = 0; bit <= 30; ++bit) {
+    // 32 бита: у форматов платформы встречается и старший бит маски.
+    for (int bit = 0; bit < 32; ++bit) {
         const bool known = bit <= 14 || bit == 18 || bit == 21 || bit == 24;
         const int value = known ? fieldOf(bit) : (hasRawBit(bit) ? rawBitValue(bit) : -1);
         if (value < 0) {
@@ -331,7 +339,8 @@ bool Drawing::operator==(const Drawing& other) const {
            offsetLeft == other.offsetLeft && offsetTop == other.offsetTop &&
            offsetRight == other.offsetRight && offsetBottom == other.offsetBottom &&
            format == other.format && text == other.text && picture == other.picture &&
-           id == other.id && autoSize == other.autoSize && raw == other.raw;
+           pictureSize == other.pictureSize && id == other.id && autoSize == other.autoSize &&
+           raw == other.raw;
 }
 
 void Block::set(int beginIndex, int endIndex) {

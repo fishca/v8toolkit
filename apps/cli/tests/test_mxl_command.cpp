@@ -862,6 +862,50 @@ V8_TEST(cli_mxl_drawing_add_list_remove) {
     CHECK(!temp.backupName("d.mxl").empty());
 }
 
+V8_TEST(cli_mxl_drawing_add_picture) {
+    // Картинка из файла: байты встраиваются в таблицу, рисунок ссылается на
+    // неё, способ вписывания задаётся флагом.
+    TempDir temp;
+    Buffer output;
+    const fs::path path = temp.file("picture.mxl");
+    CHECK_EQ(createGrid(path, 2, 3, &output), 0);
+
+    const std::vector<std::uint8_t> png = {0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+    const fs::path image = temp.file("image.png");
+    {
+        std::ofstream stream(image, std::ios::binary);
+        CHECK(static_cast<bool>(stream));
+        stream.write(reinterpret_cast<const char*>(png.data()),
+                     static_cast<std::streamsize>(png.size()));
+    }
+
+    CHECK_EQ(run({"drawing", utf8(path), "add", "--picture", utf8(image), "--range", "B2:C3",
+                  "--picture-size", "real"},
+                 &output),
+             0);
+
+    Document document;
+    CHECK(loadModel(path, &document));
+    CHECK_EQ(document.pictures.size(), 1u);
+    CHECK(document.pictures.at(0).data == png);
+    CHECK_EQ(document.drawings.size(), 1u);
+    CHECK_EQ(document.drawings.at(0).kind, v8::mxl::DrawingKind::Picture);
+    CHECK_EQ(document.drawings.at(0).picture, 1);
+    CHECK_EQ(document.drawings.at(0).pictureSize, 0); // реальный размер
+
+    Buffer list;
+    CHECK_EQ(run({"drawing", utf8(path), "list"}, &list), 0);
+    CHECK(list.hasLine(u"картинка B2:C3"));
+    CHECK(list.hasLine(u"картинка 1"));
+
+    // Неизвестный способ вписывания — ошибка аргументов, файл не меняется.
+    Buffer bad;
+    CHECK_EQ(run({"drawing", utf8(path), "add", "--picture", utf8(image), "--range", "A1",
+                  "--picture-size", "tile"},
+                 &bad),
+             2);
+}
+
 V8_TEST(cli_mxl_drawing_move_and_verify) {
     TempDir temp;
     Buffer output;

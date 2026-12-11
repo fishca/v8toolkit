@@ -176,6 +176,10 @@ public:
     void insertDrawing(v8::mxl::DrawingKind kind, const QString& text, bool autoSize);
     /// Вставить готовый рисунок (границы и текст задал диалог «Рисунок»).
     void insertDrawing(const v8::mxl::Drawing& drawing);
+    /// Вставить картинку: байты добавляются в таблицу картинок макета, а по
+    /// выделению ставится рисунок вида «картинка».  `pictureSize` — 0 реальный
+    /// размер, 1 растянуть.  Одно действие отмены на обе правки.
+    void insertPicture(const QByteArray& data, int pictureSize, const QString& sourceName);
     /// Удалить выбранный рисунок (Delete при выбранном рисунке).
     void removeSelectedDrawing();
 

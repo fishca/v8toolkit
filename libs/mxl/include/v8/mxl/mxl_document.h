@@ -297,6 +297,29 @@ enum class DrawingKind {
 int drawingTypeNumber(DrawingKind kind);
 DrawingKind drawingKindFromNumber(int number);
 
+// Картинка из таблицы картинок документа.  В файле запись таблицы содержит
+// либо встроенные байты (PNG/JPEG/SVG) в виде `{#base64:…}`, либо ссылку на
+// картинку платформы — тогда в записи стоит её опознаватель, а байтов нет.
+// Замер платформы 8.3.27 на макетах БП: таблица идёт после цветов, запись
+// встроенной картинки — `{4,3,{0},"",-1,-1,0,{ {#base64:…} }}`, ссылки —
+// `{4,1,{0,<guid>},,-1,-1,1,0,}`.
+struct Picture {
+    std::vector<std::uint8_t> data; // встроенные байты; пусто у ссылки
+    std::u16string ref;             // опознаватель картинки платформы
+    std::u16string raw;             // запись таблицы целиком, как в файле
+    bool edited = false;
+
+    bool empty() const {
+        return data.empty() && ref.empty();
+    }
+    bool operator==(const Picture& other) const {
+        return data == other.data && ref == other.ref && raw == other.raw;
+    }
+    bool operator!=(const Picture& other) const {
+        return !(*this == other);
+    }
+};
+
 // Графический объект листа (линия, прямоугольник, надпись, картинка).
 //
 // Геометрия — клетка и смещение внутри неё: начало отсчитывается от
@@ -321,6 +344,11 @@ struct Drawing {
     int format = 0;
     std::u16string text; // текст надписи (вид Text)
     int picture = -1;    // 1-базный индекс в таблице картинок
+    // Как картинка вписана в рамку рисунка: 0 — реальный размер, 1 — растянуть.
+    // Замер платформы 8.3.27 на макетах БП: у «растянуть» 1, у «реальный
+    // размер» 0.  Других значений не встретилось; неизменённый рисунок
+    // переносится записью `raw`, поэтому незнакомое значение не теряется.
+    int pictureSize = 1;
     // Номер рисунка в документе; по нему на рисунок ссылаются именованные
     // элементы.  0 — номер выдаст писатель (наибольший занятый + 1).
     int id = 0;
@@ -406,7 +434,10 @@ struct Document {
     std::vector<NamedArea> namedAreas;
     PrintSettings printSettings;
     std::vector<Drawing> drawings;
-    std::vector<std::vector<std::uint8_t>> pictures;
+    std::vector<Picture> pictures;
+    // Таблица картинок менялась операциями правки: писатель собирает её из
+    // модели, а не переносит исходный блок байт в байт.
+    bool picturesEdited = false;
 
     // Корневой список текстом, как пришёл из файла. Писатель собирает документ,
     // подменяя известные блоки (см. `layout`) в этом дереве, поэтому поля,
@@ -439,6 +470,9 @@ struct Document {
 
     // Формат данных по индексу записи (0 — nullptr).
     const DataFormat* dataFormatAt(int index) const;
+
+    // Картинка по 1-базному индексу (0 и вне таблицы — nullptr).
+    const Picture* pictureAt(int index1based) const;
 
     // Сравнение содержимого: текст, заполнение, параметры, размеры, области,
     // форматы, неизвестные поля. Урок §3.3.8: «потеря текста ловится».

@@ -10,6 +10,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QRadioButton;
@@ -151,6 +152,32 @@ private:
     QPlainTextEdit* text_ = nullptr;
     QCheckBox* autoSize_ = nullptr;
 };
+/// «Картинка»: файл изображения (PNG/JPEG/SVG) и способ вписывания в рамку
+/// рисунка.  Байты картинки встраиваются в макет — так же хранит их платформа,
+/// а не ссылкой на файл.
+class MxlPictureDialog : public QDialog {
+    Q_OBJECT
+
+public:
+    explicit MxlPictureDialog(QWidget* parent = nullptr);
+
+    /// Выбранный файл; пусто — файл не выбран.
+    QString filePath() const;
+    /// Байты выбранного файла; пусто, если файл не читается.
+    QByteArray data() const;
+    /// 0 — реальный размер, 1 — растянуть по рамке (значения поля макета).
+    int pictureSize() const;
+
+private:
+    void chooseFile();
+    void updatePreview();
+
+    QLineEdit* path_ = nullptr;
+    QLabel* preview_ = nullptr;
+    QRadioButton* stretch_ = nullptr;
+    QRadioButton* real_ = nullptr;
+};
+
 /// «Заполнение ячейки»: текст / параметр / шаблон, расшифровка.  Смысл макета
 /// печати именно здесь (§5.6).
 class MxlFillDialog : public QDialog {

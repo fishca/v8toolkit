@@ -10,13 +10,19 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QFile>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QImage>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPixmap>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QRadioButton>
 #include <QRgb>
 #include <QSpinBox>
@@ -935,6 +941,101 @@ QString MxlDrawingDialog::text() const {
 
 bool MxlDrawingDialog::autoSize() const {
     return autoSize_->isChecked();
+}
+
+MxlPictureDialog::MxlPictureDialog(QWidget* parent) : QDialog(parent) {
+    setWindowTitle(QStringLiteral("Картинка"));
+    setModal(true);
+    setMinimumWidth(430);
+    auto* layout = new QVBoxLayout(this);
+
+    auto* fileRow = new QHBoxLayout();
+    path_ = new QLineEdit(this);
+    path_->setReadOnly(true);
+    path_->setPlaceholderText(QStringLiteral("Файл не выбран"));
+    fileRow->addWidget(path_, 1);
+    auto* choose = new QPushButton(QStringLiteral("Выбрать…"), this);
+    fileRow->addWidget(choose);
+    layout->addWidget(new QLabel(QStringLiteral("Изображение:"), this));
+    layout->addLayout(fileRow);
+
+    preview_ = new QLabel(this);
+    preview_->setAlignment(Qt::AlignCenter);
+    preview_->setMinimumHeight(120);
+    preview_->setFrameShape(QFrame::StyledPanel);
+    layout->addWidget(preview_);
+
+    layout->addWidget(new QLabel(QStringLiteral("Вписать в рамку:"), this));
+    stretch_ = new QRadioButton(QStringLiteral("Растянуть"), this);
+    real_ = new QRadioButton(QStringLiteral("Реальный размер"), this);
+    stretch_->setChecked(true);
+    layout->addWidget(stretch_);
+    layout->addWidget(real_);
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    connect(choose, &QPushButton::clicked, this, [this] { chooseFile(); });
+    connect(buttons, &QDialogButtonBox::accepted, this, [this] {
+        if (data().isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("Картинка"),
+                                 QStringLiteral("Файл изображения не выбран или не читается."));
+            return;
+        }
+        accept();
+    });
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    layout->addWidget(buttons);
+    updatePreview();
+}
+
+void MxlPictureDialog::chooseFile() {
+    const QString file = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Картинка"), QString(),
+        QStringLiteral("Изображения (*.png *.jpg *.jpeg *.bmp *.gif *.svg);;Все файлы (*.*)"));
+    if (file.isEmpty()) {
+        return;
+    }
+    path_->setText(file);
+    updatePreview();
+}
+
+void MxlPictureDialog::updatePreview() {
+    const QByteArray bytes = data();
+    if (bytes.isEmpty()) {
+        preview_->setPixmap(QPixmap());
+        preview_->setText(QStringLiteral("Предпросмотр"));
+        return;
+    }
+    QPixmap picture;
+    const QImage image = QImage::fromData(bytes);
+    if (!image.isNull()) {
+        picture = QPixmap::fromImage(image);
+    }
+    if (picture.isNull()) {
+        preview_->setPixmap(QPixmap());
+        preview_->setText(QStringLiteral("Предпросмотр недоступен: %1 байт").arg(bytes.size()));
+        return;
+    }
+    preview_->setPixmap(picture.scaled(400, 180, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+}
+
+QString MxlPictureDialog::filePath() const {
+    return path_->text();
+}
+
+QByteArray MxlPictureDialog::data() const {
+    const QString file = path_->text();
+    if (file.isEmpty()) {
+        return QByteArray();
+    }
+    QFile stream(file);
+    if (!stream.open(QIODevice::ReadOnly)) {
+        return QByteArray();
+    }
+    return stream.readAll();
+}
+
+int MxlPictureDialog::pictureSize() const {
+    return real_->isChecked() ? 0 : 1;
 }
 
 } // namespace v8::mxledit

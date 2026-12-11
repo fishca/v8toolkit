@@ -77,9 +77,16 @@ std::vector<std::uint8_t> syntheticMxl() {
     return withBody(moxcelHeader(8, 1, 12, true), syntheticBody());
 }
 
-// Документ с графическим объектом-картинкой и таблицей картинок после цветов:
-// проверяет разбор drawings и base64-декодирование изображений.
+// Документ с рисунком-картинкой: форма записей замерена на макетах БП.
 std::u16string pictureBody() {
+    return mxl_test::pictureBody();
+}
+
+// Макет, где на картинку ссылается не рисунок, а примечание ячейки: в файле
+// есть таблица картинок со ссылкой на картинку платформы, а вида «картинка»
+// среди рисунков нет.  Такая таблица тоже должна читаться: иначе добавление
+// картинки в макет потеряет существующие.
+std::u16string referencedPictureBody() {
     return std::u16string(
         u"{8,1,12,"
         u"{0},{0},{0},{0},{0},{0},{0},{0},{0},{0},{0},{0},"
@@ -90,13 +97,11 @@ std::u16string pictureBody() {
         u"1,"
         u"0,"
         u"0,"
-        u"0,1," // графические объекты: один
-        u"{{2,1,{\"S\",\"подпись\"}},5,0,0,0,0,1,1,0,0,0,1},"
-        // таблицы форматов, шрифтов, цветов и картинок
+        u"0,0,"
         u"1,{0},"
         u"1,{7,0,575,100,0,0,0,400},"
         u"1,{3,0,{255}},"
-        u"1,{{#base64:QUJD}}"
+        u"1,{4,1,{0,fba4d196-f561-4c8a-8b55-f1b01723c64e},,-1,-1,1,0,}"
         u"}");
 }
 
@@ -359,21 +364,66 @@ V8_TEST(mxl_parses_drawings_and_pictures) {
     CHECK_EQ(document.drawings.size(), 1u);
     const v8::mxl::Drawing& drawing = document.drawings.at(0);
     CHECK_EQ(drawing.kind, v8::mxl::DrawingKind::Picture);
-    CHECK_EQ(drawing.text, u"подпись");
-    CHECK_EQ(drawing.colStart, 0);
-    CHECK_EQ(drawing.rowStart, 0);
-    CHECK_EQ(drawing.colEnd, 1);
-    CHECK_EQ(drawing.rowEnd, 1);
-    // Поле после номера рисунка — признак авторасширения (замер платформы
-    // 8.3.27), а не индекс картинки: индекс в записи рисунка не измерен, и
-    // нетронутый рисунок переносится сырой записью.
-    CHECK_EQ(drawing.id, 0);
-    CHECK(drawing.autoSize);
-    CHECK_EQ(drawing.picture, -1);
+    CHECK_EQ(drawing.text, u"");
+    CHECK_EQ(drawing.colStart, 1);
+    CHECK_EQ(drawing.rowStart, 31);
+    CHECK_EQ(drawing.colEnd, 32);
+    CHECK_EQ(drawing.rowEnd, 86);
+    CHECK_EQ(drawing.offsetLeft, 27);
+    CHECK_EQ(drawing.offsetTop, 39);
+    CHECK_EQ(drawing.offsetRight, 42);
+    CHECK_EQ(drawing.offsetBottom, 0);
+    // Хвост записи картинки замерен на макетах БП: номер рисунка, индекс
+    // картинки, способ вписывания, авторасширение.
+    CHECK_EQ(drawing.id, 5);
+    CHECK_EQ(drawing.picture, 1);
+    CHECK_EQ(drawing.pictureSize, 1);
+    CHECK(!drawing.autoSize);
 
     CHECK_EQ(document.pictures.size(), 1u);
     const std::vector<std::uint8_t> expected = {0x41, 0x42, 0x43}; // base64 "QUJD" = "ABC"
-    CHECK(document.pictures.at(0) == expected);
+    CHECK(document.pictures.at(0).data == expected);
+    CHECK(document.pictures.at(0).ref.empty());
+    // Таблица картинок идёт сразу за таблицей цветов — на это место писатель
+    // вставляет её в макете, где картинок ещё не было.
+    CHECK(document.layout.pictures.found());
+    CHECK_EQ(document.layout.pictures.begin, document.layout.colors.end);
+}
+
+V8_TEST(mxl_reads_picture_table_without_picture_drawings) {
+    // Картинка нужна примечанию ячейки, а не рисунку: таблица картинок в файле
+    // есть, вида «картинка» среди рисунков нет.  Таблица обязана читаться —
+    // иначе добавление картинки потеряет существующую.
+    v8::mxl::Document document;
+    CHECK(v8::mxl::parseBytes(withBody(moxcelHeader(8, 1, 12, true), referencedPictureBody()),
+                              &document, nullptr));
+    CHECK_EQ(document.drawings.size(), 0u);
+    CHECK_EQ(document.pictures.size(), 1u);
+    CHECK(document.pictures.at(0).data.empty());
+    CHECK_EQ(document.pictures.at(0).ref, u"fba4d196-f561-4c8a-8b55-f1b01723c64e");
+    CHECK(document.layout.pictures.found());
+}
+
+V8_TEST(mxl_reads_format_mask_with_high_bit) {
+    // Маска формата — 32-битное число: у макетов БП встречается установленный
+    // старший бит (2147483807), и как int он отрицательный.  Таблица форматов
+    // с такой записью должна читаться, а не теряться целиком.
+    std::u16string body = pictureBody();
+    const std::u16string emptyFormats = u"1,{0},";
+    const std::size_t at = body.find(emptyFormats);
+    CHECK(at != std::u16string::npos);
+    body.replace(at, emptyFormats.size(), u"1,{2147483807,1,0,0,0,0,72,1},");
+
+    v8::mxl::Document document;
+    CHECK(v8::mxl::parseBytes(withBody(moxcelHeader(8, 1, 12, true), body), &document, nullptr));
+    CHECK_EQ(document.formats.size(), 1u);
+    const v8::mxl::CellFormat* format = document.formatAt(1);
+    CHECK(format != nullptr);
+    CHECK_EQ(format->rawFlags, 2147483807u);
+    CHECK(format->hasRawBit(31));
+    CHECK(format->hasRawBit(0));
+    CHECK_EQ(format->rawBitValue(31), 1);
+    CHECK_EQ(format->rawValues.size(), 7u);
 }
 
 V8_TEST(mxl_lookup_helpers) {
@@ -549,7 +599,11 @@ V8_TEST(mxl_records_where_blocks_are) {
     CHECK(layout.lines.found());
     CHECK(layout.namedAreas.found());
     CHECK(layout.printSettings.found());
-    CHECK(!layout.pictures.found()); // картинок нет
+    // Таблица картинок пуста, но её место — одиночный ноль сразу за цветами —
+    // запоминается: туда встанет первая картинка.
+    CHECK(layout.pictures.found());
+    CHECK_EQ(layout.pictures.size(), 1);
+    CHECK_EQ(layout.pictures.begin, layout.colors.end);
 
     // Блоки не наезжают друг на друга: в замере таблица линий стоит до строк.
     std::vector<v8::mxl::Block> found;

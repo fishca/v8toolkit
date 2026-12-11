@@ -50,6 +50,24 @@ bool intAt(const TextNode& list, std::size_t index, int* value) {
     return nodeInt(childAt(list, index), value);
 }
 
+// Маска формата — 32-битное число: у платформы встречается установленный
+// старший бит (запись `{2147483807,…}`), а как int это уже отрицательное
+// значение.  Поэтому маска читается отдельно, без проверки на int.
+bool maskValue(const TextNode* node, std::uint32_t* mask) {
+    if (node == nullptr) {
+        return false;
+    }
+    bool ok = false;
+    const std::int64_t parsed = node->toInteger(&ok);
+    if (!ok || parsed < 0 || parsed > 4294967295LL) {
+        return false;
+    }
+    if (mask != nullptr) {
+        *mask = static_cast<std::uint32_t>(parsed);
+    }
+    return true;
+}
+
 int intOr(const TextNode& list, std::size_t index, int fallback = 0) {
     int value = fallback;
     return intAt(list, index, &value) ? value : fallback;
@@ -290,17 +308,18 @@ bool columnGroupFromValue(const TextNode& node, ColumnGroup* group) {
 
 CellFormat formatFromValue(const TextNode& node) {
     CellFormat format;
-    int flags = 0;
-    if (!node.isList() || !nodeInt(childAt(node, 0), &flags) || flags < 0) {
+    std::uint32_t flags = 0;
+    if (!node.isList() || !maskValue(childAt(node, 0), &flags)) {
         return format;
     }
-    format.rawFlags = static_cast<std::uint32_t>(flags);
+    format.rawFlags = flags;
 
     std::size_t valueIndex = 1;
-    // flags — неотрицательный int, поэтому биты выше 30 в нём невозможны.
-    for (int bit = 0; bit <= 30; ++bit) {
-        const std::uint32_t mask = std::uint32_t{1} << bit;
-        if ((static_cast<std::uint32_t>(flags) & mask) == 0) {
+    // У формата платформы бывает установлен и старший бит (31): маска читается
+    // как 32-битное число, а не как int.
+    for (int bit = 0; bit < 32; ++bit) {
+        const std::uint32_t mask = std::uint32_t{1} << static_cast<unsigned>(bit);
+        if ((flags & mask) == 0) {
             continue;
         }
         int value = 0;
@@ -658,11 +677,18 @@ bool drawingFromValue(const TextNode& node, Drawing* drawing) {
     parsed.offsetRight = std::max(0, intOr(node, 8, 0));
     parsed.offsetBottom = std::max(0, intOr(node, 9, 0));
     parsed.id = std::max(0, intOr(node, 10, 0));
-    // Поле после номера рисунка — авторасширение (замер: у надписи 1, у линии
-    // и прямоугольника 0).  Индекс картинки модель пока не знает: у рисунков
-    // вида «картинка» он не измерен, а нетронутый рисунок писатель переносит
-    // записью `raw` целиком.
-    parsed.autoSize = intOr(node, 11, 0) != 0;
+    // Хвост записи рисунка.  У линии, прямоугольника и надписи последнее поле —
+    // авторасширение (`{…,id,autoSize}`); у картинки между номером и
+    // авторасширением стоят индекс картинки и способ вписывания.  Замер
+    // платформы 8.3.27 на макетах БП: `{…,5,1,1,0}` — номер 5, картинка 1,
+    // растянуть (1), без авторасширения; у штрихкода способ 0 (реальный размер).
+    if (parsed.kind == DrawingKind::Picture) {
+        parsed.picture = intOr(node, 11, -1);
+        parsed.pictureSize = intOr(node, 12, 1);
+        parsed.autoSize = intOr(node, 13, 0) != 0;
+    } else {
+        parsed.autoSize = intOr(node, 11, 0) != 0;
+    }
     *drawing = std::move(parsed);
     return true;
 }
@@ -744,7 +770,29 @@ bool decodeBase64Value(std::u16string_view value, std::vector<std::uint8_t>* res
     return decodeBase64(compact, result);
 }
 
-bool pictureFromValue(const TextNode& node, std::vector<std::uint8_t>* data) {
+bool isGuidText(std::u16string_view value) {
+    if (value.size() != 36) {
+        return false;
+    }
+    for (std::size_t i = 0; i < value.size(); ++i) {
+        const char16_t ch = value[i];
+        const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+        if (dash) {
+            if (ch != u'-') {
+                return false;
+            }
+            continue;
+        }
+        const bool hex = (ch >= u'0' && ch <= u'9') || (ch >= u'a' && ch <= u'f') ||
+                         (ch >= u'A' && ch <= u'F');
+        if (!hex) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool pictureFromValue(const TextNode& node, Picture* picture) {
     if (!node.isList()) {
         return false;
     }
@@ -768,21 +816,39 @@ bool pictureFromValue(const TextNode& node, std::vector<std::uint8_t>* data) {
         if (allScalar && hasBase64) {
             std::vector<std::uint8_t> decoded;
             if (decodeBase64Value(joined, &decoded)) {
-                *data = std::move(decoded);
+                picture->data = std::move(decoded);
                 return true;
             }
         }
         std::vector<std::uint8_t> nested;
-        if (pictureFromValue(field, &nested)) {
-            *data = std::move(nested);
+        if (pictureFromValue(field, picture)) {
             return true;
+        }
+    }
+    // Байтов нет — запись может ссылаться на картинку платформы: в замере это
+    // GUID в списке `{0,<guid>}` (ссылка `v8ui:…` разрешена движком в GUID).
+    for (const TextNode& field : node.children) {
+        if (!field.isList()) {
+            continue;
+        }
+        for (const TextNode& item : field.children) {
+            if (!item.isScalar()) {
+                continue;
+            }
+            const std::u16string value = v8::base::trim(item.value);
+            if (startsWith(value, u"v8ui:") || isGuidText(value)) {
+                picture->ref = value;
+                return true;
+            }
         }
     }
     return false;
 }
 
-bool findPictureTable(const TextNode& root, std::size_t start,
-                      std::vector<std::vector<std::uint8_t>>* pictures, Block* block) {
+
+
+bool findPictureTable(const TextNode& root, std::size_t start, std::vector<Picture>* pictures,
+                      Block* block) {
     for (std::size_t i = start; i + 1 < root.children.size(); ++i) {
         int count = 0;
         if (!intAt(root, i, &count) || count <= 0 || count > 1000) {
@@ -794,19 +860,18 @@ bool findPictureTable(const TextNode& root, std::size_t start,
         }
 
         bool anyPicture = false;
-        std::vector<std::vector<std::uint8_t>> parsed;
+        std::vector<Picture> parsed;
         parsed.reserve(countSize);
         for (std::size_t k = 0; k < countSize; ++k) {
             const TextNode& entry = root.children[i + 1 + k];
-            if (!entry.isList()) {
-                anyPicture = false;
-                break;
+            Picture picture;
+            if (entry.isList()) {
+                picture.raw = compactText(entry);
+                if (pictureFromValue(entry, &picture)) {
+                    anyPicture = true;
+                }
             }
-            std::vector<std::uint8_t> data;
-            if (pictureFromValue(entry, &data)) {
-                anyPicture = true;
-            }
-            parsed.push_back(std::move(data));
+            parsed.push_back(std::move(picture));
         }
         if (anyPicture) {
             *pictures = std::move(parsed);
@@ -1121,8 +1186,8 @@ bool findFormatAndFontTables(const TextNode& root, std::size_t start,
         bool formatsOk = true;
         for (std::size_t k = 0; k < countSize; ++k) {
             const TextNode& entry = root.children[i + 1 + k];
-            int tag = 0;
-            if (!entry.isList() || !nodeInt(childAt(entry, 0), &tag)) {
+            std::uint32_t mask = 0;
+            if (!entry.isList() || !maskValue(childAt(entry, 0), &mask)) {
                 formatsOk = false;
                 break;
             }
@@ -1203,15 +1268,15 @@ bool findFormatTableAlone(const TextNode& root, std::size_t start,
         bool anyMask = false;
         for (std::size_t k = 0; k < countSize; ++k) {
             const TextNode& entry = root.children[i + 1 + k];
-            int mask = 0;
+            std::uint32_t mask = 0;
             if (!entry.isList() || entry.children.empty() ||
-                !nodeInt(childAt(entry, 0), &mask) || mask < 0) {
+                !maskValue(childAt(entry, 0), &mask)) {
                 ok = false;
                 break;
             }
             int bits = 0;
-            for (int bit = 0; bit < 31; ++bit) {
-                bits += (mask >> bit) & 1;
+            for (int bit = 0; bit < 32; ++bit) {
+                bits += static_cast<int>((mask >> static_cast<unsigned>(bit)) & 1u);
             }
             if (entry.children.size() != static_cast<std::size_t>(bits) + 1) {
                 ok = false;
@@ -1220,8 +1285,12 @@ bool findFormatTableAlone(const TextNode& root, std::size_t start,
             // Значения формата — целые числа. У цвета на месте значения список,
             // и без этой проверки таблица цветов выглядит как таблица форматов.
             for (std::size_t value = 1; value < entry.children.size(); ++value) {
-                int ignored = 0;
-                if (!nodeInt(childAt(entry, value), &ignored)) {
+                const TextNode* item = childAt(entry, value);
+                bool numeric = false;
+                if (item != nullptr) {
+                    item->toInteger(&numeric);
+                }
+                if (!numeric) {
                     ok = false;
                     break;
                 }
@@ -1496,16 +1565,21 @@ void parseTail(const TextNode& root, std::size_t start, Document* document) {
     std::vector<Color> colors;
     if (findColorTable(root, afterTables, &colors, &layout.colors)) {
         document->colors = std::move(colors);
-        const bool hasPictures =
-            std::any_of(document->drawings.cbegin(), document->drawings.cend(),
-                        [](const Drawing& drawing) {
-                            return drawing.kind == DrawingKind::Picture;
-                        });
-        if (hasPictures) {
-            std::vector<std::vector<std::uint8_t>> pictures;
-            const std::size_t afterColors = static_cast<std::size_t>(layout.colors.end);
-            if (findPictureTable(root, afterColors, &pictures, &layout.pictures)) {
-                document->pictures = std::move(pictures);
+        // Таблица картинок идёт сразу за цветами.  Ищем её и без рисунков вида
+        // «картинка»: на картинки ссылаются ещё и примечания к ячейкам, а
+        // писателю нужно место блока, чтобы добавить картинку в лист.  Пустая
+        // таблица — одиночный `0` на том же месте; его тоже запоминаем, иначе
+        // вставка картинки оставит лишний ноль и платформа не прочтёт файл.
+        std::vector<Picture> pictures;
+        const std::size_t afterColors = static_cast<std::size_t>(layout.colors.end);
+        if (afterColors < root.children.size() &&
+            findPictureTable(root, afterColors, &pictures, &layout.pictures)) {
+            document->pictures = std::move(pictures);
+        } else if (afterColors < root.children.size()) {
+            int empty = 0;
+            if (intAt(root, afterColors, &empty) && empty == 0) {
+                layout.pictures.set(static_cast<int>(afterColors),
+                                    static_cast<int>(afterColors) + 1);
             }
         }
     }

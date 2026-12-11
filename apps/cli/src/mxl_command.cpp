@@ -588,7 +588,7 @@ SummaryCounts countDocument(const v8::mxl::Document& document) {
         }
     }
     for (const v8::mxl::CellFormat& format : document.formats) {
-        for (int bit = 0; bit <= 30; ++bit) {
+        for (int bit = 0; bit < 32; ++bit) {
             const bool known = bit <= 14 || bit == 18 || bit == 21 || bit == 24;
             if (!known && format.hasRawBit(bit)) {
                 ++counts.unknownBits;
@@ -650,7 +650,9 @@ void printSummaryText(const v8::mxl::Document& document, MxlOutput* output) {
                  numberText(static_cast<std::int64_t>(document.merges.size())) +
                  u", линий: " + numberText(static_cast<std::int64_t>(document.lines.size())) +
                  u", объектов: " +
-                 numberText(static_cast<std::int64_t>(document.drawings.size())));
+                 numberText(static_cast<std::int64_t>(document.drawings.size())) +
+                 u", картинок: " +
+                 numberText(static_cast<std::int64_t>(document.pictures.size())));
     output->line(u"Незнакомых битов формата: " + numberText(counts.unknownBits) +
                  u", мест блоков: " + numberText(document.layout.children));
     output->line(u"Колонок в раскладке: " +
@@ -670,6 +672,7 @@ void printSummaryText(const v8::mxl::Document& document, MxlOutput* output) {
                  blockText(u"шрифты", layout.fonts) + u", " +
                  blockText(u"ф.данных", layout.dataFormats) + u", " +
                  blockText(u"цвета", layout.colors) + u", " +
+                 blockText(u"картинки", layout.pictures) + u", " +
                  blockText(u"линии", layout.lines) + u", " +
                  blockText(u"области", layout.namedAreas) + u", " +
                  blockText(u"печать", layout.printSettings));
@@ -715,6 +718,7 @@ void printSummaryJson(const v8::mxl::Document& document, std::u16string_view fil
     json += ",\"merges\":" + std::to_string(document.merges.size());
     json += ",\"lines\":" + std::to_string(document.lines.size());
     json += ",\"drawings\":" + std::to_string(document.drawings.size());
+    json += ",\"pictures\":" + std::to_string(document.pictures.size());
     json += ",\"unknownFormatBits\":" + std::to_string(counts.unknownBits);
     json += ",\"areas\":[";
     for (std::size_t i = 0; i < document.namedAreas.size(); ++i) {
@@ -2197,7 +2201,9 @@ int runDrawing(const std::vector<std::string>& tokens, MxlOutput* output) {
                         ",\"format\":" + std::to_string(drawing.format) +
                         ",\"id\":" + std::to_string(drawing.id) + ",\"autoSize\":" +
                         (drawing.autoSize ? "true" : "false") + ",\"text\":" +
-                        jsonString(drawing.text) + "}";
+                        jsonString(drawing.text) + ",\"picture\":" +
+                        std::to_string(drawing.picture) + ",\"pictureSize\":" +
+                        std::to_string(drawing.pictureSize) + "}";
             }
             json += "]}";
             output->line(fromUtf8(json));
@@ -2213,6 +2219,13 @@ int runDrawing(const std::vector<std::string>& tokens, MxlOutput* output) {
                 if (!drawing.text.empty()) {
                     line += u", текст: " + drawing.text;
                 }
+                if (drawing.kind == v8::mxl::DrawingKind::Picture) {
+                    line += u", картинка " + numberText(drawing.picture);
+                    if (const v8::mxl::Picture* picture = document.pictureAt(drawing.picture)) {
+                        line += picture->ref.empty() ? u" (встроенная)" : u" (ссылка)";
+                    }
+                    line += drawing.pictureSize == 0 ? u", реальный размер" : u", растянуть";
+                }
                 output->line(line);
             }
         }
@@ -2224,7 +2237,9 @@ int runDrawing(const std::vector<std::string>& tokens, MxlOutput* output) {
         return kUsage;
     }
     if (!parseArguments(rest, {"dry-run", "no-backup", "rebuild", "json", "auto-size"},
-                        {"out", "kind", "range", "text", "index", "format"}, &parsed, &error)) {
+                        {"out", "kind", "range", "text", "index", "format", "picture",
+                         "picture-size"},
+                        &parsed, &error)) {
         output->error(error);
         return kUsage;
     }
@@ -2281,10 +2296,15 @@ int runDrawing(const std::vector<std::string>& tokens, MxlOutput* output) {
     }
     v8::mxl::Drawing drawing;
     if (action == "add") {
-        const std::optional<std::string> kindText = parsed.get("kind");
-        if (!kindText.has_value() || !drawingKindFromText(*kindText, &drawing.kind)) {
-            output->error(u"Не задан вид рисунка (--kind rectangle|text|line)");
-            return kUsage;
+        if (parsed.has("picture")) {
+            drawing.kind = v8::mxl::DrawingKind::Picture;
+        } else {
+            const std::optional<std::string> kindText = parsed.get("kind");
+            if (!kindText.has_value() || !drawingKindFromText(*kindText, &drawing.kind)) {
+                output->error(u"Не задан вид рисунка (--kind rectangle|text|line|picture "
+                              u"или --picture <файл>)");
+                return kUsage;
+            }
         }
     } else {
         if (index > static_cast<int>(document.drawings.size())) {
@@ -2321,6 +2341,32 @@ int runDrawing(const std::vector<std::string>& tokens, MxlOutput* output) {
     }
     if (parsed.has("auto-size")) {
         drawing.autoSize = true;
+    }
+    if (action == "add" && parsed.has("picture")) {
+        std::vector<std::uint8_t> pictureBytes;
+        if (!readFileBytes(pathFromUtf8(*parsed.get("picture")), &pictureBytes, &error)) {
+            output->error(error);
+            return kFailure;
+        }
+        const int pictureIndex = loaded.session.addPicture(std::move(pictureBytes), &error);
+        if (pictureIndex <= 0) {
+            output->error(error);
+            return kFailure;
+        }
+        drawing.kind = v8::mxl::DrawingKind::Picture;
+        drawing.picture = pictureIndex;
+        drawing.pictureSize = 1; // по умолчанию растянуть по выделению
+        if (const std::optional<std::string> size = parsed.get("picture-size");
+            size.has_value()) {
+            if (*size == "real" || *size == "реальный") {
+                drawing.pictureSize = 0;
+            } else if (*size == "stretch" || *size == "растянуть") {
+                drawing.pictureSize = 1;
+            } else {
+                output->error(u"Способ вписывания: real|stretch, а не " + fromUtf8(*size));
+                return kUsage;
+            }
+        }
     }
     if (action == "add") {
         if (!loaded.session.addDrawing(drawing, &error)) {
@@ -2365,6 +2411,7 @@ void printUsage(MxlOutput* output) {
                  u"[--rows 1:3|--cols A:C|--range A1:C3] | remove --name Имя");
     output->line(u"  v8tool mxl drawing <файл.mxl> list [--json] | add --kind "
                  u"rectangle|text|line --range A1:C3 [--text \"…\"] [--format N] [--auto-size] | "
+                 u"add --picture <картинка.png> --range A1:C3 [--picture-size real|stretch] | "
                  u"remove --index N | move --index N --range A1:C3");
     output->line(u"  v8tool mxl print <файл.mxl> [--page A4] [--landscape|--portrait] "
                  u"[--scale 80] [--margins 10,10,10,10] [--header 10] [--footer 10]");

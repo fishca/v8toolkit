@@ -57,6 +57,9 @@ RootLayout emptyLayout() {
     layout.fonts.set(44, 45);
     layout.dataFormats.set(45, 46);
     layout.colors.set(48, 51);
+    // Пустая таблица картинок — одиночный `0` сразу за цветами: у платформы
+    // это место блока, и добавленная картинка заменяет этот ноль.
+    layout.pictures.set(51, 52);
     layout.children = 65;
     return layout;
 }
@@ -142,7 +145,13 @@ TextNode cellNode(const Cell& cell) {
 
 TextNode formatNode(const CellFormat& format) {
     std::vector<TextNode> fields;
-    fields.push_back(number(static_cast<int>(format.rawFlags)));
+    // Маска — 32-битное число: старший бит в записи платформы — это
+    // 2147483648…4294967295, а не отрицательное int.
+    const std::string maskText = std::to_string(static_cast<std::uint32_t>(format.rawFlags));
+    TextNode mask;
+    mask.kind = TextNode::Kind::Value;
+    mask.value = std::u16string(maskText.begin(), maskText.end());
+    fields.push_back(std::move(mask));
     for (const int value : format.rawValues) {
         if (value == CellFormat::kUnparsedValue) {
             // Нечисловое значение маски модель не воспроизводит; такой формат
@@ -190,6 +199,74 @@ TextNode colorNode(const Color& color) {
     }
     return list({number(3), number(color.rawKind),
                  list({number(static_cast<int>(color.rawValue))})});
+}
+
+// Значащая строка без кавычек: `#base64:…` и GUID платформа пишет как
+// значение, а не как строку.
+TextNode valueText(std::u16string_view value) {
+    TextNode node;
+    node.kind = TextNode::Kind::Value;
+    node.value = std::u16string(value);
+    return node;
+}
+
+std::u16string base64Encode(const std::vector<std::uint8_t>& data) {
+    static constexpr char16_t kAlphabet[] =
+        u"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::u16string out;
+    out.reserve((data.size() + 2) / 3 * 4);
+    std::size_t i = 0;
+    while (i + 3 <= data.size()) {
+        const std::uint32_t chunk = (static_cast<std::uint32_t>(data[i]) << 16) |
+                                    (static_cast<std::uint32_t>(data[i + 1]) << 8) |
+                                    static_cast<std::uint32_t>(data[i + 2]);
+        out.push_back(kAlphabet[(chunk >> 18) & 0x3Fu]);
+        out.push_back(kAlphabet[(chunk >> 12) & 0x3Fu]);
+        out.push_back(kAlphabet[(chunk >> 6) & 0x3Fu]);
+        out.push_back(kAlphabet[chunk & 0x3Fu]);
+        i += 3;
+    }
+    const std::size_t rest = data.size() - i;
+    if (rest == 1) {
+        const std::uint32_t chunk = static_cast<std::uint32_t>(data[i]) << 16;
+        out.push_back(kAlphabet[(chunk >> 18) & 0x3Fu]);
+        out.push_back(kAlphabet[(chunk >> 12) & 0x3Fu]);
+        out.append(u"==");
+    } else if (rest == 2) {
+        const std::uint32_t chunk = (static_cast<std::uint32_t>(data[i]) << 16) |
+                                    (static_cast<std::uint32_t>(data[i + 1]) << 8);
+        out.push_back(kAlphabet[(chunk >> 18) & 0x3Fu]);
+        out.push_back(kAlphabet[(chunk >> 12) & 0x3Fu]);
+        out.push_back(kAlphabet[(chunk >> 6) & 0x3Fu]);
+        out.push_back(u'=');
+    }
+    return out;
+}
+
+// Запись таблицы картинок.  Замер платформы 8.3.27 на макетах БП: встроенная
+// картинка — `{4,3,{0},"",-1,-1,0,{ {#base64:<данные>} },0,""}` — данные лежат
+// двумя уровнями списков, за ними ещё два поля.  Один уровень и отсутствие
+// хвоста платформа не принимает («Ошибка формата потока»).  Ссылка на картинку
+// платформы — `{4,1,{0,<guid>},,-1,-1,1,0,}`; нетронутая запись выкладывается
+// как пришла, собирать её моделью незачем.
+TextNode pictureNode(const Picture& picture) {
+    TextNode raw;
+    if (!picture.edited && !picture.raw.empty() && parseRecord(picture.raw, &raw)) {
+        return raw;
+    }
+    std::vector<TextNode> fields;
+    fields.push_back(number(4));
+    fields.push_back(number(3));
+    fields.push_back(list({number(0)}));
+    fields.push_back(text(u""));
+    fields.push_back(number(-1));
+    fields.push_back(number(-1));
+    fields.push_back(number(0));
+    fields.push_back(
+        list({list({valueText(u"#base64:" + base64Encode(picture.data))})}));
+    fields.push_back(number(0));
+    fields.push_back(text(u""));
+    return list(std::move(fields));
 }
 
 TextNode groupNode(const ColumnGroup& group, int tag) {
@@ -292,6 +369,15 @@ Children colorsChildren(const Document& document) {
     return children;
 }
 
+Children picturesChildren(const Document& document) {
+    Children children;
+    children.push_back(number(static_cast<int>(document.pictures.size())));
+    for (const Picture& picture : document.pictures) {
+        children.push_back(pictureNode(picture));
+    }
+    return children;
+}
+
 Children mergesChildren(const Document& document) {
     // Объединения — один ребёнок корня: {<число>, <запись>, …}.
     std::vector<TextNode> record;
@@ -364,6 +450,14 @@ TextNode drawingNode(const Drawing& drawing, int id) {
     fields.push_back(number(drawing.offsetRight));
     fields.push_back(number(drawing.offsetBottom));
     fields.push_back(number(id));
+    if (drawing.kind == DrawingKind::Picture) {
+        // У картинки между номером и авторасширением стоят индекс в таблице
+        // картинок и способ вписывания (замер платформы 8.3.27):
+        // `{{0,71},5,1,31,27,39,32,86,42,0,5,1,1,0}` — номер 5, картинка 1,
+        // растянуть (1), без авторасширения.
+        fields.push_back(number(drawing.picture > 0 ? drawing.picture : 0));
+        fields.push_back(number(drawing.pictureSize));
+    }
     fields.push_back(number(drawing.autoSize ? 1 : 0));
     return list(std::move(fields));
 }
@@ -525,6 +619,22 @@ std::u16string buildBody(const Document& document, std::u16string* error) {
     replacements.push_back({layout.fonts, fontsChildren(document)});
     replacements.push_back({layout.dataFormats, dataFormatsChildren(document)});
     replacements.push_back({layout.colors, colorsChildren(document)});
+    // Таблица картинок меняется только правкой: нетронутый блок переносится из
+    // исходного дерева.  Место — сразу за цветами; в макете без картинок блока
+    // нет, и он вставляется на это место.
+    if (document.picturesEdited) {
+        if (layout.pictures.found()) {
+            replacements.push_back({layout.pictures, picturesChildren(document)});
+        } else if (!document.pictures.empty()) {
+            if (!layout.colors.found()) {
+                fail(error, u"В макете не найдено место таблицы картинок");
+                return std::u16string();
+            }
+            Block afterColors;
+            afterColors.set(layout.colors.end, layout.colors.end);
+            replacements.push_back({afterColors, picturesChildren(document)});
+        }
+    }
     replacements.push_back({layout.merges, mergesChildren(document)});
     replacements.push_back({layout.drawings, drawingsChildren(document)});
     replacements.push_back({layout.lines, linesChildren(document)});

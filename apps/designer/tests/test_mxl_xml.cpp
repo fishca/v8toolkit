@@ -220,11 +220,63 @@ V8_TEST(mxl_xml_parse_platform_dump) {
         CHECK(document.namedAreas.front().left == -1);
         CHECK(document.namedAreas.front().right == -1);
     }
-    // Рисунок в модель не переносится, но о нём сообщается.
-    CHECK(warnings.size() == 1u);
-    if (!warnings.empty()) {
-        CHECK(warnings.front().find(u"Рисунки") != std::u16string::npos);
+    // Рисунок переносится в модель: вид читается, координат в фикстуре нет.
+    CHECK(document.drawings.size() == 1u);
+    if (document.drawings.size() == 1u) {
+        CHECK(document.drawings.front().kind == v8::mxl::DrawingKind::Text);
+        CHECK(document.drawings.front().colStart == 0);
     }
+    CHECK(warnings.empty());
+}
+
+V8_TEST(mxl_xml_parses_drawings_and_pictures) {
+    constexpr char16_t kPictureXml[] = uR"XML(<?xml version="1.0" encoding="UTF-8"?>
+<document xmlns="http://v8.1c.ru/8.2/data/spreadsheet"
+          xmlns:v8="http://v8.1c.ru/8.1/data/core">
+	<columns>
+		<size>1</size>
+	</columns>
+	<drawing>
+		<drawingType>Picture</drawingType>
+		<id>5</id>
+		<formatIndex>0</formatIndex>
+		<beginRow>31</beginRow>
+		<beginRowOffset>39</beginRowOffset>
+		<endRow>86</endRow>
+		<endRowOffset>0</endRowOffset>
+		<beginColumn>1</beginColumn>
+		<beginColumnOffset>27</beginColumnOffset>
+		<endColumn>32</endColumn>
+		<endColumnOffset>42</endColumnOffset>
+		<autoSize>false</autoSize>
+		<pictureSize>Stretch</pictureSize>
+		<pictureIndex>1</pictureIndex>
+	</drawing>
+	<picture>
+		<index>0</index>
+		<picture t="false">QUJD</picture>
+	</picture>
+</document>)XML";
+
+    v8::mxl::Document document;
+    std::u16string error;
+    CHECK(v8::mxledit::parseTemplateXml(kPictureXml, &document, nullptr, &error));
+    CHECK(error.empty());
+    CHECK_EQ(document.pictures.size(), 1u);
+    CHECK(document.pictures.front().data == std::vector<std::uint8_t>({0x41, 0x42, 0x43}));
+    CHECK_EQ(document.drawings.size(), 1u);
+    const v8::mxl::Drawing& drawing = document.drawings.front();
+    CHECK_EQ(drawing.kind, v8::mxl::DrawingKind::Picture);
+    CHECK_EQ(drawing.id, 5);
+    CHECK_EQ(drawing.colStart, 1);
+    CHECK_EQ(drawing.rowStart, 31);
+    CHECK_EQ(drawing.colEnd, 32);
+    CHECK_EQ(drawing.rowEnd, 86);
+    CHECK_EQ(drawing.offsetLeft, 27);
+    CHECK_EQ(drawing.offsetTop, 39);
+    CHECK_EQ(drawing.offsetRight, 42);
+    CHECK_EQ(drawing.picture, 1);
+    CHECK_EQ(drawing.pictureSize, 1);
 }
 
 V8_TEST(mxl_xml_rejects_foreign_xml) {

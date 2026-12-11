@@ -181,6 +181,12 @@ void MxlEditor::buildUi() {
                   QStringLiteral("mxlDrawing"));
     connect(drawingButton, &QToolButton::clicked, this, [this] { openDrawingDialog(); });
 
+    auto* pictureButton =
+        addButton(QStringLiteral("Картинка…"),
+                  QStringLiteral("Вставить изображение (PNG, JPEG, SVG) по выделению"),
+                  QStringLiteral("mxlPicture"));
+    connect(pictureButton, &QToolButton::clicked, this, [this] { openPictureDialog(); });
+
     toolbar->addStretch(1);
 
     formatBar_ = new MxlFormatBar(this);
@@ -797,6 +803,18 @@ void MxlEditor::openDrawingDialog() {
     drawing.text = fromQString(dialog.text());
     drawing.autoSize = dialog.autoSize();
     canvas_->insertDrawing(drawing);
+}
+
+void MxlEditor::openPictureDialog() {
+    if (!hasDocument()) {
+        return;
+    }
+    MxlPictureDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    canvas_->insertPicture(dialog.data(), dialog.pictureSize(),
+                           QFileInfo(dialog.filePath()).fileName());
 }
 
 // --- области ----------------------------------------------------------------

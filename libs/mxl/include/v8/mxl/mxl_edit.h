@@ -60,6 +60,8 @@ struct DocumentSnapshot {
     std::vector<ColumnGroup> extraGroups;
     std::vector<std::pair<int, int>> rowGroups;
     std::vector<Drawing> drawings;
+    std::vector<Picture> pictures;
+    bool picturesEdited = false;
 
     bool toEnd() const {
         return lastRow == kToEndOfDocument;
@@ -241,6 +243,20 @@ public:
     int maxDrawingId() const;
     // Проверка границ рисунка: пусто — границы годные.
     static bool validateDrawing(const Drawing& drawing, std::u16string* error);
+
+    // --- картинки -----------------------------------------------------------
+
+    // Добавить картинку в таблицу документа; результат — 1-базный индекс, на
+    // который ссылается `Drawing::picture`.  Пустые байты отклоняются.
+    int addPicture(std::vector<std::uint8_t> data, std::u16string* error);
+    // Заменить байты картинки (рисунки, ссылающиеся на неё, остаются).
+    bool setPicture(int index1based, std::vector<std::uint8_t> data,
+                    std::u16string* error);
+    // Удалить картинку; отказ, если на неё ссылается рисунок.
+    bool removePicture(int index1based, std::u16string* error);
+    int pictureCount() const {
+        return static_cast<int>(document_.pictures.size());
+    }
 
     // --- отмена правки ------------------------------------------------------
 
