@@ -249,6 +249,12 @@ public:
     /// (`--form-move-field-group`, ADR-0181).
     bool moveFormFieldToGroupByName(const QString& objectName, const QString& formName,
                                     const QString& field, const QString& group);
+    /// Smoke-путь возврата поля на верхний уровень (`--form-move-field-out`) и
+    /// перестановки внутри группы (`--form-move-field-in-group`, ADR-0182).
+    bool moveFormFieldOutOfGroupByName(const QString& objectName, const QString& formName,
+                                       const QString& field, const QString& group);
+    bool moveFormFieldInGroupByName(const QString& objectName, const QString& formName,
+                                    const QString& group, const QString& field, bool up);
 
     /// Smoke-путь: создать графу журнала (`--add-journal-column`).
     bool addDocumentJournalColumnByName(const QString& journal, const QString& name,
@@ -630,6 +636,15 @@ private:
     bool writeFieldToGroupInDatabase(const QString& objectName, const QString& formName,
                                      const QString& field, const QString& group,
                                      QString* error);
+    /// Возврат поля на верхний уровень и перестановка внутри группы (ADR-0182):
+    /// общие пути пунктов «Поле из группы…», «Поле в группе выше/ниже…» и
+    /// smoke-путей `--form-move-field-out`, `--form-move-field-in-group`.
+    bool writeFieldOutOfGroupInDatabase(const QString& objectName, const QString& formName,
+                                        const QString& field, const QString& group,
+                                        QString* error);
+    bool writeFieldOrderInDatabase(const QString& objectName, const QString& formName,
+                                   const QString& group, const QString& field, bool up,
+                                   QString* error);
     void moveFieldToGroupInDatabase(const QString& objectName, const QString& formName);
     void moveFieldOutOfGroupInDatabase(const QString& objectName, const QString& formName);
     void moveFieldInGroupInDatabase(const QString& objectName, const QString& formName,

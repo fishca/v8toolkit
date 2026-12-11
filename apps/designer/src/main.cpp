@@ -345,6 +345,20 @@ int main(int argc, char** argv) {
             i += 4;
             continue;
         }
+        if (argument == QStringLiteral("--form-move-field-out")) {
+            i += 3;
+            // Имя группы (страницы) необязательно: пропускаем его, только если
+            // это не следующий параметр (ADR-0182).
+            if (i + 1 < arguments.size() &&
+                !arguments.at(i + 1).startsWith(QStringLiteral("--"))) {
+                ++i;
+            }
+            continue;
+        }
+        if (argument == QStringLiteral("--form-move-field-in-group")) {
+            i += 5;
+            continue;
+        }
         if (argument == QStringLiteral("--form-move-item")) {
             i += 4;
             continue;
@@ -617,6 +631,42 @@ int main(int argc, char** argv) {
                 arguments.at(formMoveFieldGroupIndex + 2),
                 arguments.at(formMoveFieldGroupIndex + 3),
                 arguments.at(formMoveFieldGroupIndex + 4))) {
+            catalogFailed = true;
+        }
+    }
+
+    // `--form-move-field-out <объект> <форма> <поле> [<группа|страница>]` и
+    // `--form-move-field-in-group <объект> <форма> <группа|страница> <поле>
+    // <up|down>`: те же пути, что у пунктов «Поле из группы…» и «Поле в группе
+    // выше/ниже…» (ADR-0182).
+    const int formMoveFieldOutIndex =
+        arguments.indexOf(QStringLiteral("--form-move-field-out"));
+    if (formMoveFieldOutIndex >= 0 && formMoveFieldOutIndex + 3 < arguments.size()) {
+        const auto optionalGroup = [&arguments](int offset) {
+            if (offset >= arguments.size()) {
+                return QString();
+            }
+            const QString value = arguments.at(offset);
+            return value.startsWith(QStringLiteral("--")) ? QString() : value;
+        };
+        if (!window.moveFormFieldOutOfGroupByName(
+                arguments.at(formMoveFieldOutIndex + 1),
+                arguments.at(formMoveFieldOutIndex + 2),
+                arguments.at(formMoveFieldOutIndex + 3),
+                optionalGroup(formMoveFieldOutIndex + 4))) {
+            catalogFailed = true;
+        }
+    }
+    const int formMoveFieldInGroupIndex =
+        arguments.indexOf(QStringLiteral("--form-move-field-in-group"));
+    if (formMoveFieldInGroupIndex >= 0 && formMoveFieldInGroupIndex + 5 < arguments.size()) {
+        const QString direction = arguments.at(formMoveFieldInGroupIndex + 5);
+        if (!window.moveFormFieldInGroupByName(
+                arguments.at(formMoveFieldInGroupIndex + 1),
+                arguments.at(formMoveFieldInGroupIndex + 2),
+                arguments.at(formMoveFieldInGroupIndex + 3),
+                arguments.at(formMoveFieldInGroupIndex + 4),
+                direction.compare(QStringLiteral("down"), Qt::CaseInsensitive) != 0)) {
             catalogFailed = true;
         }
     }

@@ -8387,6 +8387,32 @@ bool MainWindow::moveFormFieldToGroupByName(const QString& objectName, const QSt
     return true;
 }
 
+bool MainWindow::moveFormFieldOutOfGroupByName(const QString& objectName,
+                                                const QString& formName, const QString& field,
+                                                const QString& group) {
+    QString error;
+    if (!writeFieldOutOfGroupInDatabase(objectName, formName, field, group, &error)) {
+        appendOutput(QStringLiteral("Не удалось вернуть поле «%1»: %2").arg(field, error));
+        qWarning("v8designer: поле «%s» формы «%s» не возвращено на верхний уровень: %s",
+                 qUtf8Printable(field), qUtf8Printable(formName), qUtf8Printable(error));
+        return false;
+    }
+    return true;
+}
+
+bool MainWindow::moveFormFieldInGroupByName(const QString& objectName, const QString& formName,
+                                            const QString& group, const QString& field, bool up) {
+    QString error;
+    if (!writeFieldOrderInDatabase(objectName, formName, group, field, up, &error)) {
+        appendOutput(QStringLiteral("Не удалось переставить поле «%1»: %2").arg(field, error));
+        qWarning("v8designer: поле «%s» формы «%s» не переставлено в «%s»: %s",
+                 qUtf8Printable(field), qUtf8Printable(formName), qUtf8Printable(group),
+                 qUtf8Printable(error));
+        return false;
+    }
+    return true;
+}
+
 void MainWindow::moveFieldToGroupInDatabase(const QString& catalogName,
                                             const QString& formName) {
     if (cfPath_.isEmpty()) {
@@ -8418,8 +8444,9 @@ void MainWindow::moveFieldInGroupInDatabase(const QString& catalogName,
     }
     bool ok = false;
     const QString groupName = QInputDialog::getText(
-        this, QStringLiteral("Переставить поле в группе"), QStringLiteral("Имя группы:"),
-        QLineEdit::Normal, QStringLiteral("Группа1"), &ok);
+        this, QStringLiteral("Переставить поле в группе"),
+        QStringLiteral("Группа или страница:"), QLineEdit::Normal,
+        QStringLiteral("Группа1"), &ok);
     if (!ok || groupName.trimmed().isEmpty()) {
         return;
     }
@@ -8429,52 +8456,10 @@ void MainWindow::moveFieldInGroupInDatabase(const QString& catalogName,
     if (!ok || fieldName.trimmed().isEmpty()) {
         return;
     }
-    const std::filesystem::path database =
-        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
-    if (database.empty()) {
-        return;
+    QString error;
+    if (!writeFieldOrderInDatabase(catalogName, formName, groupName, fieldName, up, &error)) {
+        QMessageBox::warning(this, QStringLiteral("Переставить поле в группе"), error);
     }
-    cfReader_.reset();
-    v8::storage::WriteOptions options;
-    std::u16string failure;
-    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
-        v8::storage::DatabaseEditor::open(database, options, &failure);
-    if (editor == nullptr) {
-        reloadConfigurationSilently();
-        QMessageBox::warning(this, QStringLiteral("Переставить поле в группе"),
-                             toQString(failure));
-        return;
-    }
-    v8::metadata::FormFieldGroupReorder draft;
-    draft.catalog = catalogName.toStdU16String();
-    draft.form = formName.toStdU16String();
-    draft.group = groupName.trimmed().toStdU16String();
-    draft.field = fieldName.trimmed().toStdU16String();
-    draft.offset = up ? -1 : 1;
-    v8::metadata::FormWriteResult result;
-    if (!v8::metadata::moveFormFieldInGroup(*editor, draft, &result, &failure)) {
-        editor->discard();
-        reloadConfigurationSilently();
-        QMessageBox::warning(this, QStringLiteral("Переставить поле в группе"),
-                             toQString(failure));
-        return;
-    }
-    v8::metadata::ApplyResult applied;
-    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
-        !editor->save(&failure)) {
-        editor->discard();
-        reloadConfigurationSilently();
-        QMessageBox::warning(this, QStringLiteral("Переставить поле в группе"),
-                             QStringLiteral("Не удалось применить изменение:\n%1")
-                                 .arg(toQString(failure)));
-        return;
-    }
-    v8::metadata::invalidatePlatformCache(database, &failure);
-    reloadConfigurationSilently();
-    appendOutput(QStringLiteral("Поле «%1» перемещено %2 в группе «%3»")
-                     .arg(fieldName.trimmed(),
-                          up ? QStringLiteral("выше") : QStringLiteral("ниже"),
-                          groupName.trimmed()));
 }
 
 void MainWindow::moveFieldOutOfGroupInDatabase(const QString& catalogName,
@@ -8490,15 +8475,43 @@ void MainWindow::moveFieldOutOfGroupInDatabase(const QString& catalogName,
         return;
     }
     const QString groupName = QInputDialog::getText(
-        this, QStringLiteral("Поле из группы"), QStringLiteral("Имя группы:"),
-        QLineEdit::Normal, QStringLiteral("Группа1"), &ok);
-    if (!ok || groupName.trimmed().isEmpty()) {
+        this, QStringLiteral("Поле из группы"),
+        QStringLiteral("Группа или страница (можно не заполнять):"), QLineEdit::Normal,
+        QString(), &ok);
+    if (!ok) {
         return;
+    }
+    QString error;
+    if (!writeFieldOutOfGroupInDatabase(catalogName, formName, fieldName, groupName, &error)) {
+        QMessageBox::warning(this, QStringLiteral("Поле из группы"), error);
+    }
+}
+
+bool MainWindow::writeFieldOutOfGroupInDatabase(const QString& catalogName,
+                                                const QString& formName, const QString& field,
+                                                const QString& group, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("База не открыта.");
+        }
+        return false;
+    }
+    if (field.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Укажите поле.");
+        }
+        return false;
     }
     const std::filesystem::path database =
         CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
     if (database.empty()) {
-        return;
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось определить файл базы.");
+        }
+        return false;
     }
     cfReader_.reset();
     v8::storage::WriteOptions options;
@@ -8507,35 +8520,121 @@ void MainWindow::moveFieldOutOfGroupInDatabase(const QString& catalogName,
         v8::storage::DatabaseEditor::open(database, options, &failure);
     if (editor == nullptr) {
         reloadConfigurationSilently();
-        QMessageBox::warning(this, QStringLiteral("Поле из группы"), toQString(failure));
-        return;
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
     }
     v8::metadata::FormFieldGroupOut draft;
     draft.catalog = catalogName.toStdU16String();
     draft.form = formName.toStdU16String();
-    draft.field = fieldName.trimmed().toStdU16String();
-    draft.group = groupName.trimmed().toStdU16String();
+    draft.field = field.trimmed().toStdU16String();
+    draft.group = group.trimmed().toStdU16String();
     v8::metadata::FormWriteResult result;
     if (!v8::metadata::moveFormFieldOutOfGroup(*editor, draft, &result, &failure)) {
         editor->discard();
         reloadConfigurationSilently();
-        QMessageBox::warning(this, QStringLiteral("Поле из группы"), toQString(failure));
-        return;
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
     }
     v8::metadata::ApplyResult applied;
     if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
         !editor->save(&failure)) {
         editor->discard();
         reloadConfigurationSilently();
-        QMessageBox::warning(this, QStringLiteral("Поле из группы"),
-                             QStringLiteral("Не удалось применить изменение:\n%1")
-                                 .arg(toQString(failure)));
-        return;
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось применить изменение:\n%1")
+                         .arg(toQString(failure));
+        }
+        return false;
     }
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
-    appendOutput(QStringLiteral("Поле «%1» возвращено из группы «%2»")
-                     .arg(fieldName.trimmed(), groupName.trimmed()));
+    refreshOpenFormView(result.uuid, formName, toQString(draft.field));
+    if (draft.group.empty()) {
+        appendOutput(QStringLiteral("Поле «%1» возвращено на верхний уровень формы")
+                         .arg(toQString(draft.field)));
+    } else {
+        appendOutput(QStringLiteral("Поле «%1» возвращено из «%2» на верхний уровень формы")
+                         .arg(toQString(draft.field), toQString(draft.group)));
+    }
+    return true;
+}
+
+bool MainWindow::writeFieldOrderInDatabase(const QString& catalogName,
+                                           const QString& formName, const QString& group,
+                                           const QString& field, bool up, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("База не открыта.");
+        }
+        return false;
+    }
+    if (group.trimmed().isEmpty() || field.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Укажите группу или страницу и поле.");
+        }
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось определить файл базы.");
+        }
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::FormFieldGroupReorder draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.group = group.trimmed().toStdU16String();
+    draft.field = field.trimmed().toStdU16String();
+    draft.offset = up ? -1 : 1;
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::moveFormFieldInGroup(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось применить изменение:\n%1")
+                         .arg(toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    refreshOpenFormView(result.uuid, formName, toQString(draft.field));
+    appendOutput(QStringLiteral("Поле «%1» перемещено %2 в «%3»")
+                     .arg(toQString(draft.field),
+                          up ? QStringLiteral("выше") : QStringLiteral("ниже"),
+                          toQString(draft.group)));
+    return true;
 }
 
 void MainWindow::renameGroupInDatabase(const QString& catalogName,

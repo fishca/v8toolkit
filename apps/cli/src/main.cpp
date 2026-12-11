@@ -451,9 +451,9 @@ void printUsage() {
     printLine(u"  v8tool form move-field-group-db <база> <справочник> <форма> "
               u"<поле> <группа|страница> [--apply]");
     printLine(u"  v8tool form move-field-in-group-db <база> <справочник> "
-              u"<форма> <группа> <поле> --up|--down [--apply]");
+              u"<форма> <группа|страница> <поле> --up|--down [--apply]");
     printLine(u"  v8tool form move-field-out-group-db <база> <справочник> "
-              u"<форма> <поле> <группа> [--apply]");
+              u"<форма> <поле> [<группа|страница>] [--apply]");
     printLine(u"  v8tool form rename-group-db <база> <справочник> <форма> "
               u"<группа> <новое имя> [--title текст] [--apply]");
     printLine(u"  v8tool form remove-group-db <база> <справочник> <форма> "
@@ -11190,7 +11190,7 @@ int runFormMoveFieldInGroupDb(const std::vector<std::string>& args,
                               const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 8 || paths.size() < 8) {
         printError(u"Использование: v8tool form move-field-in-group-db <база> "
-                   u"<справочник> <форма> <группа> <поле> --up|--down [--apply]");
+                   u"<справочник> <форма> <группа|страница> <поле> --up|--down [--apply]");
         return 2;
     }
     v8::metadata::FormFieldGroupReorder draft;
@@ -11254,15 +11254,22 @@ int runFormMoveFieldInGroupDb(const std::vector<std::string>& args,
 /// «v8tool form move-field-out-group-db»: возврат поля из группы.
 int runFormMoveFieldOutGroupDb(const std::vector<std::string>& args,
                                const std::vector<std::filesystem::path>& paths) {
-    if (args.size() < 8 || paths.size() < 8) {
+    if (args.size() < 7 || paths.size() < 7) {
         printError(u"Использование: v8tool form move-field-out-group-db <база> "
-                   u"<справочник> <форма> <поле> <группа> [--apply]");
+                   u"<справочник> <форма> <поле> [<группа|страница>] [--apply]");
         return 2;
     }
     bool apply = false;
-    for (std::size_t i = 8; i < args.size(); ++i) {
+    std::u16string groupWanted;
+    for (std::size_t i = 7; i < args.size(); ++i) {
         if (args[i] == "--apply") {
             apply = true;
+            continue;
+        }
+        // Имя группы необязательно: поле ищется по всему дереву, а группа,
+        // если названа, только проверяется.
+        if (groupWanted.empty()) {
+            groupWanted = v8::base::fromUtf8(args[i]);
             continue;
         }
         printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
@@ -11280,7 +11287,7 @@ int runFormMoveFieldOutGroupDb(const std::vector<std::string>& args,
     draft.catalog = v8::base::fromUtf8(args[4]);
     draft.form = v8::base::fromUtf8(args[5]);
     draft.field = v8::base::fromUtf8(args[6]);
-    draft.group = v8::base::fromUtf8(args[7]);
+    draft.group = groupWanted;
     v8::metadata::FormWriteResult result;
     if (!v8::metadata::moveFormFieldOutOfGroup(*editor, draft, &result, &error)) {
         printError(error);
