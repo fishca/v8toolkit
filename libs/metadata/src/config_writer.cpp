@@ -5210,6 +5210,50 @@ bool patchFormGroupRecord(TextNode* item, const FormGroupRecord& props, std::u16
     return true;
 }
 
+/// Шрифт элемента `<Font>` — замер 8.3.27 (ADR-0187): у поля ввода узел
+/// расположения `{36,…}` и сороковое поле, у кнопки — двадцать второе поле
+/// записи, у надписи (вид 12) — пятнадцатое.  У остальных видов место не
+/// измерено, поэтому писатель отказывает, а не пишет шрифт наугад.
+bool patchItemFont(TextNode* item, const FormFontSpec& spec, std::u16string* error) {
+    if (item == nullptr || item->children.empty() || !item->children[0].isInteger()) {
+        setError(error, u"Элемент формы не записан: шрифт писать некуда");
+        return false;
+    }
+    const std::int64_t typeCode = item->children[0].toInteger();
+    TextNode* slot = nullptr;
+    if (typeCode == 37) {
+        TextNode* layout = findFormLayoutNode(*item, u"36");
+        if (layout == nullptr) {
+            setError(error, u"У поля нет узла расположения {36,…}: шрифт не пишется");
+            return false;
+        }
+        if (layout->children.size() > 40) {
+            slot = &layout->children[40];
+        }
+    } else if (typeCode == 31) {
+        if (item->children.size() > 22) {
+            slot = &item->children[22];
+        }
+    } else if (typeCode == 12) {
+        if (item->children.size() > 15) {
+            slot = &item->children[15];
+        }
+    } else {
+        setError(error, u"Шрифт пишется только у поля ввода, кнопки и надписи");
+        return false;
+    }
+    if (slot == nullptr) {
+        setError(error, u"Запись элемента короче измеренной: шрифт не пишется");
+        return false;
+    }
+    TextNode font;
+    if (!formFontNode(spec, &font, error)) {
+        return false;
+    }
+    *slot = std::move(font);
+    return true;
+}
+
 /// Индексы двух локализованных записей после имени элемента у групп,
 /// кнопок, декораций и таблиц: {1,0} — пустой заголовок/подсказка,
 /// {1,1,{"ru","…"}} — заполненный.
@@ -5410,6 +5454,13 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
             return false;
         }
     }
+    // Шрифт элемента `<Font>` — замер 8.3.27 (ADR-0187): поле ввода, кнопка и
+    // надпись; у групп, страниц и таблиц место не измерено.
+    if (draft.font.write) {
+        if (!patchItemFont(item, draft.font, error)) {
+            return false;
+        }
+    }
     if (draft.updateOrientation || draft.updateRepresentation ||
         draft.updateShowTitle || draft.updateBehavior || draft.updateCollapsed ||
         draft.updateHorizontalSpacing || draft.updateVerticalSpacing ||
@@ -5516,7 +5567,7 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
         !draft.updateStretch &&
         !draft.updateToolTipRepresentation && !draft.updateBackColor &&
         !draft.updateTitleTextColor && !draft.updateCollapsedTitle &&
-        !draft.titleFont.write && !draft.updateShortcut && !draft.updateFormat &&
+        !draft.titleFont.write && !draft.font.write && !draft.updateShortcut && !draft.updateFormat &&
         !draft.updateCurrentRowUse && !draft.updateTitleDataPath) {
         setError(error, u"Не указаны изменения элемента формы");
         return false;

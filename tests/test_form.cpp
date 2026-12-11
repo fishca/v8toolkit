@@ -1729,6 +1729,108 @@ V8_TEST(form_xml_writer_group_title_font_and_shortcut) {
     }
 }
 
+V8_TEST(form_xml_writer_item_font) {
+    // Правка Form.xml свойством `--font` (ADR-0187): тег `<Font>` ставится
+    // после `ExtendedEditMultipleValues`, как пишет платформа 8.3.27; у
+    // собственного шрифта платформа пишет и масштаб.
+    const auto path = std::filesystem::temp_directory_path() / "v8_form_writer_item_font_test.xml";
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find(
+                "v8_form_writer_item_font_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+    const std::string xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\" "
+        "xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+        "  <ChildItems>\n"
+        "    <InputField name=\"Поле\" id=\"7\"><DataPath>Объект.Поле</DataPath>"
+        "<EditMode>EnterOnInput</EditMode>"
+        "<ExtendedEditMultipleValues>true</ExtendedEditMultipleValues>"
+        "<ContextMenu name=\"ПолеКонтекстноеМеню\" id=\"8\"/></InputField>\n"
+        "  </ChildItems>\n"
+        "</Form>\n";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    }
+
+    v8::form::FormItemEdit edit;
+    edit.id = u"7";
+    edit.updateTitle = false;
+    edit.updateVisible = false;
+    edit.updateWidth = false;
+    edit.updateHeight = false;
+    edit.updateFont = true;
+    edit.font.defined = true;
+    edit.font.styleRef = u"style:NormalTextFont";
+    edit.font.bold = true;
+    edit.font.hasFlags = true;
+    v8::form::FormSaveResult result;
+    CHECK(v8::form::saveFormItemProperties(path, edit, &result));
+    CHECK(result.ok);
+    {
+        std::ifstream input(path, std::ios::binary);
+        const std::string saved((std::istreambuf_iterator<char>(input)),
+                                std::istreambuf_iterator<char>());
+        input.close();
+        CHECK(saved.find("<Font ref=\"style:NormalTextFont\" bold=\"true\"") !=
+              std::string::npos);
+        CHECK(saved.find("kind=\"StyleItem\"") != std::string::npos);
+        // Позиция тега — после ExtendedEditMultipleValues, до ContextMenu.
+        const std::size_t fontPos = saved.find("<Font");
+        CHECK(fontPos != std::string::npos);
+        CHECK(saved.find("ExtendedEditMultipleValues") < fontPos);
+        CHECK(saved.find("ПолеКонтекстноеМеню") > fontPos);
+    }
+
+    // Собственный шрифт: faceName, height, начертания и масштаб — так платформа
+    // выгружает `<Font kind="Absolute">`.
+    v8::form::FormItemEdit own = edit;
+    own.font = v8::form::FontSpec();
+    own.font.defined = true;
+    own.font.faceName = u"Courier New";
+    own.font.heightTenths = 130;
+    own.fontScale = 100;
+    v8::form::FormSaveResult ownResult;
+    CHECK(v8::form::saveFormItemProperties(path, own, &ownResult));
+    CHECK(ownResult.ok);
+    {
+        std::ifstream input(path, std::ios::binary);
+        const std::string saved((std::istreambuf_iterator<char>(input)),
+                                std::istreambuf_iterator<char>());
+        input.close();
+        CHECK(saved.find("faceName=\"Courier New\"") != std::string::npos);
+        CHECK(saved.find("height=\"130\"") != std::string::npos);
+        CHECK(saved.find("kind=\"Absolute\"") != std::string::npos);
+        CHECK(saved.find("scale=\"100\"") != std::string::npos);
+    }
+
+    // `--font auto`: тег удаляется.
+    v8::form::FormItemEdit clear = edit;
+    clear.font = v8::form::FontSpec();
+    v8::form::FormSaveResult cleared;
+    CHECK(v8::form::saveFormItemProperties(path, clear, &cleared));
+    CHECK(cleared.ok);
+    {
+        std::ifstream input(path, std::ios::binary);
+        const std::string saved((std::istreambuf_iterator<char>(input)),
+                                std::istreambuf_iterator<char>());
+        input.close();
+        CHECK(saved.find("<Font") == std::string::npos);
+    }
+
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find(
+                "v8_form_writer_item_font_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+}
+
 V8_TEST(form_xml_writer_adds_usual_group) {
     const auto path = std::filesystem::temp_directory_path() / "v8_form_writer_group_test.xml";
     std::filesystem::remove(path);
@@ -2491,6 +2593,101 @@ V8_TEST(form_binary_group_title_font_shortcut_and_layout_extras) {
     CHECK(!plain.hasTitleFont);
     CHECK(plain.shortcut.empty());
     CHECK_EQ(plain.currentRowUse, 2);
+}
+
+V8_TEST(form_binary_item_fonts) {
+    // `<Font>` элемента из замера 8.3.27 (ADR-0187): у поля ввода — сороковое
+    // поле узла расположения `{36,…}`, у кнопки — двадцать второе поле записи,
+    // у надписи (вид 12) — пятнадцатое.  Запись `{7,…}` та же, что у шрифта
+    // заголовка группы (ADR-0186).
+    auto layoutWithFont = [](const std::u16string& font) {
+        std::vector<std::u16string> fields(66, u"0");
+        fields[0] = u"36";
+        fields[1] = u"{3,0}";
+        fields[2] = u"10";
+        fields[3] = u"2";
+        fields[4] = u"2";
+        fields[5] = u"2";
+        fields[40] = font;
+        return joinSlots(fields);
+    };
+    const std::u16string styleFont = u"{7,2,60,{-31},700,0,0,0,1,100}";
+    const std::u16string absoluteFont =
+        u"{7,0,3,1300,0,0,0,400,0,0,0,0,0,0,0,0,\"Courier New\",1,100}";
+    std::vector<std::u16string> buttonFields(23, u"0");
+    buttonFields[0] = u"31";
+    buttonFields[1] = itemRef(2);
+    buttonFields[5] = u"КнопкаШрифт";
+    buttonFields[22] = absoluteFont;
+    std::vector<std::u16string> decorationFields(16, u"0");
+    decorationFields[0] = u"12";
+    decorationFields[1] = itemRef(3);
+    decorationFields[6] = u"НадписьШрифт";
+    decorationFields[15] = styleFont;
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"ПолеШрифт", 2, u"", 0, true, {}, {},
+                  {layoutWithFont(styleFont)}),
+        joinSlots(buttonFields),
+        joinSlots(decorationFields),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 3u);
+    if (form.items.size() != 3u) {
+        return;
+    }
+    // Поле ввода: ссылка на элемент стиля с уточнением начертаний.
+    const v8::form::Item& field = form.items[0];
+    CHECK(field.font.defined);
+    CHECK(field.font.styleItem);
+    CHECK_EQ(field.font.styleRef, u"style:NormalTextFont");
+    CHECK(field.font.bold);
+    CHECK(field.font.hasFlags);
+    // Кнопка: собственный шрифт, кегль в сотых пункта и семейство.
+    const v8::form::Item& button = form.items[1];
+    CHECK(button.font.defined);
+    CHECK(!button.font.styleItem);
+    CHECK(button.font.styleRef.empty());
+    CHECK_EQ(button.font.faceName, u"Courier New");
+    CHECK_EQ(button.font.heightTenths, 130);
+    CHECK(!button.font.bold);
+    // Надпись: то же место `{7,…}` в пятнадцатом поле записи.
+    const v8::form::Item& decoration = form.items[2];
+    CHECK(decoration.font.defined);
+    CHECK_EQ(decoration.font.styleRef, u"style:NormalTextFont");
+    CHECK(decoration.font.bold);
+}
+
+V8_TEST(form_binary_item_font_default_is_not_defined) {
+    // Умолчание платформы `{7,3,0,1,100}` — шрифт не задан: элемент
+    // наследует шрифт родителя, и признак `defined` не поднимается.
+    std::vector<std::u16string> fields(67, u"0");
+    fields[0] = u"36";
+    fields[1] = u"{3,0}";
+    fields[2] = u"10";
+    fields[3] = u"2";
+    fields[40] = u"{7,3,0,1,100}";
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"ПолеБезШрифта", 2, u"", 0, true, {}, {}, {joinSlots(fields)}),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 1u);
+    if (form.items.size() != 1u) {
+        return;
+    }
+    CHECK(!form.items[0].font.defined);
+    CHECK(form.items[0].font.styleRef.empty());
 }
 
 V8_TEST(form_binary_defined_type_attribute_becomes_number) {

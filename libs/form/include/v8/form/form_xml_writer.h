@@ -100,6 +100,12 @@ struct FormItemEdit {
     /// стиля — `ref` и `kind="StyleItem"`, иначе собственный шрифт.
     FontSpec titleFont;
     int titleFontScale = 100;
+    /// Шрифт элемента `<Font>` (ADR-0187): у поля ввода, кнопки и надписи.
+    /// Тег ставится после `ExtendedEditMultipleValues`/`CommandName` — как
+    /// пишет платформа 8.3.27; у надписи он первый.
+    FontSpec font;
+    int fontScale = 100;
+    bool updateFont = false;
     /// `<Shortcut>`: сочетание клавиш выгрузки (`Ctrl+S`); пусто — снять.
     std::u16string shortcut;
     /// `<Format>`: локализованный текст; пусто — снять.

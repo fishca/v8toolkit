@@ -759,12 +759,12 @@ std::u16string shortcutText(const TextNode& record) {
     return text + name;
 }
 
-/// Шрифт заголовка из записи группы — `{7, режим, …}`, замер 8.3.27
-/// (ADR-0186).  Режим 3 — шрифт не задан; 2 — ссылка на элемент стиля (номер
-/// раскрывается таблицей `standardFontStyleName`) с уточнением начертаний;
-/// 0 — собственный шрифт: кегль в сотых пункта, жирность, начертания и
-/// семейство шестнадцатым полем.
-bool readTitleFont(const TextNode& record, Item* item) {
+/// Шрифт из записи `{7, режим, …}` — общий для заголовка группы (поле 17,
+/// ADR-0186) и `<Font>` элемента (ADR-0187).  Режим 3 — шрифт не задан; 2 —
+/// ссылка на элемент стиля (номер раскрывается таблицей
+/// `standardFontStyleName`) с уточнением начертаний; 0 — собственный шрифт:
+/// кегль в сотых пункта, жирность, начертания и семейство шестнадцатым полем.
+bool readFontRecord(const TextNode& record, FontSpec* out) {
     if (!record.isList() || record.children.size() < 2) {
         return false;
     }
@@ -779,7 +779,7 @@ bool readTitleFont(const TextNode& record, Item* item) {
     const auto value = [&record](std::size_t index) -> const TextNode* {
         return record.child(index);
     };
-    FontSpec& font = item->titleFont;
+    FontSpec& font = *out;
     font = FontSpec();
     font.defined = true;
     font.styleItem = mode == 2;
@@ -838,7 +838,6 @@ bool readTitleFont(const TextNode& record, Item* item) {
             font.faceName = face->scalar();
         }
         font.hasFlags = true;
-        item->hasTitleFont = true;
         return true;
     }
     if ((flags & 1) != 0) {
@@ -863,6 +862,17 @@ bool readTitleFont(const TextNode& record, Item* item) {
         font.strikeout = takeInteger() != 0;
     }
     font.hasFlags = (flags & (4 | 8 | 16 | 32)) != 0;
+    return true;
+}
+
+/// Шрифт заголовка группы: тот же `{7,…}`, что и `<Font>` элемента, но лежит
+/// в семнадцатом поле записи группы (ADR-0186).
+bool readTitleFont(const TextNode& record, Item* item) {
+    FontSpec font;
+    if (!readFontRecord(record, &font)) {
+        return false;
+    }
+    item->titleFont = font;
     item->hasTitleFont = true;
     return true;
 }
@@ -1095,6 +1105,37 @@ void readFieldGeometry(const TextNode& node, Item* item) {
             item->hasMaxWidth = true;
             item->maxWidthUnits = maxWidth;
         }
+    }
+}
+
+/// Шрифт элемента `<Font>` лежит в разных местах записи (замер 8.3.27,
+/// ADR-0187): у поля ввода — сороковое поле узла расположения `{36,…}`, у
+/// кнопки — двадцать второе поле записи, у надписи (вид 12) — пятнадцатое.
+/// У остальных видов место не измерено, поэтому шрифт не читается и элемент
+/// наследует шрифт родителя.
+void readItemFont(const TextNode& node, Item* item) {
+    if (isFieldCode(item->typeCode)) {
+        std::u16string code;
+        const TextNode* layout = findFieldLayoutRecord(node, item->fieldKind, &code);
+        if (layout == nullptr || code != u"36") {
+            return;
+        }
+        if (const TextNode* font = layout->child(40); font != nullptr) {
+            readFontRecord(*font, &item->font);
+        }
+        return;
+    }
+    std::size_t index = kNoIndex;
+    if (isButtonCode(item->typeCode)) {
+        index = 22;
+    } else if (item->typeCode == 12) {
+        index = 15;
+    }
+    if (index == kNoIndex) {
+        return;
+    }
+    if (const TextNode* font = node.child(index); font != nullptr) {
+        readFontRecord(*font, &item->font);
     }
 }
 
@@ -1544,6 +1585,10 @@ Item parseItem(const TextNode& node) {
         // и цвета (`36` — на 49-м поле, `11` — на 15-м).
         readFieldGeometry(node, &item);
     }
+
+    // Шрифт элемента `<Font>` — замер 8.3.27 (ADR-0187).  Читается после вида
+    // поля: место записи макета ищется по коду раскладки.
+    readItemFont(node, &item);
 
     // Ориентация группы — второй элемент узла макета (1 — горизонтальная).
     // По умолчанию платформа считает обычную группу горизонтальной, поэтому

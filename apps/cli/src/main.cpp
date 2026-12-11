@@ -445,7 +445,7 @@ void printUsage() {
               u"[--title-location 0..5] [--width N] [--height N] "
               u"[--show-title true|false] [--orientation 0..3] "
               u"[--representation 0..3] [--behavior 0..2] "
-              u"[--collapsed true|false] [--apply]");
+              u"[--collapsed true|false] [--title-font спека] [--font спека] [--apply]");
     printLine(u"  v8tool form add-group-db <база> <справочник> <форма> <группа> "
               u"[--title текст] [--orientation Vertical|Horizontal|AlwaysHorizontal|"
               u"HorizontalIfPossible] [--behavior Usual|Collapsible|PopUp] "
@@ -10816,13 +10816,13 @@ bool groupRepresentationValue(const std::string& value, int* out) {
     return false;
 }
 
-/// Разбор `--title-font` (ADR-0186).  Спека — токены через запятую: первый
-/// задаёт источник (`auto`, `style:Имя` или `face:Имя`), остальные уточняют
-/// шрифт — `size:<пункты>`, `scale:<проценты>` и начертания `bold`, `italic`,
-/// `underline`, `strikeout` (с явным значением `bold:false`, чтобы снять
-/// начертание элемента стиля).
+/// Разбор `--title-font`/`--font` (ADR-0186, ADR-0187).  Спека — токены через
+/// запятую: первый задаёт источник (`auto`, `style:Имя` или `face:Имя`),
+/// остальные уточняют шрифт — `size:<пункты>`, `scale:<проценты>` и начертания
+/// `bold`, `italic`, `underline`, `strikeout` (с явным значением `bold:false`,
+/// чтобы снять начертание элемента стиля).
 bool parseFontOption(const std::string& raw, v8::metadata::FormFontSpec* out,
-                     std::u16string* error) {
+                     std::u16string* error, const char* optionName = "--title-font") {
     const std::u16string text = v8::base::fromUtf8(raw);
     std::vector<std::u16string> parts;
     std::size_t start = 0;
@@ -10858,8 +10858,8 @@ bool parseFontOption(const std::string& raw, v8::metadata::FormFontSpec* out,
     } else if (hasPrefix(u"face:", &faceName)) {
         out->faceName = faceName;
     } else {
-        *error = u"Для --title-font ожидается auto, style:Имя или face:Имя (получено «" +
-                 parts[0] + u"»)";
+        *error = u"Для " + v8::base::fromUtf8(optionName) +
+                 u" ожидается auto, style:Имя или face:Имя (получено «" + parts[0] + u"»)";
         return false;
     }
     for (std::size_t i = 1; i < parts.size(); ++i) {
@@ -10935,8 +10935,8 @@ bool parseFontOption(const std::string& raw, v8::metadata::FormFontSpec* out,
             out->scale = scale;
             continue;
         }
-        *error = u"Для --title-font неизвестен токен «" + parts[i] +
-                 u"» (поддержаны size, scale, bold, italic, underline, strikeout)";
+        *error = u"Для " + v8::base::fromUtf8(optionName) + u" неизвестен токен «" +
+                 parts[i] + u"» (поддержаны size, scale, bold, italic, underline, strikeout)";
         return false;
     }
     return true;
@@ -11224,7 +11224,8 @@ int runFormSetItemDb(const std::vector<std::string>& args,
                    u"[--children-align 1,2,3,5,6] [--hstretch true|false|auto] "
                    u"[--vstretch true|false|auto] [--tooltip-representation 0..3,5..8] "
                    u"[--back-color #RRGGBB|auto] [--title-text-color #RRGGBB|auto] "
-                   u"[--collapsed-title текст] [--title-font спека] [--shortcut сочетание] "
+                   u"[--collapsed-title текст] [--title-font спека] [--font спека] "
+                   u"[--shortcut сочетание] "
                    u"[--format текст] [--current-row-use Use|DontUse|Auto] "
                    u"[--title-data-path путь] [--apply]");
         return 2;
@@ -11284,6 +11285,13 @@ int runFormSetItemDb(const std::vector<std::string>& args,
                 return 2;
             }
             draft.updateTitleLocation = true;
+        } else if (option == "--font") {
+            // Шрифт элемента: у поля ввода, кнопки и надписи (ADR-0187).
+            std::u16string fontError;
+            if (!parseFontOption(value, &draft.font, &fontError, "--font")) {
+                printError(fontError);
+                return 2;
+            }
         } else {
             // Остальные свойства — общая таблица группы (ADR-0185).
             const GroupOptionResult parsed =
@@ -12382,7 +12390,7 @@ int runFormSet(const std::vector<std::string>& args,
                    u"[--representation None|Strong|Weak|Normal] "
                    u"[--behavior Usual|Collapsible] [--collapsed true|false] "
                    u"[--columns N] [--width N] [--height N] "
-                   u"[--title-font спека] [--shortcut сочетание] [--format текст] "
+                   u"[--title-font спека] [--font спека] [--shortcut сочетание] [--format текст] "
                    u"[--current-row-use Use|DontUse|Auto] [--title-data-path путь]");
         return 2;
     }
@@ -12518,6 +12526,29 @@ int runFormSet(const std::vector<std::string>& args,
             // и тег `<TitleFont>` из выгрузки удаляется.
             edit.titleFontScale = font.scale;
             edit.updateTitleFont = true;
+            continue;
+        }
+        if (option == "--font" && i + 1 < args.size()) {
+            const std::string value = args[++i];
+            v8::metadata::FormFontSpec font;
+            std::u16string fontError;
+            if (!parseFontOption(value, &font, &fontError, "--font")) {
+                printError(fontError);
+                return 2;
+            }
+            edit.font = v8::form::FontSpec();
+            edit.font.styleRef = font.styleRef;
+            edit.font.faceName = font.faceName;
+            edit.font.heightTenths = font.heightTenths > 0 ? font.heightTenths : -1;
+            edit.font.bold = font.bold;
+            edit.font.italic = font.italic;
+            edit.font.underline = font.underline;
+            edit.font.strikeout = font.strikeout;
+            edit.font.hasFlags = font.hasFlags;
+            edit.font.styleItem = !font.styleRef.empty();
+            // Пустая спека (`auto`) снимает `<Font>` из выгрузки.
+            edit.fontScale = font.scale;
+            edit.updateFont = true;
             continue;
         }
         if (option == "--shortcut" && i + 1 < args.size()) {

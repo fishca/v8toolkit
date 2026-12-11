@@ -675,6 +675,41 @@ bool saveFormItemProperties(const std::filesystem::path& path,
             }
         }
     }
+    if (edit.updateFont) {
+        removeIfPresent(*item, u"Font");
+        const bool defined = edit.font.defined || !edit.font.styleRef.empty() ||
+                             !edit.font.faceName.empty()
+                             || edit.font.heightTenths > 0 || edit.font.hasFlags;
+        if (defined) {
+            // Платформа пишет `<Font>` после `ExtendedEditMultipleValues` у поля
+            // ввода и после `CommandName` у кнопки, а у надписи (`ExtendedTooltip`)
+            // тег первый (ADR-0187).
+            Node& font = insertElementAfter(
+                *item, u"Font",
+                findAnchor(*item, {u"ExtendedEditMultipleValues", u"EditMode",
+                                   u"CommandName", u"Type", u"DataPath"}));
+            const bool styleItem = !edit.font.styleRef.empty();
+            if (styleItem) {
+                font.setAttribute(u"ref", edit.font.styleRef);
+            } else {
+                font.setAttribute(u"faceName", edit.font.faceName);
+            }
+            if (edit.font.heightTenths > 0) {
+                font.setAttribute(u"height", numberText(edit.font.heightTenths));
+            }
+            if (edit.font.hasFlags || !styleItem) {
+                font.setAttribute(u"bold", edit.font.bold ? u"true" : u"false");
+                font.setAttribute(u"italic", edit.font.italic ? u"true" : u"false");
+                font.setAttribute(u"underline", edit.font.underline ? u"true" : u"false");
+                font.setAttribute(u"strikeout", edit.font.strikeout ? u"true" : u"false");
+            }
+            font.setAttribute(u"kind", styleItem ? u"StyleItem" : u"Absolute");
+            if (!styleItem) {
+                // У собственного шрифта платформа пишет и масштаб (100 — умолчание).
+                font.setAttribute(u"scale", numberText(edit.fontScale));
+            }
+        }
+    }
     if (edit.updateShortcut) {
         writeTextTag(*item, u"Shortcut", edit.shortcut,
                      findAnchor(*item, {u"TitleFont", u"Enabled", u"Title"}));
