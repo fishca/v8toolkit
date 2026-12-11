@@ -65,7 +65,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0064](0064-form-remove-field.md) | Удаление поля ввода прямо из формы базы | implemented |
 | [0065](0065-form-move-field.md) | Перестановка полей в форме без Конфигуратора | implemented |
 | [0066](0066-form-field-properties.md) | Свойства поля ввода прямо в форме базы | implemented |
-| [0067](0067-form-add-group.md) | Создание обычной группы прямо в форме базы | implemented |
+| [0067](0067-form-add-group.md) | Создание обычной группы прямо в форме базы | implemented, способ записи заменён в [0183](0183-form-group-record-template.md) |
 | [0068](0068-form-move-field-to-group.md) | Перенос поля ввода в группу формы | implemented |
 | [0069](0069-form-remove-field-from-group.md) | Удаление поля из пользовательской группы | implemented |
 | [0070](0070-form-group-rename-delete.md) | Переименование и удаление групп формы | implemented |
@@ -181,6 +181,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0180](0180-form-pages-and-button-in-group.md) | Форма из базы: страницы (группа и страница) и кнопка в контейнере | implemented, продолжает [0177](0177-form-buttons-and-item-editing.md), [0179](0179-form-decoration-and-element-class-uuid.md) |
 | [0181](0181-form-field-to-group-and-page.md) | Поле в группу и на страницу: поиск по всему дереву, пустая группа без детей клона | implemented, продолжает [0180](0180-form-pages-and-button-in-group.md), [0177](0177-form-buttons-and-item-editing.md); заменяет способ переноса из [0068](0068-form-move-field-to-group.md) |
 | [0182](0182-form-field-out-of-group-and-order.md) | Возврат поля на верхний уровень и порядок в группе: общие примитивы, класс поля в паре верхнего уровня | implemented, продолжает [0181](0181-form-field-to-group-and-page.md), [0180](0180-form-pages-and-button-in-group.md); заменяет реализацию [0072](0072-form-move-field-out-of-group.md), [0073](0073-form-move-field-in-group.md) |
+| [0183](0183-form-group-record-template.md) | Обычная группа: запись по шаблону платформы, узел расположения группы | implemented, закрывает ограничение [0181](0181-form-field-to-group-and-page.md), продолжает [0179](0179-form-decoration-and-element-class-uuid.md), [0180](0180-form-pages-and-button-in-group.md); заменяет способ записи из [0067](0067-form-add-group.md) |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |
