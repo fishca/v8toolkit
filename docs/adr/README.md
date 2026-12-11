@@ -187,6 +187,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0186](0186-form-group-title-font-shortcut-format.md) | Шрифт заголовка, сочетание клавиш, формат, текущая строка и путь заголовка группы | implemented, закрывает «шрифт, формат, клавишу и текущую строку не поддержаны» из [0185](0185-form-group-record-and-layout-properties.md) |
 | [0187](0187-form-item-font.md) | Шрифт элемента `<Font>`: поле ввода, кнопка и надпись | implemented, продолжает [0186](0186-form-group-title-font-shortcut-format.md) |
 | [0188](0188-form-item-font-other-kinds.md) | Шрифт элемента `<Font>`: флажок, поле-картинка, календарь и надпись-поле | implemented, закрывает первый пункт «что не сделано» из [0187](0187-form-item-font.md) |
+| [0189](0189-form-container-properties.md) | Свойства страницы, группы страниц и группы кнопок в записи; видимость непустого контейнера | implemented, закрывает ограничение [0185](0185-form-group-record-and-layout-properties.md) и исправляет `patchFormGroupRecord` |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

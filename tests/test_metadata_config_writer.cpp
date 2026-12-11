@@ -12576,3 +12576,201 @@ V8_TEST(metadata_accounting_register_round_trip) {
 }
 
 
+
+/// Свойства страницы и группы страниц пишутся в запись формы (ADR-0189):
+/// общие положения записи те же, что у обычной группы, видимость стоит после
+/// детей (`22 + 2·N`), а блок поля 20 у страницы — `{18,…}`, у группы страниц —
+/// `{4,…}`.  Раньше видимость писалась по постоянному номеру 22 и заменяла
+/// UUID класса первой пары детей — платформа такую форму не читала.
+V8_TEST(metadata_update_page_and_pages_properties_in_place) {
+    TempFile file("update-page-properties");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    // Неудачная правка очищает результат, поэтому UUID формы помним отдельно.
+    std::u16string formUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+        formUuid = form.uuid;
+        v8::metadata::FormPagesDraft pages;
+        pages.catalog = u"Справочник1";
+        pages.form = u"Цель";
+        pages.name = u"Страницы1";
+        CHECK(v8::metadata::addFormPages(*editor, pages, &form, &error));
+        v8::metadata::FormPageDraft page;
+        page.catalog = u"Справочник1";
+        page.form = u"Цель";
+        page.pages = u"Страницы1";
+        page.name = u"Страница1";
+        CHECK(v8::metadata::addFormPage(*editor, page, &form, &error));
+        page.name = u"Страница2";
+        CHECK(v8::metadata::addFormPage(*editor, page, &form, &error));
+
+        // Страница: показ заголовка, ориентация, фон, размеры, растяжение,
+        // доступность, «только чтение», шрифт заголовка и сочетание клавиш.
+        v8::metadata::FormItemUpdate update;
+        update.catalog = u"Справочник1";
+        update.form = u"Цель";
+        update.name = u"Страница1";
+        update.updateTitle = true;
+        update.title = u"Страница А";
+        update.updateShowTitle = true;
+        update.showTitle = false;
+        update.updateOrientation = true;
+        update.orientation = 1;
+        update.updateBackColor = true;
+        update.backColor = u"#00FF00";
+        update.updateWidth = true;
+        update.width = 17;
+        update.updateHeight = true;
+        update.height = 23;
+        update.updateStretch = true;
+        update.horizontalStretch = 1;
+        update.verticalStretch = 0;
+        update.updateEnabled = true;
+        update.enabled = false;
+        update.updateReadOnly = true;
+        update.readOnly = true;
+        update.titleFont.write = true;
+        update.titleFont.faceName = u"Courier New";
+        update.titleFont.heightTenths = 120;
+        update.titleFont.bold = true;
+        update.titleFont.hasFlags = true;
+        update.updateShortcut = true;
+        update.shortcut = u"Ctrl+S";
+        CHECK(v8::metadata::updateFormItem(*editor, update, &form, &error));
+
+        // Группа страниц: представление закладок и видимость — при двух детях
+        // видимость стоит в двадцать шестом поле, а пары детей не трогаются.
+        v8::metadata::FormItemUpdate pagesUpdate;
+        pagesUpdate.catalog = u"Справочник1";
+        pagesUpdate.form = u"Цель";
+        pagesUpdate.name = u"Страницы1";
+        pagesUpdate.updatePagesRepresentation = true;
+        pagesUpdate.pagesRepresentation = 2;
+        pagesUpdate.updateVisible = true;
+        pagesUpdate.visible = false;
+        CHECK(v8::metadata::updateFormItem(*editor, pagesUpdate, &form, &error));
+
+        // Отказы: свойства обычной группы у страницы и у группы страниц не
+        // измерены, представление закладок — только у группы страниц.
+        v8::metadata::FormItemUpdate wrong;
+        wrong.catalog = u"Справочник1";
+        wrong.form = u"Цель";
+        wrong.name = u"Страница1";
+        wrong.updateBehavior = true;
+        wrong.behavior = 1;
+        CHECK(!v8::metadata::updateFormItem(*editor, wrong, &form, &error));
+        CHECK(error.find(u"не измерено") != std::u16string::npos);
+        wrong.updateBehavior = false;
+        wrong.name = u"Страницы1";
+        wrong.updateHorizontalSpacing = true;
+        wrong.horizontalSpacing = 2;
+        CHECK(!v8::metadata::updateFormItem(*editor, wrong, &form, &error));
+        CHECK(error.find(u"не измерено") != std::u16string::npos);
+        wrong.updateHorizontalSpacing = false;
+        wrong.updateButtonGroupRepresentation = true;
+        wrong.buttonGroupRepresentation = 2;
+        CHECK(!v8::metadata::updateFormItem(*editor, wrong, &form, &error));
+        CHECK(error.find(u"группа кнопок") != std::u16string::npos);
+        // Обычная группа: представление закладок у неё не пишется.
+        v8::metadata::FormGroupDraft group;
+        group.catalog = u"Справочник1";
+        group.form = u"Цель";
+        group.name = u"Группа1";
+        CHECK(v8::metadata::addFormGroup(*editor, group, &form, &error));
+        v8::metadata::FormItemUpdate groupUpdate;
+        groupUpdate.catalog = u"Справочник1";
+        groupUpdate.form = u"Цель";
+        groupUpdate.name = u"Группа1";
+        groupUpdate.updatePagesRepresentation = true;
+        groupUpdate.pagesRepresentation = 1;
+        CHECK(!v8::metadata::updateFormItem(*editor, groupUpdate, &form, &error));
+        CHECK(error.find(u"обычная группа") != std::u16string::npos);
+        CHECK(editor->save(&error));
+    }
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database == nullptr) {
+        return;
+    }
+    const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+    CHECK(staged != nullptr);
+    if (staged == nullptr) {
+        return;
+    }
+    std::vector<FileRecord> rows;
+    CHECK(readFiles(*staged, rows, &error));
+    v8::metadata::cf::TextNode root;
+    if (!parseStagedFormText(rows, formUuid, &root, &error)) {
+        CHECK(false);
+        std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+    // Страница: запись вида 4, блок {18,…} в поле 20.
+    const v8::metadata::cf::TextNode* pageRecord = findFormItemRecord(root, u"Страница1");
+    CHECK(pageRecord != nullptr);
+    if (pageRecord == nullptr || pageRecord->children.size() < 30) {
+        return;
+    }
+    CHECK_EQ(pageRecord->children[5].toInteger(), 4);
+    CHECK_EQ(pageRecord->children[7].children.size(), 3u);  // заголовок «Страница А»
+    CHECK_EQ(pageRecord->children[10].toInteger(), 0);      // Enabled=false
+    CHECK_EQ(pageRecord->children[11].toInteger(), 1);      // ReadOnly
+    CHECK_EQ(pageRecord->children[12].toInteger(), 17);     // Width
+    CHECK_EQ(pageRecord->children[13].toInteger(), 23);     // Height
+    CHECK_EQ(pageRecord->children[14].toInteger(), 1);      // HorizontalStretch
+    CHECK_EQ(pageRecord->children[15].toInteger(), 0);      // VerticalStretch
+    // Поле 16 — цвет текста заголовка: не задавали, осталась пометка «нет».
+    CHECK_EQ(pageRecord->children[16].children[1].toInteger(), 4);
+    // Поле 17 — шрифт `{7,0,…}`: семейство шестнадцатым, кегль третьим.
+    CHECK(pageRecord->children[17].isList());
+    CHECK_EQ(pageRecord->children[17].children[0].toInteger(), 7);
+    CHECK_EQ(pageRecord->children[17].children[1].toInteger(), 0);
+    // Поле 18 — сочетание клавиш Ctrl+S = {0,83,8}.
+    CHECK_EQ(pageRecord->children[18].children[1].toInteger(), 83);
+    CHECK_EQ(pageRecord->children[18].children[2].toInteger(), 8);
+    const v8::metadata::cf::TextNode& pageBlock = pageRecord->children[20];
+    CHECK(pageBlock.isList());
+    CHECK_EQ(pageBlock.children.size(), 20u);
+    if (pageBlock.children.size() == 20u) {
+        CHECK_EQ(pageBlock.children[0].toInteger(), 18);
+        CHECK_EQ(pageBlock.children[2].toInteger(), 1);   // ориентация — горизонтальная
+        CHECK_EQ(pageBlock.children[6].toInteger(), 0);   // ShowTitle=false
+        CHECK_EQ(pageBlock.children[16].toInteger(), 1);
+        CHECK_EQ(pageBlock.children[17].toInteger(), 1);
+        // Фон #00FF00 упакован как R + G·256 + B·65536 = 65280.
+        CHECK_EQ(pageBlock.children[9].children[1].toInteger(), 0);
+        CHECK_EQ(pageBlock.children[9].children[2].children[0].toInteger(), 65280);
+    }
+    // Группа страниц: запись вида 3, блок {4,…} — закладки снизу (2,2),
+    // видимость — двадцать шестое поле при двух детях.
+    const v8::metadata::cf::TextNode* pagesRecord = findFormItemRecord(root, u"Страницы1");
+    CHECK(pagesRecord != nullptr);
+    if (pagesRecord == nullptr || pagesRecord->children.size() < 27) {
+        return;
+    }
+    CHECK_EQ(pagesRecord->children[5].toInteger(), 3);
+    CHECK_EQ(pagesRecord->children[20].children[0].toInteger(), 4);
+    CHECK_EQ(pagesRecord->children[20].children[1].toInteger(), 2);
+    CHECK_EQ(pagesRecord->children[20].children[5].toInteger(), 2);
+    CHECK_EQ(pagesRecord->children[21].toInteger(), 2);  // двое детей
+    CHECK(pagesRecord->children[22].isGuid());           // UUID класса первой пары цел
+    CHECK(pagesRecord->children[23].isList());           // ребёнок на месте
+    CHECK_EQ(pagesRecord->children[26].toInteger(), 0);  // Visible=false
+}
+

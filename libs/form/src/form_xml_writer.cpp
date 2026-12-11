@@ -539,6 +539,18 @@ bool saveFormItemProperties(const std::filesystem::path& path,
         writeBooleanTag(*item, u"ShowTitle", edit.showTitle, true,
                         findAnchor(*item, {u"Group", u"Title", u"DataPath"}));
     }
+    // Представление закладок группы страниц и отображение группы кнопок —
+    // замер 8.3.27 (ADR-0189).  У группы кнопок это `<Representation>` с
+    // собственными словами (Auto/Compact), поэтому пишется отдельным ключом,
+    // а не общим `representation` обычной группы.
+    if (edit.updatePagesRepresentation) {
+        writeTextTag(*item, u"PagesRepresentation", edit.pagesRepresentation,
+                     findAnchor(*item, {u"Title", u"ToolTip"}));
+    }
+    if (edit.updateButtonGroupRepresentation) {
+        writeTextTag(*item, u"Representation", edit.buttonGroupRepresentation,
+                     findAnchor(*item, {u"ShowTitle", u"Title"}));
+    }
     if (edit.updateOrientation) {
         writeTextTag(*item, u"Group", edit.orientation,
                      findAnchor(*item, {u"Title", u"DataPath"}));

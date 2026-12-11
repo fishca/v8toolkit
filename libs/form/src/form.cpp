@@ -395,6 +395,22 @@ const TextNode* findLayoutNode(const TextNode& node) {
     return nullptr;
 }
 
+// Блок расположения по коду первого поля.  Годится и там, где второе поле
+// блока — не число: у страницы это `{18,…}` (запись рамки), у группы кнопок —
+// `{2,…}`, у группы страниц — `{4,…}` (замер ADR-0189).
+const TextNode* findBlockByCode(const TextNode& node, std::int64_t code) {
+    for (const TextNode& child : node.children) {
+        if (!child.isList() || child.children.empty()) {
+            continue;
+        }
+        const TextNode* first = child.child(0);
+        if (first != nullptr && first->isInteger() && first->toInteger() == code) {
+            return &child;
+        }
+    }
+    return nullptr;
+}
+
 // Версия сериализации формы — корневой код списка: 4 у формата платформы
 // 8.3, 3 у форм, записанных более старой платформой.  Обе версии кладут
 // заголовок вторым элементом, модуль — третьим, реквизиты — четвёртым,
@@ -1729,17 +1745,20 @@ Item parseItem(const TextNode& node) {
         // Доступность, «только чтение» и цвет текста заголовка стоят до
         // счётчика детей: их смещения постоянны (ADR-0185).  Представление
         // подсказки лежит после пар детей, поэтому считается от их числа.
-        if (nameIndex != kNoIndex && item.groupKind == 5) {
+        if (nameIndex != kNoIndex) {
             // Шрифт заголовка и сочетание клавиш — одиннадцатое и двенадцатое
-            // поле после имени (замер 8.3.27, ADR-0186); у страницы и группы
-            // кнопок те же места заняты другим, поэтому читаются только у
-            // обычной группы.
-            if (const TextNode* font = node.child(nameIndex + 11); font != nullptr) {
-                readTitleFont(*font, &item);
-            }
-            if (const TextNode* shortcut = node.child(nameIndex + 12);
-                shortcut != nullptr) {
-                item.shortcut = shortcutText(*shortcut);
+            // поле после имени (замер 8.3.27, ADR-0186).  Замер ADR-0189
+            // показал, что эти положения те же у страницы и группы кнопок:
+            // `{7,3,0,1,100}` — «шрифт не задан», `{0,код,модификаторы}` —
+            // сочетание клавиш, поэтому читаются у всех трёх видов.
+            if (item.groupKind == 4 || item.groupKind == 5 || item.groupKind == 6) {
+                if (const TextNode* font = node.child(nameIndex + 11); font != nullptr) {
+                    readTitleFont(*font, &item);
+                }
+                if (const TextNode* shortcut = node.child(nameIndex + 12);
+                    shortcut != nullptr) {
+                    item.shortcut = shortcutText(*shortcut);
+                }
             }
         }
         if (nameIndex != kNoIndex) {
@@ -1765,56 +1784,59 @@ Item parseItem(const TextNode& node) {
     }
 
     // Ориентация страницы: у тега Page нет узла макета {29,…} обычной группы,
-    // вместо него в записи лежит блок {18,…}, семнадцатое поле которого задаёт
-    // Group: 0 — вертикальная (по умолчанию), 1 — Horizontal,
-    // 2 — HorizontalIfPossible, 3 — AlwaysHorizontal.  Показ заголовка
-    // страницы (ShowTitle) — седьмое поле блока: 0 — заголовок скрыт.
+    // вместо него в записи лежит блок {18,…} из двадцати полей (замер
+    // ADR-0189).  Ориентация (`Group`) записана тремя полями — 2, 16 и 17:
+    // вертикальная — `0,0,0`, горизонтальная — `1,1,1`, всегда
+    // горизонтальная — `1,1,3`, «если помещается» — `1,2,2`.  Показ заголовка
+    // страницы (ShowTitle) — шестое поле блока, фон — девятое.
     if (isGroupCode(item.typeCode) && item.groupKind == 4) {
-        for (const TextNode& child : node.children) {
-            if (!child.isList() || child.children.empty()) {
-                continue;
-            }
-            const TextNode* tag = child.child(0);
-            if (tag == nullptr || !tag->isScalar() || tag->scalar() != u"18") {
-                continue;
-            }
-            if (const TextNode* mode = child.child(17)) {
+        if (const TextNode* block = findBlockByCode(node, 18)) {
+            if (const TextNode* mode = block->child(17)) {
                 if (mode->isInteger()) {
                     item.pageMode = toInt(mode->toInteger());
                 }
             }
-            if (const TextNode* showTitle = child.child(6)) {
+            if (const TextNode* showTitle = block->child(6)) {
                 if (showTitle->isInteger()) {
                     item.showTitle = showTitle->toInteger() != 0;
                 }
             }
-            break;
+            item.backColor = colorAt(*block, 9);
+            // Первое поле пары — 0 у вертикальной страницы и 1 у
+            // горизонтальной; оно точнее, потому что не зависит от
+            // уточняющего вида ориентации.
+            const int horizontal = layoutInteger(*block, 2);
+            if (horizontal == 0 || horizontal == 1) {
+                item.orientation = horizontal;
+            } else if (item.pageMode >= 0) {
+                item.orientation = item.pageMode == 0 ? 0 : 1;
+            }
         }
-        // Ориентация страницы переносится в общее поле: раскладка спрашивает
-        // `isHorizontal` у любого элемента, а блока {29,…} обычной группы у
-        // страницы нет.
-        if (item.pageMode >= 0) {
-            item.orientation = item.pageMode == 0 ? 0 : 1;
+    }
+
+    // Группа кнопок: блок `{2, {0}, 2, отображение}` поля 20, отображение —
+    // четвёртое поле блока: 0 — авто, 2 — компактно (замер ADR-0189).
+    if (isGroupCode(item.typeCode) && item.groupKind == 6) {
+        if (const TextNode* block = findBlockByCode(node, 2)) {
+            const int representation = layoutInteger(*block, 3);
+            if (representation >= 0) {
+                item.buttonGroupRepresentation = representation;
+            }
         }
     }
 
     // Показ страниц: у тега Pages свой блок {4,…}, второе поле которого
-    // 1 — закладки сверху (TabsOnTop), 0 — без закладок (None).  В XML это
-    // `<PagesRepresentation>`; двоичная форма пишет то же число, и от него
-    // зависит, рисует превью ленту закладок или показывает страницу как есть.
+    // 1 — закладки сверху (TabsOnTop), 0 — без закладок (None), 2 — закладки
+    // снизу (TabsOnBottom).  В XML это `<PagesRepresentation>`; двоичная форма
+    // пишет то же число, и от него зависит, рисует превью ленту закладок или
+    // показывает страницу как есть.
     if (isGroupCode(item.typeCode) && item.groupKind == 3) {
-        for (const TextNode& child : node.children) {
-            if (!child.isList() || child.children.size() < 2) {
-                continue;
+        if (const TextNode* block = findBlockByCode(node, 4)) {
+            const int representation = layoutInteger(*block, 1);
+            if (representation >= 0 && representation <= 2) {
+                item.pagesRepresentation = representation;
+                item.pagesAsTabs = representation != 0;
             }
-            if (integerChild(child, 0) != 4) {
-                continue;
-            }
-            const int representation = integerChild(child, 1);
-            if (representation == 0 || representation == 1) {
-                item.pagesAsTabs = representation == 1;
-            }
-            break;
         }
     }
 

@@ -114,11 +114,19 @@ struct FormItemEdit {
     int currentRowUse = 2;
     /// `<TitleDataPath>`: путь к данным заголовка; пусто — снять.
     std::u16string titleDataPath;
+    /// `<PagesRepresentation>` группы страниц: "None", "TabsOnTop",
+    /// "TabsOnBottom" — замер ADR-0189; пусто — снять.
+    std::u16string pagesRepresentation;
+    /// `<Representation>` группы кнопок: "Auto" или "Compact" — замер
+    /// ADR-0189; пусто — снять.
+    std::u16string buttonGroupRepresentation;
     bool updateTitleFont = false;
     bool updateShortcut = false;
     bool updateFormat = false;
     bool updateCurrentRowUse = false;
     bool updateTitleDataPath = false;
+    bool updatePagesRepresentation = false;
+    bool updateButtonGroupRepresentation = false;
 };
 
 struct FormItemCreate {

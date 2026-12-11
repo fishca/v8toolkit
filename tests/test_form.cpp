@@ -3142,3 +3142,122 @@ V8_TEST(form_binary_label_hyperlink_from_layout) {
     CHECK(form.items[0].hyperlink);
     CHECK(!form.items[1].hyperlink);
 }
+
+V8_TEST(form_binary_page_pages_and_button_group_blocks) {
+    // Замер 8.3.27 (ADR-0189): свойства контейнеров лежат в одном месте записи
+    // (доступность — 10, «только чтение» — 11, размеры — 12 и 13, растяжение —
+    // 14 и 15, цвет и шрифт заголовка — 16 и 17, сочетание клавиш — 18), а
+    // видимость, представление подсказки и положение в родителе — после детей:
+    // видимость — `22 + 2·N`, положение — третье и второе с конца.  Блок поля
+    // 20 у каждого вида свой: у страницы `{18,…}`, у группы страниц `{4,…}`,
+    // у группы кнопок `{2,…}`.
+    auto container = [](int id, std::u16string_view name, int kind, const std::u16string& block,
+                        const std::vector<std::u16string>& children, int visible) {
+        std::vector<std::u16string> fields(22, u"0");
+        fields[0] = u"22";
+        fields[1] = itemRef(id);
+        fields[5] = number(kind);
+        fields[6] = std::u16string(name);
+        fields[7] = localized(u"Заголовок");
+        fields[8] = localized(u"");
+        fields[10] = u"1";            // Enabled
+        fields[11] = u"1";            // ReadOnly
+        fields[12] = u"17";           // Width
+        fields[13] = u"23";           // Height
+        fields[14] = u"1";            // HorizontalStretch
+        fields[15] = u"1";            // VerticalStretch
+        fields[16] = u"{3,2,{44}}";   // TitleTextColor: web:FireBrick
+        fields[17] = u"{7,3,0,1,100}";  // шрифт заголовка не задан
+        fields[18] = u"{0,0,0}";        // сочетания клавиш нет
+        fields[19] = u"1";
+        fields[20] = block;
+        fields[21] = number(static_cast<int>(children.size()));
+        for (const std::u16string& child : children) {
+            // Пара «UUID класса, элемент»: у страниц класс cd5394d0, для чтения
+            // свойств достаточно любого GUID — берём UUID полей.
+            fields.push_back(std::u16string(kItemGuid));
+            fields.push_back(child);
+        }
+        fields.push_back(number(visible));  // видимость: 22 + 2·N
+        fields.push_back(u"0");             // представление подсказки
+        fields.push_back(u"1");
+        fields.push_back(localized(u""));   // подсказка
+        fields.push_back(u"0");
+        fields.push_back(u"3");             // положение по горизонтали
+        fields.push_back(u"3");             // положение по вертикали
+        fields.push_back(u"0");
+        return joinSlots(fields);
+    };
+    // Блок страницы `{18,…}` из двадцати полей: ориентация — 2, 16 и 17,
+    // показ заголовка — 6, фон — 9.
+    auto pageBlock = [](int mode) {
+        std::vector<std::u16string> fields(20, u"0");
+        fields[0] = u"18";
+        fields[2] = mode == 0 ? u"0" : u"1";
+        fields[6] = u"0";                      // ShowTitle=false
+        fields[9] = u"{3,2,{44}}";             // BackColor: web:FireBrick
+        fields[16] = number(mode);
+        fields[17] = number(mode);
+        return joinSlots(fields);
+    };
+    const std::u16string titleFont = u"{7,0,3,1200,0,0,0,700,0,0,0,0,0,0,0,0,\"Courier New\",1,100}";
+    // Соберём страницу и группу страниц: у страницы собственный шрифт заголовка
+    // (17) и сочетание клавиш (18).
+    std::vector<std::u16string> page = {
+        u"22", itemRef(1), u"0", u"0", u"0", u"4", u"Страница1", localized(u"Страница 1"),
+        localized(u""), u"0", u"1", u"1", u"17", u"23", u"1", u"1", u"{3,2,{44}}",
+        titleFont, u"{0,83,8}", u"1", pageBlock(1), u"0",
+        u"1", u"0", u"1", localized(u""), u"0", u"3", u"3", u"0"};
+    // Группа страниц: блок `{4, 2, {0,1,0}, 2, 0, 2}` — закладки снизу.
+    const std::u16string pagesBlock = u"{4,2,{0,1,0},2,0,2}";
+    const std::vector<std::u16string> items = {
+        (container(2, u"Страницы1", 3, pagesBlock, {joinSlots(page)}, 0)),
+        (container(3, u"ГруппаКнопок", 6, u"{2,{0},2,2}", {}, 1)),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 2u);
+    if (form.items.size() != 2u) {
+        return;
+    }
+    // Группа страниц: представление из блока {4,…} и видимость после детей.
+    const v8::form::Item& pages = form.items[0];
+    CHECK_EQ(pages.groupKind, 3);
+    CHECK_EQ(pages.pagesRepresentation, 2);
+    CHECK(pages.pagesAsTabs);
+    CHECK(!pages.visible);
+    CHECK(pages.enabled);
+    CHECK_EQ(form.items[0].children.size(), 1u);
+    if (form.items[0].children.size() != 1u) {
+        return;
+    }
+    // Страница: ориентация из трёх полей блока, показ заголовка и фон.
+    const v8::form::Item& pageItem = form.items[0].children[0];
+    CHECK_EQ(pageItem.groupKind, 4);
+    CHECK_EQ(pageItem.orientation, 1);
+    CHECK_EQ(pageItem.pageMode, 1);
+    CHECK(!pageItem.showTitle);
+    CHECK_EQ(pageItem.backColor, u"web:FireBrick");
+    CHECK_EQ(pageItem.textColor, u"web:FireBrick");
+    CHECK(pageItem.readOnly);
+    CHECK_EQ(pageItem.widthUnits, 17);
+    CHECK_EQ(pageItem.heightUnits, 23);
+    CHECK(pageItem.horizontalStretch);
+    CHECK(pageItem.verticalStretch);
+    CHECK(pageItem.visible);
+    CHECK(pageItem.hasTitleFont);
+    CHECK_EQ(pageItem.titleFont.faceName, u"Courier New");
+    CHECK_EQ(pageItem.titleFont.heightTenths, 120);
+    CHECK(pageItem.titleFont.bold);
+    CHECK_EQ(pageItem.shortcut, u"Ctrl+S");
+    // Группа кнопок: отображение из блока {2,…}.
+    const v8::form::Item& buttons = form.items[1];
+    CHECK_EQ(buttons.groupKind, 6);
+    CHECK_EQ(buttons.buttonGroupRepresentation, 2);
+}
+

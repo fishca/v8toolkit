@@ -1812,6 +1812,14 @@ struct FormItemUpdate {
     /// расположения; пусто снимает значение.
     bool updateTitleDataPath = false;
     std::u16string titleDataPath;
+    /// Представление закладок группы страниц (вид 3): 0 — None, 1 — TabsOnTop,
+    /// 2 — TabsOnBottom.  Пишется в блок `{4,…}` поля 20 — замер ADR-0189.
+    bool updatePagesRepresentation = false;
+    int pagesRepresentation = 1;
+    /// Отображение группы кнопок (вид 6): 0 — Auto, 2 — Compact.  Блок `{2,…}`
+    /// поля 20 — замер ADR-0189.
+    bool updateButtonGroupRepresentation = false;
+    int buttonGroupRepresentation = 0;
 };
 
 bool updateFormItem(v8::storage::DatabaseEditor& editor, const FormItemUpdate& draft,

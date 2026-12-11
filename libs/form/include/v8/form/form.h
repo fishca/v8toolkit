@@ -287,6 +287,13 @@ struct Item {
     /// Страницы с `PagesRepresentation=None` показываются содержимым без
     /// полосы закладок — так 1С прячет служебные страницы совместимости.
     bool pagesAsTabs = true;
+    /// Представление закладок группы страниц из блока `{4,…}` (замер
+    /// ADR-0189): 0 — None, 1 — TabsOnTop, 2 — TabsOnBottom; -1 — не группа
+    /// страниц или блок не прочитан.
+    int pagesRepresentation = -1;
+    /// Отображение группы кнопок из блока `{2,…}`: 0 — авто, 2 — компактно
+    /// (кнопки пиктограммами вплотную); -1 — не группа кнопок (ADR-0189).
+    int buttonGroupRepresentation = -1;
     /// Orientation of a page from its {18,...} block; -1 when not a page.
     int pageMode = -1;
     /// Width and height in form units (tenths of a pixel), -1 — auto.

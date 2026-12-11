@@ -445,7 +445,9 @@ void printUsage() {
               u"[--title-location 0..5] [--width N] [--height N] "
               u"[--show-title true|false] [--orientation 0..3] "
               u"[--representation 0..3] [--behavior 0..2] "
-              u"[--collapsed true|false] [--title-font спека] [--font спека] [--apply]");
+              u"[--collapsed true|false] [--title-font спека] [--font спека] "
+              u"[--pages-representation None|TabsOnTop|TabsOnBottom] "
+              u"[--button-group-representation Auto|Compact] [--apply]");
     printLine(u"  v8tool form add-group-db <база> <справочник> <форма> <группа> "
               u"[--title текст] [--orientation Vertical|Horizontal|AlwaysHorizontal|"
               u"HorizontalIfPossible] [--behavior Usual|Collapsible|PopUp] "
@@ -10572,6 +10574,11 @@ struct GroupCliProperties {
     int currentRowUse = -1;
     bool writeTitleDataPath = false;
     std::u16string titleDataPath;
+    /// Представление закладок группы страниц (ADR-0189): 0 — None,
+    /// 1 — TabsOnTop, 2 — TabsOnBottom; -1 — не задавали.
+    int pagesRepresentation = -1;
+    /// Отображение группы кнопок (ADR-0189): 0 — авто, 2 — компактно.
+    int buttonGroupRepresentation = -1;
 };
 
 enum class GroupOptionResult {
@@ -11204,6 +11211,35 @@ GroupOptionResult parseGroupCliOption(const std::string& option, const std::stri
         out->titleDataPath = v8::base::fromUtf8(value);
         return GroupOptionResult::Applied;
     }
+    // Представление закладок группы страниц и отображение группы кнопок —
+    // замер 8.3.27 (ADR-0189).  Это не свойства обычной группы: у неё
+    // представление пишется ключом `--representation`.
+    if (optionName == "--pages-representation") {
+        if (value == "None" || value == "none" || value == "0") {
+            out->pagesRepresentation = 0;
+        } else if (value == "TabsOnTop" || value == "tabsontop" || value == "1") {
+            out->pagesRepresentation = 1;
+        } else if (value == "TabsOnBottom" || value == "tabsonbottom" || value == "2") {
+            out->pagesRepresentation = 2;
+        } else {
+            *error = u"Для --pages-representation ожидается None, TabsOnTop, "
+                     u"TabsOnBottom или 0..2";
+            return GroupOptionResult::Failed;
+        }
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--button-group-representation") {
+        if (value == "Auto" || value == "auto" || value == "0") {
+            out->buttonGroupRepresentation = 0;
+        } else if (value == "Compact" || value == "compact" || value == "2") {
+            out->buttonGroupRepresentation = 2;
+        } else {
+            *error = u"Для --button-group-representation ожидается Auto, Compact "
+                     u"или 0, 2";
+            return GroupOptionResult::Failed;
+        }
+        return GroupOptionResult::Applied;
+    }
     return GroupOptionResult::Unknown;
 }
 
@@ -11227,7 +11263,9 @@ int runFormSetItemDb(const std::vector<std::string>& args,
                    u"[--collapsed-title текст] [--title-font спека] [--font спека] "
                    u"[--shortcut сочетание] "
                    u"[--format текст] [--current-row-use Use|DontUse|Auto] "
-                   u"[--title-data-path путь] [--apply]");
+                   u"[--title-data-path путь] "
+                   u"[--pages-representation None|TabsOnTop|TabsOnBottom] "
+                   u"[--button-group-representation Auto|Compact] [--apply]");
         return 2;
     }
     v8::metadata::FormItemUpdate draft;
@@ -11429,6 +11467,14 @@ int runFormSetItemDb(const std::vector<std::string>& args,
     if (groupProps.currentRowUse >= 0) {
         draft.updateCurrentRowUse = true;
         draft.currentRowUse = groupProps.currentRowUse;
+    }
+    if (groupProps.pagesRepresentation >= 0) {
+        draft.updatePagesRepresentation = true;
+        draft.pagesRepresentation = groupProps.pagesRepresentation;
+    }
+    if (groupProps.buttonGroupRepresentation >= 0) {
+        draft.updateButtonGroupRepresentation = true;
+        draft.buttonGroupRepresentation = groupProps.buttonGroupRepresentation;
     }
     if (groupProps.writeTitleDataPath) {
         draft.updateTitleDataPath = true;
@@ -12391,7 +12437,9 @@ int runFormSet(const std::vector<std::string>& args,
                    u"[--behavior Usual|Collapsible] [--collapsed true|false] "
                    u"[--columns N] [--width N] [--height N] "
                    u"[--title-font спека] [--font спека] [--shortcut сочетание] [--format текст] "
-                   u"[--current-row-use Use|DontUse|Auto] [--title-data-path путь]");
+                   u"[--current-row-use Use|DontUse|Auto] [--title-data-path путь] "
+                   u"[--pages-representation None|TabsOnTop|TabsOnBottom] "
+                   u"[--button-group-representation Auto|Compact]");
         return 2;
     }
 
@@ -12467,6 +12515,35 @@ int runFormSet(const std::vector<std::string>& args,
         if (option == "--representation" && i + 1 < args.size()) {
             edit.representation = v8::base::fromUtf8(args[++i]);
             edit.updateRepresentation = true;
+            continue;
+        }
+        if (option == "--pages-representation" && i + 1 < args.size()) {
+            const std::string value = args[++i];
+            if (value == "None" || value == "none" || value == "0") {
+                edit.pagesRepresentation = u"None";
+            } else if (value == "TabsOnTop" || value == "tabsontop" || value == "1") {
+                edit.pagesRepresentation = u"TabsOnTop";
+            } else if (value == "TabsOnBottom" || value == "tabsonbottom" || value == "2") {
+                edit.pagesRepresentation = u"TabsOnBottom";
+            } else {
+                printError(u"Для --pages-representation ожидается None, TabsOnTop "
+                           u"или TabsOnBottom");
+                return 2;
+            }
+            edit.updatePagesRepresentation = true;
+            continue;
+        }
+        if (option == "--button-group-representation" && i + 1 < args.size()) {
+            const std::string value = args[++i];
+            if (value == "Auto" || value == "auto" || value == "0") {
+                edit.buttonGroupRepresentation = u"Auto";
+            } else if (value == "Compact" || value == "compact" || value == "2") {
+                edit.buttonGroupRepresentation = u"Compact";
+            } else {
+                printError(u"Для --button-group-representation ожидается Auto или Compact");
+                return 2;
+            }
+            edit.updateButtonGroupRepresentation = true;
             continue;
         }
         if (option == "--behavior" && i + 1 < args.size()) {

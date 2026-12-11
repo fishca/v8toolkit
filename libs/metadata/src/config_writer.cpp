@@ -5102,16 +5102,33 @@ bool patchFormGroupLayout(TextNode* item, const FormGroupLayout& props, std::u16
     return true;
 }
 
-/// Пишет свойства группы в саму запись элемента — ADR-0185.  Положения
-/// проверены по разбору payload: доступность — 10 (умолчание 1), «только
-/// чтение» — 11, ширина — 12, высота — 13, растяжение — 14 и 15 (0 — нет,
-/// 1 — да, 2 — не задано), цвет текста заголовка — 16, видимость — 22
-/// (умолчание 1), представление подсказки — 23, положение в родителе — 27 и 28
-/// (0 — левое/верх, 1 — центр, 2 — правое/низ, 3 — не задано).
+/// Число детей контейнера — двадцать первое поле записи; у листа его нет.
+std::size_t formItemChildCount(const TextNode& item) {
+    if (item.children.size() <= 21 || !item.children[21].isInteger()) {
+        return 0;
+    }
+    const std::int64_t count = item.children[21].toInteger();
+    if (count < 0 || count > 512) {
+        return 0;
+    }
+    return static_cast<std::size_t>(count);
+}
+
+/// Пишет свойства контейнера в саму запись элемента — ADR-0185 и ADR-0189.
+/// Положения проверены по разбору payload: доступность — 10 (умолчание 1),
+/// «только чтение» — 11, ширина — 12, высота — 13, растяжение — 14 и 15
+/// (0 — нет, 1 — да, 2 — не задано), цвет текста заголовка — 16, шрифт
+/// заголовка — 17, сочетание клавиш — 18; видимость, представление подсказки и
+/// положение в родителе стоят **после детей**, поэтому их номера считаются от
+/// их числа: видимость — `22 + 2·N`, представление подсказки — `23 + 2·N`,
+/// положение по горизонтали — третье с конца, по вертикали — второе с конца.
 ///
-/// Запись проверена только у обычной группы (вид 5): у страницы, группы
-/// страниц и группы кнопок те же положения заняты другими свойствами, поэтому
-/// для них функция отказывает, а не пишет.
+/// Замер 8.3.27 (ADR-0189) показал, что эти положения общие у страницы (вид 4),
+/// группы страниц (вид 3), обычной группы (вид 5) и группы кнопок (вид 6):
+/// у всех четырёх `Enabled` стоит десятым полем после кода записи.  Раньше
+/// функция писала видимость по постоянному номеру 22 и портила запись
+/// непустого контейнера: по этому номеру лежит UUID класса первой пары детей,
+/// и платформа переставала читать форму («Ошибка формата потока»).
 bool patchFormGroupRecord(TextNode* item, const FormGroupRecord& props, std::u16string* error) {
     if (props.enabled < 0 && props.readOnly < 0 && props.width < 0 && props.height < 0 &&
         props.horizontalStretch < 0 && props.verticalStretch < 0 && props.visible < 0 &&
@@ -5124,12 +5141,26 @@ bool patchFormGroupRecord(TextNode* item, const FormGroupRecord& props, std::u16
         setError(error, u"Запись группы короче измеренной");
         return false;
     }
-    if (item->children.size() > 5 && item->children[5].isInteger() &&
-        item->children[5].toInteger() != 5) {
-        setError(error, u"Свойства записи поддержаны только у обычной группы: "
-                        u"у страницы и группы кнопок эти положения заняты другим");
+    if (item->children.size() > 5 && item->children[5].isInteger()) {
+        const std::int64_t kind = item->children[5].toInteger();
+        if (kind != 3 && kind != 4 && kind != 5 && kind != 6) {
+            setError(error, u"Свойства записи поддержаны у страницы, группы "
+                            u"страниц, обычной группы и группы кнопок");
+            return false;
+        }
+    }
+    const std::size_t childCount = formItemChildCount(*item);
+    const std::size_t visibleIndex = 22 + 2 * childCount;
+    const std::size_t toolTipIndex = visibleIndex + 1;
+    if (item->children.size() <= toolTipIndex ||
+        !item->children[visibleIndex].isInteger() ||
+        !item->children[toolTipIndex].isInteger()) {
+        setError(error, u"Запись контейнера не совпала с замером: по номеру "
+                        u"видимости нет целого поля");
         return false;
     }
+    const std::size_t groupHorizontalIndex = item->children.size() - 3;
+    const std::size_t groupVerticalIndex = item->children.size() - 2;
     if (!groupPropertyInRange(props.toolTipRepresentation, 8, u"Представление подсказки",
                               error) ||
         !groupPropertyInRange(props.groupHorizontalAlign, 3, u"Положение по горизонтали",
@@ -5175,16 +5206,16 @@ bool patchFormGroupRecord(TextNode* item, const FormGroupRecord& props, std::u16
         item->children[16] = std::move(color);
     }
     if (props.visible >= 0) {
-        setIntegerChild(*item, 22, props.visible != 0 ? 1 : 0);
+        setIntegerChild(*item, visibleIndex, props.visible != 0 ? 1 : 0);
     }
     if (props.toolTipRepresentation >= 0) {
-        setIntegerChild(*item, 23, props.toolTipRepresentation);
+        setIntegerChild(*item, toolTipIndex, props.toolTipRepresentation);
     }
     if (props.groupHorizontalAlign >= 0) {
-        setIntegerChild(*item, 27, props.groupHorizontalAlign);
+        setIntegerChild(*item, groupHorizontalIndex, props.groupHorizontalAlign);
     }
     if (props.groupVerticalAlign >= 0) {
-        setIntegerChild(*item, 28, props.groupVerticalAlign);
+        setIntegerChild(*item, groupVerticalIndex, props.groupVerticalAlign);
     }
     // Шрифт заголовка и сочетание клавиш — положения 17 и 18 записи: замер
     // 8.3.27 (ADR-0186).  У шаблона группы там умолчания платформы
@@ -5207,6 +5238,105 @@ bool patchFormGroupRecord(TextNode* item, const FormGroupRecord& props, std::u16
             item->children[18] = std::move(shortcut);
         }
     }
+    return true;
+}
+
+/// Блок поля 20 у страницы — `{18,…}` из двадцати полей (замер ADR-0189).
+/// Показ заголовка — шестое поле, фон — девятое, ориентация (`Group`) — второе,
+/// шестнадцатое и семнадцатое: вертикальная — `0,0,0` (так же, как отсутствие
+/// `<Group>`), горизонтальная — `1,1,1`, всегда горизонтальная — `1,1,3`,
+/// «если помещается» — `1,2,2`.
+struct FormPageLayout {
+    int showTitle = -1;
+    int orientation = -1;
+    bool writeBackColor = false;
+    std::u16string backColor;
+};
+
+bool patchFormPageLayout(TextNode* item, const FormPageLayout& props, std::u16string* error) {
+    if (props.showTitle < 0 && props.orientation < 0 && !props.writeBackColor) {
+        return true;
+    }
+    TextNode* block = item == nullptr ? nullptr : findFormLayoutNode(*item, u"18");
+    if (block == nullptr || block->children.size() < 20) {
+        setError(error, u"У страницы нет блока расположения {18,…}");
+        return false;
+    }
+    if (!groupPropertyInRange(props.orientation, 3, u"Ориентация страницы", error)) {
+        return false;
+    }
+    if (props.showTitle >= 0) {
+        setIntegerChild(*block, 6, props.showTitle != 0 ? 1 : 0);
+    }
+    if (props.orientation >= 0) {
+        static constexpr int kOrientation[4][3] = {
+            {0, 0, 0},  // вертикальная (и отсутствие <Group>)
+            {1, 1, 1},  // горизонтальная
+            {1, 1, 3},  // всегда горизонтальная
+            {1, 2, 2},  // горизонтальная, если помещается
+        };
+        setIntegerChild(*block, 2, kOrientation[props.orientation][0]);
+        setIntegerChild(*block, 16, kOrientation[props.orientation][1]);
+        setIntegerChild(*block, 17, kOrientation[props.orientation][2]);
+    }
+    if (props.writeBackColor) {
+        TextNode color;
+        if (!formColorNode(props.backColor, &color, error)) {
+            return false;
+        }
+        block->children[9] = std::move(color);
+    }
+    return true;
+}
+
+/// Блок поля 20 у группы страниц — `{4, представление, {0,1,0}, 2, 0, признак}`
+/// (замер ADR-0189).  Представление пишется и первым полем блока, и шестым:
+/// у закладок сверху это `1,1`, снизу — `2,2`, «без закладок» — `0,0`; если
+/// `<PagesRepresentation>` в XML не задан, платформа пишет `1` и `6`.
+struct FormPagesLayout {
+    int representation = -1;
+};
+
+bool patchFormPagesLayout(TextNode* item, const FormPagesLayout& props, std::u16string* error) {
+    if (props.representation < 0) {
+        return true;
+    }
+    TextNode* block = item == nullptr ? nullptr : findFormLayoutNode(*item, u"4");
+    if (block == nullptr || block->children.size() < 6) {
+        setError(error, u"У группы страниц нет блока расположения {4,…}");
+        return false;
+    }
+    if (!groupPropertyInRange(props.representation, 2, u"Представление закладок", error)) {
+        return false;
+    }
+    setIntegerChild(*block, 1, props.representation);
+    setIntegerChild(*block, 5, props.representation);
+    return true;
+}
+
+/// Блок поля 20 у группы кнопок — `{2, {0}, 2, отображение}` (замер ADR-0189):
+/// `0` — авто (кнопки подписями), `2` — компактно (пиктограммы вплотную).
+struct FormButtonGroupLayout {
+    int representation = -1;
+};
+
+bool patchFormButtonGroupLayout(TextNode* item, const FormButtonGroupLayout& props,
+                                std::u16string* error) {
+    if (props.representation < 0) {
+        return true;
+    }
+    TextNode* block = item == nullptr ? nullptr : findFormLayoutNode(*item, u"2");
+    if (block == nullptr || block->children.size() < 4) {
+        setError(error, u"У группы кнопок нет блока расположения {2,…}");
+        return false;
+    }
+    if (props.representation != 0 && props.representation != 2) {
+        setError(error, u"Отображение группы кнопок: недопустимое значение " +
+                            numberText(static_cast<std::uint64_t>(props.representation)) +
+                            u" (поддержаны 0 — авто и 2 — компактно)");
+        return false;
+    }
+    setIntegerChild(*block, 3, props.representation);
     return true;
 }
 
@@ -5312,6 +5442,73 @@ std::vector<std::size_t> localizedSlotsAfterName(const TextNode& item) {
 
 } // namespace
 
+/// Название первого свойства из набора обычной группы, которое у этого вида
+/// контейнера не измерено; пусто — все запрошенные свойства поддержаны.
+/// Замер 8.3.27 (ADR-0185, ADR-0189): у страницы из блока `{18,…}` измерены
+/// показ заголовка, ориентация и фон, у группы страниц и группы кнопок —
+/// только представление, остальные свойства остаются у обычной группы.
+std::u16string firstUnsupportedContainerProperty(const FormItemUpdate& draft, int kind) {
+    const bool page = kind == 4;
+    if (draft.updateOrientation && !page) {
+        return u"Ориентация";
+    }
+    if (draft.updateShowTitle && !page) {
+        return u"Показ заголовка";
+    }
+    if (draft.updateBackColor && !page) {
+        return u"Цвет фона";
+    }
+    if (draft.updateRepresentation) {
+        return u"Представление группы";
+    }
+    if (draft.updateBehavior) {
+        return u"Поведение группы";
+    }
+    if (draft.updateCollapsed) {
+        return u"Свёрнутость";
+    }
+    if (draft.updateHorizontalSpacing) {
+        return u"Отступ по горизонтали";
+    }
+    if (draft.updateVerticalSpacing) {
+        return u"Отступ по вертикали";
+    }
+    if (draft.updateHorizontalAlign) {
+        return u"Выравнивание по горизонтали";
+    }
+    if (draft.updateVerticalAlign) {
+        return u"Выравнивание по вертикали";
+    }
+    if (draft.updateThroughAlign) {
+        return u"«Через интервал»";
+    }
+    if (draft.updateShowLeftMargin) {
+        return u"Левое поле";
+    }
+    if (draft.updateChildItemsWidth) {
+        return u"Ширина колонок";
+    }
+    if (draft.updateChildrenAlign) {
+        return u"Выравнивание детей";
+    }
+    if (draft.updateControlRepresentation) {
+        return u"Представление управления";
+    }
+    if (draft.updateCollapsedTitle) {
+        return u"Заголовок свёрнутой группы";
+    }
+    if (draft.updateFormat) {
+        return u"Формат";
+    }
+    if (draft.updateCurrentRowUse) {
+        return u"Текущая строка";
+    }
+    if (draft.updateTitleDataPath) {
+        return u"Путь к данным заголовка";
+    }
+    return {};
+}
+
 bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
                     FormWriteResult* result, std::u16string* error) {
     if (result != nullptr) {
@@ -5394,6 +5591,13 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
     const std::u16string typeCode = item->children[0].scalar();
     const bool field = typeCode == u"37";
     const bool group = typeCode == u"19" || typeCode == u"21" || typeCode == u"22";
+    // Вид контейнера: 3 — группа страниц, 4 — страница, 5 — обычная группа,
+    // 6 — группа кнопок.  Свойства записи у всех четырёх общие (ADR-0189),
+    // а блок поля 20 у каждого вида свой.
+    const int containerKind =
+        group && item->children.size() > 5 && item->children[5].isInteger()
+            ? static_cast<int>(item->children[5].toInteger())
+            : -1;
     // Заголовок и подсказка есть у всех элементов формы; остальные свойства
     // ниже применяются только к полям и группам.
 
@@ -5499,7 +5703,8 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
             return false;
         }
     }
-    if (draft.updateOrientation || draft.updateRepresentation ||
+    const bool usualGroupLayoutRequested =
+        draft.updateOrientation || draft.updateRepresentation ||
         draft.updateShowTitle || draft.updateBehavior || draft.updateCollapsed ||
         draft.updateHorizontalSpacing || draft.updateVerticalSpacing ||
         draft.updateHorizontalAlign || draft.updateVerticalAlign ||
@@ -5507,88 +5712,169 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
         draft.updateChildItemsWidth || draft.updateChildrenAlign ||
         draft.updateControlRepresentation || draft.updateBackColor ||
         draft.updateCollapsedTitle || draft.updateFormat || draft.updateCurrentRowUse ||
-        draft.updateTitleDataPath) {
+        draft.updateTitleDataPath;
+    if (usualGroupLayoutRequested || draft.updatePagesRepresentation ||
+        draft.updateButtonGroupRepresentation) {
         if (!group) {
             setError(error, u"«" + itemWanted + u"» — не группа: свойство группы не пишется");
             return false;
         }
-        if (layout == nullptr) {
-            setError(error, u"У группы «" + itemWanted + u"» нет узла макета");
-            return false;
-        }
-        FormGroupLayout props;
-        if (draft.updateOrientation) {
-            props.orientation = draft.orientation;
-        }
-        if (draft.updateRepresentation) {
-            props.representation = draft.representation;
-        }
-        if (draft.updateShowTitle) {
-            props.showTitle = draft.showTitle ? 1 : 0;
-        }
-        if (draft.updateBehavior) {
-            props.behavior = draft.behavior;
-        }
-        if (draft.updateCollapsed) {
-            props.collapsed = draft.collapsed ? 1 : 0;
-        }
-        if (draft.updateHorizontalSpacing) {
-            props.horizontalSpacing = draft.horizontalSpacing;
-        }
-        if (draft.updateVerticalSpacing) {
-            props.verticalSpacing = draft.verticalSpacing;
-        }
-        if (draft.updateHorizontalAlign) {
-            props.horizontalAlign = draft.horizontalAlign;
-        }
-        if (draft.updateVerticalAlign) {
-            props.verticalAlign = draft.verticalAlign;
-        }
-        if (draft.updateThroughAlign) {
-            props.throughAlign = draft.throughAlign;
-        }
-        if (draft.updateShowLeftMargin) {
-            props.showLeftMargin = draft.showLeftMargin ? 1 : 0;
-        }
-        if (draft.updateChildItemsWidth) {
-            props.childItemsWidth = draft.childItemsWidth;
-        }
-        if (draft.updateChildrenAlign) {
-            props.childrenAlign = draft.childrenAlign;
-        }
-        if (draft.updateControlRepresentation) {
-            props.controlRepresentation = draft.controlRepresentation;
-        }
-        if (draft.updateBackColor) {
-            props.writeBackColor = true;
-            props.backColor = draft.backColor;
-        }
-        if (draft.updateCollapsedTitle) {
-            props.writeCollapsedTitle = true;
-            props.collapsedTitle = draft.collapsedTitle;
-        }
-        if (draft.updateFormat) {
-            props.writeFormat = true;
-            props.format = draft.format;
-        }
-        if (draft.updateCurrentRowUse) {
-            props.currentRowUse = draft.currentRowUse;
-        }
-        if (draft.updateTitleDataPath) {
-            std::u16string code;
-            if (!formObjectPathCode(draft.titleDataPath, ownerText, ownerKind, &code, error)) {
+        if (containerKind == 4) {
+            // Страница: у блока {18,…} измерены показ заголовка, ориентация и
+            // фон (ADR-0189), остальные свойства блока — только у обычной
+            // группы.
+            const std::u16string unsupported =
+                firstUnsupportedContainerProperty(draft, containerKind);
+            if (!unsupported.empty()) {
+                setError(error, u"У страницы свойство «" + unsupported +
+                                    u"» не измерено (поддержаны показ заголовка, "
+                                    u"ориентация и фон)");
                 return false;
             }
-            props.writeTitleDataPath = true;
-            props.titleDataPathCode = code;
-        }
-        if (!patchFormGroupLayout(item, props, error)) {
-            return false;
-        }
-        if (draft.updateBehavior) {
-            // Поле 11 — старый признак «свёрнутая группа» у форм прежних
-            // версий платформы; вместе с поведением оно сбрасывается.
-            setIntegerChild(*layout, 11, 0);
+            if (draft.updatePagesRepresentation || draft.updateButtonGroupRepresentation) {
+                setError(error, u"«" + itemWanted +
+                                    u"» — страница: это свойство пишется у группы "
+                                    u"страниц или группы кнопок");
+                return false;
+            }
+            FormPageLayout props;
+            if (draft.updateShowTitle) {
+                props.showTitle = draft.showTitle ? 1 : 0;
+            }
+            if (draft.updateOrientation) {
+                props.orientation = draft.orientation;
+            }
+            if (draft.updateBackColor) {
+                props.writeBackColor = true;
+                props.backColor = draft.backColor;
+            }
+            if (!patchFormPageLayout(item, props, error)) {
+                return false;
+            }
+        } else if (containerKind == 3 || containerKind == 6) {
+            // Группа страниц и группа кнопок: из блока поля 20 измерено только
+            // представление (ADR-0189).
+            const std::u16string unsupported =
+                firstUnsupportedContainerProperty(draft, containerKind);
+            if (!unsupported.empty()) {
+                setError(error, u"У " +
+                                    std::u16string(containerKind == 3 ? u"группы страниц"
+                                                                      : u"группы кнопок") +
+                                    u" свойство «" + unsupported +
+                                    u"» не измерено (поддержано только представление)");
+                return false;
+            }
+            if (draft.updatePagesRepresentation) {
+                if (containerKind != 3) {
+                    setError(error, u"«" + itemWanted +
+                                        u"» — группа кнопок: представление закладок "
+                                        u"пишется у группы страниц");
+                    return false;
+                }
+                FormPagesLayout props;
+                props.representation = draft.pagesRepresentation;
+                if (!patchFormPagesLayout(item, props, error)) {
+                    return false;
+                }
+            }
+            if (draft.updateButtonGroupRepresentation) {
+                if (containerKind != 6) {
+                    setError(error, u"«" + itemWanted +
+                                        u"» — не группа кнопок: отображение кнопок "
+                                        u"пишется только у неё");
+                    return false;
+                }
+                FormButtonGroupLayout props;
+                props.representation = draft.buttonGroupRepresentation;
+                if (!patchFormButtonGroupLayout(item, props, error)) {
+                    return false;
+                }
+            }
+        } else {
+            if (layout == nullptr) {
+                setError(error, u"У группы «" + itemWanted + u"» нет узла макета");
+                return false;
+            }
+            FormGroupLayout props;
+            if (draft.updateOrientation) {
+                props.orientation = draft.orientation;
+            }
+            if (draft.updateRepresentation) {
+                props.representation = draft.representation;
+            }
+            if (draft.updateShowTitle) {
+                props.showTitle = draft.showTitle ? 1 : 0;
+            }
+            if (draft.updateBehavior) {
+                props.behavior = draft.behavior;
+            }
+            if (draft.updateCollapsed) {
+                props.collapsed = draft.collapsed ? 1 : 0;
+            }
+            if (draft.updateHorizontalSpacing) {
+                props.horizontalSpacing = draft.horizontalSpacing;
+            }
+            if (draft.updateVerticalSpacing) {
+                props.verticalSpacing = draft.verticalSpacing;
+            }
+            if (draft.updateHorizontalAlign) {
+                props.horizontalAlign = draft.horizontalAlign;
+            }
+            if (draft.updateVerticalAlign) {
+                props.verticalAlign = draft.verticalAlign;
+            }
+            if (draft.updateThroughAlign) {
+                props.throughAlign = draft.throughAlign;
+            }
+            if (draft.updateShowLeftMargin) {
+                props.showLeftMargin = draft.showLeftMargin ? 1 : 0;
+            }
+            if (draft.updateChildItemsWidth) {
+                props.childItemsWidth = draft.childItemsWidth;
+            }
+            if (draft.updateChildrenAlign) {
+                props.childrenAlign = draft.childrenAlign;
+            }
+            if (draft.updateControlRepresentation) {
+                props.controlRepresentation = draft.controlRepresentation;
+            }
+            if (draft.updateBackColor) {
+                props.writeBackColor = true;
+                props.backColor = draft.backColor;
+            }
+            if (draft.updateCollapsedTitle) {
+                props.writeCollapsedTitle = true;
+                props.collapsedTitle = draft.collapsedTitle;
+            }
+            if (draft.updateFormat) {
+                props.writeFormat = true;
+                props.format = draft.format;
+            }
+            if (draft.updateCurrentRowUse) {
+                props.currentRowUse = draft.currentRowUse;
+            }
+            if (draft.updateTitleDataPath) {
+                std::u16string code;
+                if (!formObjectPathCode(draft.titleDataPath, ownerText, ownerKind, &code, error)) {
+                    return false;
+                }
+                props.writeTitleDataPath = true;
+                props.titleDataPathCode = code;
+            }
+            if (!patchFormGroupLayout(item, props, error)) {
+                return false;
+            }
+            if (draft.updateBehavior) {
+                // Поле 11 — старый признак «свёрнутая группа» у форм прежних
+                // версий платформы; вместе с поведением оно сбрасывается.
+                setIntegerChild(*layout, 11, 0);
+            }
+            if (draft.updatePagesRepresentation || draft.updateButtonGroupRepresentation) {
+                setError(error, u"«" + itemWanted +
+                                    u"» — обычная группа: представление закладок и "
+                                    u"отображение кнопок пишутся у своих видов");
+                return false;
+            }
         }
     }
     if (!draft.updateTitle && !draft.updateTooltip && !draft.updateTitleLocation &&
@@ -5606,7 +5892,8 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
         !draft.updateToolTipRepresentation && !draft.updateBackColor &&
         !draft.updateTitleTextColor && !draft.updateCollapsedTitle &&
         !draft.titleFont.write && !draft.font.write && !draft.updateShortcut && !draft.updateFormat &&
-        !draft.updateCurrentRowUse && !draft.updateTitleDataPath) {
+        !draft.updateCurrentRowUse && !draft.updateTitleDataPath &&
+        !draft.updatePagesRepresentation && !draft.updateButtonGroupRepresentation) {
         setError(error, u"Не указаны изменения элемента формы");
         return false;
     }
