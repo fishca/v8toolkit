@@ -245,6 +245,10 @@ public:
                             const QString& container);
     bool addFormPageByName(const QString& objectName, const QString& formName,
                            const QString& pages, const QString& name, const QString& title);
+    /// Smoke-путь переноса поля на страницу или в группу
+    /// (`--form-move-field-group`, ADR-0181).
+    bool moveFormFieldToGroupByName(const QString& objectName, const QString& formName,
+                                    const QString& field, const QString& group);
 
     /// Smoke-путь: создать графу журнала (`--add-journal-column`).
     bool addDocumentJournalColumnByName(const QString& journal, const QString& name,
@@ -621,6 +625,11 @@ private:
     /// держит разобранную модель, а не ссылку на базу.
     void refreshOpenFormView(const std::u16string& formUuid, const QString& formName,
                              const QString& selectName);
+    /// Перенос поля в группу или на страницу из базы (ADR-0181): общий путь
+    /// пункта «Поле в группу…» и smoke-пути `--form-move-field-group`.
+    bool writeFieldToGroupInDatabase(const QString& objectName, const QString& formName,
+                                     const QString& field, const QString& group,
+                                     QString* error);
     void moveFieldToGroupInDatabase(const QString& objectName, const QString& formName);
     void moveFieldOutOfGroupInDatabase(const QString& objectName, const QString& formName);
     void moveFieldInGroupInDatabase(const QString& objectName, const QString& formName,

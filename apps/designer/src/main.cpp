@@ -341,6 +341,10 @@ int main(int argc, char** argv) {
             i += 4;
             continue;
         }
+        if (argument == QStringLiteral("--form-move-field-group")) {
+            i += 4;
+            continue;
+        }
         if (argument == QStringLiteral("--form-move-item")) {
             i += 4;
             continue;
@@ -599,6 +603,20 @@ int main(int argc, char** argv) {
                                       arguments.at(formAddPageIndex + 2),
                                       arguments.at(formAddPageIndex + 3),
                                       arguments.at(formAddPageIndex + 4), optional(5))) {
+            catalogFailed = true;
+        }
+    }
+
+    // `--form-move-field-group <объект> <форма> <поле> <группа|страница>`:
+    // перенос поля тем же путём, что и пункт «Поле в группу…» (ADR-0181).
+    const int formMoveFieldGroupIndex =
+        arguments.indexOf(QStringLiteral("--form-move-field-group"));
+    if (formMoveFieldGroupIndex >= 0 && formMoveFieldGroupIndex + 4 < arguments.size()) {
+        if (!window.moveFormFieldToGroupByName(
+                arguments.at(formMoveFieldGroupIndex + 1),
+                arguments.at(formMoveFieldGroupIndex + 2),
+                arguments.at(formMoveFieldGroupIndex + 3),
+                arguments.at(formMoveFieldGroupIndex + 4))) {
             catalogFailed = true;
         }
     }

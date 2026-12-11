@@ -449,7 +449,7 @@ void printUsage() {
     printLine(u"  v8tool form add-group-db <база> <справочник> <форма> <группа> "
               u"[--title текст] [--apply]");
     printLine(u"  v8tool form move-field-group-db <база> <справочник> <форма> "
-              u"<поле> <группа> [--apply]");
+              u"<поле> <группа|страница> [--apply]");
     printLine(u"  v8tool form move-field-in-group-db <база> <справочник> "
               u"<форма> <группа> <поле> --up|--down [--apply]");
     printLine(u"  v8tool form move-field-out-group-db <база> <справочник> "
@@ -11416,12 +11416,12 @@ int runFormRemoveGroupDb(const std::vector<std::string>& args,
     return 0;
 }
 
-/// «v8tool form move-field-group-db»: перенос поля в пустую группу.
+/// «v8tool form move-field-group-db»: перенос поля в группу или на страницу.
 int runFormMoveFieldGroupDb(const std::vector<std::string>& args,
                             const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 8 || paths.size() < 8) {
         printError(u"Использование: v8tool form move-field-group-db <база> "
-                   u"<справочник> <форма> <поле> <группа> [--apply]");
+                   u"<справочник> <форма> <поле> <группа|страница> [--apply]");
         return 2;
     }
     bool apply = false;
