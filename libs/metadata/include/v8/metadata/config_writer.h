@@ -1778,4 +1778,53 @@ bool moveFormFieldInGroup(v8::storage::DatabaseEditor& editor,
                           const FormFieldGroupReorder& draft, FormWriteResult* result,
                           std::u16string* error);
 
+
+/// Кнопка командной панели с командой формы.  И команда, и кнопка создаются
+/// в бинарном payload по замеру платформы 8.3.27 (ADR-0177).
+struct FormButtonDraft {
+    /// Владелец формы: справочник, «Документ.Имя» или просто имя документа.
+    std::u16string catalog;
+    std::u16string form;
+    /// Имя кнопки; оно же основа имени команды и подсказки.
+    std::u16string name;
+    /// Заголовок кнопки (заголовок команды); пусто — имя.
+    std::u16string title;
+    /// Имя команды формы; пусто — <имя>Команда.
+    std::u16string command;
+    /// Имя обработчика команды; пусто — имя команды.
+    std::u16string action;
+};
+
+/// Добавляет кнопку в командную панель формы и команду в раздел команд.
+/// Заголовок кнопки берётся из команды; панель получает запись интерфейса,
+/// которую платформа пишет при первой кнопке.
+bool addFormButton(v8::storage::DatabaseEditor& editor, const FormButtonDraft& draft,
+                   FormWriteResult* result, std::u16string* error);
+
+
+/// Удаление элемента формы (поля, группы, кнопки, декорации, подменю).
+struct FormItemDelete {
+    std::u16string catalog;
+    std::u16string form;
+    std::u16string name;
+};
+
+/// Удаляет элемент и его служебный UUID из коллекции контейнера и уменьшает
+/// счётчик элементов.  Команда формы, связанная с кнопкой, не удаляется.
+bool removeFormItem(v8::storage::DatabaseEditor& editor, const FormItemDelete& draft,
+                    FormWriteResult* result, std::u16string* error);
+
+
+/// Перестановка элемента формы внутри его контейнера.
+struct FormItemMove {
+    std::u16string catalog;
+    std::u16string form;
+    std::u16string name;
+    /// -1 — выше, +1 — ниже.
+    int offset = -1;
+};
+
+bool moveFormItem(v8::storage::DatabaseEditor& editor, const FormItemMove& draft,
+                  FormWriteResult* result, std::u16string* error);
+
 } // namespace v8::metadata

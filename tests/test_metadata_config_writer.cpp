@@ -609,6 +609,170 @@ V8_TEST(metadata_add_group_to_form_without_platform) {
     }
 }
 
+V8_TEST(metadata_add_button_to_form_without_platform) {
+    TempFile file("add-button");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+
+        v8::metadata::FormButtonDraft button;
+        button.catalog = u"Справочник1";
+        button.form = u"Цель";
+        button.name = u"КнопкаЗаписать";
+        button.title = u"Записать";
+        button.action = u"ОбработчикЗаписи";
+        CHECK(v8::metadata::addFormButton(*editor, button, &form, &error));
+
+        // Имя элемента в форме уникально: повторная кнопка отклоняется и
+        // результат отклонённой записи не затирает uuid удачной.
+        v8::metadata::FormWriteResult rejected;
+        v8::metadata::FormButtonDraft duplicate = button;
+        CHECK(!v8::metadata::addFormButton(*editor, duplicate, &rejected, &error));
+        CHECK(error.find(u"уже есть в форме") != std::u16string::npos);
+
+        // На краю порядка переставлять нечего.
+        v8::metadata::FormItemMove move;
+        move.catalog = u"Справочник1";
+        move.form = u"Цель";
+        move.name = u"КнопкаЗаписать";
+        move.offset = -1;
+        CHECK(!v8::metadata::moveFormItem(*editor, move, &rejected, &error));
+        CHECK(error.find(u"краю порядка") != std::u16string::npos);
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        bool button = false;
+        for (const FileRecord& row : rows) {
+            if (row.name != form.uuid + u".0") {
+                continue;
+            }
+            const std::string text = textOf(row);
+            button = text.find("\"КнопкаЗаписать\"") != std::string::npos &&
+                     text.find("\"КнопкаЗаписатьКоманда\"") != std::string::npos &&
+                     text.find("\"ОбработчикЗаписи\"") != std::string::npos &&
+                     text.find("\"Записать\"") != std::string::npos;
+        }
+        CHECK(button);
+    }
+}
+
+V8_TEST(metadata_remove_and_move_form_item_without_platform) {
+    TempFile file("item-order");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+
+        v8::metadata::FormButtonDraft first;
+        first.catalog = u"Справочник1";
+        first.form = u"Цель";
+        first.name = u"Кнопка1";
+        CHECK(v8::metadata::addFormButton(*editor, first, &form, &error));
+        v8::metadata::FormButtonDraft second = first;
+        second.name = u"Кнопка2";
+        CHECK(v8::metadata::addFormButton(*editor, second, &form, &error));
+
+        v8::metadata::FormItemMove move;
+        move.catalog = u"Справочник1";
+        move.form = u"Цель";
+        move.name = u"Кнопка2";
+        move.offset = -1;
+        CHECK(v8::metadata::moveFormItem(*editor, move, &form, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        // После перестановки «Кнопка2» идёт раньше «Кнопка1».
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        bool ordered = false;
+        for (const FileRecord& row : rows) {
+            if (row.name != form.uuid + u".0") {
+                continue;
+            }
+            const std::string text = textOf(row);
+            const std::size_t second = text.find("\"Кнопка2\"");
+            const std::size_t first = text.find("\"Кнопка1\"");
+            ordered = second != std::string::npos && first != std::string::npos && second < first;
+        }
+        CHECK(ordered);
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormItemDelete removed;
+        removed.catalog = u"Справочник1";
+        removed.form = u"Цель";
+        removed.name = u"Кнопка2";
+        CHECK(v8::metadata::removeFormItem(*editor, removed, &form, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        // Кнопки «Кнопка2» больше нет, а «Кнопка1» осталась.
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        bool removed = false;
+        for (const FileRecord& row : rows) {
+            if (row.name != form.uuid + u".0") {
+                continue;
+            }
+            const std::string text = textOf(row);
+            removed = text.find("\"Кнопка2РасширеннаяПодсказка\"") == std::string::npos &&
+                      text.find("\"Кнопка1\"") != std::string::npos;
+        }
+        CHECK(removed);
+    }
+}
+
 V8_TEST(metadata_add_catalog_accumulates_in_staged_configuration) {
     TempFile file("staged");
     CHECK(file.write(v8test::buildConfigDatabase()));
