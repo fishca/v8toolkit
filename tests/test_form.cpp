@@ -3261,3 +3261,168 @@ V8_TEST(form_binary_page_pages_and_button_group_blocks) {
     CHECK_EQ(buttons.buttonGroupRepresentation, 2);
 }
 
+V8_TEST(form_binary_button_group_command_source) {
+    // Замер 8.3.27 (ADR-0190): первое поле блока `{2,…}` группы кнопок —
+    // ссылка «источник команд»: `{0}` — свойство не задано,
+    // `{0, <GUID коллекции элементов>}` — команды формы,
+    // `{0, <GUID глобальных команд>}` — глобальные команды командной панели,
+    // `{<номер>, <GUID коллекции элементов>}` — команды элемента формы с этим
+    // номером.  Номер заменяется именем по записи формы.
+    const std::u16string globalGuid = u"2ef6d6fa-847a-485e-8684-d37a3ab5efb8";
+    auto container = [](int id, std::u16string_view name, int kind,
+                        const std::u16string& block) {
+        std::vector<std::u16string> fields(22, u"0");
+        fields[0] = u"22";
+        fields[1] = itemRef(id);
+        fields[5] = number(kind);
+        fields[6] = std::u16string(name);
+        fields[7] = localized(u"Заголовок");
+        fields[8] = localized(u"");
+        fields[10] = u"1";
+        fields[20] = block;
+        fields[21] = u"0";
+        fields.push_back(u"1");   // видимость
+        fields.push_back(u"0");   // представление подсказки
+        fields.push_back(u"1");
+        fields.push_back(localized(u""));
+        fields.push_back(u"0");
+        fields.push_back(u"3");
+        fields.push_back(u"3");
+        fields.push_back(u"0");
+        return joinSlots(fields);
+    };
+    const std::vector<std::u16string> items = {
+        container(1, u"Таблица1", 5, u"{0,0,0}"),
+        container(2, u"БезИсточника", 6, u"{2,{0},2,0}"),
+        container(3, u"ИсточникФорма", 6,
+                  u"{2,{0," + std::u16string(kFormGuid) + u"},2,0}"),
+        container(4, u"ИсточникГлобальные", 6, u"{2,{0," + globalGuid + u"},2,0}"),
+        container(5, u"ИсточникЭлемента", 6,
+                  u"{2,{1," + std::u16string(kFormGuid) + u"},2,0}"),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 5u);
+    if (form.items.size() != 5u) {
+        return;
+    }
+    // Номер элемента из ссылки `{номер, GUID}`: он же ключ источника команд.
+    CHECK_EQ(form.items[0].binaryId, 1);
+    CHECK_EQ(form.items[1].binaryId, 2);
+    // Свойство не задано: `{0}`.
+    CHECK(form.items[1].commandSource.empty());
+    CHECK_EQ(form.items[1].commandSourceItemId, -1);
+    // Команды формы.
+    CHECK_EQ(form.items[2].commandSource, u"Form");
+    CHECK_EQ(form.items[2].commandSourceItemId, -1);
+    // Глобальные команды командной панели.
+    CHECK_EQ(form.items[3].commandSource, u"FormCommandPanelGlobalCommands");
+    // Команды элемента: номер 1 — «Таблица1».
+    CHECK_EQ(form.items[4].commandSource, u"Item.Таблица1");
+    CHECK_EQ(form.items[4].commandSourceItemId, 1);
+}
+
+V8_TEST(form_xml_button_group_command_source) {
+    // `<CommandSource>` Form.xml: те же три слова, что у двоичной записи
+    // (замер ADR-0190); у командной панели формы — `Form`.
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+    <AutoCommandBar name="ФормаКоманднаяПанель" id="-1">
+        <ChildItems>
+            <ButtonGroup name="Панель" id="7">
+                <CommandSource>Form</CommandSource>
+            </ButtonGroup>
+            <ButtonGroup name="Глобальные" id="8">
+                <CommandSource>FormCommandPanelGlobalCommands</CommandSource>
+            </ButtonGroup>
+            <ButtonGroup name="Элемент" id="9">
+                <CommandSource>Item.Список</CommandSource>
+            </ButtonGroup>
+            <ButtonGroup name="БезИсточника" id="10"/>
+        </ChildItems>
+    </AutoCommandBar>
+    <ChildItems/>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 1u);
+    if (form.items.size() != 1u) {
+        return;
+    }
+    const v8::form::Item& bar = form.items[0];
+    // У самой командной панели источника команд нет — он у вложенных групп.
+    CHECK(bar.commandSource.empty());
+    CHECK_EQ(bar.children.size(), 4u);
+    if (bar.children.size() != 4u) {
+        return;
+    }
+    CHECK_EQ(bar.children[0].commandSource, u"Form");
+    CHECK_EQ(bar.children[1].commandSource, u"FormCommandPanelGlobalCommands");
+    CHECK_EQ(bar.children[2].commandSource, u"Item.Список");
+    CHECK(bar.children[3].commandSource.empty());
+}
+
+V8_TEST(form_xml_writes_button_group_command_source) {
+    // Обратная запись `<CommandSource>` в выгрузке: тег ставится после
+    // заголовка/показа заголовка, пустое значение снимает тег (ADR-0190).
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "v8_form_writer_command_source_test.xml";
+    const std::string xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"\n"
+        "      xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+        "  <AutoCommandBar name=\"ФормаКоманднаяПанель\" id=\"-1\">\n"
+        "    <ChildItems>\n"
+        "      <ButtonGroup name=\"Группа1\" id=\"5\">\n"
+        "        <Title><v8:item><v8:lang>ru</v8:lang><v8:content>Группа</v8:content>"
+        "</v8:item></Title>\n"
+        "      </ButtonGroup>\n"
+        "    </ChildItems>\n"
+        "  </AutoCommandBar>\n"
+        "  <ChildItems/>\n"
+        "</Form>\n";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    }
+    v8::form::FormItemEdit edit;
+    edit.id = u"5";
+    edit.updateCommandSource = true;
+    edit.commandSource = u"FormCommandPanelGlobalCommands";
+    v8::form::FormSaveResult result;
+    CHECK(v8::form::saveFormItemProperties(path, edit, &result));
+    CHECK(result.ok);
+    {
+        std::ifstream input(path, std::ios::binary);
+        const std::string saved((std::istreambuf_iterator<char>(input)),
+                                std::istreambuf_iterator<char>());
+        input.close();
+        CHECK(saved.find("<CommandSource>FormCommandPanelGlobalCommands</CommandSource>") !=
+              std::string::npos);
+    }
+    // Пустое значение снимает тег.
+    edit.commandSource.clear();
+    CHECK(v8::form::saveFormItemProperties(path, edit, &result));
+    {
+        std::ifstream input(path, std::ios::binary);
+        const std::string saved((std::istreambuf_iterator<char>(input)),
+                                std::istreambuf_iterator<char>());
+        input.close();
+        CHECK(saved.find("<CommandSource>") == std::string::npos);
+    }
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find(
+                "v8_form_writer_command_source_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+}
+

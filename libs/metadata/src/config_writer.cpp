@@ -5316,13 +5316,74 @@ bool patchFormPagesLayout(TextNode* item, const FormPagesLayout& props, std::u16
 
 /// Блок поля 20 у группы кнопок — `{2, {0}, 2, отображение}` (замер ADR-0189):
 /// `0` — авто (кнопки подписями), `2` — компактно (пиктограммы вплотную).
+/// Первое поле блока — ссылка «источник команд» (замер ADR-0190).
 struct FormButtonGroupLayout {
     int representation = -1;
+    /// Готовый узел ссылки источника команд: `{0}` — свойство снимается,
+    /// `{номер, GUID коллекции}` — команды формы, элемента или глобальные.
+    bool writeCommandSource = false;
+    TextNode commandSource;
 };
+
+/// GUID коллекций из ссылки «источник команд» группы кнопок (замер 8.3.27,
+/// ADR-0190): коллекция элементов формы — команды самой формы и команды
+/// элемента, отдельная коллекция — глобальные команды командной панели.
+constexpr std::u16string_view kFormItemsCollectionGuid =
+    u"02023637-7868-4a5f-8576-835a76e0c9ba";
+constexpr std::u16string_view kGlobalCommandsCollectionGuid =
+    u"2ef6d6fa-847a-485e-8684-d37a3ab5efb8";
+
+/// Ссылка источника команд группы кнопок (замер ADR-0190): `{0}` — свойство
+/// не задано, `{0, <GUID элементов>}` — команды формы, `{0, <GUID глобальных
+/// команд>}` — глобальные команды командной панели, `{<номер>, <GUID
+/// элементов>}` — команды элемента формы с этим номером.  Имя элемента
+/// (`Item.Список`) ищется в записи формы: платформа хранит номер, который
+/// стоит вторым полем записи элемента.
+bool formCommandSourceNode(TextNode& root, const std::u16string& value,
+                           TextNode* out, std::u16string* error) {
+    if (out == nullptr) {
+        setError(error, u"Источник команд: некуда писать");
+        return false;
+    }
+    TextNode node{TextNode::Kind::List, {}, {}};
+    const std::u16string trimmed = v8::base::trim(value);
+    if (trimmed.empty()) {
+        node.children.push_back(integerNode(0));
+        *out = std::move(node);
+        return true;
+    }
+    std::int64_t itemId = 0;
+    std::u16string collection(kFormItemsCollectionGuid);
+    if (v8::base::equalsIgnoreCase(trimmed, u"Form")) {
+        // Команды формы: номер 0 и коллекция её элементов.
+    } else if (v8::base::equalsIgnoreCase(trimmed, u"FormCommandPanelGlobalCommands")) {
+        collection.assign(kGlobalCommandsCollectionGuid);
+    } else if (trimmed.size() > 5 &&
+               v8::base::equalsIgnoreCase(trimmed.substr(0, 5), u"Item.")) {
+        const std::u16string name = trimmed.substr(5);
+        TextNode* target = findFormItemNode(root, name);
+        if (target == nullptr || target->children.size() < 2 ||
+            !target->children[1].isList() || target->children[1].children.empty() ||
+            !target->children[1].children[0].isInteger()) {
+            setError(error, u"Источник команд: элемент формы «" + name + u"» не найден");
+            return false;
+        }
+        itemId = target->children[1].children[0].toInteger();
+    } else {
+        setError(error, u"Источник команд «" + trimmed +
+                            u"» не поддержан (пишутся Form, "
+                            u"FormCommandPanelGlobalCommands и Item.<имя>)");
+        return false;
+    }
+    node.children.push_back(integerNode(static_cast<int>(itemId)));
+    node.children.push_back(TextNode{TextNode::Kind::Value, collection, {}});
+    *out = std::move(node);
+    return true;
+}
 
 bool patchFormButtonGroupLayout(TextNode* item, const FormButtonGroupLayout& props,
                                 std::u16string* error) {
-    if (props.representation < 0) {
+    if (props.representation < 0 && !props.writeCommandSource) {
         return true;
     }
     TextNode* block = item == nullptr ? nullptr : findFormLayoutNode(*item, u"2");
@@ -5330,13 +5391,18 @@ bool patchFormButtonGroupLayout(TextNode* item, const FormButtonGroupLayout& pro
         setError(error, u"У группы кнопок нет блока расположения {2,…}");
         return false;
     }
-    if (props.representation != 0 && props.representation != 2) {
-        setError(error, u"Отображение группы кнопок: недопустимое значение " +
-                            numberText(static_cast<std::uint64_t>(props.representation)) +
-                            u" (поддержаны 0 — авто и 2 — компактно)");
-        return false;
+    if (props.representation >= 0) {
+        if (props.representation != 0 && props.representation != 2) {
+            setError(error, u"Отображение группы кнопок: недопустимое значение " +
+                                numberText(static_cast<std::uint64_t>(props.representation)) +
+                                u" (поддержаны 0 — авто и 2 — компактно)");
+            return false;
+        }
+        setIntegerChild(*block, 3, props.representation);
     }
-    setIntegerChild(*block, 3, props.representation);
+    if (props.writeCommandSource) {
+        block->children[1] = props.commandSource;
+    }
     return true;
 }
 
@@ -5714,7 +5780,7 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
         draft.updateCollapsedTitle || draft.updateFormat || draft.updateCurrentRowUse ||
         draft.updateTitleDataPath;
     if (usualGroupLayoutRequested || draft.updatePagesRepresentation ||
-        draft.updateButtonGroupRepresentation) {
+        draft.updateButtonGroupRepresentation || draft.updateCommandSource) {
         if (!group) {
             setError(error, u"«" + itemWanted + u"» — не группа: свойство группы не пишется");
             return false;
@@ -5735,6 +5801,12 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
                 setError(error, u"«" + itemWanted +
                                     u"» — страница: это свойство пишется у группы "
                                     u"страниц или группы кнопок");
+                return false;
+            }
+            if (draft.updateCommandSource) {
+                setError(error, u"«" + itemWanted +
+                                    u"» — страница: источник команд пишется у группы "
+                                    u"кнопок");
                 return false;
             }
             FormPageLayout props;
@@ -5786,6 +5858,23 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
                 }
                 FormButtonGroupLayout props;
                 props.representation = draft.buttonGroupRepresentation;
+                if (!patchFormButtonGroupLayout(item, props, error)) {
+                    return false;
+                }
+            }
+            if (draft.updateCommandSource) {
+                if (containerKind != 6) {
+                    setError(error, u"«" + itemWanted +
+                                        u"» — не группа кнопок: источник команд "
+                                        u"пишется только у неё");
+                    return false;
+                }
+                FormButtonGroupLayout props;
+                if (!formCommandSourceNode(targetRoot, draft.commandSource,
+                                           &props.commandSource, error)) {
+                    return false;
+                }
+                props.writeCommandSource = true;
                 if (!patchFormButtonGroupLayout(item, props, error)) {
                     return false;
                 }
@@ -5875,6 +5964,12 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
                                     u"отображение кнопок пишутся у своих видов");
                 return false;
             }
+            if (draft.updateCommandSource) {
+                setError(error, u"«" + itemWanted +
+                                    u"» — обычная группа: источник команд пишется только у "
+                                    u"группы кнопок");
+                return false;
+            }
         }
     }
     if (!draft.updateTitle && !draft.updateTooltip && !draft.updateTitleLocation &&
@@ -5893,7 +5988,8 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
         !draft.updateTitleTextColor && !draft.updateCollapsedTitle &&
         !draft.titleFont.write && !draft.font.write && !draft.updateShortcut && !draft.updateFormat &&
         !draft.updateCurrentRowUse && !draft.updateTitleDataPath &&
-        !draft.updatePagesRepresentation && !draft.updateButtonGroupRepresentation) {
+        !draft.updatePagesRepresentation && !draft.updateButtonGroupRepresentation &&
+        !draft.updateCommandSource) {
         setError(error, u"Не указаны изменения элемента формы");
         return false;
     }

@@ -28,6 +28,14 @@ using metadata::cf::TextNode;
 
 constexpr std::size_t kNoIndex = static_cast<std::size_t>(-1);
 
+// GUID коллекций из ссылки «источник команд» группы кнопок (замер 8.3.27,
+// ADR-0190): коллекция элементов формы — команды самой формы и команды
+// элемента, отдельная коллекция — глобальные команды командной панели.
+constexpr std::u16string_view kFormItemsCollectionGuid =
+    u"02023637-7868-4a5f-8576-835a76e0c9ba";
+constexpr std::u16string_view kGlobalCommandsCollectionGuid =
+    u"2ef6d6fa-847a-485e-8684-d37a3ab5efb8";
+
 bool isSpaceChar(char16_t ch) {
     switch (ch) {
     case u' ':
@@ -1469,6 +1477,18 @@ Item parseItem(const TextNode& node) {
         item.groupKind = integerChild(node, nameIndex - 1);
     }
 
+    // Номер элемента в записи формы (`.1` = `{номер, GUID коллекции}`): по нему
+    // ссылаются источник команд группы кнопок и пути к данным.  В XML-выгрузке
+    // номера нет — там свой ключ `id`, поэтому поле заполняется только разбором
+    // двоичной формы (замер ADR-0190).
+    if (const TextNode* reference = node.child(1);
+        reference != nullptr && reference->isList() && !reference->children.empty()) {
+        const int binaryId = layoutInteger(*reference, 0);
+        if (binaryId >= 0) {
+            item.binaryId = binaryId;
+        }
+    }
+
     // У полей заголовок и подсказка стоят на фиксированных местах, у
     // остальных видов — первыми двумя локализованными записями после имени.
     item.title = localizedText(node);
@@ -1822,6 +1842,32 @@ Item parseItem(const TextNode& node) {
             if (representation >= 0) {
                 item.buttonGroupRepresentation = representation;
             }
+            // Источник команд — первое поле того же блока: `{0}` — свойство не
+            // задано, `{0, <GUID коллекции элементов>}` — команды формы,
+            // `{0, <GUID глобальных команд>}` — глобальные команды командной
+            // панели, `{<номер>, <GUID коллекции элементов>}` — команды
+            // элемента с этим номером (замер ADR-0190).  Имя элемента по
+            // номеру подставляет resolveCommandSourceItems().
+            if (const TextNode* source = block->child(1);
+                source != nullptr && source->isList()) {
+                const TextNode* guid = source->child(1);
+                if (guid != nullptr && guid->isGuid()) {
+                    const int itemId = layoutInteger(*source, 0);
+                    const std::u16string collection = guid->normalizedGuid();
+                    if (v8::base::equalsIgnoreCase(collection, kGlobalCommandsCollectionGuid)) {
+                        item.commandSource = u"FormCommandPanelGlobalCommands";
+                    } else if (v8::base::equalsIgnoreCase(collection,
+                                                        kFormItemsCollectionGuid) &&
+                               itemId >= 0) {
+                        if (itemId == 0) {
+                            item.commandSource = u"Form";
+                        } else {
+                            item.commandSource = u"Item";
+                            item.commandSourceItemId = itemId;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1946,6 +1992,34 @@ void markCommandBarButtons(std::vector<Item>* items, int parentGroupKind) {
         }
         const int groupKind = item.type == ItemType::Group ? item.groupKind : -1;
         markCommandBarButtons(&item.children, groupKind);
+    }
+}
+
+// Источник команд ссылается на элемент номером, а XML-выгрузка — именем
+// (`Item.Список`).  После разбора записи номера заменяются именами: так модель
+// совпадает у двоичной формы и у `Form.xml` (замер ADR-0190).
+void collectItemNames(const std::vector<Item>& items,
+                      std::vector<std::pair<int, std::u16string>>* names) {
+    for (const Item& item : items) {
+        if (item.binaryId >= 0 && !item.name.empty()) {
+            names->emplace_back(item.binaryId, item.name);
+        }
+        collectItemNames(item.children, names);
+    }
+}
+
+void resolveCommandSourceItems(std::vector<Item>* items,
+                               const std::vector<std::pair<int, std::u16string>>& names) {
+    for (Item& item : *items) {
+        if (item.commandSourceItemId >= 0 && item.commandSource == u"Item") {
+            for (const auto& [id, name] : names) {
+                if (id == item.commandSourceItemId) {
+                    item.commandSource = u"Item." + name;
+                    break;
+                }
+            }
+        }
+        resolveCommandSourceItems(&item.children, names);
     }
 }
 
@@ -2302,6 +2376,11 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
     }
 
     markCommandBarButtons(&form->items, -1);
+    {
+        std::vector<std::pair<int, std::u16string>> names;
+        collectItemNames(form->items, &names);
+        resolveCommandSourceItems(&form->items, names);
+    }
 
     // Реквизиты формы: первые два элемента раздела — служебные, записи идут
     // с третьего.  Заголовок реквизита лежит четвёртым элементом записи

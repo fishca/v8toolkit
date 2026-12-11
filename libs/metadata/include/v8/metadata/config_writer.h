@@ -1820,6 +1820,13 @@ struct FormItemUpdate {
     /// поля 20 — замер ADR-0189.
     bool updateButtonGroupRepresentation = false;
     int buttonGroupRepresentation = 0;
+    /// Источник команд группы кнопок (`<CommandSource>`, ADR-0190): пусто —
+    /// свойство снимается, `Form` — команды формы,
+    /// `FormCommandPanelGlobalCommands` — глобальные команды командной панели,
+    /// `Item.<имя>` — команды элемента формы (таблицы).  Первое поле блока
+    /// `{2,…}` поля 20 — ссылка `{номер, GUID коллекции}`.
+    bool updateCommandSource = false;
+    std::u16string commandSource;
 };
 
 bool updateFormItem(v8::storage::DatabaseEditor& editor, const FormItemUpdate& draft,

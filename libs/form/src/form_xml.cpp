@@ -651,6 +651,7 @@ Item parseItem(const Node* node) {
         item.type = ItemType::Group;
         item.groupKind = 9;
         item.orientation = 1;
+        item.commandSource = elementText(node, u"CommandSource");
         parseChildItems(node, &item.children);
         return item;
     }
@@ -658,12 +659,16 @@ Item parseItem(const Node* node) {
         item.type = ItemType::Group;
         item.groupKind = 6;
         item.orientation = 1;
+        // Источник команд группы кнопок: `Form`, `FormCommandPanelGlobalCommands`
+        // или `Item.<имя>` (замер ADR-0190).
+        item.commandSource = elementText(node, u"CommandSource");
         parseChildItems(node, &item.children);
         return item;
     }
     if (local == u"Popup") {
         item.type = ItemType::Button;
         item.popup = true;
+        item.commandSource = elementText(node, u"CommandSource");
         item.title = titleOf(node);
         if (item.title.empty()) {
             item.title = item.name;

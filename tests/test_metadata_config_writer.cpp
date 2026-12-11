@@ -12774,3 +12774,44 @@ V8_TEST(metadata_update_page_and_pages_properties_in_place) {
     CHECK_EQ(pagesRecord->children[26].toInteger(), 0);  // Visible=false
 }
 
+
+/// Источник команд группы кнопок пишется только у группы кнопок (ADR-0190):
+/// у обычной группы и страницы вызов отказывает, как и у остальных видов,
+/// для которых блок `{2,…}` не измерен.
+V8_TEST(metadata_form_command_source_requires_button_group) {
+    TempFile file("form-command-source");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+        v8::metadata::FormGroupDraft group;
+        group.catalog = u"Справочник1";
+        group.form = u"Цель";
+        group.name = u"Группа1";
+        CHECK(v8::metadata::addFormGroup(*editor, group, &form, &error));
+
+        v8::metadata::FormItemUpdate update;
+        update.catalog = u"Справочник1";
+        update.form = u"Цель";
+        update.name = u"Группа1";
+        update.updateCommandSource = true;
+        update.commandSource = u"Form";
+        CHECK(!v8::metadata::updateFormItem(*editor, update, &form, &error));
+        CHECK(error.find(u"источник команд") != std::u16string::npos);
+        CHECK(editor->save(&error));
+    }
+}

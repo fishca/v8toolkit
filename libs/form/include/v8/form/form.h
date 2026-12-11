@@ -136,6 +136,10 @@ struct Item {
     std::u16string name;
     /// Атрибут `id` из XML-выгрузки — стабильный ключ для правки элемента.
     std::u16string id;
+    /// Номер элемента в двоичной записи (`.1` = `{номер, GUID коллекции}`);
+    /// -1 у элемента, прочитанного из XML.  На него ссылаются источник команд
+    /// группы кнопок и пути к данным (замер ADR-0190).
+    int binaryId = -1;
     std::u16string title;
     std::u16string tooltip;
     /// Text of the data path when the form stores it as text; the binary form
@@ -294,6 +298,19 @@ struct Item {
     /// Отображение группы кнопок из блока `{2,…}`: 0 — авто, 2 — компактно
     /// (кнопки пиктограммами вплотную); -1 — не группа кнопок (ADR-0189).
     int buttonGroupRepresentation = -1;
+    /// Источник команд панели (`<CommandSource>`, замер ADR-0190): пусто —
+    /// свойство не задано, `Form` — команды формы,
+    /// `FormCommandPanelGlobalCommands` — глобальные команды командной панели,
+    /// `Item.<имя>` — команды элемента (таблица, «Создать», «Еще»).  Двоичная
+    /// форма хранит ссылку `{<номер элемента>, <GUID коллекции>}`, поэтому
+    /// после разбора записи здесь может остаться `Item` без имени: имя
+    /// подставляет resolveCommandSourceItems() по номеру
+    /// `commandSourceItemId`.
+    std::u16string commandSource;
+    /// Номер элемента из двоичной ссылки источника: 0 — команды формы
+    /// (признак — `<GUID коллекции>`), -1 — источник не задан или прочитан из
+    /// XML по имени.  Нужен, чтобы до разрешения имён записать `Item.<номер>`.
+    int commandSourceItemId = -1;
     /// Orientation of a page from its {18,...} block; -1 when not a page.
     int pageMode = -1;
     /// Width and height in form units (tenths of a pixel), -1 — auto.

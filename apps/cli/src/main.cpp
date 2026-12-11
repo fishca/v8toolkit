@@ -447,7 +447,9 @@ void printUsage() {
               u"[--representation 0..3] [--behavior 0..2] "
               u"[--collapsed true|false] [--title-font спека] [--font спека] "
               u"[--pages-representation None|TabsOnTop|TabsOnBottom] "
-              u"[--button-group-representation Auto|Compact] [--apply]");
+              u"[--button-group-representation Auto|Compact] "
+                   u"[--command-source None|Form|FormCommandPanelGlobalCommands|Item.<имя>] "
+                   u"[--apply]");
     printLine(u"  v8tool form add-group-db <база> <справочник> <форма> <группа> "
               u"[--title текст] [--orientation Vertical|Horizontal|AlwaysHorizontal|"
               u"HorizontalIfPossible] [--behavior Usual|Collapsible|PopUp] "
@@ -1558,6 +1560,21 @@ void printFormItems(const std::vector<v8::form::Item>& items, int depth) {
         }
         if (item.groupKind >= 0) {
             line += u" · вид группы " + u16Number(static_cast<std::uint64_t>(item.groupKind));
+        }
+        // Источник команд группы кнопок и представление закладок — замер
+        // ADR-0190 и ADR-0189: по ним видно, какие команды выводит панель.
+        if (!item.commandSource.empty()) {
+            line += u" · источник команд " + item.commandSource;
+        }
+        if (item.pagesRepresentation >= 0) {
+            line += u" · закладки ";
+            line += item.pagesRepresentation == 1 ? u"TabsOnTop"
+                    : item.pagesRepresentation == 2 ? u"TabsOnBottom"
+                                                    : u"None";
+        }
+        if (item.buttonGroupRepresentation >= 0) {
+            line += u" · кнопки ";
+            line += item.buttonGroupRepresentation == 2 ? u"Compact" : u"Auto";
         }
         if (item.hasBehavior) {
             if (item.behavior == v8::form::GroupBehavior::PopUp) {
@@ -10579,6 +10596,10 @@ struct GroupCliProperties {
     int pagesRepresentation = -1;
     /// Отображение группы кнопок (ADR-0189): 0 — авто, 2 — компактно.
     int buttonGroupRepresentation = -1;
+    /// Источник команд группы кнопок (ADR-0190): `Form`,
+    /// `FormCommandPanelGlobalCommands` или `Item.<имя>`; пусто — снять.
+    bool writeCommandSource = false;
+    std::u16string commandSource;
 };
 
 enum class GroupOptionResult {
@@ -11240,6 +11261,23 @@ GroupOptionResult parseGroupCliOption(const std::string& option, const std::stri
         }
         return GroupOptionResult::Applied;
     }
+    // Источник команд группы кнопок — замер 8.3.27 (ADR-0190).
+    if (optionName == "--command-source") {
+        const std::u16string source = v8::base::trim(v8::base::fromUtf8(value));
+        if (!source.empty() && !v8::base::equalsIgnoreCase(source, u"None") &&
+            !v8::base::equalsIgnoreCase(source, u"Form") &&
+            !v8::base::equalsIgnoreCase(source, u"FormCommandPanelGlobalCommands") &&
+            !(source.size() > 5 &&
+              v8::base::equalsIgnoreCase(source.substr(0, 5), u"Item."))) {
+            *error = u"Для --command-source ожидается None, Form, "
+                     u"FormCommandPanelGlobalCommands или Item.<имя>";
+            return GroupOptionResult::Failed;
+        }
+        out->writeCommandSource = true;
+        out->commandSource = v8::base::equalsIgnoreCase(source, u"None") ? std::u16string()
+                                                                        : source;
+        return GroupOptionResult::Applied;
+    }
     return GroupOptionResult::Unknown;
 }
 
@@ -11265,7 +11303,9 @@ int runFormSetItemDb(const std::vector<std::string>& args,
                    u"[--format текст] [--current-row-use Use|DontUse|Auto] "
                    u"[--title-data-path путь] "
                    u"[--pages-representation None|TabsOnTop|TabsOnBottom] "
-                   u"[--button-group-representation Auto|Compact] [--apply]");
+                   u"[--button-group-representation Auto|Compact] "
+                   u"[--command-source None|Form|FormCommandPanelGlobalCommands|Item.<имя>] "
+                   u"[--apply]");
         return 2;
     }
     v8::metadata::FormItemUpdate draft;
@@ -11475,6 +11515,10 @@ int runFormSetItemDb(const std::vector<std::string>& args,
     if (groupProps.buttonGroupRepresentation >= 0) {
         draft.updateButtonGroupRepresentation = true;
         draft.buttonGroupRepresentation = groupProps.buttonGroupRepresentation;
+    }
+    if (groupProps.writeCommandSource) {
+        draft.updateCommandSource = true;
+        draft.commandSource = groupProps.commandSource;
     }
     if (groupProps.writeTitleDataPath) {
         draft.updateTitleDataPath = true;
@@ -12439,7 +12483,8 @@ int runFormSet(const std::vector<std::string>& args,
                    u"[--title-font спека] [--font спека] [--shortcut сочетание] [--format текст] "
                    u"[--current-row-use Use|DontUse|Auto] [--title-data-path путь] "
                    u"[--pages-representation None|TabsOnTop|TabsOnBottom] "
-                   u"[--button-group-representation Auto|Compact]");
+                   u"[--button-group-representation Auto|Compact] "
+                   u"[--command-source None|Form|FormCommandPanelGlobalCommands|Item.<имя>]");
         return 2;
     }
 
@@ -12544,6 +12589,26 @@ int runFormSet(const std::vector<std::string>& args,
                 return 2;
             }
             edit.updateButtonGroupRepresentation = true;
+            continue;
+        }
+        if (option == "--command-source" && i + 1 < args.size()) {
+            const std::string value = args[++i];
+            const std::u16string source = v8::base::trim(v8::base::fromUtf8(value));
+            if (source.empty() || v8::base::equalsIgnoreCase(source, u"None")) {
+                edit.commandSource.clear();
+            } else if (v8::base::equalsIgnoreCase(source, u"Form")) {
+                edit.commandSource = u"Form";
+            } else if (v8::base::equalsIgnoreCase(source, u"FormCommandPanelGlobalCommands")) {
+                edit.commandSource = u"FormCommandPanelGlobalCommands";
+            } else if (source.size() > 5 &&
+                       v8::base::equalsIgnoreCase(source.substr(0, 5), u"Item.")) {
+                edit.commandSource = source;
+            } else {
+                printError(u"Для --command-source ожидается None, Form, "
+                           u"FormCommandPanelGlobalCommands или Item.<имя>");
+                return 2;
+            }
+            edit.updateCommandSource = true;
             continue;
         }
         if (option == "--behavior" && i + 1 < args.size()) {

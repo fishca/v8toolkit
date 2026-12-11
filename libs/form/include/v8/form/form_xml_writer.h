@@ -120,6 +120,9 @@ struct FormItemEdit {
     /// `<Representation>` группы кнопок: "Auto" или "Compact" — замер
     /// ADR-0189; пусто — снять.
     std::u16string buttonGroupRepresentation;
+    /// `<CommandSource>` группы кнопок: "Form", "FormCommandPanelGlobalCommands"
+    /// или "Item.<имя>" — замер ADR-0190; пусто — снять тег.
+    std::u16string commandSource;
     bool updateTitleFont = false;
     bool updateShortcut = false;
     bool updateFormat = false;
@@ -127,6 +130,7 @@ struct FormItemEdit {
     bool updateTitleDataPath = false;
     bool updatePagesRepresentation = false;
     bool updateButtonGroupRepresentation = false;
+    bool updateCommandSource = false;
 };
 
 struct FormItemCreate {

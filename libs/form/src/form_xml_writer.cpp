@@ -131,9 +131,53 @@ Node& insertElementAfter(Node& parent, const std::u16string& name, Node* after) 
 }
 
 void removeIfPresent(Node& parent, const std::u16string& name) {
-    if (Node* existing = parent.childLocal(name)) {
-        parent.removeChild(existing);
+    Node* existing = parent.childLocal(name);
+    if (existing == nullptr) {
+        return;
     }
+    // Вместе с тегом убираем отступ перед ним: иначе в выгрузке остаётся
+    // пустая строка, потому что перенос строки хранится текстовым узлом.
+    const std::size_t index = childIndex(parent, existing);
+    if (index > 0 && index <= parent.children().size()) {
+        Node* previous = parent.children()[index - 1].get();
+        if (previous != nullptr && previous->isText()) {
+            const std::u16string& text = previous->value();
+            bool onlySpace = !text.empty();
+            for (const char16_t ch : text) {
+                if (ch != u' ' && ch != u'\t' && ch != u'\r' && ch != u'\n') {
+                    onlySpace = false;
+                    break;
+                }
+            }
+            if (onlySpace) {
+                parent.removeChild(previous);
+            }
+        }
+    }
+    parent.removeChild(existing);
+}
+
+/// Вставляет тег перед `before` (если он есть), иначе после `after` (если он
+/// есть), иначе в конец.  Так `<CommandSource>` встаёт перед
+/// `<ExtendedTooltip>` — в том же порядке, в каком его пишет платформа.
+void writeTextTagBetween(Node& item, const std::u16string& tag, const std::u16string& value,
+                         Node* before, Node* after) {
+    if (value.empty()) {
+        removeIfPresent(item, tag);
+        return;
+    }
+    if (Node* existing = item.childLocal(tag)) {
+        existing->setTextContent(value);
+        return;
+    }
+    std::size_t index = item.children().size();
+    if (before != nullptr) {
+        index = childIndex(item, before);
+    } else if (after != nullptr) {
+        index = childIndex(item, after) + 1;
+    }
+    Node& element = item.insertElement(index, tag);
+    element.appendText(value);
 }
 
 Node& appendTitle(Node& item, const std::u16string& value) {
@@ -550,6 +594,15 @@ bool saveFormItemProperties(const std::filesystem::path& path,
     if (edit.updateButtonGroupRepresentation) {
         writeTextTag(*item, u"Representation", edit.buttonGroupRepresentation,
                      findAnchor(*item, {u"ShowTitle", u"Title"}));
+    }
+    // Источник команд группы кнопок — замер 8.3.27 (ADR-0190): у группы кнопок
+    // и командной панели это `<CommandSource>`; слова - Form,
+    // FormCommandPanelGlobalCommands и Item.<имя>.  Платформа ставит тег после
+    // заголовка и перед `<ExtendedTooltip>`.
+    if (edit.updateCommandSource) {
+        writeTextTagBetween(*item, u"CommandSource", edit.commandSource,
+                            item->childLocal(u"ExtendedTooltip"),
+                            findAnchor(*item, {u"Title", u"ShowTitle"}));
     }
     if (edit.updateOrientation) {
         writeTextTag(*item, u"Group", edit.orientation,
