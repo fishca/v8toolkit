@@ -58,6 +58,15 @@ public:
     /// должна иметь геометрию.  Уменьшить раскладку нельзя — только `setDocument`.
     void ensureSize(int rows, int columns);
 
+    /// Учитывать свёрнутые группировки строк: строки внутри свёрнутой группы
+    /// получают нулевую высоту, её первая строка остаётся заголовком.  Так 1С
+    /// показывает свёрнутую группу в редакторе; печать показывает все строки,
+    /// поэтому у просмотра печати флаг выключен.
+    void setCollapseGroups(bool enabled);
+    bool collapseGroups() const {
+        return collapseGroups_;
+    }
+
     /// Сколько строк (колонок) в раскладке; 0 — документа нет.
     int rowCount() const {
         return rowCount_;
@@ -134,6 +143,8 @@ private:
     void rebuild();
     double columnUnitsFor(int column) const;
     double rowUnitsFor(int row) const;
+    /// Строка скрыта свёрнутой группировкой (учитывается при `collapseGroups_`).
+    bool rowHiddenByGroup(int row) const;
     /// Высота строки с автоподбором по содержимому.
     double autoRowHeight(int row) const;
 
@@ -151,6 +162,7 @@ private:
     int documentRowCount_ = 0;
     double characterWidth_ = 7.0;
     QFont baseFont_;
+    bool collapseGroups_ = false;
 };
 
 } // namespace v8::mxledit

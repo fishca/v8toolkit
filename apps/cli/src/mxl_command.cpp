@@ -655,6 +655,14 @@ void printSummaryText(const v8::mxl::Document& document, MxlOutput* output) {
                  numberText(static_cast<std::int64_t>(document.pictures.size())));
     output->line(u"Незнакомых битов формата: " + numberText(counts.unknownBits) +
                  u", мест блоков: " + numberText(document.layout.children));
+    output->line(u"Разрывы:  строк " +
+                 numberText(static_cast<std::int64_t>(document.rowBreaks.size())) +
+                 u", колонок " +
+                 numberText(static_cast<std::int64_t>(document.columnBreaks.size())) +
+                 u", группировок: строк " +
+                 numberText(static_cast<std::int64_t>(document.rowGroupings.size())) +
+                 u", колонок " +
+                 numberText(static_cast<std::int64_t>(document.columnGroupings.size())));
     output->line(u"Колонок в раскладке: " +
                  numberText(static_cast<std::int64_t>(document.defaultGroup.columns.size())) +
                  u", доп. групп: " +
@@ -675,6 +683,8 @@ void printSummaryText(const v8::mxl::Document& document, MxlOutput* output) {
                  blockText(u"картинки", layout.pictures) + u", " +
                  blockText(u"линии", layout.lines) + u", " +
                  blockText(u"области", layout.namedAreas) + u", " +
+                 blockText(u"группировки", layout.rowGroupings) + u", " +
+                 blockText(u"разрывы", layout.rowBreaks) + u", " +
                  blockText(u"печать", layout.printSettings));
     if (!document.dataFormats.empty()) {
         output->line(u"Форматы данных:");
@@ -686,6 +696,33 @@ void printSummaryText(const v8::mxl::Document& document, MxlOutput* output) {
         output->line(u"Области:");
         for (const v8::mxl::NamedArea& area : document.namedAreas) {
             output->line(u"  " + area.name + u" — " + area.boundsText());
+        }
+    }
+    if (!document.rowBreaks.empty() || !document.columnBreaks.empty()) {
+        output->line(u"Разрывы страниц:");
+        for (const v8::mxl::PageBreak& pageBreak : document.rowBreaks) {
+            output->line(u"  строка " + numberText(pageBreak.position + 1));
+        }
+        for (const v8::mxl::PageBreak& pageBreak : document.columnBreaks) {
+            output->line(u"  колонка " + numberText(pageBreak.position + 1));
+        }
+    }
+    if (!document.rowGroupings.empty() || !document.columnGroupings.empty()) {
+        output->line(u"Группировки:");
+        for (const v8::mxl::Grouping& grouping : document.rowGroupings) {
+            std::u16string line = u"  строки " + numberText(grouping.begin + 1) + u":" +
+                                  numberText(grouping.end + 1) + u", уровень " +
+                                  numberText(grouping.level);
+            line += grouping.expanded ? u", развёрнута" : u", свёрнута";
+            if (!grouping.title.empty()) {
+                line += u", «" + grouping.title + u"»";
+            }
+            output->line(line);
+        }
+        for (const v8::mxl::Grouping& grouping : document.columnGroupings) {
+            output->line(u"  колонки " + numberText(grouping.begin + 1) + u":" +
+                         numberText(grouping.end + 1) + u", уровень " +
+                         numberText(grouping.level));
         }
     }
     if (document.printSettings.valid) {
@@ -719,6 +756,10 @@ void printSummaryJson(const v8::mxl::Document& document, std::u16string_view fil
     json += ",\"lines\":" + std::to_string(document.lines.size());
     json += ",\"drawings\":" + std::to_string(document.drawings.size());
     json += ",\"pictures\":" + std::to_string(document.pictures.size());
+    json += ",\"rowBreaks\":" + std::to_string(document.rowBreaks.size());
+    json += ",\"columnBreaks\":" + std::to_string(document.columnBreaks.size());
+    json += ",\"rowGroupings\":" + std::to_string(document.rowGroupings.size());
+    json += ",\"columnGroupings\":" + std::to_string(document.columnGroupings.size());
     json += ",\"unknownFormatBits\":" + std::to_string(counts.unknownBits);
     json += ",\"areas\":[";
     for (std::size_t i = 0; i < document.namedAreas.size(); ++i) {
@@ -1647,6 +1688,260 @@ int runArea(const std::vector<std::string>& tokens, MxlOutput* output) {
     return finishEdit(output, loaded, options, u"Область добавлена");
 }
 
+// ---- разрывы и группировки ------------------------------------------------
+
+int runBreak(const std::vector<std::string>& tokens, MxlOutput* output) {
+    if (tokens.size() < 2) {
+        output->error(u"Использование: v8tool mxl break <файл.mxl> list|add|remove|clear …");
+        return kUsage;
+    }
+    const std::string& file = tokens[0];
+    const std::string& action = tokens[1];
+    const std::vector<std::string> rest(tokens.begin() + 2, tokens.end());
+    Parsed parsed;
+    std::u16string error;
+    if (action == "list") {
+        if (!parseArguments(rest, {"json"}, {}, &parsed, &error)) {
+            output->error(error);
+            return kUsage;
+        }
+        if (!parsed.positional.empty()) {
+            output->error(u"Использование: v8tool mxl break <файл.mxl> list [--json]");
+            return kUsage;
+        }
+        Loaded loaded;
+        if (!loadSession(file, &loaded, &error)) {
+            output->error(error);
+            return kFailure;
+        }
+        const v8::mxl::Document& document = loaded.session.document();
+        if (parsed.has("json")) {
+            std::string json = "{\"rows\":[";
+            for (std::size_t i = 0; i < document.rowBreaks.size(); ++i) {
+                if (i != 0) {
+                    json += ",";
+                }
+                json += std::to_string(document.rowBreaks[i].position + 1);
+            }
+            json += "],\"columns\":[";
+            for (std::size_t i = 0; i < document.columnBreaks.size(); ++i) {
+                if (i != 0) {
+                    json += ",";
+                }
+                json += std::to_string(document.columnBreaks[i].position + 1);
+            }
+            json += "]}";
+            output->line(fromUtf8(json));
+        } else if (document.rowBreaks.empty() && document.columnBreaks.empty()) {
+            output->line(u"Разрывов страниц нет");
+        } else {
+            for (const v8::mxl::PageBreak& pageBreak : document.rowBreaks) {
+                output->line(u"строка " + numberText(pageBreak.position + 1));
+            }
+            for (const v8::mxl::PageBreak& pageBreak : document.columnBreaks) {
+                output->line(u"колонка " + numberText(pageBreak.position + 1));
+            }
+        }
+        return kOk;
+    }
+    if (action != "add" && action != "remove" && action != "clear") {
+        output->error(u"Подкоманда должна быть list, add, remove или clear: " + fromUtf8(action));
+        return kUsage;
+    }
+    if (!parseArguments(rest, {"dry-run", "no-backup", "rebuild", "json"},
+                        {"out", "row", "col"}, &parsed, &error)) {
+        output->error(error);
+        return kUsage;
+    }
+    if (!parsed.positional.empty()) {
+        output->error(u"Использование: v8tool mxl break <файл.mxl> add --row N | --col C | "
+                      u"remove --row N | --col C | clear");
+        return kUsage;
+    }
+    EditOptions options;
+    if (!readEditOptions(parsed, &options, &error)) {
+        output->error(error);
+        return kUsage;
+    }
+    Loaded loaded;
+    if (!loadSession(file, &loaded, &error)) {
+        output->error(error);
+        return kFailure;
+    }
+    if (action == "clear") {
+        if (!loaded.session.clearPageBreaks(&error)) {
+            output->error(error);
+            return kFailure;
+        }
+        return finishEdit(output, loaded, options, u"Разрывы страниц сняты");
+    }
+    const auto row = parsed.get("row");
+    const auto column = parsed.get("col");
+    if (row.has_value() == column.has_value()) {
+        output->error(u"Задайте ровно одно из двух: --row N или --col C");
+        return kUsage;
+    }
+    if (row.has_value()) {
+        int value = 0;
+        if (!parseInt(*row, &value) || value <= 0) {
+            output->error(u"Номер строки не разобран (--row 5): " + fromUtf8(*row));
+            return kUsage;
+        }
+        const int index = value - 1;
+        const bool ok = action == "add" ? loaded.session.addRowBreak(index, &error)
+                                        : loaded.session.removeRowBreak(index, &error);
+        if (!ok) {
+            output->error(error);
+            return kFailure;
+        }
+        return finishEdit(output, loaded, options,
+                          action == "add" ? u"Разрыв страницы добавлен"
+                                          : u"Разрыв страницы удалён");
+    }
+    int value = 0;
+    if (!parseRowOrColumn(*column, &value)) {
+        output->error(u"Номер колонки не разобран (--col C): " + fromUtf8(*column));
+        return kUsage;
+    }
+    const bool ok = action == "add" ? loaded.session.addColumnBreak(value, &error)
+                                    : loaded.session.removeColumnBreak(value, &error);
+    if (!ok) {
+        output->error(error);
+        return kFailure;
+    }
+    return finishEdit(output, loaded, options,
+                      action == "add" ? u"Разрыв страницы добавлен" : u"Разрыв страницы удалён");
+}
+
+int runGroup(const std::vector<std::string>& tokens, MxlOutput* output) {
+    if (tokens.size() < 2) {
+        output->error(u"Использование: v8tool mxl group <файл.mxl> list|add|remove|expand|"
+                      u"collapse …");
+        return kUsage;
+    }
+    const std::string& file = tokens[0];
+    const std::string& action = tokens[1];
+    const std::vector<std::string> rest(tokens.begin() + 2, tokens.end());
+    Parsed parsed;
+    std::u16string error;
+    if (action == "list") {
+        if (!parseArguments(rest, {"json"}, {}, &parsed, &error)) {
+            output->error(error);
+            return kUsage;
+        }
+        if (!parsed.positional.empty()) {
+            output->error(u"Использование: v8tool mxl group <файл.mxl> list [--json]");
+            return kUsage;
+        }
+        Loaded loaded;
+        if (!loadSession(file, &loaded, &error)) {
+            output->error(error);
+            return kFailure;
+        }
+        const v8::mxl::Document& document = loaded.session.document();
+        if (parsed.has("json")) {
+            const auto groupsJson = [](const std::vector<v8::mxl::Grouping>& groups) {
+                std::string json;
+                for (std::size_t i = 0; i < groups.size(); ++i) {
+                    const v8::mxl::Grouping& grouping = groups[i];
+                    if (i != 0) {
+                        json += ",";
+                    }
+                    json += "{\"begin\":" + std::to_string(grouping.begin + 1) +
+                            ",\"end\":" + std::to_string(grouping.end + 1) +
+                            ",\"level\":" + std::to_string(grouping.level) +
+                            ",\"expanded\":" + (grouping.expanded ? "true" : "false") +
+                            ",\"title\":" + jsonString(grouping.title) +
+                            ",\"headerPlacement\":" + std::to_string(grouping.headerPlacement) +
+                            "}";
+                }
+                return json;
+            };
+            output->line(fromUtf8("{\"rows\":[" + groupsJson(document.rowGroupings) +
+                                  "],\"columns\":[" + groupsJson(document.columnGroupings) +
+                                  "]}"));
+        } else if (document.rowGroupings.empty() && document.columnGroupings.empty()) {
+            output->line(u"Группировок нет");
+        } else {
+            for (const v8::mxl::Grouping& grouping : document.rowGroupings) {
+                std::u16string line = u"строки " + numberText(grouping.begin + 1) + u":" +
+                                      numberText(grouping.end + 1) + u", уровень " +
+                                      numberText(grouping.level) +
+                                      (grouping.expanded ? u", развёрнута" : u", свёрнута");
+                if (!grouping.title.empty()) {
+                    line += u", «" + grouping.title + u"»";
+                }
+                output->line(line);
+            }
+        }
+        return kOk;
+    }
+    if (action != "add" && action != "remove" && action != "expand" && action != "collapse") {
+        output->error(u"Подкоманда должна быть list, add, remove, expand или collapse: " +
+                      fromUtf8(action));
+        return kUsage;
+    }
+    if (!parseArguments(rest, {"dry-run", "no-backup", "rebuild", "json", "collapsed"},
+                        {"out", "rows", "title", "index"}, &parsed, &error)) {
+        output->error(error);
+        return kUsage;
+    }
+    if (!parsed.positional.empty()) {
+        output->error(u"Использование: v8tool mxl group <файл.mxl> add --rows 1:3 "
+                      u"[--title «…»] [--collapsed] | remove --index N | expand --index N | "
+                      u"collapse --index N");
+        return kUsage;
+    }
+    EditOptions options;
+    if (!readEditOptions(parsed, &options, &error)) {
+        output->error(error);
+        return kUsage;
+    }
+    Loaded loaded;
+    if (!loadSession(file, &loaded, &error)) {
+        output->error(error);
+        return kFailure;
+    }
+    const auto indexText = parsed.get("index");
+    if (action != "add") {
+        int value = 0;
+        if (!indexText.has_value() || !parseInt(*indexText, &value) || value <= 0) {
+            output->error(u"Номер группировки не разобран (--index 1)");
+            return kUsage;
+        }
+        const int index = value - 1;
+        if (action == "remove") {
+            if (!loaded.session.removeRowGrouping(index, &error)) {
+                output->error(error);
+                return kFailure;
+            }
+            return finishEdit(output, loaded, options, u"Группировка удалена");
+        }
+        if (!loaded.session.setRowGroupingExpanded(index, action == "expand", &error)) {
+            output->error(error);
+            return kFailure;
+        }
+        return finishEdit(output, loaded, options,
+                          action == "expand" ? u"Группировка развёрнута"
+                                             : u"Группировка свёрнута");
+    }
+    const auto rowsText = parsed.get("rows");
+    int top = 0;
+    int bottom = 0;
+    if (!rowsText.has_value() || !parseRowsRange(*rowsText, &top, &bottom)) {
+        output->error(u"Диапазон строк не разобран (--rows 1:3): " +
+                      fromUtf8(rowsText.value_or(std::string())));
+        return kUsage;
+    }
+    const std::u16string title =
+        parsed.get("title").has_value() ? fromUtf8(*parsed.get("title")) : std::u16string();
+    if (!loaded.session.addRowGrouping(top, bottom, title, !parsed.has("collapsed"), &error)) {
+        output->error(error);
+        return kFailure;
+    }
+    return finishEdit(output, loaded, options, u"Группировка добавлена");
+}
+
 // ---- print ----------------------------------------------------------------
 
 int runPrint(const std::vector<std::string>& tokens, MxlOutput* output) {
@@ -2409,6 +2704,11 @@ void printUsage(MxlOutput* output) {
                  u"[--count N]");
     output->line(u"  v8tool mxl area <файл.mxl> list | add --name Имя "
                  u"[--rows 1:3|--cols A:C|--range A1:C3] | remove --name Имя");
+    output->line(u"  v8tool mxl break <файл.mxl> list [--json] | add --row N | --col C | "
+                 u"remove --row N | --col C | clear");
+    output->line(u"  v8tool mxl group <файл.mxl> list [--json] | add --rows 1:3 "
+                 u"[--title «…»] [--collapsed] | remove --index N | expand --index N | "
+                 u"collapse --index N");
     output->line(u"  v8tool mxl drawing <файл.mxl> list [--json] | add --kind "
                  u"rectangle|text|line --range A1:C3 [--text \"…\"] [--format N] [--auto-size] | "
                  u"add --picture <картинка.png> --range A1:C3 [--picture-size real|stretch] | "
@@ -2464,6 +2764,12 @@ int runMxlCommand(const std::vector<std::string>& args, MxlOutput* output) {
     }
     if (subcommand == "area") {
         return runArea(rest, output);
+    }
+    if (subcommand == "break") {
+        return runBreak(rest, output);
+    }
+    if (subcommand == "group") {
+        return runGroup(rest, output);
     }
     if (subcommand == "drawing") {
         return runDrawing(rest, output);

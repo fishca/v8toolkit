@@ -1,6 +1,7 @@
 #include "test_framework.h"
 
 #include "mxledit/mxl_canvas.h"
+#include "mxledit/mxl_dialogs.h"
 #include "mxledit/mxl_editor.h"
 #include "mxledit/mxl_layout.h"
 #include "v8/mxl/mxl_validate.h"
@@ -531,4 +532,78 @@ V8_TEST(mxl_editor_deletes_selected_drawing) {    MxlEditor editor;
     sendKey(canvas, Qt::Key_Delete);
     CHECK(editor.editDocument().drawings.empty());
     CHECK_EQ(canvas->selectedDrawing(), -1);
+}
+// ---- разрывы страниц, группировки и предпросмотр ---------------------------
+
+namespace {
+
+/// Документ для раскладки: строки с высотой 20 px и колонки-«ширины символа».
+v8::mxl::Document groupedDocument() {
+    v8::mxl::Document document;
+    document.valid = true;
+    document.versionMajor = 8;
+    document.versionMinor = 1;
+    for (int row = 0; row < 6; ++row) {
+        v8::mxl::Row entry;
+        entry.index = row;
+        v8::mxl::Cell cell;
+        cell.text = u"Строка " + std::u16string(1, static_cast<char16_t>(u'1' + row));
+        entry.cells.emplace_back(0, cell);
+        document.rows.push_back(std::move(entry));
+    }
+    return document;
+}
+
+} // namespace
+
+V8_TEST(mxl_layout_collapses_groupings) {
+    v8::mxl::Document document = groupedDocument();
+    v8::mxl::Grouping grouping;
+    grouping.begin = 1;
+    grouping.end = 4;
+    grouping.expanded = false;
+    document.rowGroupings.push_back(grouping);
+
+    MxlLayout layout;
+    layout.setDocument(&document);
+    const double fullHeight = layout.rowHeight(2);
+    CHECK(fullHeight > 0.0);
+
+    layout.setCollapseGroups(true);
+    CHECK_EQ(layout.rowHeight(1), fullHeight); // первая строка — заголовок группы
+    CHECK_EQ(layout.rowHeight(2), 0.0);
+    CHECK_EQ(layout.rowHeight(3), 0.0);
+    CHECK_EQ(layout.rowHeight(4), 0.0);
+    CHECK(layout.rowHeight(5) > 0.0);
+    // Печать показывает все строки: у просмотра флаг свёрнутых групп выключен.
+    layout.setCollapseGroups(false);
+    CHECK(layout.rowHeight(2) > 0.0);
+}
+
+V8_TEST(mxl_preview_splits_by_page_breaks_and_size) {
+    v8::mxl::Document document = groupedDocument();
+    v8::mxl::PrintSettings settings;
+    settings.valid = true;
+    settings.pageSize = u"A4";
+    settings.orientation = 1;
+    settings.scale = 100;
+    settings.topMarginMm = 10;
+    settings.bottomMarginMm = 10;
+    settings.leftMarginMm = 10;
+    settings.rightMarginMm = 10;
+    document.printSettings = settings;
+
+    v8::mxledit::MxlPrintPreviewDialog dialog(document);
+    // Шесть строк по 20 px на A4 помещаются целиком: одна страница.
+    const int single = dialog.pageCount();
+    CHECK_EQ(single, 1);
+    CHECK(dialog.pageSummary().contains(QStringLiteral("страниц: 1")));
+
+    // Разрыв перед третьей строкой делит лист на две страницы.
+    v8::mxl::PageBreak pageBreak;
+    pageBreak.position = 3;
+    document.rowBreaks.push_back(pageBreak);
+    v8::mxledit::MxlPrintPreviewDialog split(document);
+    CHECK_EQ(split.pageCount(), 2);
+    CHECK_EQ(split.currentPage(), 1);
 }

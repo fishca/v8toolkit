@@ -946,3 +946,89 @@ V8_TEST(cli_mxl_drawing_requires_kind_and_range) {
     CHECK_EQ(run({"drawing", utf8(path), "add", "--kind", "text", "--range", "A1:B2"}, &output),
              1);
 }
+// ---- разрывы страниц и группировки -----------------------------------------
+
+V8_TEST(cli_mxl_break_add_list_remove) {
+    TempDir directory;
+    Buffer output;
+    const fs::path path = directory.file("макет.mxl");
+    CHECK_EQ(createGrid(path, 8, 3, &output), 0);
+    CHECK_EQ(run({"break", utf8(path), "add", "--row", "3"}, &output), 0);
+    CHECK_EQ(run({"break", utf8(path), "add", "--col", "B"}, &output), 0);
+    Document document;
+    CHECK(loadModel(path, &document));
+    CHECK_EQ(document.rowBreaks.size(), 1u);
+    CHECK_EQ(document.rowBreaks.at(0).position, 2);
+    CHECK_EQ(document.columnBreaks.size(), 1u);
+    CHECK_EQ(document.columnBreaks.at(0).position, 1);
+
+    Buffer list;
+    CHECK_EQ(run({"break", utf8(path), "list"}, &list), 0);
+    CHECK(list.hasLine(u"строка 3"));
+    CHECK(list.hasLine(u"колонка 2"));
+
+    Buffer json;
+    CHECK_EQ(run({"break", utf8(path), "list", "--json"}, &json), 0);
+    CHECK(!json.lines.empty());
+    CHECK(json.lines.at(0).find(u"\"rows\":[3]") != std::u16string::npos);
+    CHECK(json.lines.at(0).find(u"\"columns\":[2]") != std::u16string::npos);
+
+    CHECK_EQ(run({"break", utf8(path), "remove", "--row", "3"}, &output), 0);
+    CHECK_EQ(run({"break", utf8(path), "clear"}, &output), 0);
+    CHECK(loadModel(path, &document));
+    CHECK(document.rowBreaks.empty());
+    CHECK(document.columnBreaks.empty());
+
+    // Снятие несуществующего разрыва — ошибка, а не молчание.
+    Buffer missing;
+    CHECK_EQ(run({"break", utf8(path), "remove", "--row", "3"}, &missing), 1);
+    CHECK(!missing.errors.empty());
+    // Нужно ровно одно из --row/--col.
+    Buffer neither;
+    CHECK_EQ(run({"break", utf8(path), "add"}, &neither), 2);
+}
+
+V8_TEST(cli_mxl_group_add_collapse_remove) {
+    TempDir directory;
+    Buffer output;
+    const fs::path path = directory.file("макет.mxl");
+    CHECK_EQ(createGrid(path, 8, 3, &output), 0);
+    CHECK_EQ(run({"group", utf8(path), "add", "--rows", "2:4", "--title", "Итоги"}, &output),
+             0);
+    CHECK_EQ(run({"group", utf8(path), "add", "--rows", "1:8", "--collapsed"}, &output), 0);
+    Document document;
+    CHECK(loadModel(path, &document));
+    CHECK_EQ(document.rowGroupings.size(), 2u);
+    // Порядок объявления — по возрастанию начала, как у платформы.
+    CHECK_EQ(document.rowGroupings.at(0).begin, 0);
+    CHECK_EQ(document.rowGroupings.at(0).end, 7);
+    CHECK(!document.rowGroupings.at(0).expanded);
+    CHECK_EQ(document.rowGroupings.at(1).begin, 1);
+    CHECK_EQ(document.rowGroupings.at(1).end, 3);
+    CHECK(document.rowGroupings.at(1).title == u"Итоги");
+
+    Buffer list;
+    CHECK_EQ(run({"group", utf8(path), "list"}, &list), 0);
+    CHECK(list.hasLine(u"строки 2:4"));
+    CHECK(list.hasLine(u"свёрнута"));
+
+    Buffer json;
+    CHECK_EQ(run({"group", utf8(path), "list", "--json"}, &json), 0);
+    CHECK(!json.lines.empty());
+
+    CHECK_EQ(run({"group", utf8(path), "expand", "--index", "2"}, &output), 0);
+    CHECK_EQ(run({"group", utf8(path), "collapse", "--index", "1"}, &output), 0);
+    CHECK(loadModel(path, &document));
+    CHECK(document.rowGroupings.at(1).expanded);
+    CHECK(!document.rowGroupings.at(0).expanded);
+
+    CHECK_EQ(run({"group", utf8(path), "remove", "--index", "1"}, &output), 0);
+    CHECK(loadModel(path, &document));
+    CHECK_EQ(document.rowGroupings.size(), 1u);
+
+    // Номер вне списка и кривой диапазон — ошибки.
+    Buffer badIndex;
+    CHECK_EQ(run({"group", utf8(path), "remove", "--index", "9"}, &badIndex), 1);
+    Buffer badRange;
+    CHECK_EQ(run({"group", utf8(path), "add", "--rows", "0:2"}, &badRange), 2);
+}

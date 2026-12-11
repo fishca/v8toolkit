@@ -49,6 +49,11 @@ void MxlRenderer::draw(QPainter& painter, const QRectF& visible, bool showNamedA
     const v8::mxl::Document& document = *layout_->document();
     const int lastColumn = layout_->columnCount() - 1;
     for (const v8::mxl::Row& row : document.rows) {
+        // Строка, скрытая свёрнутой группировкой, не рисуется: у неё нулевая
+        // высота, и иначе её текст лёг бы на соседнюю строку.
+        if (layout_->rowHeight(row.index) <= 0.0) {
+            continue;
+        }
         const double top = layout_->rowTop(row.index);
         const double bottom = top + layout_->rowHeight(row.index);
         if (bottom < visible.top() || top > visible.bottom()) {
@@ -127,6 +132,9 @@ void MxlRenderer::drawGrid(QPainter& painter, const QRectF& visible) const {
     const double left = layout_->columnLeft(0);
     const double right = layout_->columnLeft(lastColumn + 1);
     for (int row = 0; row <= lastRow; ++row) {
+        if (layout_->rowHeight(row) <= 0.0) {
+            continue; // скрытая строка не занимает места
+        }
         const double y = layout_->rowTop(row);
         if (y < visible.top() - 1.0 || y > visible.bottom() + 1.0) {
             continue;

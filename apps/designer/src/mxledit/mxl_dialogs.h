@@ -13,6 +13,7 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
+class QPushButton;
 class QRadioButton;
 class QSpinBox;
 
@@ -180,8 +181,7 @@ private:
 
 /// «Заполнение ячейки»: текст / параметр / шаблон, расшифровка.  Смысл макета
 /// печати именно здесь (§5.6).
-class MxlFillDialog : public QDialog {
-    Q_OBJECT
+class MxlFillDialog : public QDialog {    Q_OBJECT
 
 public:
     MxlFillDialog(v8::mxl::CellFill fill, const QString& text, const QString& details,
@@ -197,6 +197,35 @@ private:
     QRadioButton* template_ = nullptr;
     QPlainTextEdit* value_ = nullptr;
     QLineEdit* details_ = nullptr;
+};
+
+/// «Предпросмотр печати»: лист, разрезанный на страницы по параметрам печати и
+/// разрывам.  Рисуется тем же раскладчиком и рендерером, что редактор; строки,
+/// свёрнутые группировкой, печатаются как есть — сворачивание это свойство
+/// просмотра, а не печати.
+class MxlPrintPreviewDialog : public QDialog {
+    Q_OBJECT
+
+public:
+    explicit MxlPrintPreviewDialog(const v8::mxl::Document& document,
+                                   QWidget* parent = nullptr);
+
+    /// Сколько страниц получилось (для тестов и подписи «Страница N из M»).
+    int pageCount() const;
+    int currentPage() const; // 1-based
+    /// Диагностика раскладки страниц: размер страницы, поля, число страниц.
+    QString pageSummary() const;
+
+private:
+    class Canvas;
+
+    void showPage(int page); // 1-based
+    void updateNavigation();
+
+    Canvas* canvas_ = nullptr;
+    QLabel* caption_ = nullptr;
+    QPushButton* previous_ = nullptr;
+    QPushButton* next_ = nullptr;
 };
 
 } // namespace v8::mxledit

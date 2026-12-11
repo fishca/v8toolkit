@@ -20,6 +20,7 @@ class QLabel;
 class QListWidget;
 class QToolButton;
 class QUndoStack;
+class QPixmap;
 
 namespace v8::mxledit {
 
@@ -83,6 +84,10 @@ public:
     }
     /// Таблица раскладки и содержимого для `--mxl-dump` и тестов.
     QString dump() const;
+    /// Снимок диалога предпросмотра печати для `--mxl-print-preview-screenshot`:
+    /// диалог раскладывает страницы, показывается и снимается без участия
+    /// человека.  Пустой снимок — документ не открыт.
+    QPixmap grabPrintPreview(QString* error = nullptr);
 
     // MxlEditHost
     const v8::mxl::Document& editDocument() const override;
@@ -121,6 +126,8 @@ private:
     void openDrawingDialog();
     /// «Картинка»: файл изображения встраивается в макет по выделению.
     void openPictureDialog();
+    /// «Просмотр»: предпросмотр печати с разрывами страниц и параметрами печати.
+    void openPreviewDialog();
     void addAreaFromSelection();
     void editAreaFromList();
     void removeAreaFromList();

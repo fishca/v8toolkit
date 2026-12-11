@@ -108,12 +108,38 @@ void MxlLayout::ensureSize(int rows, int columns) {
                 const double units = rowUnitsFor(row);
                 height = units > 0.0 ? units / kInchUnits * kDpi : autoRowHeight(row);
             }
+            if (collapseGroups_ && rowHiddenByGroup(row)) {
+                height = 0.0;
+            }
             rowHeight_.push_back(height);
             y += height;
         }
         rowCount_ = wantedRows;
         contentHeight_ = y + kMargin;
     }
+}
+
+void MxlLayout::setCollapseGroups(bool enabled) {
+    if (collapseGroups_ == enabled) {
+        return;
+    }
+    collapseGroups_ = enabled;
+    rebuild();
+}
+
+bool MxlLayout::rowHiddenByGroup(int row) const {
+    if (!valid() || row < 0) {
+        return false;
+    }
+    for (const v8::mxl::Grouping& grouping : document_->rowGroupings) {
+        if (grouping.expanded) {
+            continue;
+        }
+        if (row > grouping.begin && row <= grouping.end) {
+            return true;
+        }
+    }
+    return false;
 }
 
 double MxlLayout::columnUnitsFor(int column) const {

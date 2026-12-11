@@ -176,6 +176,7 @@ int main(int argc, char** argv) {
         arguments.contains(QStringLiteral("--screenshot")) ||
         arguments.contains(QStringLiteral("--form-preview-screenshot")) ||
         arguments.contains(QStringLiteral("--mxl-preview-screenshot")) ||
+        arguments.contains(QStringLiteral("--mxl-print-preview-screenshot")) ||
         arguments.contains(QStringLiteral("--gallery-screenshot")) ||
         arguments.contains(QStringLiteral("--dialog-screenshot")) ||
         arguments.contains(QStringLiteral("--menu-screenshot")) ||
@@ -221,6 +222,7 @@ int main(int argc, char** argv) {
             argument == QStringLiteral("--mxl-save") ||
             argument == QStringLiteral("--mxl-preview-screenshot") ||
             argument == QStringLiteral("--mxl-dump") ||
+            argument == QStringLiteral("--mxl-print-preview-screenshot") ||
             argument == QStringLiteral("--designer-select") ||
             argument == QStringLiteral("--designer-filter") ||
             argument == QStringLiteral("--form-filter")) {
@@ -888,6 +890,10 @@ int main(int argc, char** argv) {
     // ждал бы человека у окна.
     const int mxlShotIndex = arguments.indexOf(QStringLiteral("--mxl-preview-screenshot"));
     const int mxlDumpIndex = arguments.indexOf(QStringLiteral("--mxl-dump"));
+    // `--mxl-print-preview-screenshot <файл>` — снимок диалога предпросмотра
+    // печати: страницы, поля и разрывы видны только там.
+    const int mxlPreviewShotIndex =
+        arguments.indexOf(QStringLiteral("--mxl-print-preview-screenshot"));
     if ((mxlSaveIndex >= 0 || saveTemplate) && mxlShotIndex < 0 && mxlDumpIndex < 0 &&
         !arguments.contains(QStringLiteral("--screenshot"))) {
         QTimer::singleShot(150, &application, &QCoreApplication::quit);
@@ -1089,12 +1095,16 @@ int main(int argc, char** argv) {
             QCoreApplication::quit();
         });
     } else if ((mxlShotIndex >= 0 && mxlShotIndex + 1 < arguments.size()) ||
-               (mxlDumpIndex >= 0 && mxlDumpIndex + 1 < arguments.size())) {
+               (mxlDumpIndex >= 0 && mxlDumpIndex + 1 < arguments.size()) ||
+               (mxlPreviewShotIndex >= 0 && mxlPreviewShotIndex + 1 < arguments.size())) {
         // Снимок и таблица раскладки макета снимаются в одном проходе: числа и
         // картинка описывают одно и то же состояние сетки.
         const QString path = mxlShotIndex >= 0 ? arguments.at(mxlShotIndex + 1) : QString();
         const QString dumpPath = mxlDumpIndex >= 0 ? arguments.at(mxlDumpIndex + 1) : QString();
-        QTimer::singleShot(800, &application, [&window, path, dumpPath] {
+        const QString previewPath = mxlPreviewShotIndex >= 0
+                                        ? arguments.at(mxlPreviewShotIndex + 1)
+                                        : QString();
+        QTimer::singleShot(800, &application, [&window, path, dumpPath, previewPath] {
             QString failure;
             v8::mxledit::MxlEditor* editor = window.currentMxlEditor();
             if (editor == nullptr) {
@@ -1115,6 +1125,18 @@ int main(int argc, char** argv) {
                     } else {
                         QImageWriter writer(path);
                         if (!writer.write(pixmap.toImage())) {
+                            failure = writer.errorString();
+                        }
+                    }
+                }
+                if (!previewPath.isEmpty()) {
+                    QString previewError;
+                    const QPixmap preview = editor->grabPrintPreview(&previewError);
+                    if (preview.isNull()) {
+                        failure = previewError;
+                    } else {
+                        QImageWriter writer(previewPath);
+                        if (!writer.write(preview.toImage())) {
                             failure = writer.errorString();
                         }
                     }

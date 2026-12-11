@@ -47,8 +47,12 @@ RootLayout emptyLayout() {
     layout.extraGroups.set(18, 19);
     layout.rowGroups.set(19, 20);
     // У рисунков в пустом макете только метка и число: четыре нуля за ними —
-    // незнакомые поля, они остаются как есть.
+    // группировки и разрывы страниц (vg, hg, разрывы по строкам и по колонкам).
     layout.drawings.set(20, 22);
+    layout.rowGroupings.set(22, 23);
+    layout.columnGroupings.set(23, 24);
+    layout.rowBreaks.set(24, 25);
+    layout.columnBreaks.set(25, 26);
     layout.merges.set(26, 27);
     layout.lines.set(5, 6);
     layout.namedAreas.set(29, 30);
@@ -283,12 +287,30 @@ TextNode groupNode(const ColumnGroup& group, int tag) {
     return list(std::move(fields));
 }
 
-// Запись области — {1, {1, лево, верх, право, низ, guid}, 0}; имя стоит рядом
-// отдельным ребёнком списка областей.
+// Вид области в записи: 1 — строки, 2 — колонки, 3 — прямоугольник (замер
+// платформы 8.3.27 на макете Т-61: «ЛицеваяСторона» — {1,{-1,0,-1,44,…}},
+// «Год1» — {1,{3,0,52,1,52,…}}).  Незнакомый вид пишется прямоугольником.
+int areaKindNumber(NamedArea::Type type) {
+    switch (type) {
+    case NamedArea::Type::Rows:
+        return 1;
+    case NamedArea::Type::Columns:
+        return 2;
+    case NamedArea::Type::Rectangle:
+        return 3;
+    case NamedArea::Type::Unknown:
+        break;
+    }
+    return 3;
+}
+
+// Запись области — {1, {<вид>, лево, верх, право, низ, guid}, 0}; имя стоит
+// рядом отдельным ребёнком списка областей.  Вид нужен платформе: без него
+// (или с чужим числом) она область при загрузке выбрасывает.
 TextNode areaNode(const NamedArea& area) {
     return list({number(1),
-                 list({number(1), number(area.left), number(area.top), number(area.right),
-                       number(area.bottom),
+                 list({number(areaKindNumber(area.type)), number(area.left), number(area.top),
+                       number(area.right), number(area.bottom),
                        guidText(area.guid.empty() ? v8::base::Guid::generate().toString()
                                                   : area.guid)}),
                  number(0)});
@@ -555,6 +577,60 @@ Children printChildren(const Document& document) {
     return Children{list({list(std::move(record))})};
 }
 
+// Заголовок группировки — локализованная строка в той же форме, что у текста
+// ячейки: `{1, есть, {язык, текст}}`; пустой — `{1,0}`.
+TextNode localizedText(std::u16string_view value) {
+    if (value.empty()) {
+        return list({number(1), number(0)});
+    }
+    return list({number(1), number(1), list({text(u"ru"), text(value)})});
+}
+
+// Запись группировки: {начало, конец, уровень, заголовок, свёрнута, выравнивание}.
+// Замер платформы 8.3.27 на макете с 826 группировками: ровно шесть полей, а
+// уровень пересчитывается из порядка объявления.  Поэтому запись собирается из
+// модели целиком — иначе свёрнутость, изменённая правкой, терялась бы в исходной
+// записи.
+TextNode groupingNode(const Grouping& grouping) {
+    return list({number(grouping.begin), number(grouping.end), number(grouping.level),
+                 localizedText(grouping.title), number(grouping.expanded ? 0 : 1),
+                 number(grouping.headerPlacement)});
+}
+
+// Таблица группировок: <N> и N пар «запись, -1» — плоские дети корня.
+// Завершающий -1 платформа ставит у каждой группировки (замер 2026-12-11);
+// модель его не хранит.
+Children groupingsChildren(const std::vector<Grouping>& groupings) {
+    Children children;
+    children.push_back(number(static_cast<int>(groupings.size())));
+    for (const Grouping& grouping : groupings) {
+        children.push_back(groupingNode(grouping));
+        children.push_back(number(-1));
+    }
+    return children;
+}
+
+// Разрывы по строкам: <N> и N позиций.
+Children rowBreaksChildren(const std::vector<PageBreak>& breaks) {
+    Children children;
+    children.push_back(number(static_cast<int>(breaks.size())));
+    for (const PageBreak& pageBreak : breaks) {
+        children.push_back(number(pageBreak.position));
+    }
+    return children;
+}
+
+// Разрывы по колонкам: <N> и N пар (позиция, второе поле записи).
+Children columnBreaksChildren(const std::vector<PageBreak>& breaks) {
+    Children children;
+    children.push_back(number(static_cast<int>(breaks.size())));
+    for (const PageBreak& pageBreak : breaks) {
+        children.push_back(number(pageBreak.position));
+        children.push_back(number(pageBreak.extra));
+    }
+    return children;
+}
+
 struct Replacement {
     Block where;
     Children children;
@@ -637,6 +713,31 @@ std::u16string buildBody(const Document& document, std::u16string* error) {
     }
     replacements.push_back({layout.merges, mergesChildren(document)});
     replacements.push_back({layout.drawings, drawingsChildren(document)});
+    // Группировки и разрывы страниц: без места в дереве их писать некуда, а
+    // вставить «куда-нибудь» — испортить файл (у разрывов это место после
+    // рисунков, у группировок — перед ними).
+    const bool hasGroupings =
+        !document.rowGroupings.empty() || !document.columnGroupings.empty();
+    const bool hasRowBreaks = !document.rowBreaks.empty();
+    const bool hasColumnBreaks = !document.columnBreaks.empty();
+    if (hasGroupings && (!layout.rowGroupings.found() || !layout.columnGroupings.found())) {
+        fail(error, u"В макете не найдено место таблицы группировок");
+        return std::u16string();
+    }
+    if ((hasRowBreaks || hasColumnBreaks) &&
+        (!layout.rowBreaks.found() || !layout.columnBreaks.found())) {
+        fail(error, u"В макете не найдено место таблицы разрывов страниц");
+        return std::u16string();
+    }
+    if (layout.rowGroupings.found() && layout.columnGroupings.found()) {
+        replacements.push_back({layout.rowGroupings, groupingsChildren(document.rowGroupings)});
+        replacements.push_back(
+            {layout.columnGroupings, groupingsChildren(document.columnGroupings)});
+    }
+    if (layout.rowBreaks.found() && layout.columnBreaks.found()) {
+        replacements.push_back({layout.rowBreaks, rowBreaksChildren(document.rowBreaks)});
+        replacements.push_back({layout.columnBreaks, columnBreaksChildren(document.columnBreaks)});
+    }
     replacements.push_back({layout.lines, linesChildren(document)});
     replacements.push_back({layout.namedAreas, areasChildren(document)});
     // Блок печати заменяется только после правки: набор ключей у платформы

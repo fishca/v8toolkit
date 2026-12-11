@@ -62,6 +62,10 @@ struct DocumentSnapshot {
     std::vector<Drawing> drawings;
     std::vector<Picture> pictures;
     bool picturesEdited = false;
+    std::vector<PageBreak> rowBreaks;
+    std::vector<PageBreak> columnBreaks;
+    std::vector<Grouping> rowGroupings;
+    std::vector<Grouping> columnGroupings;
 
     bool toEnd() const {
         return lastRow == kToEndOfDocument;
@@ -229,6 +233,23 @@ public:
     bool addArea(NamedArea area, std::u16string* error);
     bool removeArea(std::u16string_view name, std::u16string* error);
     bool setPrintSettings(const PrintSettings& settings, std::u16string* error);
+
+    // --- разрывы страниц и группировки --------------------------------------
+
+    // Разрыв страницы перед строкой/колонкой.  Позиция — первая строка
+    // (колонка) новой страницы; повторный разрыв не дублируется.
+    bool addRowBreak(int row, std::u16string* error);
+    bool removeRowBreak(int row, std::u16string* error);
+    bool addColumnBreak(int column, std::u16string* error);
+    bool removeColumnBreak(int column, std::u16string* error);
+    bool clearPageBreaks(std::u16string* error);
+
+    // Группировка строк [begin, end]: пересечения разрешены (1С их и строит),
+    // уровни пересчитываются замеренным правилом платформы.
+    bool addRowGrouping(int begin, int end, std::u16string_view title, bool expanded,
+                        std::u16string* error);
+    bool removeRowGrouping(int index, std::u16string* error);
+    bool setRowGroupingExpanded(int index, bool expanded, std::u16string* error);
 
     // --- графические объекты -----------------------------------------------
 

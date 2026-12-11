@@ -255,6 +255,41 @@ std::vector<Issue> validate(const Document& document) {
         }
     }
 
+    // Разрывы страниц и группировки.
+    int previousBreak = -1;
+    for (const PageBreak& pageBreak : document.rowBreaks) {
+        if (pageBreak.position <= previousBreak) {
+            error(u"Разрывы страниц по строкам идут не по возрастанию");
+        }
+        previousBreak = pageBreak.position;
+    }
+    previousBreak = -1;
+    for (const PageBreak& pageBreak : document.columnBreaks) {
+        if (pageBreak.position <= previousBreak) {
+            error(u"Разрывы страниц по колонкам идут не по возрастанию");
+        }
+        previousBreak = pageBreak.position;
+    }
+    const auto checkGroupings = [&](const std::vector<Grouping>& groupings,
+                                    const std::u16string& what) {
+        for (std::size_t i = 0; i < groupings.size(); ++i) {
+            const Grouping& grouping = groupings[i];
+            const std::u16string index = numberText(static_cast<int>(i) + 1);
+            if (grouping.begin < 0 || grouping.end < grouping.begin) {
+                error(what + u" " + index + u" задана неверными границами");
+                continue;
+            }
+            if (grouping.level < 0) {
+                error(what + u" " + index + u" задан отрицательный уровень");
+            }
+            if (grouping.headerPlacement < 0 || grouping.headerPlacement > 2) {
+                error(what + u" " + index + u" задано неверное размещение заголовка");
+            }
+        }
+    };
+    checkGroupings(document.rowGroupings, u"Группировка строк");
+    checkGroupings(document.columnGroupings, u"Группировка колонок");
+
     return issues;
 }
 

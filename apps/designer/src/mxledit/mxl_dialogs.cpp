@@ -20,6 +20,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -30,6 +31,7 @@
 #include <QVariant>
 
 #include "mxledit/mxl_layout.h"
+#include "mxledit/mxl_render.h"
 #include "shell/chrome.h"
 
 namespace v8::mxledit {
@@ -1036,6 +1038,317 @@ QByteArray MxlPictureDialog::data() const {
 
 int MxlPictureDialog::pictureSize() const {
     return real_->isChecked() ? 0 : 1;
+}
+
+// ---- предпросмотр печати ---------------------------------------------------
+
+namespace {
+
+constexpr double kMmPerInch = 25.4;
+constexpr double kPreviewDpi = 96.0;
+
+/// Размер страницы в миллиметрах; `orientation` 2 — альбомная.
+void pageSizeMm(const v8::mxl::PrintSettings& settings, double* width, double* height) {
+    double w = 210.0;
+    double h = 297.0; // A4 по умолчанию
+    if (settings.pageWidthMm > 0 && settings.pageHeightMm > 0) {
+        w = settings.pageWidthMm;
+        h = settings.pageHeightMm;
+    } else if (settings.pageSize == u"A3") {
+        w = 297.0;
+        h = 420.0;
+    } else if (settings.pageSize == u"A5") {
+        w = 148.0;
+        h = 210.0;
+    } else if (settings.pageSize == u"Letter") {
+        w = 215.9;
+        h = 279.4;
+    }
+    if (settings.valid && settings.orientation == 2) {
+        std::swap(w, h);
+    }
+    *width = w;
+    *height = h;
+}
+
+QString mmText(double value) {
+    return QString::number(value, 'g', 4);
+}
+
+struct PreviewPage {
+    int firstRow = 0;
+    int lastRow = 0;
+    int firstColumn = 0;
+    int lastColumn = 0;
+};
+
+} // namespace
+
+/// Полотно предпросмотра: раскладывает лист на страницы и рисует текущую тем
+/// же раскладкой и рендерером, что редактор.
+class MxlPrintPreviewDialog::Canvas final : public QWidget {
+public:
+    explicit Canvas(const v8::mxl::Document& document, QWidget* parent = nullptr)
+        : QWidget(parent), document_(document) {
+        layout_.setDocument(&document_);
+        // Печать показывает все строки: сворачивание — свойство просмотра.
+        layout_.setCollapseGroups(false);
+        renderer_.setLayout(&layout_);
+        buildPages();
+    }
+
+    int pageCount() const {
+        return static_cast<int>(pages_.size());
+    }
+    int currentPage() const {
+        return page_;
+    }
+    void setPage(int page) {
+        const int clamped = std::clamp(page, 1, std::max(1, pageCount()));
+        if (clamped == page_) {
+            return;
+        }
+        page_ = clamped;
+        update();
+    }
+
+    QString summary() const {
+        double widthMm = 0.0;
+        double heightMm = 0.0;
+        pageSizeMm(document_.printSettings, &widthMm, &heightMm);
+        return QStringLiteral("страница %1×%2 мм, масштаб %3%, страниц: %4")
+            .arg(mmText(widthMm), mmText(heightMm))
+            .arg(qRound(scale_ * 100.0))
+            .arg(pageCount());
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.fillRect(rect(), QColor(238, 238, 238));
+        if (pageCount() == 0) {
+            return;
+        }
+        // Страница целиком вписана в окно с полями.
+        const double margin = 12.0;
+        const double fit =
+            std::min((width() - 2 * margin) / pageWidthPx_, (height() - 2 * margin) / pageHeightPx_);
+        const double left = (width() - pageWidthPx_ * fit) / 2.0;
+        const double top = (height() - pageHeightPx_ * fit) / 2.0;
+        painter.save();
+        painter.translate(left, top);
+        painter.scale(fit, fit);
+        painter.fillRect(QRectF(0, 0, pageWidthPx_, pageHeightPx_), Qt::white);
+        painter.setPen(QPen(QColor(160, 160, 160), 1.0 / fit));
+        painter.drawRect(QRectF(0, 0, pageWidthPx_, pageHeightPx_));
+
+        const PreviewPage& page = pages_[static_cast<std::size_t>(page_ - 1)];
+        const QRectF content(leftMarginPx_, topMarginPx_,
+                             pageWidthPx_ - leftMarginPx_ - rightMarginPx_,
+                             pageHeightPx_ - topMarginPx_ - bottomMarginPx_);
+        painter.save();
+        painter.setClipRect(content);
+        painter.translate(content.left(), content.top());
+        painter.scale(scale_, scale_);
+        const double docLeft = layout_.columnLeft(page.firstColumn);
+        const double docTop = layout_.rowTop(page.firstRow);
+        painter.translate(-docLeft, -docTop);
+        const QRectF visible(docLeft, docTop, content.width() / scale_,
+                             content.height() / scale_);
+        renderer_.draw(painter, visible, false, QString());
+        painter.restore();
+
+        // Границы полей — тонким пунктиром, как в 1С.
+        painter.setPen(QPen(QColor(200, 200, 200), 1.0 / fit, Qt::DotLine));
+        painter.drawRect(content);
+        painter.restore();
+    }
+
+private:
+    void buildPages() {
+        double widthMm = 0.0;
+        double heightMm = 0.0;
+        pageSizeMm(document_.printSettings, &widthMm, &heightMm);
+        pageWidthPx_ = widthMm / kMmPerInch * kPreviewDpi;
+        pageHeightPx_ = heightMm / kMmPerInch * kPreviewDpi;
+
+        const v8::mxl::PrintSettings& settings = document_.printSettings;
+        const double marginMm = 10.0;
+        topMarginPx_ = (settings.valid ? settings.topMarginMm : marginMm) / kMmPerInch * kPreviewDpi;
+        bottomMarginPx_ =
+            (settings.valid ? settings.bottomMarginMm : marginMm) / kMmPerInch * kPreviewDpi;
+        leftMarginPx_ =
+            (settings.valid ? settings.leftMarginMm : marginMm) / kMmPerInch * kPreviewDpi;
+        rightMarginPx_ =
+            (settings.valid ? settings.rightMarginMm : marginMm) / kMmPerInch * kPreviewDpi;
+        scale_ = settings.valid ? std::clamp(settings.scale / 100.0, 0.1, 10.0) : 1.0;
+
+        const double contentWidth = (pageWidthPx_ - leftMarginPx_ - rightMarginPx_) / scale_;
+        const double contentHeight = (pageHeightPx_ - topMarginPx_ - bottomMarginPx_) / scale_;
+        const int rows = std::max(1, document_.maxRowIndex() + 1);
+        const int lastColumn = std::max(0, layout_.columnCount() - 1);
+
+        // Страницы по строкам: разрыв начинает новую страницу, а строка, не
+        // влезающая целиком, переносится на следующую.
+        std::vector<std::pair<int, int>> rowPages;
+        const auto hasRowBreak = [this](int row) {
+            return std::any_of(document_.rowBreaks.begin(), document_.rowBreaks.end(),
+                               [row](const v8::mxl::PageBreak& pageBreak) {
+                                   return pageBreak.position == row;
+                               });
+        };
+        int start = 0;
+        while (start < rows) {
+            double used = 0.0;
+            int row = start;
+            while (row < rows) {
+                if (row > start && hasRowBreak(row)) {
+                    break;
+                }
+                const double height = layout_.rowHeight(row);
+                if (row > start && used + height > contentHeight) {
+                    break;
+                }
+                used += height;
+                ++row;
+            }
+            if (row == start) {
+                ++row;
+            }
+            rowPages.emplace_back(start, row - 1);
+            start = row;
+        }
+
+        // Страницы по колонкам: если ширина листа больше печатной, колонки
+        // переносятся на следующую страницу.
+        std::vector<std::pair<int, int>> columnPages;
+        const auto hasColumnBreak = [this](int column) {
+            return std::any_of(document_.columnBreaks.begin(), document_.columnBreaks.end(),
+                               [column](const v8::mxl::PageBreak& pageBreak) {
+                                   return pageBreak.position == column;
+                               });
+        };
+        double sheetWidth = 0.0;
+        for (int column = 0; column <= lastColumn; ++column) {
+            sheetWidth += layout_.columnWidth(column);
+        }
+        if (sheetWidth <= contentWidth || lastColumn <= 0) {
+            columnPages.emplace_back(0, lastColumn);
+        } else {
+            int column = 0;
+            while (column <= lastColumn) {
+                double used = 0.0;
+                int end = column;
+                while (end <= lastColumn) {
+                    if (end > column && hasColumnBreak(end)) {
+                        break;
+                    }
+                    const double width = layout_.columnWidth(end);
+                    if (end > column && used + width > contentWidth) {
+                        break;
+                    }
+                    used += width;
+                    ++end;
+                }
+                if (end == column) {
+                    ++end;
+                }
+                columnPages.emplace_back(column, end - 1);
+                column = end;
+            }
+        }
+
+        pages_.clear();
+        for (const auto& rowPage : rowPages) {
+            for (const auto& columnPage : columnPages) {
+                PreviewPage page;
+                page.firstRow = rowPage.first;
+                page.lastRow = rowPage.second;
+                page.firstColumn = columnPage.first;
+                page.lastColumn = columnPage.second;
+                pages_.push_back(page);
+            }
+        }
+        if (pages_.empty()) {
+            pages_.push_back(PreviewPage{});
+        }
+        page_ = std::clamp(page_, 1, pageCount());
+    }
+
+    const v8::mxl::Document& document_;
+    MxlLayout layout_;
+    MxlRenderer renderer_;
+    std::vector<PreviewPage> pages_;
+    int page_ = 1;
+    double pageWidthPx_ = 0.0;
+    double pageHeightPx_ = 0.0;
+    double topMarginPx_ = 0.0;
+    double bottomMarginPx_ = 0.0;
+    double leftMarginPx_ = 0.0;
+    double rightMarginPx_ = 0.0;
+    double scale_ = 1.0;
+};
+
+MxlPrintPreviewDialog::MxlPrintPreviewDialog(const v8::mxl::Document& document, QWidget* parent)
+    : QDialog(parent) {
+    setWindowTitle(QStringLiteral("Предпросмотр печати"));
+    auto* layout = new QVBoxLayout(this);
+    layout->setContentsMargins(8, 8, 8, 8);
+    layout->setSpacing(6);
+
+    canvas_ = new Canvas(document, this);
+    canvas_->setObjectName(QStringLiteral("mxlPreviewCanvas"));
+    canvas_->setMinimumSize(520, 640);
+    layout->addWidget(canvas_, 1);
+
+    auto* navigation = new QHBoxLayout();
+    navigation->setSpacing(6);
+    previous_ = new QPushButton(QStringLiteral("←"), this);
+    previous_->setObjectName(QStringLiteral("mxlPreviewPrev"));
+    next_ = new QPushButton(QStringLiteral("→"), this);
+    next_->setObjectName(QStringLiteral("mxlPreviewNext"));
+    caption_ = new QLabel(this);
+    caption_->setObjectName(QStringLiteral("mxlPreviewCaption"));
+    navigation->addWidget(previous_);
+    navigation->addWidget(caption_);
+    navigation->addWidget(next_);
+    navigation->addStretch(1);
+    auto* summary = new QLabel(canvas_->summary(), this);
+    summary->setObjectName(QStringLiteral("mxlPreviewSummary"));
+    navigation->addWidget(summary);
+    auto* close = new QPushButton(QStringLiteral("Закрыть"), this);
+    navigation->addWidget(close);
+    layout->addLayout(navigation);
+
+    connect(close, &QPushButton::clicked, this, &QDialog::accept);
+    connect(previous_, &QPushButton::clicked, this, [this] { showPage(currentPage() - 1); });
+    connect(next_, &QPushButton::clicked, this, [this] { showPage(currentPage() + 1); });
+    resize(760, 900);
+    showPage(1);
+}
+
+int MxlPrintPreviewDialog::pageCount() const {
+    return canvas_->pageCount();
+}
+
+int MxlPrintPreviewDialog::currentPage() const {
+    return canvas_->currentPage();
+}
+
+QString MxlPrintPreviewDialog::pageSummary() const {
+    return canvas_->summary();
+}
+
+void MxlPrintPreviewDialog::showPage(int page) {
+    canvas_->setPage(page);
+    updateNavigation();
+}
+
+void MxlPrintPreviewDialog::updateNavigation() {
+    const int total = std::max(1, pageCount());
+    caption_->setText(QStringLiteral("Страница %1 из %2").arg(currentPage()).arg(total));
+    previous_->setEnabled(currentPage() > 1);
+    next_->setEnabled(currentPage() < total);
 }
 
 } // namespace v8::mxledit

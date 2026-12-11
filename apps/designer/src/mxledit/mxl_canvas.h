@@ -183,6 +183,20 @@ public:
     /// Удалить выбранный рисунок (Delete при выбранном рисунке).
     void removeSelectedDrawing();
 
+    // --- разрывы страниц и группировки --------------------------------------
+
+    /// Поставить разрыв над первой выделенной строкой или снять уже стоящий.
+    void togglePageBreak();
+    /// Сгруппировать выделенные строки (диапазон включается целиком).
+    void groupSelectedRows();
+    /// Снять группировки, пересекающиеся с выделенными строками.
+    void ungroupSelectedRows();
+    /// Свернуть/развернуть группировку по 0-базному индексу (клик по метке в
+    /// заголовке строк).
+    void toggleGroupingExpanded(int index);
+    /// Прямоугольники меток «+/−» в заголовке строк: для тестов и кликов.
+    QRectF groupingToggleRect(int index) const;
+
 signals:
     /// Выделение изменилось: панель формата и строка состояния перечитывают
     /// значения из модели.
@@ -235,6 +249,12 @@ private:
 
     // отрисовка
     void paintHeaders(QPainter& painter);
+    /// Разрывы страниц: пунктир по границе строки/колонки и метка в заголовке.
+    void paintPageBreaks(QPainter& painter);
+    /// Группировки строк: скобки уровней и метки «+/−» в заголовке строк.
+    void paintRowGroupings(QPainter& painter);
+    /// Индекс группировки по точке в заголовке строк (-1 — метки нет).
+    int groupingAtPoint(const QPoint& point) const;
     void paintSelection(QPainter& painter, const QRectF& visible);
     QRectF selectionRect() const;
     QRectF fillHandleRect() const;

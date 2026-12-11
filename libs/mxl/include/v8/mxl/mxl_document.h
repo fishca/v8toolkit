@@ -245,6 +245,52 @@ struct NamedArea {
     }
 };
 
+// Разрыв страницы.  В файле две таблицы: `verticalPageBreak` — разрыв по
+// вертикали (страницы идут вниз, позиция — номер строки, которая начинает
+// новую страницу), `horizontalPageBreak` — разрыв по колонкам (позиция —
+// номер колонки).  Замер платформы 8.3.27: разрывы по строкам хранятся
+// одиночными числами, по колонкам — парами (позиция, -1).  Второе поле пары
+// в замерах всегда -1, поэтому оно сохраняется как есть (`extra`).
+struct PageBreak {
+    int position = 0;
+    int extra = -1; // второе поле записи разрыва по колонкам
+
+    bool operator==(const PageBreak& other) const {
+        return position == other.position && extra == other.extra;
+    }
+};
+
+// Группировка строк (или колонок): диапазон, который сворачивается в 1С.
+// Поле `level` — число ранее объявленных группировок, пересекающихся с этой;
+// платформа выводит его из порядка объявления (замер 2026-12-11: группы
+// (0,9), (1,2) и (1,8), объявленные подряд, получили уровни 0, 1, 2), поэтому
+// модель хранит уровень, а писатель пересчитывает его тем же правилом.
+// Заголовок группировки (`title`) в записи — локализованная строка; флаг
+// `expanded` — то, что 1С пишет как `<o>false</o>` для свёрнутой группы.
+struct Grouping {
+    int begin = 0;
+    int end = 0; // последняя строка (колонка) диапазона, включительно
+    int level = 0;
+    bool expanded = true;
+    std::u16string title;
+    // Куда выводится заголовок: 0 — авто, 1 — в начале, 2 — в конце.
+    int headerPlacement = 0;
+    // Запись целиком: у незнакомых полей модель владеет только понятым.
+    std::u16string raw;
+
+    bool operator==(const Grouping& other) const {
+        return begin == other.begin && end == other.end && level == other.level &&
+               expanded == other.expanded && title == other.title &&
+               headerPlacement == other.headerPlacement;
+    }
+};
+
+// Уровень группировки по замеренному правилу платформы: число уже объявленных
+// группировок, которые пересекаются с диапазоном [begin, end].
+int groupingLevelFor(const std::vector<Grouping>& earlier, int begin, int end);
+// Пересчитать уровни списка этим правилом (порядок объявления сохраняется).
+void recomputeGroupingLevels(std::vector<Grouping>* groupings);
+
 // Параметры печати макета (страница, ориентация, масштаб, поля).
 struct PrintSettings {
     bool valid = false;
@@ -409,6 +455,13 @@ struct RootLayout {
     Block pictures;
     Block namedAreas;
     Block printSettings;
+    // Группировки и разрывы страниц: четыре блока сразу за рисунками —
+    // `vg` (строки), `hg` (колонки), `verticalPageBreak` (строки) и
+    // `horizontalPageBreak` (колонки) в том же порядке.
+    Block rowGroupings;
+    Block columnGroupings;
+    Block rowBreaks;
+    Block columnBreaks;
     int children = 0; // сколько детей у корня в исходном файле
 
     bool operator==(const RootLayout& other) const;
@@ -433,6 +486,13 @@ struct Document {
     std::vector<std::pair<int, int>> rowGroups; // (номер строки, индекс доп. группы)
     std::vector<NamedArea> namedAreas;
     PrintSettings printSettings;
+    // Разрывы страниц: по строкам (страницы идут вниз) и по колонкам.
+    std::vector<PageBreak> rowBreaks;
+    std::vector<PageBreak> columnBreaks;
+    // Группировки строк и колонок, в порядке объявления (он же — порядок
+    // записи и порядок, из которого выводится уровень).
+    std::vector<Grouping> rowGroupings;
+    std::vector<Grouping> columnGroupings;
     std::vector<Drawing> drawings;
     std::vector<Picture> pictures;
     // Таблица картинок менялась операциями правки: писатель собирает её из

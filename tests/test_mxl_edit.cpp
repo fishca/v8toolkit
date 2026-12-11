@@ -818,3 +818,136 @@ V8_TEST(mxl_edit_snapshot_restores_pictures) {
     CHECK_EQ(session.pictureCount(), 1);
     CHECK(session.document().picturesEdited); // первая картинка уже добавлена правкой
 }
+
+// ---- разрывы страниц и группировки -----------------------------------------
+
+V8_TEST(mxl_edit_page_breaks_roundtrip_and_shifts) {
+    v8::mxl::EditSession session = createGrid(10, 3);
+    CHECK(session.addRowBreak(2, nullptr));
+    CHECK(session.addRowBreak(2, nullptr)); // повтор не дублируется
+    CHECK(session.addRowBreak(5, nullptr));
+    CHECK(session.addColumnBreak(1, nullptr));
+    CHECK_EQ(session.document().rowBreaks.size(), 2u);
+    CHECK_EQ(session.document().rowBreaks.at(0).position, 2);
+    CHECK_EQ(session.document().rowBreaks.at(1).position, 5);
+    CHECK_EQ(session.document().rowBreaks.at(0).extra, -1);
+    CHECK_EQ(session.document().columnBreaks.size(), 1u);
+    CHECK_EQ(session.document().columnBreaks.at(0).position, 1);
+
+    std::u16string error;
+    std::vector<std::uint8_t> bytes;
+    CHECK(session.toBytes(&bytes, &error));
+    CHECK(error.empty());
+    v8::mxl::Document again;
+    CHECK(v8::mxl::parseBytes(bytes, &again, &error));
+    CHECK_EQ(again.rowBreaks.size(), 2u);
+    CHECK_EQ(again.columnBreaks.size(), 1u);
+    CHECK_EQ(again.rowBreaks.at(1).position, 5);
+    CHECK_EQ(again.columnBreaks.at(0).position, 1);
+
+    // Вставка строк выше разрыва сдвигает его, удаление — поднимает.
+    CHECK(session.insertRows(0, 2, &error));
+    CHECK_EQ(session.document().rowBreaks.at(0).position, 4);
+    CHECK_EQ(session.document().rowBreaks.at(1).position, 7);
+    CHECK(session.removeRows(0, 2, &error));
+    CHECK_EQ(session.document().rowBreaks.at(0).position, 2);
+
+    // Разрыв, попавший в удалённый участок, схлопывается к его началу; два
+    // слипшихся разрыва остаются одним.
+    CHECK(session.removeRows(2, 3, &error));
+    CHECK_EQ(session.document().rowBreaks.size(), 1u);
+    CHECK_EQ(session.document().rowBreaks.at(0).position, 2);
+
+    CHECK(!session.removeRowBreak(99, &error));
+    CHECK(!error.empty());
+    CHECK(session.clearPageBreaks(&error));
+    CHECK(session.document().rowBreaks.empty());
+    CHECK(session.document().columnBreaks.empty());
+}
+
+V8_TEST(mxl_edit_snapshot_restores_breaks_and_groupings) {
+    v8::mxl::EditSession session = createGrid(6, 2);
+    CHECK(session.addRowBreak(3, nullptr));
+    const v8::mxl::DocumentSnapshot before =
+        session.snapshot(0, v8::mxl::kToEndOfDocument);
+    CHECK(session.addRowBreak(1, nullptr));
+    CHECK(session.addRowGrouping(0, 5, u"Всё", true, nullptr));
+    CHECK_EQ(session.document().rowBreaks.size(), 2u);
+    CHECK_EQ(session.document().rowGroupings.size(), 1u);
+
+    CHECK(session.restore(before, nullptr));
+    CHECK_EQ(session.document().rowBreaks.size(), 1u);
+    CHECK_EQ(session.document().rowBreaks.at(0).position, 3);
+    CHECK(session.document().rowGroupings.empty());
+}
+
+V8_TEST(mxl_edit_row_groupings_levels_and_roundtrip) {
+    v8::mxl::EditSession session = createGrid(10, 3);
+    CHECK(session.addRowGrouping(0, 9, u"Все", true, nullptr));
+    CHECK(session.addRowGrouping(1, 3, u"", false, nullptr));
+    CHECK(session.addRowGrouping(2, 2, u"Ячейка", true, nullptr));
+    const v8::mxl::Document& document = session.document();
+    CHECK_EQ(document.rowGroupings.size(), 3u);
+    // Уровень — число ранее объявленных группировок, пересекающихся с этой
+    // (замер платформы 8.3.27).
+    CHECK_EQ(document.rowGroupings.at(0).level, 0);
+    CHECK_EQ(document.rowGroupings.at(1).level, 1);
+    CHECK_EQ(document.rowGroupings.at(2).level, 2);
+    CHECK(!document.rowGroupings.at(1).expanded);
+    CHECK(document.rowGroupings.at(2).title == u"Ячейка");
+
+    // Свёрнутость меняется и переносится в файл.
+    CHECK(session.setRowGroupingExpanded(1, true, nullptr));
+    std::u16string error;
+    std::vector<std::uint8_t> bytes;
+    CHECK(session.toBytes(&bytes, &error));
+    CHECK(error.empty());
+    v8::mxl::Document again;
+    CHECK(v8::mxl::parseBytes(bytes, &again, &error));
+    CHECK_EQ(again.rowGroupings.size(), 3u);
+    CHECK(again.rowGroupings.at(1).expanded);
+    CHECK_EQ(again.rowGroupings.at(2).level, 2);
+    CHECK(again.rowGroupings.at(2).title == u"Ячейка");
+    CHECK(again.rowGroupings.at(1).title.empty());
+
+    // Сдвиг строк растягивает диапазоны, удаление — сжимает; уровни остаются
+    // прежними, потому что пересечения не изменились.
+    CHECK(session.insertRows(0, 1, &error));
+    CHECK_EQ(session.document().rowGroupings.at(0).begin, 1);
+    CHECK_EQ(session.document().rowGroupings.at(0).end, 10);
+    CHECK_EQ(session.document().rowGroupings.at(2).begin, 3);
+    CHECK(session.removeRows(0, 1, &error));
+    CHECK_EQ(session.document().rowGroupings.at(0).begin, 0);
+    CHECK_EQ(session.document().rowGroupings.at(0).end, 9);
+
+    // Удаление внешней группировки понижает уровень вложенных.
+    CHECK(session.removeRowGrouping(0, &error));
+    CHECK_EQ(session.document().rowGroupings.size(), 2u);
+    CHECK_EQ(session.document().rowGroupings.at(0).level, 0);
+    CHECK_EQ(session.document().rowGroupings.at(1).level, 1);
+    CHECK(!session.removeRowGrouping(5, &error));
+}
+
+V8_TEST(mxl_edit_grouping_level_rule) {
+    // Уровень выводится только из пересечений ранее объявленных групп: группы
+    // (0,9), (1,2), (1,8) получают 0, 1, 2, а непересекающиеся — 0 и 0.
+    std::vector<v8::mxl::Grouping> groupings(3);
+    groupings[0].begin = 0;
+    groupings[0].end = 9;
+    groupings[1].begin = 1;
+    groupings[1].end = 2;
+    groupings[2].begin = 1;
+    groupings[2].end = 8;
+    v8::mxl::recomputeGroupingLevels(&groupings);
+    CHECK_EQ(groupings.at(0).level, 0);
+    CHECK_EQ(groupings.at(1).level, 1);
+    CHECK_EQ(groupings.at(2).level, 2);
+
+    std::vector<v8::mxl::Grouping> disjoint(2);
+    disjoint[0].begin = 0;
+    disjoint[0].end = 2;
+    disjoint[1].begin = 4;
+    disjoint[1].end = 6;
+    v8::mxl::recomputeGroupingLevels(&disjoint);
+    CHECK_EQ(disjoint.at(1).level, 0);
+}

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <utility>
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QFile>
 #include <QFileInfo>
@@ -13,6 +14,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QPixmap>
 #include <QSaveFile>
 #include <QSplitter>
 #include <QStyle>
@@ -186,6 +188,26 @@ void MxlEditor::buildUi() {
                   QStringLiteral("Вставить изображение (PNG, JPEG, SVG) по выделению"),
                   QStringLiteral("mxlPicture"));
     connect(pictureButton, &QToolButton::clicked, this, [this] { openPictureDialog(); });
+
+    auto* breakButton = addButton(QStringLiteral("Разрыв"),
+                                  QStringLiteral("Разрыв страницы перед выделенной строкой"),
+                                  QStringLiteral("mxlPageBreak"));
+    connect(breakButton, &QToolButton::clicked, canvas_, [this] { canvas_->togglePageBreak(); });
+
+    auto* groupButton = addButton(QStringLiteral("Группировать"),
+                                  QStringLiteral("Сгруппировать выделенные строки"),
+                                  QStringLiteral("mxlGroup"));
+    connect(groupButton, &QToolButton::clicked, canvas_, [this] { canvas_->groupSelectedRows(); });
+    auto* ungroupButton = addButton(QStringLiteral("Снять группировку"),
+                                    QStringLiteral("Снять группировки с выделенных строк"),
+                                    QStringLiteral("mxlUngroup"));
+    connect(ungroupButton, &QToolButton::clicked, canvas_,
+            [this] { canvas_->ungroupSelectedRows(); });
+
+    auto* previewButton = addButton(QStringLiteral("Просмотр…"),
+                                    QStringLiteral("Предпросмотр печати с разрывами страниц"),
+                                    QStringLiteral("mxlPrintPreview"));
+    connect(previewButton, &QToolButton::clicked, this, [this] { openPreviewDialog(); });
 
     toolbar->addStretch(1);
 
@@ -815,6 +837,34 @@ void MxlEditor::openPictureDialog() {
     }
     canvas_->insertPicture(dialog.data(), dialog.pictureSize(),
                            QFileInfo(dialog.filePath()).fileName());
+}
+
+void MxlEditor::openPreviewDialog() {
+    if (!hasDocument()) {
+        editStatus(QStringLiteral("Табличный документ не открыт"));
+        return;
+    }
+    MxlPrintPreviewDialog dialog(editDocument(), this);
+    dialog.exec();
+    editStatus(dialog.pageSummary());
+}
+
+QPixmap MxlEditor::grabPrintPreview(QString* error) {
+    if (!hasDocument()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Табличный документ не открыт");
+        }
+        return QPixmap();
+    }
+    MxlPrintPreviewDialog dialog(editDocument(), this);
+    dialog.show();
+    QApplication::processEvents();
+    const QPixmap pixmap = dialog.grab();
+    dialog.close();
+    if (pixmap.isNull() && error != nullptr) {
+        *error = QStringLiteral("предпросмотр печати не отрисован");
+    }
+    return pixmap;
 }
 
 // --- области ----------------------------------------------------------------

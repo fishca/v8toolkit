@@ -1383,6 +1383,130 @@ bool findDataFormatTable(const TextNode& root, std::size_t start,
     return false;
 }
 
+// Группировка: {начало, конец, уровень, заголовок, свёрнута, выравнивание}.
+// Заголовок — локализованная строка `{1, есть, {язык, текст}}`; «свёрнута» —
+// 1 у свёрнутой группы (у развёрнутой платформа пишет 0), «выравнивание» —
+// 0 авто, 1 в начале, 2 в конце (замер 2026-12-11, docs/internal/1c-mxl-format.md).
+bool groupingFromValue(const TextNode& fields, Grouping* grouping) {
+    if (!fields.isList() || fields.children.size() < 6) {
+        return false;
+    }
+    Grouping parsed;
+    if (!intAt(fields, 0, &parsed.begin) || !intAt(fields, 1, &parsed.end) ||
+        !intAt(fields, 2, &parsed.level)) {
+        return false;
+    }
+    if (parsed.begin < 0 || parsed.end < parsed.begin || parsed.level < 0 ||
+        parsed.level > 1000) {
+        return false;
+    }
+    int collapsed = 0;
+    if (!intAt(fields, 4, &collapsed) || !intAt(fields, 5, &parsed.headerPlacement)) {
+        return false;
+    }
+    if (collapsed < 0 || parsed.headerPlacement < 0 || parsed.headerPlacement > 2) {
+        return false;
+    }
+    parsed.expanded = collapsed == 0;
+
+    const TextNode* localized = childAt(fields, 3);
+    int hasText = 0;
+    if (localized != nullptr && localized->isList() &&
+        nodeInt(childAt(*localized, 1), &hasText) && hasText == 1) {
+        const TextNode* pair = childAt(*localized, 2);
+        if (pair != nullptr && pair->isList() && pair->children.size() >= 2) {
+            const TextNode* text = childAt(*pair, 1);
+            if (text != nullptr && text->isScalar()) {
+                parsed.title = text->value;
+            }
+        }
+    }
+    parsed.raw = compactText(fields);
+    *grouping = std::move(parsed);
+    return true;
+}
+
+// Таблица группировок: <N> и N записей, каждая со своим завершающим -1.
+bool groupingsFromRoot(const TextNode& root, std::size_t* index,
+                       std::vector<Grouping>* groups, Block* block) {
+    const std::size_t begin = *index;
+    int count = 0;
+    if (!intAt(root, begin, &count) || count < 0 || count > 100'000) {
+        return false;
+    }
+    std::vector<Grouping> parsed;
+    std::size_t at = begin + 1;
+    for (int k = 0; k < count; ++k) {
+        const TextNode* node = childAt(root, at);
+        Grouping grouping;
+        int sentinel = 0;
+        if (node == nullptr || !groupingFromValue(*node, &grouping) ||
+            !intAt(root, at + 1, &sentinel)) {
+            return false;
+        }
+        parsed.push_back(std::move(grouping));
+        at += 2;
+    }
+    *index = at;
+    *groups = std::move(parsed);
+    if (block != nullptr) {
+        block->set(static_cast<int>(begin), static_cast<int>(at));
+    }
+    return true;
+}
+
+// Разрывы страниц по строкам: <N> и N позиций.  Позиции бывают отрицательными
+// (в макетах «Книги учёта» БП — -126, -66, -70), поэтому знак не проверяется.
+bool rowBreaksFromRoot(const TextNode& root, std::size_t* index,
+                       std::vector<PageBreak>* breaks, Block* block) {
+    const std::size_t begin = *index;
+    int count = 0;
+    if (!intAt(root, begin, &count) || count < 0 || count > 1'000'000) {
+        return false;
+    }
+    std::vector<PageBreak> parsed;
+    for (int k = 0; k < count; ++k) {
+        PageBreak pageBreak;
+        if (!intAt(root, begin + 1 + static_cast<std::size_t>(k), &pageBreak.position)) {
+            return false;
+        }
+        parsed.push_back(pageBreak);
+    }
+    const std::size_t end = begin + 1 + static_cast<std::size_t>(count);
+    *index = end;
+    *breaks = std::move(parsed);
+    if (block != nullptr) {
+        block->set(static_cast<int>(begin), static_cast<int>(end));
+    }
+    return true;
+}
+
+// Разрывы страниц по колонкам: <N> и N пар (позиция, -1).
+bool columnBreaksFromRoot(const TextNode& root, std::size_t* index,
+                          std::vector<PageBreak>* breaks, Block* block) {
+    const std::size_t begin = *index;
+    int count = 0;
+    if (!intAt(root, begin, &count) || count < 0 || count > 1'000'000) {
+        return false;
+    }
+    std::vector<PageBreak> parsed;
+    for (int k = 0; k < count; ++k) {
+        PageBreak pageBreak;
+        const std::size_t at = begin + 1 + 2 * static_cast<std::size_t>(k);
+        if (!intAt(root, at, &pageBreak.position) || !intAt(root, at + 1, &pageBreak.extra)) {
+            return false;
+        }
+        parsed.push_back(pageBreak);
+    }
+    const std::size_t end = begin + 1 + 2 * static_cast<std::size_t>(count);
+    *index = end;
+    *breaks = std::move(parsed);
+    if (block != nullptr) {
+        block->set(static_cast<int>(begin), static_cast<int>(end));
+    }
+    return true;
+}
+
 void parseTail(const TextNode& root, std::size_t start, Document* document) {
     std::size_t index = start;
     RootLayout& layout = document->layout;
@@ -1473,6 +1597,40 @@ void parseTail(const TextNode& root, std::size_t start, Document* document) {
             document->drawings = std::move(drawings);
             index += 2 + static_cast<std::size_t>(drawingsCount);
             layout.drawings.set(static_cast<int>(drawingsBegin), static_cast<int>(index));
+        }
+    }
+
+    // Группировки и разрывы страниц: четыре блока подряд за рисунками —
+    // `vg` (строки), `hg` (колонки), `verticalPageBreak` (строки) и
+    // `horizontalPageBreak` (колонки).  Разбор «всё или ничего»: если форма
+    // хвоста незнакома, блоки не запоминаются и писатель перенесёт его как
+    // пришёл.  Пустые блоки тоже запоминаются — на нулевую длину: иначе
+    // добавленным группировке или разрыву некуда было бы встать.
+    if (layout.drawings.found()) {
+        std::size_t tail = index;
+        std::vector<Grouping> rowGroupings;
+        std::vector<Grouping> columnGroupings;
+        std::vector<PageBreak> rowBreaks;
+        std::vector<PageBreak> columnBreaks;
+        Block rowGroupingsBlock;
+        Block columnGroupingsBlock;
+        Block rowBreaksBlock;
+        Block columnBreaksBlock;
+        const TextNode* next = nullptr;
+        if (groupingsFromRoot(root, &tail, &rowGroupings, &rowGroupingsBlock) &&
+            groupingsFromRoot(root, &tail, &columnGroupings, &columnGroupingsBlock) &&
+            rowBreaksFromRoot(root, &tail, &rowBreaks, &rowBreaksBlock) &&
+            columnBreaksFromRoot(root, &tail, &columnBreaks, &columnBreaksBlock) &&
+            (next = childAt(root, tail)) != nullptr && next->isList()) {
+            document->rowGroupings = std::move(rowGroupings);
+            document->columnGroupings = std::move(columnGroupings);
+            document->rowBreaks = std::move(rowBreaks);
+            document->columnBreaks = std::move(columnBreaks);
+            layout.rowGroupings = rowGroupingsBlock;
+            layout.columnGroupings = columnGroupingsBlock;
+            layout.rowBreaks = rowBreaksBlock;
+            layout.columnBreaks = columnBreaksBlock;
+            index = tail;
         }
     }
 

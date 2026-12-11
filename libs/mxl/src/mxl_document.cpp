@@ -348,6 +348,28 @@ void Block::set(int beginIndex, int endIndex) {
     end = endIndex;
 }
 
+int groupingLevelFor(const std::vector<Grouping>& earlier, int begin, int end) {
+    int level = 0;
+    for (const Grouping& grouping : earlier) {
+        if (grouping.begin <= end && begin <= grouping.end) {
+            ++level;
+        }
+    }
+    return level;
+}
+
+void recomputeGroupingLevels(std::vector<Grouping>* groupings) {
+    if (groupings == nullptr) {
+        return;
+    }
+    std::vector<Grouping> earlier;
+    earlier.reserve(groupings->size());
+    for (Grouping& grouping : *groupings) {
+        grouping.level = groupingLevelFor(earlier, grouping.begin, grouping.end);
+        earlier.push_back(grouping);
+    }
+}
+
 bool RootLayout::operator==(const RootLayout& other) const {
     return version == other.version && rows == other.rows &&
            defaultGroup == other.defaultGroup && rowsCountAgain == other.rowsCountAgain &&
@@ -356,7 +378,9 @@ bool RootLayout::operator==(const RootLayout& other) const {
            formats == other.formats && fonts == other.fonts &&
            dataFormats == other.dataFormats && colors == other.colors && lines == other.lines &&
            pictures == other.pictures && namedAreas == other.namedAreas &&
-           printSettings == other.printSettings && children == other.children;
+           printSettings == other.printSettings && rowGroupings == other.rowGroupings &&
+           columnGroupings == other.columnGroupings && rowBreaks == other.rowBreaks &&
+           columnBreaks == other.columnBreaks && children == other.children;
 }
 
 bool Document::operator==(const Document& other) const {
@@ -367,6 +391,8 @@ bool Document::operator==(const Document& other) const {
            merges == other.merges && defaultGroup == other.defaultGroup &&
            extraGroups == other.extraGroups && rowGroups == other.rowGroups &&
            namedAreas == other.namedAreas && printSettings == other.printSettings &&
+           rowBreaks == other.rowBreaks && columnBreaks == other.columnBreaks &&
+           rowGroupings == other.rowGroupings && columnGroupings == other.columnGroupings &&
            drawings == other.drawings && pictures == other.pictures;
 }
 

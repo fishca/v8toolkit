@@ -742,6 +742,21 @@ bool EditSession::insertRows(int before, int count, std::u16string* error) {
             pair.first += count;
         }
     }
+    // Разрывы страниц и группировки адресуют строки так же, как ячейки.
+    for (PageBreak& pageBreak : document_.rowBreaks) {
+        if (pageBreak.position >= before) {
+            pageBreak.position += count;
+        }
+    }
+    for (Grouping& grouping : document_.rowGroupings) {
+        if (grouping.begin >= before) {
+            grouping.begin += count;
+            grouping.end += count;
+        } else if (grouping.end >= before) {
+            grouping.end += count;
+        }
+    }
+    recomputeGroupingLevels(&document_.rowGroupings);
     for (int offset = 0; offset < count; ++offset) {
         Row fresh;
         fresh.index = before + offset;
@@ -816,6 +831,37 @@ bool EditSession::removeRows(int first, int count, std::u16string* error) {
     }
     document_.rowGroups = std::move(groups);
 
+    // Разрывы и группировки: всё, что ниже удалённого участка, поднимается;
+    // разрыв (или конец группировки), попавший внутрь, схлопывается к его
+    // началу, а группировка, целиком съеденная участком, исчезает.
+    {
+        std::vector<PageBreak> breaks;
+        breaks.reserve(document_.rowBreaks.size());
+        for (const PageBreak& pageBreak : document_.rowBreaks) {
+            PageBreak shifted = pageBreak;
+            shifted.position = mapAfterRemove(pageBreak.position, first, count);
+            if (!breaks.empty() && breaks.back().position >= shifted.position) {
+                continue; // два разрыва слиплись в один
+            }
+            breaks.push_back(shifted);
+        }
+        document_.rowBreaks = std::move(breaks);
+
+        std::vector<Grouping> groupings;
+        groupings.reserve(document_.rowGroupings.size());
+        for (const Grouping& grouping : document_.rowGroupings) {
+            Grouping shifted = grouping;
+            shifted.begin = mapAfterRemove(grouping.begin, first, count);
+            shifted.end = mapEndAfterRemove(grouping.end, first, count);
+            if (shifted.end < shifted.begin) {
+                continue;
+            }
+            groupings.push_back(std::move(shifted));
+        }
+        document_.rowGroupings = std::move(groupings);
+        recomputeGroupingLevels(&document_.rowGroupings);
+    }
+
     touch();
     return true;
 }
@@ -882,6 +928,20 @@ bool EditSession::insertColumns(int before, int count, std::u16string* error) {
     for (ColumnGroup& group : document_.extraGroups) {
         insertIntoGroup(group);
     }
+    for (PageBreak& pageBreak : document_.columnBreaks) {
+        if (pageBreak.position >= before) {
+            pageBreak.position += count;
+        }
+    }
+    for (Grouping& grouping : document_.columnGroupings) {
+        if (grouping.begin >= before) {
+            grouping.begin += count;
+            grouping.end += count;
+        } else if (grouping.end >= before) {
+            grouping.end += count;
+        }
+    }
+    recomputeGroupingLevels(&document_.columnGroupings);
     touch();
     return true;
 }
@@ -951,6 +1011,151 @@ bool EditSession::removeColumns(int first, int count, std::u16string* error) {
     for (ColumnGroup& group : document_.extraGroups) {
         removeFromGroup(group);
     }
+    {
+        std::vector<PageBreak> breaks;
+        breaks.reserve(document_.columnBreaks.size());
+        for (const PageBreak& pageBreak : document_.columnBreaks) {
+            PageBreak shifted = pageBreak;
+            shifted.position = mapAfterRemove(pageBreak.position, first, count);
+            if (!breaks.empty() && breaks.back().position >= shifted.position) {
+                continue;
+            }
+            breaks.push_back(shifted);
+        }
+        document_.columnBreaks = std::move(breaks);
+
+        std::vector<Grouping> groupings;
+        groupings.reserve(document_.columnGroupings.size());
+        for (const Grouping& grouping : document_.columnGroupings) {
+            Grouping shifted = grouping;
+            shifted.begin = mapAfterRemove(grouping.begin, first, count);
+            shifted.end = mapEndAfterRemove(grouping.end, first, count);
+            if (shifted.end < shifted.begin) {
+                continue;
+            }
+            groupings.push_back(std::move(shifted));
+        }
+        document_.columnGroupings = std::move(groupings);
+        recomputeGroupingLevels(&document_.columnGroupings);
+    }
+    touch();
+    return true;
+}
+
+bool EditSession::addRowBreak(int row, std::u16string* error) {
+    if (!validRow(row)) {
+        return fail(error, u"Номер строки вне допустимого диапазона: " + numberText(row));
+    }
+    const auto at = std::lower_bound(document_.rowBreaks.begin(), document_.rowBreaks.end(), row,
+                                     [](const PageBreak& pageBreak, int value) {
+                                         return pageBreak.position < value;
+                                     });
+    if (at != document_.rowBreaks.end() && at->position == row) {
+        return true; // разрыв уже стоит
+    }
+    PageBreak pageBreak;
+    pageBreak.position = row;
+    document_.rowBreaks.insert(at, pageBreak);
+    touch();
+    return true;
+}
+
+bool EditSession::removeRowBreak(int row, std::u16string* error) {
+    const auto at = std::find_if(document_.rowBreaks.begin(), document_.rowBreaks.end(),
+                                 [row](const PageBreak& pageBreak) {
+                                     return pageBreak.position == row;
+                                 });
+    if (at == document_.rowBreaks.end()) {
+        return fail(error, u"Разрыва страницы по строке " + numberText(row) + u" нет");
+    }
+    document_.rowBreaks.erase(at);
+    touch();
+    return true;
+}
+
+bool EditSession::addColumnBreak(int column, std::u16string* error) {
+    if (!validColumn(column)) {
+        return fail(error, u"Номер колонки вне допустимого диапазона: " + numberText(column));
+    }
+    const auto at = std::lower_bound(document_.columnBreaks.begin(), document_.columnBreaks.end(),
+                                     column, [](const PageBreak& pageBreak, int value) {
+                                         return pageBreak.position < value;
+                                     });
+    if (at != document_.columnBreaks.end() && at->position == column) {
+        return true;
+    }
+    PageBreak pageBreak;
+    pageBreak.position = column;
+    document_.columnBreaks.insert(at, pageBreak);
+    touch();
+    return true;
+}
+
+bool EditSession::removeColumnBreak(int column, std::u16string* error) {
+    const auto at = std::find_if(document_.columnBreaks.begin(), document_.columnBreaks.end(),
+                                 [column](const PageBreak& pageBreak) {
+                                     return pageBreak.position == column;
+                                 });
+    if (at == document_.columnBreaks.end()) {
+        return fail(error, u"Разрыва страницы по колонке " + numberText(column) + u" нет");
+    }
+    document_.columnBreaks.erase(at);
+    touch();
+    return true;
+}
+
+bool EditSession::clearPageBreaks(std::u16string* error) {
+    (void)error;
+    if (document_.rowBreaks.empty() && document_.columnBreaks.empty()) {
+        return true;
+    }
+    document_.rowBreaks.clear();
+    document_.columnBreaks.clear();
+    touch();
+    return true;
+}
+
+bool EditSession::addRowGrouping(int begin, int end, std::u16string_view title, bool expanded,
+                                 std::u16string* error) {
+    if (!validRow(begin) || !validRow(end) || end < begin) {
+        return fail(error, u"Диапазон группировки строк задан неверно: " + numberText(begin) +
+                               u":" + numberText(end));
+    }
+    Grouping grouping;
+    grouping.begin = begin;
+    grouping.end = end;
+    grouping.expanded = expanded;
+    grouping.title = std::u16string(title);
+    // Порядок объявления — тот же, что у платформы: по возрастанию начала.
+    const auto at = std::upper_bound(document_.rowGroupings.begin(),
+                                     document_.rowGroupings.end(), begin,
+                                     [](int value, const Grouping& grouping) {
+                                         return value < grouping.begin;
+                                     });
+    document_.rowGroupings.insert(at, std::move(grouping));
+    recomputeGroupingLevels(&document_.rowGroupings);
+    touch();
+    return true;
+}
+
+bool EditSession::removeRowGrouping(int index, std::u16string* error) {
+    if (index < 0 || index >= static_cast<int>(document_.rowGroupings.size())) {
+        return fail(error, u"Номер группировки вне списка: " + numberText(index));
+    }
+    document_.rowGroupings.erase(document_.rowGroupings.begin() + index);
+    recomputeGroupingLevels(&document_.rowGroupings);
+    touch();
+    return true;
+}
+
+bool EditSession::setRowGroupingExpanded(int index, bool expanded, std::u16string* error) {
+    if (index < 0 || index >= static_cast<int>(document_.rowGroupings.size())) {
+        return fail(error, u"Номер группировки вне списка: " + numberText(index));
+    }
+    if (document_.rowGroupings[static_cast<std::size_t>(index)].expanded == expanded) {
+        return true;
+    }
+    document_.rowGroupings[static_cast<std::size_t>(index)].expanded = expanded;
     touch();
     return true;
 }
@@ -1265,6 +1470,10 @@ DocumentSnapshot EditSession::snapshot(int firstRow, int lastRow) const {
     snapshot.drawings = document_.drawings;
     snapshot.pictures = document_.pictures;
     snapshot.picturesEdited = document_.picturesEdited;
+    snapshot.rowBreaks = document_.rowBreaks;
+    snapshot.columnBreaks = document_.columnBreaks;
+    snapshot.rowGroupings = document_.rowGroupings;
+    snapshot.columnGroupings = document_.columnGroupings;
     return snapshot;
 }
 
@@ -1302,6 +1511,10 @@ bool EditSession::restore(const DocumentSnapshot& snapshot, std::u16string* erro
     document_.drawings = snapshot.drawings;
     document_.pictures = snapshot.pictures;
     document_.picturesEdited = snapshot.picturesEdited;
+    document_.rowBreaks = snapshot.rowBreaks;
+    document_.columnBreaks = snapshot.columnBreaks;
+    document_.rowGroupings = snapshot.rowGroupings;
+    document_.columnGroupings = snapshot.columnGroupings;
     touch();
     return true;
 }

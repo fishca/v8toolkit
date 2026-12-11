@@ -187,6 +187,8 @@ MxlEditCanvas::MxlEditCanvas(QWidget* parent) : QAbstractScrollArea(parent) {
     setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     renderer_.setLayout(&layout_);
+    // Свёрнутые группировки в редакторе скрывают свои строки, как в 1С.
+    layout_.setCollapseGroups(true);
 }
 
 void MxlEditCanvas::setHost(MxlEditHost* host) {
@@ -656,10 +658,12 @@ void MxlEditCanvas::paintEvent(QPaintEvent*) {
         renderer_.drawGrid(painter, visible);
     }
     renderer_.draw(painter, visible, showAreas_, activeArea_);
+    paintPageBreaks(painter);
     paintSelection(painter, visible);
     paintDrawingSelection(painter);
     painter.restore();
     paintHeaders(painter);
+    paintRowGroupings(painter);
 
     // Ручка автозаполнения — в координатах виджета, поверх листа.
     const QRectF handle = fillHandleRect();
@@ -733,6 +737,9 @@ void MxlEditCanvas::paintHeaders(QPainter& painter) {
         const double height = layout_.rowHeight(row) * zoom_;
         if (top + height < kColumnHeaderHeight) {
             continue;
+        }
+        if (height <= 0.0) {
+            continue; // строка скрыта свёрнутой группировкой
         }
         const QRectF rect(0, kColumnHeaderHeight + top, kRowHeaderWidth, height);
         const bool selected = wholeRows && row >= selection_.top && row <= selection_.bottom;
@@ -889,6 +896,11 @@ void MxlEditCanvas::mousePressEvent(QMouseEvent* event) {
         return;
     }
     if (position.x() < kRowHeaderWidth) {
+        // Метка «+/−» группировки в заголовке строк: сворачивает и разворачивает.
+        if (const int grouping = groupingAtPoint(position); grouping >= 0) {
+            toggleGroupingExpanded(grouping);
+            return;
+        }
         const int row = layout_.rowAt(toDocument(position).y());
         if (row >= 0) {
             anchorRow_ = row;
@@ -1150,6 +1162,230 @@ void MxlEditCanvas::removeSelectedDrawing() {
     }
     selectedDrawing_ = -1;
     viewport()->update();
+}
+
+// --- разрывы страниц и группировки -----------------------------------------
+
+void MxlEditCanvas::togglePageBreak() {
+    if (host_ == nullptr || !layout_.valid()) {
+        return;
+    }
+    const int row = selection_.top;
+    const v8::mxl::Document& document = host_->editDocument();
+    const bool present =
+        std::any_of(document.rowBreaks.begin(), document.rowBreaks.end(),
+                    [row](const v8::mxl::PageBreak& pageBreak) {
+                        return pageBreak.position == row;
+                    });
+    const bool ok = present
+                        ? runEditHere(QStringLiteral("Снять разрыв страницы"), row, row,
+                                      [row](v8::mxl::EditSession& session, std::u16string* error) {
+                                          return session.removeRowBreak(row, error);
+                                      })
+                        : runEditHere(QStringLiteral("Разрыв страницы"), row, row,
+                                      [row](v8::mxl::EditSession& session, std::u16string* error) {
+                                          return session.addRowBreak(row, error);
+                                      });
+    if (ok) {
+        host_->editStatus(present ? QStringLiteral("Разрыв страницы снят")
+                                  : QStringLiteral("Разрыв страницы поставлен перед строкой %1")
+                                        .arg(row + 1));
+    }
+}
+
+void MxlEditCanvas::groupSelectedRows() {
+    if (host_ == nullptr || !layout_.valid()) {
+        return;
+    }
+    const int top = selection_.top;
+    const int bottom = selection_.bottom;
+    if (bottom <= top) {
+        host_->editStatus(QStringLiteral("Для группировки нужно выделить больше одной строки"));
+        return;
+    }
+    if (!runEditHere(QStringLiteral("Сгруппировать строки"), top, bottom,
+                     [top, bottom](v8::mxl::EditSession& session, std::u16string* error) {
+                         return session.addRowGrouping(top, bottom, std::u16string(), true,
+                                                       error);
+                     })) {
+        return;
+    }
+    host_->editStatus(QStringLiteral("Строки %1:%2 сгруппированы").arg(top + 1).arg(bottom + 1));
+}
+
+void MxlEditCanvas::ungroupSelectedRows() {
+    if (host_ == nullptr || !layout_.valid()) {
+        return;
+    }
+    const int top = selection_.top;
+    const int bottom = selection_.bottom;
+    const v8::mxl::Document& document = host_->editDocument();
+    std::vector<int> indexes;
+    for (std::size_t i = 0; i < document.rowGroupings.size(); ++i) {
+        const v8::mxl::Grouping& grouping = document.rowGroupings[i];
+        if (grouping.begin <= bottom && top <= grouping.end) {
+            indexes.push_back(static_cast<int>(i));
+        }
+    }
+    if (indexes.empty()) {
+        host_->editStatus(QStringLiteral("На выделенных строках группировок нет"));
+        return;
+    }
+    const bool ok = runEditHere(
+        QStringLiteral("Снять группировку строк"), top, v8::mxl::kToEndOfDocument,
+        [indexes](v8::mxl::EditSession& session, std::u16string* error) {
+            // Удаляем с конца: индексы остаются прежними.
+            for (auto it = indexes.rbegin(); it != indexes.rend(); ++it) {
+                if (!session.removeRowGrouping(*it, error)) {
+                    return false;
+                }
+            }
+            return true;
+        });
+    if (ok) {
+        host_->editStatus(QStringLiteral("Группировки сняты"));
+    }
+}
+
+void MxlEditCanvas::toggleGroupingExpanded(int index) {
+    if (host_ == nullptr || !layout_.valid()) {
+        return;
+    }
+    const v8::mxl::Document& document = host_->editDocument();
+    if (index < 0 || index >= static_cast<int>(document.rowGroupings.size())) {
+        return;
+    }
+    const bool expanded = document.rowGroupings[static_cast<std::size_t>(index)].expanded;
+    const bool ok = runEditHere(
+        expanded ? QStringLiteral("Свернуть группировку") : QStringLiteral("Развернуть группировку"),
+        document.rowGroupings[static_cast<std::size_t>(index)].begin, v8::mxl::kToEndOfDocument,
+        [index, expanded](v8::mxl::EditSession& session, std::u16string* error) {
+            return session.setRowGroupingExpanded(index, !expanded, error);
+        });
+    if (ok) {
+        host_->editStatus(expanded ? QStringLiteral("Группировка свёрнута")
+                                   : QStringLiteral("Группировка развёрнута"));
+    }
+}
+
+QRectF MxlEditCanvas::groupingToggleRect(int index) const {
+    if (host_ == nullptr || !layout_.valid()) {
+        return QRectF();
+    }
+    const v8::mxl::Document& document = host_->editDocument();
+    if (index < 0 || index >= static_cast<int>(document.rowGroupings.size())) {
+        return QRectF();
+    }
+    const v8::mxl::Grouping& grouping = document.rowGroupings[static_cast<std::size_t>(index)];
+    const double height = layout_.rowHeight(grouping.begin) * zoom_;
+    if (height <= 0.0) {
+        return QRectF(); // заголовок скрыт свёрнутой внешней группировкой
+    }
+    const double top = kColumnHeaderHeight + layout_.rowTop(grouping.begin) * zoom_ -
+                       verticalScrollBar()->value();
+    const double size = 9.0;
+    const double right = kRowHeaderWidth - 4.0 - std::min(grouping.level, 4) * (size + 1.0);
+    return QRectF(right - size, top + (height - size) / 2.0, size, size);
+}
+
+int MxlEditCanvas::groupingAtPoint(const QPoint& point) const {
+    if (host_ == nullptr) {
+        return -1;
+    }
+    const int count = static_cast<int>(host_->editDocument().rowGroupings.size());
+    // С конца: вложенные метки лежат левее и рисуются поверх внешних.
+    for (int index = count - 1; index >= 0; --index) {
+        const QRectF rect = groupingToggleRect(index);
+        if (!rect.isEmpty() && rect.adjusted(-1, -1, 1, 1).contains(point)) {
+            return index;
+        }
+    }
+    return -1;
+}
+
+void MxlEditCanvas::paintPageBreaks(QPainter& painter) {
+    if (host_ == nullptr || !layout_.valid()) {
+        return;
+    }
+    const v8::mxl::Document& document = host_->editDocument();
+    if (document.rowBreaks.empty() && document.columnBreaks.empty()) {
+        return;
+    }
+    painter.save();
+    QPen pen(QColor(196, 96, 32));
+    pen.setStyle(Qt::DashLine);
+    pen.setWidthF(1.2 / zoom_);
+    painter.setPen(pen);
+    const double left = layout_.columnLeft(0);
+    const double right = layout_.columnLeft(layout_.columnCount());
+    const int lastRow = layout_.rowCount() - 1;
+    const double top = layout_.rowTop(0);
+    const double bottom =
+        lastRow >= 0 ? layout_.rowTop(lastRow) + layout_.rowHeight(lastRow) : layout_.contentHeight();
+    for (const v8::mxl::PageBreak& pageBreak : document.rowBreaks) {
+        int row = std::clamp(pageBreak.position, 0, std::max(0, lastRow));
+        double y = layout_.rowTop(row);
+        if (pageBreak.position > lastRow) {
+            y = bottom;
+        }
+        painter.drawLine(QPointF(left, y), QPointF(right, y));
+    }
+    for (const v8::mxl::PageBreak& pageBreak : document.columnBreaks) {
+        int column = std::clamp(pageBreak.position, 0, std::max(0, layout_.columnCount() - 1));
+        double x = layout_.columnLeft(column);
+        if (pageBreak.position >= layout_.columnCount()) {
+            x = layout_.columnLeft(layout_.columnCount());
+        }
+        painter.drawLine(QPointF(x, top), QPointF(x, bottom));
+    }
+    painter.restore();
+}
+
+void MxlEditCanvas::paintRowGroupings(QPainter& painter) {
+    if (host_ == nullptr || !layout_.valid()) {
+        return;
+    }
+    const v8::mxl::Document& document = host_->editDocument();
+    if (document.rowGroupings.empty()) {
+        return;
+    }
+    painter.save();
+    QFont font = layout_.baseFont();
+    font.setPixelSize(8);
+    painter.setFont(font);
+    QColor line(96, 120, 168);
+    for (std::size_t i = 0; i < document.rowGroupings.size(); ++i) {
+        const v8::mxl::Grouping& grouping = document.rowGroupings[i];
+        const QRectF toggle = groupingToggleRect(static_cast<int>(i));
+        if (toggle.isEmpty()) {
+            continue;
+        }
+        // Скобка уровня: вертикальная линия от заголовка группы до её конца.
+        const double height = layout_.rowHeight(grouping.begin) * zoom_;
+        const double top = kColumnHeaderHeight + layout_.rowTop(grouping.begin) * zoom_ -
+                           verticalScrollBar()->value();
+        double endY = top + height;
+        const int lastVisible =
+            std::min(grouping.end, std::max(0, layout_.rowCount() - 1));
+        if (layout_.rowHeight(lastVisible) > 0.0) {
+            endY = kColumnHeaderHeight + layout_.rowTop(lastVisible) * zoom_ +
+                   layout_.rowHeight(lastVisible) * zoom_ - verticalScrollBar()->value();
+        }
+        painter.setPen(QPen(line, 1.0));
+        painter.setBrush(QColor(232, 238, 248));
+        painter.drawRect(toggle);
+        painter.setPen(QPen(line, 1.0));
+        const QPointF center = toggle.center();
+        painter.drawLine(QPointF(center.x() - 2.5, center.y()),
+                         QPointF(center.x() + 2.5, center.y()));
+        if (!grouping.expanded) {
+            painter.drawLine(QPointF(center.x(), center.y() - 2.5),
+                             QPointF(center.x(), center.y() + 2.5));
+        }
+        painter.drawLine(QPointF(toggle.left() - 2.5, top + height / 2.0),
+                         QPointF(toggle.left() - 2.5, endY));
+    }
+    painter.restore();
 }
 
 bool MxlEditCanvas::placementFromRect(const QRectF& rect, int* colStart, int* rowStart,
