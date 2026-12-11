@@ -1757,11 +1757,15 @@ struct FormFieldGroupMove {
 bool moveFormFieldToGroup(v8::storage::DatabaseEditor& editor, const FormFieldGroupMove& draft,
                           FormWriteResult* result, std::u16string* error);
 
-/// Возврат поля из пользовательской группы на верхний уровень формы.
+/// Возврат поля из пользовательской группы или страницы на верхний уровень
+/// формы.  Поле ищется по всему дереву, поэтому убрать со страницы можно той же
+/// командой; на верхний уровень пара «UUID класса, элемент» дописывается
+/// последней (замер: у полей верхнего уровня UUID класса 77ffcc29).
 struct FormFieldGroupOut {
     std::u16string catalog;
     std::u16string form;
     std::u16string field;
+    /// Группа или страница, в которой должно лежать поле; пусто — не проверять.
     std::u16string group;
 };
 
@@ -1769,7 +1773,9 @@ bool moveFormFieldOutOfGroup(v8::storage::DatabaseEditor& editor,
                              const FormFieldGroupOut& draft, FormWriteResult* result,
                              std::u16string* error);
 
-/// Перестановка поля внутри пользовательской группы формы.
+/// Перестановка поля внутри пользовательской группы или страницы формы.
+/// Группа ищется по всему дереву; местами меняются пары «UUID класса, элемент»,
+/// поэтому надписи и прочие соседи перестановку переживают.
 struct FormFieldGroupReorder {
     std::u16string catalog;
     std::u16string form;

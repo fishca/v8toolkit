@@ -1031,6 +1031,226 @@ V8_TEST(metadata_move_field_to_group_and_page_without_platform) {
     }
 }
 
+V8_TEST(metadata_move_field_out_of_group_and_order_without_platform) {
+    TempFile file("field-out-order");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+
+        v8::metadata::FormGroupDraft group;
+        group.catalog = u"Справочник1";
+        group.form = u"Цель";
+        group.name = u"Группа1";
+        group.title = u"Группа 1";
+        CHECK(v8::metadata::addFormGroup(*editor, group, &form, &error));
+        group.name = u"Группа2";
+        group.title = u"Группа 2";
+        CHECK(v8::metadata::addFormGroup(*editor, group, &form, &error));
+        v8::metadata::FormPagesDraft pages;
+        pages.catalog = u"Справочник1";
+        pages.form = u"Цель";
+        pages.name = u"Страницы1";
+        pages.title = u"Наши страницы";
+        CHECK(v8::metadata::addFormPages(*editor, pages, &form, &error));
+        v8::metadata::FormPageDraft page;
+        page.catalog = u"Справочник1";
+        page.form = u"Цель";
+        page.pages = u"Страницы1";
+        page.name = u"Страница1";
+        page.title = u"Первая";
+        CHECK(v8::metadata::addFormPage(*editor, page, &form, &error));
+
+        v8::metadata::FormFieldDraft field;
+        field.catalog = u"Справочник1";
+        field.form = u"Цель";
+        field.name = u"Код";
+        CHECK(v8::metadata::addFormField(*editor, field, &form, &error));
+        field.name = u"Наименование";
+        CHECK(v8::metadata::addFormField(*editor, field, &form, &error));
+
+        // В группе: поле, надпись между полями, второе поле.  Перестановка
+        // меняет местами пары «UUID класса, элемент», поэтому надпись обязана
+        // уцелеть — прежний перенос региона перестановки её выбрасывал.
+        v8::metadata::FormFieldGroupMove move;
+        move.catalog = u"Справочник1";
+        move.form = u"Цель";
+        move.field = u"Наименование";
+        move.group = u"Группа1";
+        CHECK(v8::metadata::moveFormFieldToGroup(*editor, move, &form, &error));
+        v8::metadata::FormDecorationDraft decoration;
+        decoration.catalog = u"Справочник1";
+        decoration.form = u"Цель";
+        decoration.name = u"Надпись1";
+        decoration.title = u"Между полями";
+        decoration.group = u"Группа1";
+        CHECK(v8::metadata::addFormDecoration(*editor, decoration, &form, &error));
+        move.field = u"Код";
+        CHECK(v8::metadata::moveFormFieldToGroup(*editor, move, &form, &error));
+
+        v8::metadata::FormFieldGroupReorder reorder;
+        reorder.catalog = u"Справочник1";
+        reorder.form = u"Цель";
+        reorder.group = u"Группа1";
+        reorder.field = u"Код";
+        reorder.offset = -1;
+        CHECK(v8::metadata::moveFormFieldInGroup(*editor, reorder, &form, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        // Порядок в «Группе1» стал «Код, Надпись1, Наименование»: поле
+        // обогнало соседнее поле, а надпись осталась между ними.
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        v8::form::Form stagedForm;
+        CHECK(parseStagedForm(rows, form.uuid, &stagedForm, &error));
+        const v8::form::Item* group = findFormItem(stagedForm.items, u"Группа1");
+        CHECK(group != nullptr);
+        std::vector<std::u16string> order;
+        if (group != nullptr) {
+            for (const v8::form::Item& child : group->children) {
+                if (child.name == u"Код" || child.name == u"Надпись1" ||
+                    child.name == u"Наименование") {
+                    order.push_back(child.name);
+                }
+            }
+        }
+        CHECK(order.size() == 3u);
+        if (order.size() == 3) {
+            CHECK(order[0] == u"Код");
+            CHECK(order[1] == u"Надпись1");
+            CHECK(order[2] == u"Наименование");
+        }
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormWriteResult rejected;
+        // Имя группы при возврате проверяется, когда задано: «Код» лежит в
+        // «Группе1», а не в странице.
+        v8::metadata::FormFieldGroupOut out;
+        out.catalog = u"Справочник1";
+        out.form = u"Цель";
+        out.field = u"Код";
+        out.group = u"Страница1";
+        CHECK(!v8::metadata::moveFormFieldOutOfGroup(*editor, out, &rejected, &error));
+        CHECK(error.find(u"не в «Страница1»") != std::u16string::npos);
+        out.group.clear();
+        out.field = u"НетТакого";
+        CHECK(!v8::metadata::moveFormFieldOutOfGroup(*editor, out, &rejected, &error));
+        CHECK(error.find(u"не найдено") != std::u16string::npos);
+        out.field = u"Группа1";
+        CHECK(!v8::metadata::moveFormFieldOutOfGroup(*editor, out, &rejected, &error));
+        CHECK(error.find(u"не поле ввода") != std::u16string::npos);
+
+        // Перестановка: поле ищется среди полей указанной группы, неизвестная
+        // группа и группа страниц объясняются.
+        v8::metadata::FormFieldGroupReorder reorder;
+        reorder.catalog = u"Справочник1";
+        reorder.form = u"Цель";
+        reorder.group = u"Группа1";
+        reorder.field = u"Страница1";
+        reorder.offset = 1;
+        CHECK(!v8::metadata::moveFormFieldInGroup(*editor, reorder, &rejected, &error));
+        CHECK(error.find(u"не найдено в") != std::u16string::npos);
+        reorder.group = u"НетТакой";
+        CHECK(!v8::metadata::moveFormFieldInGroup(*editor, reorder, &rejected, &error));
+        CHECK(error.find(u"не найдена") != std::u16string::npos);
+        reorder.group = u"Страницы1";
+        CHECK(!v8::metadata::moveFormFieldInGroup(*editor, reorder, &rejected, &error));
+        CHECK(error.find(u"группа страниц") != std::u16string::npos);
+
+        // Единственное поле группы двигать некуда.
+        v8::metadata::FormFieldGroupMove move;
+        move.catalog = u"Справочник1";
+        move.form = u"Цель";
+        move.field = u"Код";
+        move.group = u"Группа2";
+        CHECK(v8::metadata::moveFormFieldToGroup(*editor, move, &form, &error));
+        reorder.group = u"Группа2";
+        reorder.field = u"Код";
+        CHECK(!v8::metadata::moveFormFieldInGroup(*editor, reorder, &rejected, &error));
+        CHECK(error.find(u"уже последнее в «Группа2»") != std::u16string::npos);
+
+        // Без имени группы поле ищется по всему дереву; повтор — «уже на
+        // верхнем уровне».
+        out.field = u"Код";
+        CHECK(v8::metadata::moveFormFieldOutOfGroup(*editor, out, &form, &error));
+        CHECK(!v8::metadata::moveFormFieldOutOfGroup(*editor, out, &rejected, &error));
+        CHECK(error.find(u"уже на верхнем уровне") != std::u16string::npos);
+
+        // Обратный перенос со страницы внутри группы страниц.
+        move.field = u"Наименование";
+        move.group = u"Страница1";
+        CHECK(v8::metadata::moveFormFieldToGroup(*editor, move, &form, &error));
+        out.field = u"Наименование";
+        out.group = u"Страница1";
+        CHECK(v8::metadata::moveFormFieldOutOfGroup(*editor, out, &form, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        // Итог: оба поля на верхнем уровне, страница и группы полей лишились,
+        // надпись в «Группе1» осталась.
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        v8::form::Form stagedForm;
+        CHECK(parseStagedForm(rows, form.uuid, &stagedForm, &error));
+        bool codeOnTop = false;
+        bool nameOnTop = false;
+        for (const v8::form::Item& item : stagedForm.items) {
+            if (item.name == u"Код") {
+                codeOnTop = true;
+            }
+            if (item.name == u"Наименование") {
+                nameOnTop = true;
+            }
+        }
+        CHECK(codeOnTop);
+        CHECK(nameOnTop);
+        const v8::form::Item* page = findFormItem(stagedForm.items, u"Страница1");
+        CHECK(page != nullptr);
+        if (page != nullptr) {
+            CHECK(findFormItem(page->children, u"Код") == nullptr);
+            CHECK(findFormItem(page->children, u"Наименование") == nullptr);
+        }
+        const v8::form::Item* group = findFormItem(stagedForm.items, u"Группа1");
+        CHECK(group != nullptr);
+        if (group != nullptr) {
+            CHECK(findFormItem(group->children, u"Код") == nullptr);
+            CHECK(findFormItem(group->children, u"Наименование") == nullptr);
+            CHECK(findFormItem(group->children, u"Надпись1") != nullptr);
+        }
+    }
+}
+
 V8_TEST(metadata_remove_and_move_form_item_without_platform) {
     TempFile file("item-order");
     CHECK(file.write(v8test::buildConfigDatabase()));
