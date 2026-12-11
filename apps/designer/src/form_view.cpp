@@ -367,6 +367,22 @@ bool isServiceItem(const v8::form::Item& item) {
            item.picture.empty();
 }
 
+/// Сколько видимых элементов лежит внутри контейнера: запись группы, страницы
+/// или таблицы хранит детей внутри себя, поэтому удаление контейнера уносит и
+/// их, а подтверждение называет их число.  Служебные узлы (контекстное меню,
+/// расширенная подсказка) — как и в дереве — не считаются, иначе у кнопки
+/// «внутри» оказывалась бы её подсказка.
+int descendantCount(const v8::form::Item& item) {
+    int count = 0;
+    for (const v8::form::Item& child : item.children) {
+        if (!isServiceItem(child)) {
+            ++count;
+        }
+        count += descendantCount(child);
+    }
+    return count;
+}
+
 /// Ряд формы с вертикальным пунктиром между колонками-группами.  Клиент
 /// 8.3.27 рисует линию штрихами 4/2 px на границе левой и правой колонок
 /// шапки (x = 615 при листе 224…960, то есть 383 px от левого края содержимого
@@ -649,13 +665,16 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
 
     const bool xmlSource =
         elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
-    // Форма из базы правится, когда оболочка дала писатели полей и групп:
-    // у справочника и документа они общие (ADR-0067, ADR-0165).
+    // Форма из базы правится, когда оболочка дала писатели элементов: у
+    // справочника и документа они общие (ADR-0067, ADR-0165, ADR-0177).
     const bool canEditDatabaseForm =
-        addFieldHandler_ != nullptr || addGroupHandler_ != nullptr;
+        addFieldHandler_ != nullptr || addGroupHandler_ != nullptr ||
+        addButtonHandler_ != nullptr || removeItemHandler_ != nullptr ||
+        moveItemHandler_ != nullptr;
     QString hint = xmlSource ? QStringLiteral("Форма из выгрузки")
                    : canEditDatabaseForm
-                       ? QStringLiteral("Управляемая форма из базы · можно добавлять поля и группы")
+                       ? QStringLiteral("Управляемая форма из базы · добавление, удаление "
+                                        "и порядок элементов")
                        : QStringLiteral("Просмотр · управляемая форма из базы · правки в превью");
     if (!elementName_.isEmpty()) {
         hint += QStringLiteral(" · элемент ") + elementName_;
@@ -668,7 +687,7 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
     }
     hint_->setText(hint);
     hint_->setToolTip(hint);
-    tree_->setToolTip(xmlSource
+    tree_->setToolTip(xmlSource || canEditDatabaseForm
                           ? QStringLiteral("Правка: F2 — свойства, Del — удалить, "
                                            "Ctrl+Up/Down — порядок, правая кнопка "
                                            "мыши — добавление")
@@ -1388,6 +1407,19 @@ void FormView::setAddGroupHandler(std::function<void(const QString&)> handler) {
     addGroupHandler_ = std::move(handler);
 }
 
+void FormView::setAddButtonHandler(std::function<void(const NewButton&)> handler) {
+    addButtonHandler_ = std::move(handler);
+}
+
+void FormView::setRemoveItemHandler(std::function<bool(const QString&, QString*)> handler) {
+    removeItemHandler_ = std::move(handler);
+}
+
+void FormView::setMoveItemHandler(
+    std::function<bool(const QString&, int, QString*)> handler) {
+    moveItemHandler_ = std::move(handler);
+}
+
 void FormView::setSaveItemHandler(std::function<bool(const v8::form::Item&, QString*)> handler) {
     saveItemHandler_ = std::move(handler);
     if (selectedItem_ != nullptr) {
@@ -1529,6 +1561,27 @@ void FormView::addButtonToForm() {
             QStringLiteral("Выберите группу, страницу или командную панель, "                           "в которую добавить кнопку."));
         return;
     }
+    // Форма из базы: кнопка живёт вместе с собственной командой формы, и
+    // диалог спрашивает команду и обработчик (ADR-0177).
+    if (addButtonHandler_ != nullptr) {
+        FormButtonDialog dialog(this, /*customCommand=*/true);
+        if (dialog.exec() != QDialog::Accepted) {
+            return;
+        }
+        const QString name = dialog.buttonName();
+        if (name.isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("Новая кнопка"),
+                                 QStringLiteral("Укажите имя кнопки."));
+            return;
+        }
+        NewButton request;
+        request.name = name;
+        request.title = dialog.buttonTitle();
+        request.command = dialog.customCommandName();
+        request.action = dialog.actionName();
+        addButtonHandler_(request);
+        return;
+    }
     FormButtonDialog dialog(this);
     if (dialog.exec() != QDialog::Accepted) {
         return;
@@ -1572,11 +1625,45 @@ void FormView::removeSelectedItem() {
         return;
     }
     const QString name = toQString(selectedItem_->name);
+    // Контейнер уносит с собой всё поддерево: запись группы хранит детей
+    // внутри себя, и подтверждение называет их число, а не «удалить группу?».
+    const int nested = descendantCount(*selectedItem_);
+    const QString nestedNote =
+        nested == 0 ? QString()
+                    : QStringLiteral("\nВместе с ним будут удалены вложенные элементы: %1.")
+                          .arg(nested);
+    // Форма из базы: писатель находит элемент по имени, поэтому безымянный
+    // элемент (служебная подсказка, декор без имени) не удаляется.
+    if (removeItemHandler_ != nullptr) {
+        if (name.isEmpty()) {
+            QMessageBox::information(
+                this, QStringLiteral("Удалить элемент"),
+                QStringLiteral("У элемента нет имени: удалить его из формы базы нельзя."));
+            return;
+        }
+        if (QMessageBox::question(
+                this, QStringLiteral("Удалить элемент"),
+                QStringLiteral("Удалить «%1» из формы «%2»?%3\nРезервной копии у формы из "
+                               "базы нет: отменить удаление можно только повторной правкой.")
+                    .arg(name, title_, nestedNote)) != QMessageBox::Yes) {
+            return;
+        }
+        QString error;
+        if (!removeItemHandler_(name, &error)) {
+            QMessageBox::warning(
+                this, QStringLiteral("Удалить элемент"),
+                QStringLiteral("Не удалось удалить элемент:\n%1").arg(error));
+            return;
+        }
+        // Открытую вкладку перечитал обработчик; выделения после удаления нет.
+        hint_->setText(QStringLiteral("Элемент «%1» удалён из формы «%2»").arg(name, title_));
+        return;
+    }
     if (QMessageBox::question(
             this, QStringLiteral("Удалить элемент"),
-            QStringLiteral("Удалить «%1» из Form.xml? Действие можно отменить "
+            QStringLiteral("Удалить «%1» из Form.xml?%2 Действие можно отменить "
                            "только из резервной копии.")
-                .arg(name.isEmpty() ? toQString(selectedItem_->id) : name)) !=
+                .arg(name.isEmpty() ? toQString(selectedItem_->id) : name, nestedNote)) !=
         QMessageBox::Yes) {
         return;
     }
@@ -1607,6 +1694,21 @@ void FormView::moveSelectedItem(int offset) {
         return;
     }
     const QString name = toQString(selectedItem_->name);
+    if (moveItemHandler_ != nullptr) {
+        if (name.isEmpty()) {
+            hint_->setText(QStringLiteral("У элемента нет имени: порядок в форме базы не меняется."));
+            return;
+        }
+        QString error;
+        if (!moveItemHandler_(name, offset, &error)) {
+            hint_->setText(error);
+            return;
+        }
+        hint_->setText(QStringLiteral("Элемент «%1» перемещён %2")
+                           .arg(name, offset < 0 ? QStringLiteral("выше")
+                                                 : QStringLiteral("ниже")));
+        return;
+    }
     v8::form::FormSaveResult result;
 #if defined(_WIN32)
     const std::filesystem::path path(elementName_.toStdWString());
@@ -1652,7 +1754,12 @@ void FormView::showStructureMenu(const QPoint& position) {
     // документа он общий (ADR-0067, ADR-0165), поэтому группа добавляется и
     // в форму объекта, открытую из базы.
     const bool canAddGroup = group && (xmlSource || addGroupHandler_ != nullptr);
-    const bool canAddButton = (group || commandBar) && xmlSource;
+    const bool canAddButton =
+        (group || commandBar) && (xmlSource || addButtonHandler_ != nullptr);
+    // Удаление и порядок: у формы из базы их выполняет писатель payload
+    // (ADR-0177), у XML-выгрузки — редактор Form.xml.
+    const bool canRemove = xmlSource || removeItemHandler_ != nullptr;
+    const bool canMove = xmlSource || moveItemHandler_ != nullptr;
 
     QMenu menu(this);
     QAction* addField = menu.addAction(QStringLiteral("Добавить поле…"));
@@ -1673,13 +1780,13 @@ void FormView::showStructureMenu(const QPoint& position) {
 
     QAction* remove = menu.addAction(QStringLiteral("Удалить"));
     remove->setShortcut(QKeySequence::Delete);
-    remove->setEnabled(xmlSource);
+    remove->setEnabled(canRemove);
     connect(remove, &QAction::triggered, this, [this] { removeSelectedItem(); });
     QAction* up = menu.addAction(QStringLiteral("Переместить вверх"));
-    up->setEnabled(xmlSource);
+    up->setEnabled(canMove);
     connect(up, &QAction::triggered, this, [this] { moveSelectedItem(-1); });
     QAction* down = menu.addAction(QStringLiteral("Переместить вниз"));
-    down->setEnabled(xmlSource);
+    down->setEnabled(canMove);
     connect(down, &QAction::triggered, this, [this] { moveSelectedItem(1); });
 
     menu.exec(tree_->viewport()->mapToGlobal(position));
@@ -1822,21 +1929,23 @@ bool FormView::eventFilter(QObject* watched, QEvent* event) {
         auto* key = static_cast<QKeyEvent*>(event);
         const bool xmlSource =
             elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
+        // У формы из базы удаление и порядок пишет её обработчик; без него
+        // клавиша молча ничего не делает, а не притворяется сработавшей.
+        const bool canRemove = xmlSource || removeItemHandler_ != nullptr;
+        const bool canMove = xmlSource || moveItemHandler_ != nullptr;
         if (key->key() == Qt::Key_F2) {
             editSelectedProperties();
             return true;
         }
         if (key->key() == Qt::Key_Delete) {
-            // В бинарной форме удаление не реализовано: молча не делаем вид,
-            // что команда сработала.
-            if (xmlSource) {
+            if (canRemove) {
                 removeSelectedItem();
             }
             return true;
         }
         if (key->modifiers() == Qt::ControlModifier &&
             (key->key() == Qt::Key_Up || key->key() == Qt::Key_Down)) {
-            if (xmlSource) {
+            if (canMove) {
                 moveSelectedItem(key->key() == Qt::Key_Up ? -1 : 1);
             }
             return true;

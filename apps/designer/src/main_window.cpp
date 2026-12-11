@@ -7333,6 +7333,19 @@ bool MainWindow::setOpenFormStructureFilter(const QString& text) {
     return true;
 }
 
+bool MainWindow::saveOpenFormItemTitle(const QString& name, const QString& title) {
+    if (tabs_ == nullptr) {
+        return false;
+    }
+    auto* view = dynamic_cast<FormView*>(tabs_->currentWidget());
+    if (view == nullptr || !view->setFormItemTitle(name, title)) {
+        return false;
+    }
+    // Вкладка перечитывается обработчиком внутри saveSelectedFormItem; провал
+    // записи он показывает диалогом и возвращает false.
+    return view->saveSelectedFormItem();
+}
+
 bool MainWindow::openTemplateByName(const QString& objectQuery, const QString& templateQuery) {
     return openContentByName(objectQuery, templateQuery, v8::metadata::cf::SectionKind::Templates);
 }
@@ -7947,6 +7960,28 @@ void MainWindow::addFieldToFormInDatabase(const QString& catalogName,
     }
 }
 
+void MainWindow::refreshOpenFormView(const std::u16string& formUuid, const QString& formName,
+                                     const QString& selectName) {
+    const QString formKey = toQString(formUuid) + QStringLiteral(".0");
+    auto* openView = dynamic_cast<FormView*>(contentTabs_.value(formKey));
+    if (openView == nullptr || cfReader_ == nullptr) {
+        return;
+    }
+    std::vector<std::uint8_t> updatedPayload;
+    std::u16string readError;
+    if (!cfReader_->readElementPayload(formKey.toStdU16String(), &updatedPayload, &readError)) {
+        return;
+    }
+    v8::form::Form updated;
+    if (!v8::form::parseForm(updatedPayload, &updated, &readError)) {
+        return;
+    }
+    openView->setForm(updated, formName, formKey);
+    if (!selectName.isEmpty()) {
+        openView->selectFormItem(selectName);
+    }
+}
+
 bool MainWindow::writeFieldToFormInDatabase(const QString& catalogName, const QString& formName,
                                             const QString& fieldName, const QString& attribute,
                                             const QString& title, const QString& groupName,
@@ -8024,23 +8059,8 @@ bool MainWindow::writeFieldToFormInDatabase(const QString& catalogName, const QS
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
     // Если форма уже открыта, показать новое поле сразу, не закрывая вкладку.
-    const QString formKey = toQString(result.uuid) + QStringLiteral(".0");
-    if (auto* openView = dynamic_cast<FormView*>(contentTabs_.value(formKey))) {
-        if (cfReader_ != nullptr) {
-            std::vector<std::uint8_t> updatedPayload;
-            std::u16string readError;
-            if (cfReader_->readElementPayload(formKey.toStdU16String(), &updatedPayload,
-                                             &readError)) {
-                v8::form::Form updated;
-                if (v8::form::parseForm(updatedPayload, &updated, &readError)) {
-                    openView->setForm(updated, formName, formKey);
-                    if (!groupName.trimmed().isEmpty()) {
-                        openView->selectFormItem(groupName.trimmed());
-                    }
-                }
-            }
-        }
-    }
+    refreshOpenFormView(result.uuid, formName,
+                        groupName.trimmed().isEmpty() ? QString() : groupName.trimmed());
     appendOutput(groupName.trimmed().isEmpty()
                      ? QStringLiteral("В форму «%1» добавлено поле «%2»")
                            .arg(formName, fieldName.trimmed())
@@ -8166,21 +8186,8 @@ bool MainWindow::updateFormItemInDatabase(const QString& catalogName,
 
     // Перечитать открытую вкладку: FormView держит разобранную модель, а не
     // ссылку на базу; без этого после сохранения осталось бы старое превью.
-    const QString formKey = toQString(result.uuid) + QStringLiteral(".0");
-    if (auto* openView = dynamic_cast<FormView*>(contentTabs_.value(formKey))) {
-        if (cfReader_ != nullptr) {
-            std::vector<std::uint8_t> updatedPayload;
-            std::u16string readError;
-            if (cfReader_->readElementPayload(formKey.toStdU16String(), &updatedPayload,
-                                             &readError)) {
-                v8::form::Form updated;
-                if (v8::form::parseForm(updatedPayload, &updated, &readError)) {
-                    openView->setForm(updated, formName, formKey);
-                    openView->selectFormItem(toQString(item.name));
-                }
-            }
-        }
-    }
+    // `item` — копия на стеке вызывающего, перечитывание её не задевает.
+    refreshOpenFormView(result.uuid, formName, toQString(item.name));
     appendOutput(QStringLiteral("Свойства элемента «%1» сохранены в форму «%2»")
                      .arg(toQString(item.name), formName));
     return true;
@@ -8737,8 +8744,307 @@ void MainWindow::addGroupToFormInDatabase(const QString& catalogName,
     }
     v8::metadata::invalidatePlatformCache(database, &failure);
     reloadConfigurationSilently();
+    refreshOpenFormView(result.uuid, formName, name.trimmed());
     appendOutput(QStringLiteral("В форму «%1» добавлена группа «%2»")
                      .arg(formName, name.trimmed()));
+}
+
+void MainWindow::addButtonToFormInDatabase(const QString& catalogName,
+                                           const QString& formName) {
+    if (cfPath_.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const QString name = QInputDialog::getText(
+        this, QStringLiteral("Добавить кнопку"), QStringLiteral("Имя кнопки:"),
+        QLineEdit::Normal, QStringLiteral("Кнопка1"), &ok);
+    if (!ok || name.trimmed().isEmpty()) {
+        return;
+    }
+    const QString title = QInputDialog::getText(
+        this, QStringLiteral("Добавить кнопку"),
+        QStringLiteral("Заголовок (пусто — имя кнопки):"), QLineEdit::Normal,
+        name.trimmed(), &ok);
+    if (!ok) {
+        return;
+    }
+    const QString command = QInputDialog::getText(
+        this, QStringLiteral("Добавить кнопку"),
+        QStringLiteral("Команда формы (пусто — «%1Команда»):").arg(name.trimmed()),
+        QLineEdit::Normal, QString(), &ok);
+    if (!ok) {
+        return;
+    }
+    const QString action = QInputDialog::getText(
+        this, QStringLiteral("Добавить кнопку"),
+        QStringLiteral("Обработчик в модуле формы (пусто — имя команды):"),
+        QLineEdit::Normal, QString(), &ok);
+    if (!ok) {
+        return;
+    }
+    QString writeError;
+    if (!writeButtonToFormInDatabase(catalogName, formName, name, title, command, action,
+                                     &writeError)) {
+        QMessageBox::warning(this, QStringLiteral("Добавить кнопку"), writeError);
+    }
+}
+
+bool MainWindow::writeButtonToFormInDatabase(const QString& catalogName,
+                                             const QString& formName, const QString& name,
+                                             const QString& title, const QString& command,
+                                             const QString& action, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("База не открыта.");
+        }
+        return false;
+    }
+    if (name.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Укажите имя кнопки.");
+        }
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось определить файл базы.");
+        }
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::FormButtonDraft draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.name = name.trimmed().toStdU16String();
+    draft.title = title.trimmed().toStdU16String();
+    draft.command = command.trimmed().toStdU16String();
+    draft.action = action.trimmed().toStdU16String();
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::addFormButton(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось применить изменение:\n%1")
+                         .arg(toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    refreshOpenFormView(result.uuid, formName, toQString(draft.name));
+    appendOutput(QStringLiteral("В форму «%1» добавлена кнопка «%2»")
+                     .arg(formName, toQString(draft.name)));
+    return true;
+}
+
+bool MainWindow::removeFormItemFromDatabase(const QString& catalogName,
+                                            const QString& formName, const QString& itemName,
+                                            QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("База не открыта.");
+        }
+        return false;
+    }
+    if (itemName.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("У элемента нет имени — удалять нечего.");
+        }
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось определить файл базы.");
+        }
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::FormItemDelete draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.name = itemName.trimmed().toStdU16String();
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::removeFormItem(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось применить изменение:\n%1")
+                         .arg(toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    // Удалённого элемента в форме больше нет: выделение не восстанавливается.
+    refreshOpenFormView(result.uuid, formName, QString());
+    appendOutput(QStringLiteral("Из формы «%1» удалён элемент «%2»")
+                     .arg(formName, itemName.trimmed()));
+    return true;
+}
+
+bool MainWindow::moveFormItemInDatabase(const QString& catalogName, const QString& formName,
+                                        const QString& itemName, int offset,
+                                        QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("База не открыта.");
+        }
+        return false;
+    }
+    if (offset == 0 || itemName.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Нечего переставлять.");
+        }
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось определить файл базы.");
+        }
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::FormItemMove draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.name = itemName.trimmed().toStdU16String();
+    draft.offset = offset < 0 ? -1 : 1;
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::moveFormItem(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось применить изменение:\n%1")
+                         .arg(toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    // Переставленный элемент остаётся выделенным — как у правки свойств.
+    refreshOpenFormView(result.uuid, formName, toQString(draft.name));
+    appendOutput(QStringLiteral("Элемент «%1» формы «%2» перемещён %3")
+                     .arg(itemName.trimmed(), formName,
+                          offset < 0 ? QStringLiteral("выше") : QStringLiteral("ниже")));
+    return true;
+}
+
+bool MainWindow::addFormButtonByName(const QString& objectName, const QString& formName,
+                                     const QString& buttonName, const QString& title,
+                                     const QString& command, const QString& action) {
+    QString error;
+    if (!writeButtonToFormInDatabase(objectName, formName, buttonName, title, command, action,
+                                     &error)) {
+        appendOutput(QStringLiteral("Не удалось добавить кнопку «%1»: %2")
+                         .arg(buttonName, error));
+        qWarning("v8designer: кнопка «%s» не добавлена в форму «%s»: %s",
+                 qUtf8Printable(buttonName), qUtf8Printable(formName), qUtf8Printable(error));
+        return false;
+    }
+    return true;
+}
+
+bool MainWindow::removeFormItemByName(const QString& objectName, const QString& formName,
+                                      const QString& itemName) {
+    QString error;
+    if (!removeFormItemFromDatabase(objectName, formName, itemName, &error)) {
+        appendOutput(QStringLiteral("Не удалось удалить элемент «%1»: %2").arg(itemName, error));
+        qWarning("v8designer: элемент «%s» не удалён из формы «%s»: %s",
+                 qUtf8Printable(itemName), qUtf8Printable(formName), qUtf8Printable(error));
+        return false;
+    }
+    return true;
+}
+
+bool MainWindow::moveFormItemByName(const QString& objectName, const QString& formName,
+                                    const QString& itemName, bool up) {
+    QString error;
+    if (!moveFormItemInDatabase(objectName, formName, itemName, up ? -1 : 1, &error)) {
+        appendOutput(QStringLiteral("Не удалось переставить элемент «%1»: %2")
+                         .arg(itemName, error));
+        qWarning("v8designer: элемент «%s» формы «%s» не переставлен: %s",
+                 qUtf8Printable(itemName), qUtf8Printable(formName), qUtf8Printable(error));
+        return false;
+    }
+    return true;
 }
 
 void MainWindow::addFormElementsMenu(QMenu& menu, const QString& catalogName,
@@ -8754,6 +9060,10 @@ void MainWindow::addFormElementsMenu(QMenu& menu, const QString& catalogName,
     QAction* addGroup = menu.addAction(QStringLiteral("Добавить группу…"));
     connect(addGroup, &QAction::triggered, this, [this, catalogName, formName] {
         addGroupToFormInDatabase(catalogName, formName);
+    });
+    QAction* addButton = menu.addAction(QStringLiteral("Добавить кнопку…"));
+    connect(addButton, &QAction::triggered, this, [this, catalogName, formName] {
+        addButtonToFormInDatabase(catalogName, formName);
     });
     QAction* renameGroup = menu.addAction(QStringLiteral("Переименовать группу…"));
     connect(renameGroup, &QAction::triggered, this, [this, catalogName, formName] {
@@ -9552,6 +9862,23 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
         view->setAddGroupHandler([this, ownerName, formName](const QString&) {
             addGroupToFormInDatabase(ownerName, formName);
         });
+        // Кнопка, удаление и порядок — те же писатели payload, что у CLI
+        // (ADR-0177): диалог кнопки спрашивает команду и обработчик.
+        view->setAddButtonHandler([this, ownerName, formName](const FormView::NewButton& button) {
+            QString error;
+            if (!writeButtonToFormInDatabase(ownerName, formName, button.name, button.title,
+                                             button.command, button.action, &error)) {
+                QMessageBox::warning(this, QStringLiteral("Новая кнопка"), error);
+            }
+        });
+        view->setRemoveItemHandler(
+            [this, ownerName, formName](const QString& item, QString* error) {
+                return removeFormItemFromDatabase(ownerName, formName, item, error);
+            });
+        view->setMoveItemHandler(
+            [this, ownerName, formName](const QString& item, int offset, QString* error) {
+                return moveFormItemInDatabase(ownerName, formName, item, offset, error);
+            });
         view->setSaveItemHandler([this, ownerName, formName](const v8::form::Item& item,
                                                             QString* error) {
             return updateFormItemInDatabase(ownerName, formName, item, error);

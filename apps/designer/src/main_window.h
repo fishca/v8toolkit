@@ -99,6 +99,10 @@ public:
     /// Задаёт фильтр дерева элементов открытой формы (`--form-filter`): тем
     /// же полем, что Ctrl+F, но без ручного ввода — для снимков.
     bool setOpenFormStructureFilter(const QString& text);
+    /// Меняет заголовок элемента открытой формы из базы и сохраняет его
+    /// обработчиком инспектора (`--form-title` с `--form-save`): smoke-путь
+    /// проверяет правку свойств, а не только писатель payload (ADR-0178).
+    bool saveOpenFormItemTitle(const QString& name, const QString& title);
     /// Открывает управляемую форму из XML-выгрузки платформы (`Ext/Form.xml`).
     bool openFormXmlFile(const QString& path, int pageIndex = -1,
                          const QString& itemName = QString(),
@@ -217,6 +221,18 @@ public:
                             const QString& fieldName, const QString& attribute,
                             const QString& title = QString(),
                             const QString& group = QString());
+
+    /// Smoke-путь кнопки формы (`--form-add-button`): команда и кнопка в
+    /// командной панели тем же писателем, что у пункта «Добавить кнопку…».
+    bool addFormButtonByName(const QString& objectName, const QString& formName,
+                             const QString& buttonName, const QString& title,
+                             const QString& command, const QString& action);
+    /// Smoke-путь удаления и порядка элемента формы (`--form-remove-item`,
+    /// `--form-move-item`).
+    bool removeFormItemByName(const QString& objectName, const QString& formName,
+                              const QString& itemName);
+    bool moveFormItemByName(const QString& objectName, const QString& formName,
+                            const QString& itemName, bool up);
 
     /// Smoke-путь: создать графу журнала (`--add-journal-column`).
     bool addDocumentJournalColumnByName(const QString& journal, const QString& name,
@@ -562,6 +578,24 @@ private:
                                     const QString& title, const QString& groupName,
                                     QString* error);
     void addGroupToFormInDatabase(const QString& objectName, const QString& formName);
+    /// Кнопка формы из базы: диалог (имя, заголовок, команда, обработчик) и
+    /// общий писатель, которым пользуется и smoke-путь `--form-add-button`.
+    void addButtonToFormInDatabase(const QString& objectName, const QString& formName);
+    bool writeButtonToFormInDatabase(const QString& objectName, const QString& formName,
+                                     const QString& name, const QString& title,
+                                     const QString& command, const QString& action,
+                                     QString* error);
+    /// Удаление и порядок элемента формы из базы (ADR-0177): их вызывают
+    /// дерево структуры формы (ADR-0178) и smoke-пути `--form-remove-item`/
+    /// `--form-move-item`.  Открытая вкладка перечитывается внутри.
+    bool removeFormItemFromDatabase(const QString& objectName, const QString& formName,
+                                    const QString& itemName, QString* error);
+    bool moveFormItemInDatabase(const QString& objectName, const QString& formName,
+                                const QString& itemName, int offset, QString* error);
+    /// Перечитывает открытую вкладку формы после правки в базе: FormView
+    /// держит разобранную модель, а не ссылку на базу.
+    void refreshOpenFormView(const std::u16string& formUuid, const QString& formName,
+                             const QString& selectName);
     void moveFieldToGroupInDatabase(const QString& objectName, const QString& formName);
     void moveFieldOutOfGroupInDatabase(const QString& objectName, const QString& formName);
     void moveFieldInGroupInDatabase(const QString& objectName, const QString& formName,

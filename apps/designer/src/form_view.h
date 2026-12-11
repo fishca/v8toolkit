@@ -124,6 +124,29 @@ public:
     /// бинарный payload тем же писателем, что у справочника (ADR-0067).
     void setAddGroupHandler(std::function<void(const QString&)> handler);
 
+    /// Кнопка формы из базы: платформа хранит её вместе с собственной
+    /// командой формы, поэтому диалог спрашивает имя команды и обработчика,
+    /// а заполненный запрос уходит в MainWindow — писателю бинарного payload
+    /// (ADR-0177).
+    struct NewButton {
+        /// Имя кнопки; оно же основа имени команды и подсказки.
+        QString name;
+        QString title;
+        /// Пусто — `<имя>Команда`.
+        QString command;
+        /// Пусто — имя команды.
+        QString action;
+    };
+    void setAddButtonHandler(std::function<void(const NewButton&)> handler);
+
+    /// Удаление и порядок элемента формы из базы.  Обработчик получает имя
+    /// элемента и возвращает false с текстом ошибки; открытую вкладку после
+    /// правки перечитывает MainWindow, поэтому элемент передаётся именем, а
+    /// не ссылкой в разобранной модели.
+    void setRemoveItemHandler(std::function<bool(const QString&, QString*)> handler);
+    void setMoveItemHandler(
+        std::function<bool(const QString&, int offset, QString*)> handler);
+
     /// Сохранение изменённых свойств выбранного элемента в бинарную форму
     /// базы.  Обработчик вызывается кнопкой инспектора; он получает копию
     /// элемента, чтобы MainWindow мог сформировать update-запрос.
@@ -282,6 +305,9 @@ private:
     QPushButton* saveXmlButton_ = nullptr;
     std::function<void(const QString&)> addFieldHandler_;
     std::function<void(const QString&)> addGroupHandler_;
+    std::function<void(const NewButton&)> addButtonHandler_;
+    std::function<bool(const QString&, QString*)> removeItemHandler_;
+    std::function<bool(const QString&, int, QString*)> moveItemHandler_;
     std::function<bool(const v8::form::Item&, QString*)> saveItemHandler_;
     QScrollArea* previewArea_ = nullptr;
     QWidget* previewContent_ = nullptr;

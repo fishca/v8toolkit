@@ -323,6 +323,18 @@ int main(int argc, char** argv) {
             i += 3;
             continue;
         }
+        if (argument == QStringLiteral("--form-add-button")) {
+            i += 3;
+            continue;
+        }
+        if (argument == QStringLiteral("--form-remove-item")) {
+            i += 3;
+            continue;
+        }
+        if (argument == QStringLiteral("--form-move-item")) {
+            i += 4;
+            continue;
+        }
         if (argument == QStringLiteral("--add-journal-column")) {
             i += 3;
             continue;
@@ -498,6 +510,49 @@ int main(int argc, char** argv) {
                                        arguments.at(addFormFieldIndex + 2),
                                        arguments.at(addFormFieldIndex + 3),
                                        optional(4), optional(5), optional(6))) {
+            catalogFailed = true;
+        }
+    }
+
+    // `--form-add-button <объект> <форма> <кнопка> [<заголовок>] [<команда>]
+    // [<обработчик>]`: кнопка с командой формы — тем же писателем, что пункт
+    // «Добавить кнопку…» у формы из базы (ADR-0177).
+    const int formAddButtonIndex = arguments.indexOf(QStringLiteral("--form-add-button"));
+    if (formAddButtonIndex >= 0 && formAddButtonIndex + 3 < arguments.size()) {
+        const auto optional = [&arguments, formAddButtonIndex](int offset) {
+            if (formAddButtonIndex + offset >= arguments.size()) {
+                return QString();
+            }
+            const QString value = arguments.at(formAddButtonIndex + offset);
+            return value.startsWith(QStringLiteral("--")) ? QString() : value;
+        };
+        if (!window.addFormButtonByName(arguments.at(formAddButtonIndex + 1),
+                                        arguments.at(formAddButtonIndex + 2),
+                                        arguments.at(formAddButtonIndex + 3), optional(4),
+                                        optional(5), optional(6))) {
+            catalogFailed = true;
+        }
+    }
+
+    // `--form-remove-item <объект> <форма> <элемент>` удаляет элемент формы из
+    // базы, `--form-move-item <объект> <форма> <элемент> <up|down>` меняет
+    // порядок внутри контейнера — те же пути, что у Del и Ctrl+Up/Down в дереве
+    // структуры (ADR-0177).
+    const int formRemoveItemIndex = arguments.indexOf(QStringLiteral("--form-remove-item"));
+    if (formRemoveItemIndex >= 0 && formRemoveItemIndex + 3 < arguments.size()) {
+        if (!window.removeFormItemByName(arguments.at(formRemoveItemIndex + 1),
+                                         arguments.at(formRemoveItemIndex + 2),
+                                         arguments.at(formRemoveItemIndex + 3))) {
+            catalogFailed = true;
+        }
+    }
+    const int formMoveItemIndex = arguments.indexOf(QStringLiteral("--form-move-item"));
+    if (formMoveItemIndex >= 0 && formMoveItemIndex + 4 < arguments.size()) {
+        const QString direction = arguments.at(formMoveItemIndex + 4);
+        if (!window.moveFormItemByName(
+                arguments.at(formMoveItemIndex + 1), arguments.at(formMoveItemIndex + 2),
+                arguments.at(formMoveItemIndex + 3),
+                direction.compare(QStringLiteral("down"), Qt::CaseInsensitive) != 0)) {
             catalogFailed = true;
         }
     }
@@ -765,6 +820,20 @@ int main(int argc, char** argv) {
         const int formItemIndex = arguments.indexOf(QStringLiteral("--form-item"));
         if (formItemIndex >= 0 && formItemIndex + 1 < arguments.size()) {
             window.selectOpenFormItem(arguments.at(formItemIndex + 1));
+        }
+        // `--form-item <элемент> --form-title <элемент>=<заголовок> --form-save`
+        // пишет свойства элемента формы из базы тем же обработчиком, что
+        // кнопка «Сохранить» инспектора, — проверяется путь, а не только
+        // писатель payload (ADR-0177).
+        const int dbTitleIndex = arguments.indexOf(QStringLiteral("--form-title"));
+        if (dbTitleIndex >= 0 && dbTitleIndex + 1 < arguments.size() &&
+            arguments.contains(QStringLiteral("--form-save"))) {
+            const QString pair = arguments.at(dbTitleIndex + 1);
+            const int separator = pair.indexOf(QLatin1Char('='));
+            if (separator > 0 &&
+                !window.saveOpenFormItemTitle(pair.left(separator), pair.mid(separator + 1))) {
+                catalogFailed = true;
+            }
         }
     }
 
