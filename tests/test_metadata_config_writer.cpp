@@ -68,8 +68,46 @@ private:
     std::filesystem::path path_;
 };
 
-struct FileRecord {
-    std::u16string name;
+/// Папка файловой базы: внутри лежит `1Cv8.1CD`, как у настоящей базы 1С.
+class TempDir {
+public:
+    explicit TempDir(const char* name) {
+        static int counter = 0;
+        path_ = std::filesystem::current_path() /
+                (std::string("v8toolkit-dir-") + name + "-" + std::to_string(++counter));
+        std::error_code ignored;
+        std::filesystem::create_directories(path_, ignored);
+        valid_ = !ignored;
+    }
+    ~TempDir() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path_, ignored);
+    }
+    bool valid() const {
+        return valid_;
+    }
+    const std::filesystem::path& path() const {
+        return path_;
+    }
+    std::filesystem::path dataFile() const {
+        return path_ / "1Cv8.1CD";
+    }
+    bool writeDataFile(const std::vector<std::uint8_t>& bytes) const {
+        std::ofstream stream(dataFile(), std::ios::binary | std::ios::trunc);
+        if (!stream) {
+            return false;
+        }
+        stream.write(reinterpret_cast<const char*>(bytes.data()),
+                     static_cast<std::streamsize>(bytes.size()));
+        return static_cast<bool>(stream);
+    }
+
+private:
+    std::filesystem::path path_;
+    bool valid_ = false;
+};
+
+struct FileRecord {    std::u16string name;
     std::vector<std::uint8_t> payload;
     std::size_t storedSize = 0;
     std::u16string dataSize;
@@ -925,6 +963,44 @@ V8_TEST(metadata_add_group_writes_platform_record) {
         CHECK_EQ(node.children[18].toInteger(), 2);
         CHECK_EQ(node.children[19].toInteger(), 1);
         CHECK_EQ(node.children[20].toInteger(), 3);
+    }
+}
+
+/// Запись в базу принимает и папку файловой базы, и сам файл: команды чтения
+/// так умели всегда, а запись папку отдавала в проверку занятости, Windows
+/// отказывал в эксклюзивном открытии каталога, и пользователь видел «файл базы
+/// открыт другой программой» вместо работы.
+V8_TEST(metadata_editor_opens_file_infobase_directory) {
+    TempDir directory("editor");
+    CHECK(directory.valid());
+    if (!directory.valid()) {
+        return;
+    }
+    CHECK(directory.writeDataFile(v8test::buildConfigDatabase()));
+    std::u16string error;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(directory.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+
+    // Папка без файла данных — понятный отказ, а не «открыт другой программой».
+    TempDir empty("empty");
+    CHECK(empty.valid());
+    if (empty.valid()) {
+        const std::unique_ptr<v8::storage::DatabaseEditor> missing =
+            v8::storage::DatabaseEditor::open(empty.path(), optionsNoBackup(), &error);
+        CHECK(missing == nullptr);
+        CHECK(error.find(u"1Cv8.1CD") != std::u16string::npos);
     }
 }
 

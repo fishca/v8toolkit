@@ -22,12 +22,43 @@
 namespace v8::storage {
 namespace {
 
-using internal::chunkCount;
-using internal::kBlobChunkPayload;
+using internal::chunkCount;using internal::kBlobChunkPayload;
 using internal::kBlobChunkSize;
 using internal::readBlobChain;
 using internal::withFilesNode;
 using internal::writeBlobChain;
+
+/// Файл данных файловой базы: запись идёт в `1Cv8.1CD`, а команды принимают и
+/// папку базы, и сам файл — как чтение.  Без этого папка попадала в
+/// `checkTargetWritable`, Windows отказывал в эксклюзивном открытии каталога, и
+/// пользователь видел «файл базы открыт другой программой».
+std::filesystem::path resolveDataFile(const std::filesystem::path& path,
+                                      std::u16string* error) {
+    std::error_code ignored;
+    if (!std::filesystem::is_directory(path, ignored) || ignored) {
+        return path;
+    }
+    std::filesystem::path dataFile;
+    for (const std::filesystem::directory_entry& entry :
+         std::filesystem::directory_iterator(path, ignored)) {
+        if (ignored) {
+            break;
+        }
+        std::error_code fileError;
+        if (!entry.is_regular_file(fileError) || fileError) {
+            continue;
+        }
+        if (v8::base::equalsIgnoreCase(entry.path().filename().u16string(), u"1Cv8.1CD")) {
+            dataFile = entry.path();
+            break;
+        }
+    }
+    if (dataFile.empty() && error != nullptr) {
+        *error = u"В папке «" + path.u16string() +
+                 u"» нет файла 1Cv8.1CD — это не папка файловой базы 1С";
+    }
+    return dataFile;
+}
 
 /// Root object of the 8.3.8 database and the chunk of its first blob, which
 /// holds the table catalog (1cd-format.md §5).
@@ -37,8 +68,7 @@ constexpr std::uint32_t kRootCatalogChunk = 1;
 constexpr std::size_t kRootLocaleSize = 32;
 constexpr std::size_t kRootCatalogHeader = kRootLocaleSize + 4;
 
-std::u16string ascii(std::string_view text) {
-    return std::u16string(text.begin(), text.end());
+std::u16string ascii(std::string_view text) {    return std::u16string(text.begin(), text.end());
 }
 
 void setError(std::u16string* error, std::u16string text) {
@@ -427,9 +457,16 @@ DatabaseEditor::DatabaseEditor(std::unique_ptr<Impl> impl) : impl_(std::move(imp
 
 DatabaseEditor::~DatabaseEditor() = default;
 
-std::unique_ptr<DatabaseEditor> DatabaseEditor::open(const std::filesystem::path& path,
+std::unique_ptr<DatabaseEditor> DatabaseEditor::open(const std::filesystem::path& requested,
                                                      const WriteOptions& options,
                                                      std::u16string* error) {
+    std::u16string resolveError;
+    const std::filesystem::path path =
+        resolveDataFile(requested, options.dryRun ? nullptr : &resolveError);
+    if (path.empty()) {
+        setError(error, resolveError);
+        return nullptr;
+    }
     std::u16string readError;
     const std::unique_ptr<Database> probe = Database::open(path, &readError);
     if (!probe) {
