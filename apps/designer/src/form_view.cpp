@@ -313,8 +313,22 @@ QString itemKindLabel(const v8::form::Item& item) {
     return toQString(v8::form::itemTypeTitle(item.type));
 }
 
-bool isCommandBar(const v8::form::Item& item) {
-    if (item.type == v8::form::ItemType::AutoCommandBar) {
+/// Положение группы в родителе словами платформенной выгрузки — для правки
+/// XML-формы (ADR-0185): 0 — Left/Top, 1 — Center, 2 — Right/Bottom.
+QString groupAlignText(int code, bool vertical) {
+    switch (code) {
+    case 0:
+        return vertical ? QStringLiteral("Top") : QStringLiteral("Left");
+    case 1:
+        return QStringLiteral("Center");
+    case 2:
+        return vertical ? QStringLiteral("Bottom") : QStringLiteral("Right");
+    default:
+        return {};
+    }
+}
+
+bool isCommandBar(const v8::form::Item& item) {    if (item.type == v8::form::ItemType::AutoCommandBar) {
         return true;
     }
     if (item.type != v8::form::ItemType::Group) {
@@ -1117,6 +1131,103 @@ void FormView::updateInspector(const v8::form::Item* item) {
                        {0, 1, 2}, xmlSource || binarySource);
         boolProperty(QStringLiteral("collapsed"), QStringLiteral("Свёрнута"),
                      categoryBehavior, item->collapsed, xmlSource || binarySource);
+        // Свойства записи группы из замера 8.3.27 (ADR-0185): запись проверена
+        // только у обычной группы (вид 5), у страницы и группы кнопок те же
+        // положения заняты другим — поэтому строки только у обычной группы.
+        if (item->groupKind == 5) {
+        // Ширина и высота здесь — размеры самой группы, а не предела ширины поля.
+        textProperty(QStringLiteral("collapsedTitle"),
+                     QStringLiteral("Заголовок свёрнутой"), categoryBehavior,
+                     toQString(item->collapsedTitle),
+                     QStringLiteral("Заголовок, который платформа показывает у свёрнутой группы."));
+        intProperty(QStringLiteral("width"), QStringLiteral("Ширина"), categoryLayout,
+                    item->widthUnits > 0 ? item->widthUnits : -1, true);
+        intProperty(QStringLiteral("height"), QStringLiteral("Высота"), categoryLayout,
+                    item->heightUnits > 0 ? item->heightUnits : -1, true);
+        choiceProperty(QStringLiteral("hstretch"),
+                       QStringLiteral("Растягивать по горизонтали"), categoryLayout,
+                       item->hasHorizontalStretch ? (item->horizontalStretch ? 1 : 0) : 2,
+                       {QStringLiteral("Да"), QStringLiteral("Нет"),
+                        QStringLiteral("Не задано")},
+                       {1, 0, 2}, xmlSource || binarySource);
+        choiceProperty(QStringLiteral("vstretch"),
+                       QStringLiteral("Растягивать по вертикали"), categoryLayout,
+                       item->hasVerticalStretch ? (item->verticalStretch ? 1 : 0) : 2,
+                       {QStringLiteral("Да"), QStringLiteral("Нет"),
+                        QStringLiteral("Не задано")},
+                       {1, 0, 2}, xmlSource || binarySource);
+        const QStringList spacingLabels = {
+            QStringLiteral("Не задано"), QStringLiteral("Нет"), QStringLiteral("Половина"),
+            QStringLiteral("Одинарный"), QStringLiteral("Полтора"), QStringLiteral("Двойной")};
+        choiceProperty(QStringLiteral("hspacing"), QStringLiteral("Отступ по горизонтали"),
+                       categoryLayout, item->horizontalSpacing < 0 ? 0 : item->horizontalSpacing,
+                       spacingLabels, {0, 1, 2, 3, 4, 5}, xmlSource || binarySource);
+        choiceProperty(QStringLiteral("vspacing"), QStringLiteral("Отступ по вертикали"),
+                       categoryLayout, item->verticalSpacing < 0 ? 0 : item->verticalSpacing,
+                       spacingLabels, {0, 1, 2, 3, 4, 5}, xmlSource || binarySource);
+        choiceProperty(QStringLiteral("halign"), QStringLiteral("Выравнивание по горизонтали"),
+                       categoryAppearance,
+                       item->horizontalAlign >= 0 ? item->horizontalAlign : 3,
+                       {QStringLiteral("Левое"), QStringLiteral("Центр"),
+                        QStringLiteral("Правое"), QStringLiteral("Не задано")},
+                       {0, 1, 2, 3}, xmlSource || binarySource);
+        choiceProperty(QStringLiteral("valign"), QStringLiteral("Выравнивание по вертикали"),
+                       categoryAppearance,
+                       item->contentVerticalAlign >= 0 ? item->contentVerticalAlign : 3,
+                       {QStringLiteral("Верх"), QStringLiteral("Центр"),
+                        QStringLiteral("Низ"), QStringLiteral("Не задано")},
+                       {0, 1, 2, 3}, xmlSource || binarySource);
+        choiceProperty(QStringLiteral("groupHAlign"),
+                       QStringLiteral("Положение по горизонтали"), categoryLayout,
+                       item->groupHorizontalAlign >= 0 ? item->groupHorizontalAlign : 3,
+                       {QStringLiteral("Левое"), QStringLiteral("Центр"),
+                        QStringLiteral("Правое"), QStringLiteral("Не задано")},
+                       {0, 1, 2, 3}, xmlSource || binarySource);
+        choiceProperty(QStringLiteral("groupVAlign"),
+                       QStringLiteral("Положение по вертикали"), categoryLayout,
+                       item->groupVerticalAlign >= 0 ? item->groupVerticalAlign : 3,
+                       {QStringLiteral("Верх"), QStringLiteral("Центр"),
+                        QStringLiteral("Низ"), QStringLiteral("Не задано")},
+                       {0, 1, 2, 3}, xmlSource || binarySource);
+        choiceProperty(QStringLiteral("throughAlign"), QStringLiteral("Через интервал"),
+                       categoryLayout, item->throughAlign >= 0 ? item->throughAlign : 2,
+                       {QStringLiteral("Использовать"), QStringLiteral("Не использовать"),
+                        QStringLiteral("Не задано")},
+                       {0, 1, 2}, xmlSource || binarySource);
+        boolProperty(QStringLiteral("showLeftMargin"), QStringLiteral("Левое поле"),
+                     categoryLayout, item->showLeftMargin != 0, xmlSource || binarySource);
+        choiceProperty(QStringLiteral("childItemsWidth"), QStringLiteral("Ширина колонок"),
+                       categoryLayout,
+                       item->childItemsWidth >= 0 ? item->childItemsWidth : 0,
+                       {QStringLiteral("Не задано"), QStringLiteral("Одинаковая"),
+                        QStringLiteral("Левая широкая"), QStringLiteral("Левая самая широкая"),
+                        QStringLiteral("Левая узкая"), QStringLiteral("Левая самая узкая")},
+                       {0, 1, 2, 3, 4, 5}, xmlSource || binarySource);
+        choiceProperty(QStringLiteral("childrenAlign"), QStringLiteral("Выравнивание детей"),
+                       categoryLayout, item->childrenAlign >= 0 ? item->childrenAlign : 1,
+                       {QStringLiteral("Нет"), QStringLiteral("Элементы слева"),
+                        QStringLiteral("Элементы справа, заголовки слева"),
+                        QStringLiteral("Элементы и заголовки справа"),
+                        QStringLiteral("Заголовки слева, данные автоматически")},
+                       {1, 2, 3, 5, 6}, xmlSource || binarySource);
+        boolProperty(QStringLiteral("controlRepresentation"),
+                     QStringLiteral("Отображать картинкой"), categoryAppearance,
+                     item->controlRepresentation == 1, xmlSource || binarySource);
+        choiceProperty(QStringLiteral("toolTipRepresentation"),
+                       QStringLiteral("Представление подсказки"), categoryBehavior,
+                       item->toolTipRepresentation >= 0 ? item->toolTipRepresentation : 0,
+                       {QStringLiteral("Авто"), QStringLiteral("Нет"),
+                        QStringLiteral("Всплывающая"), QStringLiteral("Кнопкой"),
+                        QStringLiteral("Сверху"), QStringLiteral("Слева"),
+                        QStringLiteral("Снизу"), QStringLiteral("Справа")},
+                       {0, 1, 2, 3, 5, 6, 7, 8}, xmlSource || binarySource);
+        textProperty(QStringLiteral("backColor"), QStringLiteral("Фон"), categoryAppearance,
+                     toQString(item->backColor),
+                     QStringLiteral("Цвет фона группы: #RRGGBB, auto — как на платформе."));
+        textProperty(QStringLiteral("titleTextColor"), QStringLiteral("Цвет текста заголовка"),
+                     categoryAppearance, toQString(item->textColor),
+                     QStringLiteral("Цвет текста заголовка: #RRGGBB, auto — как на платформе."));
+        }
     }
 
     if (item->type == v8::form::ItemType::Button) {
@@ -1215,6 +1326,45 @@ void FormView::applyInspectorProperty(const QString& key, const QVariant& value)
         item->hasBehavior = true;
     } else if (key == QStringLiteral("collapsed")) {
         item->collapsed = value.toBool();
+    } else if (key == QStringLiteral("collapsedTitle")) {
+        item->collapsedTitle = value.toString().toStdU16String();
+    } else if (key == QStringLiteral("hstretch")) {
+        // 2 — «не задано»: у группы растяжение хранится тройкой (0, 1, 2).
+        const int code = value.toInt();
+        item->hasHorizontalStretch = code != 2;
+        item->horizontalStretch = code == 1;
+    } else if (key == QStringLiteral("vstretch")) {
+        const int code = value.toInt();
+        item->hasVerticalStretch = code != 2;
+        item->verticalStretch = code == 1;
+    } else if (key == QStringLiteral("hspacing")) {
+        item->horizontalSpacing = value.toInt() == 0 ? -1 : value.toInt();
+    } else if (key == QStringLiteral("vspacing")) {
+        item->verticalSpacing = value.toInt() == 0 ? -1 : value.toInt();
+    } else if (key == QStringLiteral("halign")) {
+        item->horizontalAlign = value.toInt() == 3 ? -1 : value.toInt();
+    } else if (key == QStringLiteral("valign")) {
+        item->contentVerticalAlign = value.toInt() == 3 ? -1 : value.toInt();
+    } else if (key == QStringLiteral("groupHAlign")) {
+        item->groupHorizontalAlign = value.toInt() == 3 ? -1 : value.toInt();
+    } else if (key == QStringLiteral("groupVAlign")) {
+        item->groupVerticalAlign = value.toInt() == 3 ? -1 : value.toInt();
+    } else if (key == QStringLiteral("throughAlign")) {
+        item->throughAlign = value.toInt() == 2 ? -1 : value.toInt();
+    } else if (key == QStringLiteral("showLeftMargin")) {
+        item->showLeftMargin = value.toBool() ? 1 : 0;
+    } else if (key == QStringLiteral("childItemsWidth")) {
+        item->childItemsWidth = value.toInt() == 0 ? -1 : value.toInt();
+    } else if (key == QStringLiteral("childrenAlign")) {
+        item->childrenAlign = value.toInt();
+    } else if (key == QStringLiteral("controlRepresentation")) {
+        item->controlRepresentation = value.toBool() ? 1 : 0;
+    } else if (key == QStringLiteral("toolTipRepresentation")) {
+        item->toolTipRepresentation = value.toInt();
+    } else if (key == QStringLiteral("backColor")) {
+        item->backColor = value.toString().toStdU16String();
+    } else if (key == QStringLiteral("titleTextColor")) {
+        item->textColor = value.toString().toStdU16String();
     } else if (key == QStringLiteral("columnsCount")) {
         item->columnsCount = value.toInt();
     } else {
@@ -1314,6 +1464,45 @@ bool FormView::saveInspectorToXml() {
         }
         edit.updateCollapsed = true;
         edit.collapsed = item.collapsed;
+        // Свойства записи группы (ADR-0185): в XML они пишутся теми же словами,
+        // но только у обычной группы — у страницы и группы кнопок запись иная.
+        if (item.groupKind == 5) {
+        edit.updateCollapsedTitle = true;
+        edit.collapsedTitle = item.collapsedTitle;
+        edit.updateStretch = true;
+        edit.horizontalStretch =
+            item.hasHorizontalStretch ? (item.horizontalStretch ? 1 : 0) : -1;
+        edit.verticalStretch = item.hasVerticalStretch ? (item.verticalStretch ? 1 : 0) : -1;
+        edit.updateHorizontalSpacing = true;
+        edit.horizontalSpacing = item.horizontalSpacing < 0 ? 0 : item.horizontalSpacing;
+        edit.updateVerticalSpacing = true;
+        edit.verticalSpacing = item.verticalSpacing < 0 ? 0 : item.verticalSpacing;
+        edit.updateContentHorizontalAlign = true;
+        edit.contentHorizontalAlign = item.horizontalAlign;
+        edit.updateContentVerticalAlign = true;
+        edit.contentVerticalAlign = item.contentVerticalAlign;
+        edit.updateGroupHorizontalAlign = true;
+        edit.groupHorizontalAlign = groupAlignText(item.groupHorizontalAlign, false);
+        edit.updateGroupVerticalAlign = true;
+        edit.groupVerticalAlign = groupAlignText(item.groupVerticalAlign, true);
+        edit.updateThroughAlign = true;
+        edit.throughAlign = item.throughAlign < 0 ? 2 : item.throughAlign;
+        edit.updateShowLeftMargin = true;
+        edit.showLeftMargin = item.showLeftMargin != 0;
+        edit.updateChildItemsWidth = true;
+        edit.childItemsWidth = item.childItemsWidth < 0 ? 0 : item.childItemsWidth;
+        edit.updateChildrenAlign = true;
+        edit.childrenAlign = item.childrenAlign < 0 ? 1 : item.childrenAlign;
+        edit.updateControlRepresentation = true;
+        edit.controlRepresentation = item.controlRepresentation == 1 ? 1 : 0;
+        edit.updateToolTipRepresentation = true;
+        edit.toolTipRepresentation =
+            item.toolTipRepresentation < 0 ? 0 : item.toolTipRepresentation;
+        edit.updateBackColor = true;
+        edit.backColor = item.backColor;
+        edit.updateTitleTextColor = true;
+        edit.titleTextColor = item.textColor;
+        }
     }
 
 #if defined(_WIN32)

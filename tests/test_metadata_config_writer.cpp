@@ -743,6 +743,38 @@ V8_TEST(metadata_add_group_writes_platform_record) {
         folding.behavior = 1;
         folding.collapsed = 1;
         CHECK(v8::metadata::addFormGroup(*editor, folding, &form, &error));
+
+        // Группа со всеми свойствами замера ADR-0185 сразу.
+        v8::metadata::FormGroupDraft full = folding;
+        full.name = u"Группа5";
+        full.orientation = 1;
+        full.representation = 3;
+        full.showTitle = 0;
+        full.width = 30;
+        full.height = 4;
+        full.enabled = 0;
+        full.readOnly = 1;
+        full.horizontalStretch = 1;
+        full.verticalStretch = 0;
+        full.horizontalSpacing = 2;
+        full.verticalSpacing = 5;
+        full.horizontalAlign = 1;
+        full.verticalAlign = 2;
+        full.groupHorizontalAlign = 2;
+        full.groupVerticalAlign = 1;
+        full.throughAlign = 1;
+        full.showLeftMargin = 0;
+        full.childItemsWidth = 1;
+        full.childrenAlign = 3;
+        full.controlRepresentation = 1;
+        full.toolTipRepresentation = 7;
+        full.writeBackColor = true;
+        full.backColor = u"#123456";
+        full.writeTitleTextColor = true;
+        full.titleTextColor = u"#00FF00";
+        full.writeCollapsedTitle = true;
+        full.collapsedTitle = u"Свёрнуто";
+        CHECK(v8::metadata::addFormGroup(*editor, full, &form, &error));
         CHECK(editor->save(&error));
     }
     const std::unique_ptr<v8::storage::Database> database =
@@ -843,6 +875,284 @@ V8_TEST(metadata_add_group_writes_platform_record) {
         CHECK_EQ(node.children[24].toInteger(), 1);
         CHECK_EQ(node.children[28].toInteger(), 1);
         CHECK_EQ(node.children[12].toInteger(), 1);
+    }
+    // Полный набор свойств группы из замера ADR-0185: часть лежит в самой
+    // записи элемента (доступность, «только чтение», размеры, растяжение,
+    // цвет текста заголовка), часть — в узле расположения (отступы,
+    // выравнивания, «через интервал», ширина колонок, выравнивание детей,
+    // представление управления, фон и заголовок свёрнутой группы).
+    const v8::metadata::cf::TextNode* full = findFormItemRecord(root, u"Группа5");
+    CHECK(full != nullptr);
+    if (full != nullptr && full->children.size() > 28) {
+        CHECK_EQ(full->children[10].toInteger(), 0);
+        CHECK_EQ(full->children[11].toInteger(), 1);
+        CHECK_EQ(full->children[12].toInteger(), 30);
+        CHECK_EQ(full->children[13].toInteger(), 4);
+        CHECK_EQ(full->children[14].toInteger(), 1);
+        CHECK_EQ(full->children[15].toInteger(), 0);
+        // Цвет текста заголовка: `{3,0,{R+G*256+B*65536}}`, #00FF00 — 65280.
+        const v8::metadata::cf::TextNode& titleColor = full->children[16];
+        CHECK(titleColor.isList());
+        CHECK_EQ(titleColor.children.size(), 3u);
+        CHECK_EQ(titleColor.children[0].toInteger(), 3);
+        CHECK_EQ(titleColor.children[1].toInteger(), 0);
+        CHECK_EQ(titleColor.children[2].children[0].toInteger(), 65280);
+        CHECK_EQ(full->children[22].toInteger(), 1);
+        CHECK_EQ(full->children[23].toInteger(), 7);
+        CHECK_EQ(full->children[27].toInteger(), 2);
+        CHECK_EQ(full->children[28].toInteger(), 1);
+        const v8::metadata::cf::TextNode& node = full->children[20];
+        CHECK(node.isList());
+        CHECK_EQ(node.children.size(), 29u);
+        CHECK_EQ(node.children[1].toInteger(), 1);
+        CHECK_EQ(node.children[2].toInteger(), 1);
+        CHECK_EQ(node.children[3].toInteger(), 3);
+        CHECK_EQ(node.children[4].toInteger(), 0);
+        // Фон: #123456 — 5649426 (B<<16 | G<<8 | R).
+        const v8::metadata::cf::TextNode& back = node.children[9];
+        CHECK(back.isList());
+        CHECK_EQ(back.children[0].toInteger(), 3);
+        CHECK_EQ(back.children[1].toInteger(), 0);
+        CHECK_EQ(back.children[2].children[0].toInteger(), 5649426);
+        CHECK_EQ(node.children[10].toInteger(), 1);
+        CHECK_EQ(node.children[11].toInteger(), 1);
+        CHECK_EQ(node.children[12].toInteger(), 1);
+        CHECK_EQ(node.children[13].toInteger(), 0);
+        CHECK_EQ(node.children[14].children[2].children[1].scalar(), u"Свёрнуто");
+        CHECK_EQ(node.children[15].toInteger(), 2);
+        CHECK_EQ(node.children[16].toInteger(), 5);
+        CHECK_EQ(node.children[17].toInteger(), 1);
+        CHECK_EQ(node.children[18].toInteger(), 2);
+        CHECK_EQ(node.children[19].toInteger(), 1);
+        CHECK_EQ(node.children[20].toInteger(), 3);
+    }
+}
+
+/// Правка свойств группы на месте (`form set-item-db`) — ADR-0185: свойства
+/// пишутся в те же положения, что и при создании, а у страницы те же
+/// положения заняты другим, поэтому правка отклоняется.
+V8_TEST(metadata_update_group_properties_in_place) {
+    TempFile file("update-group-properties");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+        v8::metadata::FormGroupDraft group;
+        group.catalog = u"Справочник1";
+        group.form = u"Цель";
+        group.name = u"Группа1";
+        CHECK(v8::metadata::addFormGroup(*editor, group, &form, &error));
+
+        v8::metadata::FormItemUpdate update;
+        update.catalog = u"Справочник1";
+        update.form = u"Цель";
+        update.name = u"Группа1";
+        update.updateHorizontalSpacing = true;
+        update.horizontalSpacing = 3;
+        update.updateVerticalSpacing = true;
+        update.verticalSpacing = 1;
+        update.updateHorizontalAlign = true;
+        update.horizontalAlign = 2;
+        update.updateVerticalAlign = true;
+        update.verticalAlign = 0;
+        update.updateThroughAlign = true;
+        update.throughAlign = 0;
+        update.updateShowLeftMargin = true;
+        update.showLeftMargin = false;
+        update.updateChildItemsWidth = true;
+        update.childItemsWidth = 3;
+        update.updateChildrenAlign = true;
+        update.childrenAlign = 5;
+        update.updateControlRepresentation = true;
+        update.controlRepresentation = 1;
+        update.updateStretch = true;
+        update.horizontalStretch = 1;
+        update.verticalStretch = 0;
+        update.updateToolTipRepresentation = true;
+        update.toolTipRepresentation = 3;
+        update.updateBackColor = true;
+        update.backColor = u"#00FF00";
+        update.updateTitleTextColor = true;
+        update.titleTextColor = u"#000080";
+        update.updateCollapsedTitle = true;
+        update.collapsedTitle = u"Развернуть";
+        update.updateWidth = true;
+        update.width = 12;
+        update.updateEnabled = true;
+        update.enabled = false;
+        CHECK(v8::metadata::updateFormItem(*editor, update, &form, &error));
+
+        // Страница: те же положения записи заняты блоком {18,…}, поэтому
+        // свойства обычной группы к ней не пишутся.
+        v8::metadata::FormPagesDraft pages;
+        pages.catalog = u"Справочник1";
+        pages.form = u"Цель";
+        pages.name = u"Страницы1";
+        CHECK(v8::metadata::addFormPages(*editor, pages, &form, &error));
+        v8::metadata::FormPageDraft page;
+        page.catalog = u"Справочник1";
+        page.form = u"Цель";
+        page.pages = u"Страницы1";
+        page.name = u"Страница1";
+        CHECK(v8::metadata::addFormPage(*editor, page, &form, &error));
+        v8::metadata::FormItemUpdate pageUpdate;
+        pageUpdate.catalog = u"Справочник1";
+        pageUpdate.form = u"Цель";
+        pageUpdate.name = u"Страница1";
+        pageUpdate.updateHorizontalSpacing = true;
+        pageUpdate.horizontalSpacing = 2;
+        v8::metadata::FormWriteResult pageResult;
+        CHECK(!v8::metadata::updateFormItem(*editor, pageUpdate, &pageResult, &error));
+        CHECK(editor->save(&error));
+    }
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database == nullptr) {
+        return;
+    }
+    const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+    CHECK(staged != nullptr);
+    if (staged == nullptr) {
+        return;
+    }
+    std::vector<FileRecord> rows;
+    CHECK(readFiles(*staged, rows, &error));
+    v8::metadata::cf::TextNode root;
+    if (!parseStagedFormText(rows, form.uuid, &root, &error)) {
+        CHECK(false);
+        std::cerr << "  " << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+    const v8::metadata::cf::TextNode* group = findFormItemRecord(root, u"Группа1");
+    CHECK(group != nullptr);
+    if (group == nullptr || group->children.size() < 29) {
+        return;
+    }
+    CHECK_EQ(group->children[10].toInteger(), 0);
+    CHECK_EQ(group->children[12].toInteger(), 12);
+    CHECK_EQ(group->children[14].toInteger(), 1);
+    CHECK_EQ(group->children[15].toInteger(), 0);
+    CHECK_EQ(group->children[23].toInteger(), 3);
+    const v8::metadata::cf::TextNode& layout = group->children[20];
+    CHECK(layout.isList());
+    if (layout.isList() && layout.children.size() >= 21) {
+        CHECK_EQ(layout.children[2].toInteger(), 3);
+        CHECK_EQ(layout.children[11].toInteger(), 1);
+        CHECK_EQ(layout.children[13].toInteger(), 0);
+        CHECK_EQ(layout.children[15].toInteger(), 3);
+        CHECK_EQ(layout.children[16].toInteger(), 1);
+        CHECK_EQ(layout.children[17].toInteger(), 2);
+        CHECK_EQ(layout.children[18].toInteger(), 0);
+        CHECK_EQ(layout.children[19].toInteger(), 0);
+        CHECK_EQ(layout.children[20].toInteger(), 5);
+        CHECK_EQ(layout.children[14].children[2].children[1].scalar(), u"Развернуть");
+        // Фон #00FF00 — 65280, цвет текста заголовка #000080 — 0x800000 = 8388608.
+        CHECK_EQ(layout.children[9].children[2].children[0].toInteger(), 65280);
+        CHECK_EQ(group->children[16].children[2].children[0].toInteger(), 8388608);
+    }
+}
+
+
+/// Отказы свойств группы (ADR-0185): недопустимые значения отклоняются до
+/// записи, а база остаётся прежней.
+V8_TEST(metadata_group_properties_reject_unmeasured_values) {
+    TempFile file("group-properties-reject");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+        v8::metadata::FormGroupDraft group;
+        group.catalog = u"Справочник1";
+        group.form = u"Цель";
+        group.name = u"Группа1";
+        group.horizontalSpacing = 2;
+        group.verticalSpacing = 5;
+        group.horizontalAlign = 1;
+        group.verticalAlign = 2;
+        group.throughAlign = 1;
+        group.showLeftMargin = 0;
+        group.childItemsWidth = 1;
+        group.childrenAlign = 3;
+        group.controlRepresentation = 1;
+        group.behavior = 1;
+        group.collapsed = 1;
+        group.collapsedTitle = u"Свёрнуто";
+        group.writeBackColor = true;
+        group.backColor = u"#123456";
+        group.writeTitleTextColor = true;
+        group.titleTextColor = u"#00FF00";
+        CHECK(v8::metadata::addFormGroup(*editor, group, &form, &error));
+
+        v8::metadata::FormWriteResult rejected;
+        v8::metadata::FormGroupDraft badSpacing = group;
+        badSpacing.name = u"Группа2";
+        badSpacing.horizontalSpacing = 7;
+        CHECK(!v8::metadata::addFormGroup(*editor, badSpacing, &rejected, &error));
+        CHECK(error.find(u"Отступ по горизонтали") != std::u16string::npos);
+
+        v8::metadata::FormGroupDraft badChildren = group;
+        badChildren.name = u"Группа3";
+        badChildren.childrenAlign = 4;
+        CHECK(!v8::metadata::addFormGroup(*editor, badChildren, &rejected, &error));
+        CHECK(error.find(u"не измерено") != std::u16string::npos);
+
+        v8::metadata::FormGroupDraft badColor = group;
+        badColor.name = u"Группа4";
+        badColor.backColor = u"red";
+        CHECK(!v8::metadata::addFormGroup(*editor, badColor, &rejected, &error));
+        CHECK(error.find(u"#RRGGBB") != std::u16string::npos);
+
+        v8::metadata::FormGroupDraft badToolTip = group;
+        badToolTip.name = u"Группа5";
+        badToolTip.toolTipRepresentation = 4;
+        CHECK(!v8::metadata::addFormGroup(*editor, badToolTip, &rejected, &error));
+        CHECK(error.find(u"не измерено") != std::u16string::npos);
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        v8::metadata::cf::TextNode root;
+        CHECK(parseStagedFormText(rows, form.uuid, &root, &error));
+        CHECK(findFormItemRecord(root, u"Группа1") != nullptr);
+        CHECK(findFormItemRecord(root, u"Группа2") == nullptr);
+        CHECK(findFormItemRecord(root, u"Группа3") == nullptr);
+        CHECK(findFormItemRecord(root, u"Группа4") == nullptr);
+        CHECK(findFormItemRecord(root, u"Группа5") == nullptr);
     }
 }
 

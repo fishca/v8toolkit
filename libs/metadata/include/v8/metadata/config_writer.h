@@ -1696,6 +1696,56 @@ struct FormItemUpdate {
     int behavior = 0;
     bool updateCollapsed = false;
     bool collapsed = false;
+    /// Отступы внутри группы: 0 — не задано, 1 — нет, 2 — половина,
+    /// 3 — одинарный, 4 — полтора, 5 — двойной (ADR-0185).
+    bool updateHorizontalSpacing = false;
+    int horizontalSpacing = 0;
+    bool updateVerticalSpacing = false;
+    int verticalSpacing = 0;
+    /// Выравнивание содержимого группы: 0 — левое/верх, 1 — центр,
+    /// 2 — правое/низ, 3 — не задано.
+    bool updateHorizontalAlign = false;
+    int horizontalAlign = 0;
+    bool updateVerticalAlign = false;
+    int verticalAlign = 0;
+    /// Положение группы в родителе: 0 — левое/верх, 1 — центр,
+    /// 2 — правое/низ, 3 — не задано.
+    bool updateGroupHorizontalAlign = false;
+    int groupHorizontalAlign = 2;
+    bool updateGroupVerticalAlign = false;
+    int groupVerticalAlign = 0;
+    /// «Через интервал»: 0 — использовать, 1 — не использовать, 2 — не задано.
+    bool updateThroughAlign = false;
+    int throughAlign = 0;
+    bool updateShowLeftMargin = false;
+    bool showLeftMargin = true;
+    /// Ширина колонок: 0 — не задано, 1 — одинаковая, 2 — левая широкая,
+    /// 3 — левая самая широкая, 4 — левая узкая, 5 — левая самая узкая.
+    bool updateChildItemsWidth = false;
+    int childItemsWidth = 0;
+    /// Выравнивание детей: 1 — нет, 2 — элементы слева, заголовки слева,
+    /// 3 — элементы справа, заголовки слева, 5 — элементы и заголовки справа,
+    /// 6 — заголовки слева, данные автоматически.
+    bool updateChildrenAlign = false;
+    int childrenAlign = 1;
+    /// Представление управления: 1 — картинка.
+    bool updateControlRepresentation = false;
+    int controlRepresentation = 0;
+    /// Растяжение группы: 0 — нет, 1 — да, 2 — не задано.
+    bool updateStretch = false;
+    int horizontalStretch = 2;
+    int verticalStretch = 2;
+    /// Представление подсказки: 0 — не задано, 1 — нет, 2 — всплывающая,
+    /// 3 — кнопкой, 5 — сверху, 6 — слева, 7 — снизу, 8 — справа.
+    bool updateToolTipRepresentation = false;
+    int toolTipRepresentation = 0;
+    /// Цвета группы: `#RRGGBB` или `auto`.
+    bool updateBackColor = false;
+    std::u16string backColor;
+    bool updateTitleTextColor = false;
+    std::u16string titleTextColor;
+    bool updateCollapsedTitle = false;
+    std::u16string collapsedTitle;
     bool updateColumnsCount = false;
     int columnsCount = 0;
     bool updateWidth = false;
@@ -1735,6 +1785,56 @@ struct FormGroupDraft {
     /// Группа свёрнута при открытии формы: 1/0; -1 — не писать.  Допустимо
     /// только со сворачиваемым поведением.
     int collapsed = -1;
+    /// Отступы внутри группы: 0 — не задано, 1 — нет, 2 — половина,
+    /// 3 — одинарный, 4 — полтора, 5 — двойной; -1 — не писать (ADR-0185).
+    int horizontalSpacing = -1;
+    int verticalSpacing = -1;
+    /// Выравнивание содержимого: 0 — левое/верх, 1 — центр, 2 — правое/низ,
+    /// 3 — не задано; -1 — не писать.
+    int horizontalAlign = -1;
+    int verticalAlign = -1;
+    /// «Через интервал»: 0 — использовать, 1 — не использовать, 2 — не
+    /// задано; -1 — не писать.
+    int throughAlign = -1;
+    /// Левое поле группы: 1 — показано (умолчание), 0 — скрыто; -1 — не писать.
+    int showLeftMargin = -1;
+    /// Ширина колонок: 0 — не задано, 1 — одинаковая, 2 — левая широкая,
+    /// 3 — левая самая широкая, 4 — левая узкая, 5 — левая самая узкая.
+    int childItemsWidth = -1;
+    /// Выравнивание детей: 1 — нет (умолчание), 2 — элементы слева, заголовки
+    /// слева, 3 — элементы справа, заголовки слева, 5 — элементы и заголовки
+    /// справа, 6 — заголовки слева, данные автоматически; -1 — не писать.
+    int childrenAlign = -1;
+    /// Представление управления: 1 — картинка (платформа принимает для группы
+    /// только `Picture`); -1 — не писать.
+    int controlRepresentation = -1;
+    /// Представление подсказки: 0 — не задано, 1 — нет, 2 — всплывающая,
+    /// 3 — кнопкой, 5 — сверху, 6 — слева, 7 — снизу, 8 — справа; -1 — не
+    /// писать.
+    int toolTipRepresentation = -1;
+    /// Фон группы и цвет текста заголовка: `#RRGGBB` или `auto` (снять
+    /// значение).  Пустая строка при поднятом флаге — то же, что `auto`.
+    bool writeBackColor = false;
+    std::u16string backColor;
+    bool writeTitleTextColor = false;
+    std::u16string titleTextColor;
+    /// Заголовок свёрнутой группы; пишется при поднятом флаге.
+    bool writeCollapsedTitle = false;
+    std::u16string collapsedTitle;
+    /// Ширина и высота группы в единицах формы: 0 — авто; -1 — не писать.
+    int width = -1;
+    int height = -1;
+    /// Растяжение: 0 — нет, 1 — да, 2 — не задано; -1 — не писать.
+    int horizontalStretch = -1;
+    int verticalStretch = -1;
+    /// Положение группы в родителе: 0 — левое/верх, 1 — центр, 2 — правое/низ,
+    /// 3 — не задано; -1 — не писать.
+    int groupHorizontalAlign = -1;
+    int groupVerticalAlign = -1;
+    /// Доступность и «только чтение»: 1/0; -1 — не писать (умолчания
+    /// платформы — доступна и не «только чтение»).
+    int enabled = -1;
+    int readOnly = -1;
 };
 
 bool addFormGroup(v8::storage::DatabaseEditor& editor, const FormGroupDraft& draft,

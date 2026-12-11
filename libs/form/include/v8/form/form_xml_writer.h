@@ -32,6 +32,35 @@ struct FormItemEdit {
     /// Размеры в единицах формы; <= 0 — «Авто» (узел удаляется).
     int width = -1;
     int height = -1;
+    /// Свойства обычной группы из замера 8.3.27 (ADR-0185): представление
+    /// подсказки (0 — авто, 1 — нет, 2 — всплывающая, 3 — кнопкой, 5 — сверху,
+    /// 6 — слева, 7 — снизу, 8 — справа), отступы (0 — не задано, 1 — нет,
+    /// 2 — половина, 3 — одинарный, 4 — полтора, 5 — двойной), «через
+    /// интервал» (0 — использовать, 1 — не использовать, 2 — авто), левое поле,
+    /// ширина колонок (0 — авто, 1 — одинаковая, 2 — левая широкая, 3 — левая
+    /// самая широкая, 4 — левая узкая, 5 — левая самая узкая), выравнивание
+    /// детей (1 — нет, 2, 3, 5, 6), представление управления (0 — нет,
+    /// 1 — картинка), растяжение (-1 — не задано, 0 — false, 1 — true), цвета
+    /// (`#RRGGBB` или `style:…`; пусто — авто) и заголовок свёрнутой группы.
+    int toolTipRepresentation = 0;
+    int horizontalSpacing = 0;
+    int verticalSpacing = 0;
+    int throughAlign = 2;
+    bool showLeftMargin = true;
+    int childItemsWidth = 0;
+    int childrenAlign = 1;
+    int controlRepresentation = 0;
+    int horizontalStretch = -1;
+    int verticalStretch = -1;
+    /// Выравнивание содержимого группы: -1 — не задано, 0 — левое/верх,
+    /// 1 — центр, 2 — правое/низ.
+    int contentHorizontalAlign = -1;
+    int contentVerticalAlign = -1;
+    std::u16string groupHorizontalAlign;
+    std::u16string groupVerticalAlign;
+    std::u16string backColor;
+    std::u16string titleTextColor;
+    std::u16string collapsedTitle;
     /// Какие свойства менять.  Старые CLI-вызовы включают только четыре
     /// базовых флага; UI включает нужные ему поля явно.
     bool updateTitle = true;
@@ -49,6 +78,22 @@ struct FormItemEdit {
     bool updateColumnsCount = false;
     bool updateWidth = true;
     bool updateHeight = true;
+    bool updateToolTipRepresentation = false;
+    bool updateHorizontalSpacing = false;
+    bool updateVerticalSpacing = false;
+    bool updateThroughAlign = false;
+    bool updateShowLeftMargin = false;
+    bool updateChildItemsWidth = false;
+    bool updateChildrenAlign = false;
+    bool updateControlRepresentation = false;
+    bool updateStretch = false;
+    bool updateContentHorizontalAlign = false;
+    bool updateContentVerticalAlign = false;
+    bool updateGroupHorizontalAlign = false;
+    bool updateGroupVerticalAlign = false;
+    bool updateBackColor = false;
+    bool updateTitleTextColor = false;
+    bool updateCollapsedTitle = false;
 };
 
 struct FormItemCreate {

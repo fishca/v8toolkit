@@ -366,6 +366,102 @@ Node* findAnchor(Node& item, std::initializer_list<std::u16string_view> names) {
     return nullptr;
 }
 
+/// Слова платформенной выгрузки для свойств обычной группы — замер 8.3.27
+/// (ADR-0185).  Пустая строка означает «не задано»: тег удаляется.
+std::u16string spacingWord(int code) {
+    switch (code) {
+    case 1:
+        return u"None";
+    case 2:
+        return u"Half";
+    case 3:
+        return u"Single";
+    case 4:
+        return u"OneAndHalf";
+    case 5:
+        return u"Double";
+    default:
+        return {};
+    }
+}
+
+std::u16string throughAlignWord(int code) {
+    switch (code) {
+    case 0:
+        return u"Use";
+    case 1:
+        return u"DontUse";
+    default:
+        return {};
+    }
+}
+
+std::u16string childItemsWidthWord(int code) {
+    switch (code) {
+    case 1:
+        return u"Equal";
+    case 2:
+        return u"LeftWide";
+    case 3:
+        return u"LeftWidest";
+    case 4:
+        return u"LeftNarrow";
+    case 5:
+        return u"LeftNarrowest";
+    default:
+        return {};
+    }
+}
+
+std::u16string childrenAlignWord(int code) {
+    switch (code) {
+    case 2:
+        return u"ItemsLeftTitlesLeft";
+    case 3:
+        return u"ItemsRightTitlesLeft";
+    case 5:
+        return u"ItemsRightTitlesRight";
+    case 6:
+        return u"TitlesLeftDataAuto";
+    default:
+        return {};
+    }
+}
+
+/// Выравнивание: 0 — левое/верх, 1 — центр, 2 — правое/низ; -1 — не задано.
+std::u16string alignWord(int code, bool vertical) {
+    switch (code) {
+    case 0:
+        return vertical ? u"Top" : u"Left";
+    case 1:
+        return u"Center";
+    case 2:
+        return vertical ? u"Bottom" : u"Right";
+    default:
+        return {};
+    }
+}
+
+std::u16string toolTipRepresentationWord(int code) {    switch (code) {
+    case 1:
+        return u"None";
+    case 2:
+        return u"Balloon";
+    case 3:
+        return u"Button";
+    case 5:
+        return u"ShowTop";
+    case 6:
+        return u"ShowLeft";
+    case 7:
+        return u"ShowBottom";
+    case 8:
+        return u"ShowRight";
+    default:
+        return {};
+    }
+}
+
 } // namespace
 
 bool saveFormItemProperties(const std::filesystem::path& path,
@@ -462,6 +558,86 @@ bool saveFormItemProperties(const std::filesystem::path& path,
                              findAnchor(*item, {u"Width", u"Title", u"Group"}));
         }
     }
+    // Свойства обычной группы (ADR-0185): пишутся теми же словами, что даёт
+    // платформенная выгрузка, а значение «не задано» удаляет тег — ровно так
+    // платформа пишет только отличия от умолчаний.
+    if (edit.updateToolTipRepresentation) {
+        writeTextTag(*item, u"ToolTipRepresentation",
+                     toolTipRepresentationWord(edit.toolTipRepresentation),
+                     findAnchor(*item, {u"ReadOnly", u"Enabled", u"Title"}));
+    }
+    if (edit.updateHorizontalSpacing) {
+        writeTextTag(*item, u"HorizontalSpacing", spacingWord(edit.horizontalSpacing),
+                     findAnchor(*item, {u"VerticalSpacing", u"Behavior", u"Title"}));
+    }
+    if (edit.updateVerticalSpacing) {
+        writeTextTag(*item, u"VerticalSpacing", spacingWord(edit.verticalSpacing),
+                     findAnchor(*item, {u"HorizontalSpacing", u"Behavior", u"Title"}));
+    }
+    if (edit.updateThroughAlign) {
+        writeTextTag(*item, u"ThroughAlign", throughAlignWord(edit.throughAlign),
+                     findAnchor(*item, {u"BackColor", u"ShowLeftMargin", u"Title"}));
+    }
+    if (edit.updateShowLeftMargin) {
+        writeBooleanTag(*item, u"ShowLeftMargin", edit.showLeftMargin, true,
+                        findAnchor(*item, {u"ChildItemsWidth", u"Behavior", u"Title"}));
+    }
+    if (edit.updateChildItemsWidth) {
+        writeTextTag(*item, u"ChildItemsWidth", childItemsWidthWord(edit.childItemsWidth),
+                     findAnchor(*item, {u"ShowLeftMargin", u"Behavior", u"Title"}));
+    }
+    if (edit.updateChildrenAlign) {
+        writeTextTag(*item, u"ChildrenAlign", childrenAlignWord(edit.childrenAlign),
+                     findAnchor(*item, {u"ChildItemsWidth", u"Behavior", u"Title"}));
+    }
+    if (edit.updateControlRepresentation) {
+        writeTextTag(*item, u"ControlRepresentation",
+                     edit.controlRepresentation == 1 ? u"Picture" : std::u16string(),
+                     findAnchor(*item, {u"ChildrenAlign", u"Behavior", u"Title"}));
+    }
+    if (edit.updateStretch) {
+        if (edit.horizontalStretch < 0) {
+            removeIfPresent(*item, u"HorizontalStretch");
+        } else {
+            writeBooleanTag(*item, u"HorizontalStretch", edit.horizontalStretch == 1, false,
+                            findAnchor(*item, {u"Height", u"Width", u"Title"}));
+        }
+        if (edit.verticalStretch < 0) {
+            removeIfPresent(*item, u"VerticalStretch");
+        } else {
+            writeBooleanTag(*item, u"VerticalStretch", edit.verticalStretch == 1, false,
+                            findAnchor(*item, {u"HorizontalStretch", u"Height", u"Width", u"Title"}));
+        }
+    }
+    if (edit.updateContentHorizontalAlign) {
+        writeTextTag(*item, u"HorizontalAlign",
+                     alignWord(edit.contentHorizontalAlign, false),
+                     findAnchor(*item, {u"VerticalAlign", u"Behavior", u"Title"}));
+    }
+    if (edit.updateContentVerticalAlign) {
+        writeTextTag(*item, u"VerticalAlign", alignWord(edit.contentVerticalAlign, true),
+                     findAnchor(*item, {u"HorizontalAlign", u"Behavior", u"Title"}));
+    }
+    if (edit.updateGroupHorizontalAlign) {
+        writeTextTag(*item, u"GroupHorizontalAlign", edit.groupHorizontalAlign,
+                     findAnchor(*item, {u"GroupVerticalAlign", u"Behavior", u"Title"}));
+    }
+    if (edit.updateGroupVerticalAlign) {
+        writeTextTag(*item, u"GroupVerticalAlign", edit.groupVerticalAlign,
+                     findAnchor(*item, {u"GroupHorizontalAlign", u"Behavior", u"Title"}));
+    }
+    if (edit.updateBackColor) {
+        writeTextTag(*item, u"BackColor", edit.backColor,
+                     findAnchor(*item, {u"TitleTextColor", u"Behavior", u"Title"}));
+    }
+    if (edit.updateTitleTextColor) {
+        writeTextTag(*item, u"TitleTextColor", edit.titleTextColor,
+                     findAnchor(*item, {u"BackColor", u"Behavior", u"Title"}));
+    }
+    if (edit.updateCollapsedTitle) {
+        writeLocalizedTag(*item, u"CollapsedRepresentationTitle", edit.collapsedTitle,
+                          findAnchor(*item, {u"Collapsed", u"Behavior", u"Title"}));
+    }
 
     if (edit.updateWidth) {
         if (edit.width > 0) {
@@ -470,8 +646,7 @@ bool saveFormItemProperties(const std::filesystem::path& path,
         } else {
             removeIfPresent(*item, u"Width");
         }
-    }
-    if (edit.updateHeight) {
+    }    if (edit.updateHeight) {
         if (edit.height > 0) {
             Node* anchor = item->childLocal(u"Width");
             if (anchor == nullptr) {

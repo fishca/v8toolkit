@@ -8162,6 +8162,59 @@ bool MainWindow::updateFormItemInDatabase(const QString& catalogName,
         draft.behavior = static_cast<int>(item.behavior);
         draft.updateCollapsed = true;
         draft.collapsed = item.collapsed;
+        // Свойства записи группы из замера 8.3.27 (ADR-0185): пишутся все
+        // сразу, как и остальные свойства элемента, — иначе сохранение
+        // инспектора теряло бы значения, которых в прежней записи не было.
+        // Только у обычной группы: у страницы и группы кнопок запись иная.
+        if (item.groupKind == 5) {
+        draft.updateVisible = true;
+        draft.visible = item.visible;
+        draft.updateEnabled = true;
+        draft.enabled = item.enabled;
+        draft.updateReadOnly = true;
+        draft.readOnly = item.readOnly;
+        draft.updateWidth = true;
+        draft.width = item.widthUnits;
+        draft.updateHeight = true;
+        draft.height = item.heightUnits;
+        draft.updateStretch = true;
+        draft.horizontalStretch =
+            item.hasHorizontalStretch ? (item.horizontalStretch ? 1 : 0) : 2;
+        draft.verticalStretch = item.hasVerticalStretch ? (item.verticalStretch ? 1 : 0) : 2;
+        draft.updateHorizontalSpacing = true;
+        draft.horizontalSpacing = item.horizontalSpacing < 0 ? 0 : item.horizontalSpacing;
+        draft.updateVerticalSpacing = true;
+        draft.verticalSpacing = item.verticalSpacing < 0 ? 0 : item.verticalSpacing;
+        draft.updateHorizontalAlign = true;
+        draft.horizontalAlign =
+            item.horizontalAlign >= 0 ? item.horizontalAlign : 3;
+        draft.updateVerticalAlign = true;
+        draft.verticalAlign =
+            item.contentVerticalAlign >= 0 ? item.contentVerticalAlign : 3;
+        draft.updateGroupHorizontalAlign = true;
+        draft.groupHorizontalAlign =
+            item.groupHorizontalAlign >= 0 ? item.groupHorizontalAlign : 3;
+        draft.updateGroupVerticalAlign = true;
+        draft.groupVerticalAlign =
+            item.groupVerticalAlign >= 0 ? item.groupVerticalAlign : 3;
+        draft.updateThroughAlign = true;
+        draft.throughAlign = item.throughAlign < 0 ? 2 : item.throughAlign;
+        draft.updateShowLeftMargin = true;
+        draft.showLeftMargin = item.showLeftMargin != 0;
+        draft.updateChildItemsWidth = true;
+        draft.childItemsWidth = item.childItemsWidth < 0 ? 0 : item.childItemsWidth;
+        draft.updateChildrenAlign = true;
+        draft.childrenAlign = item.childrenAlign < 0 ? 1 : item.childrenAlign;
+        draft.updateToolTipRepresentation = true;
+        draft.toolTipRepresentation =
+            item.toolTipRepresentation < 0 ? 0 : item.toolTipRepresentation;
+        draft.updateBackColor = true;
+        draft.backColor = item.backColor;
+        draft.updateTitleTextColor = true;
+        draft.titleTextColor = item.textColor;
+        draft.updateCollapsedTitle = true;
+        draft.collapsedTitle = item.collapsedTitle;
+        }
     }
     v8::metadata::FormWriteResult result;
     if (!v8::metadata::updateFormItem(*editor, draft, &result, &failure)) {

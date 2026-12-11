@@ -4435,14 +4435,149 @@ bool setIntegerChild(TextNode& item, std::size_t index, int value) {
 }
 
 /// Свойства обычной группы в узле расположения (поле 20): что писать и чем
-/// это измерено — ADR-0184.  Значение -1 означает «не трогать».
+/// это измерено — ADR-0184 и ADR-0185.  Значение -1 означает «не трогать».
 struct FormGroupLayout {
     int orientation = -1;
     int behavior = -1;
     int representation = -1;
     int showTitle = -1;
     int collapsed = -1;
+    /// Отступ по горизонтали (пятнадцатое положение): 0 — не задано (как на
+    /// платформе по умолчанию), 1 — нет, 2 — половина, 3 — одинарный,
+    /// 4 — полтора, 5 — двойной.
+    int horizontalSpacing = -1;
+    /// Отступ по вертикали (шестнадцатое положение), нумерация та же.
+    int verticalSpacing = -1;
+    /// Выравнивание содержимого по горизонтали (семнадцатое положение):
+    /// 0 — левое, 1 — центр, 2 — правое, 3 — не задано.
+    int horizontalAlign = -1;
+    /// Выравнивание содержимого по вертикали (восемнадцатое положение):
+    /// 0 — верх, 1 — центр, 2 — низ, 3 — не задано.
+    int verticalAlign = -1;
+    /// «Через интервал» (девятнадцатое положение): 0 — использовать,
+    /// 1 — не использовать, 2 — не задано.
+    int throughAlign = -1;
+    /// Левое поле группы (тринадцатое положение): 1 — показано (умолчание),
+    /// 0 — скрыто.
+    int showLeftMargin = -1;
+    /// Ширина колонок (второе положение): 0 — не задано, 1 — одинаковая,
+    /// 2 — левая широкая, 3 — левая самая широкая, 4 — левая узкая,
+    /// 5 — левая самая узкая.
+    int childItemsWidth = -1;
+    /// Представление управления (одиннадцатое положение): 0 — не задано,
+    /// 1 — картинка; XML-загрузчик принимает только `Picture`.
+    int controlRepresentation = -1;
+    /// Выравнивание детей (двадцатое положение): 1 — нет (умолчание),
+    /// 2 — элементы слева, заголовки слева, 3 — элементы справа, заголовки
+    /// слева, 5 — элементы справа, заголовки справа, 6 — заголовки слева,
+    /// данные автоматически.  Двадцать первое положение у группы остаётся
+    /// единицей: это другое свойство, и трогать его нельзя — платформа его
+    /// значение проверяет.
+    int childrenAlign = -1;
+    /// Фон группы (девятое положение): запись цвета.
+    bool writeBackColor = false;
+    std::u16string backColor;
+    /// Заголовок свёрнутой группы (четырнадцатое положение): локализованная
+    /// запись.
+    bool writeCollapsedTitle = false;
+    std::u16string collapsedTitle;
 };
+
+/// Свойства обычной группы в самой записи элемента, вне узла расположения
+/// (ADR-0185): доступность, видимость, размеры, растяжение, цвет текста
+/// заголовка, представление подсказки и положение в родителе.  Номера
+/// положения в записи отличаются от номера поля 20: у группы имя стоит
+/// седьмым полем, а `Enabled` — одиннадцатым.
+struct FormGroupRecord {
+    int enabled = -1;
+    int readOnly = -1;
+    /// Ширина в единицах формы: 0 — не задана (десятое и одиннадцатое
+    /// положения записи после вида группы).
+    int width = -1;
+    int height = -1;
+    /// Растяжение: 0 — нет, 1 — да, 2 — не задано (платформенное умолчание).
+    int horizontalStretch = -1;
+    int verticalStretch = -1;
+    int visible = -1;
+    /// Представление подсказки: 0 — не задано, 1 — нет, 2 — всплывающая,
+    /// 3 — кнопкой, 5 — сверху, 6 — слева, 7 — снизу, 8 — справа.
+    int toolTipRepresentation = -1;
+    /// Положение группы в родителе: 0 — левое/верх, 1 — центр, 2 — правое/низ,
+    /// 3 — не задано.
+    int groupHorizontalAlign = -1;
+    int groupVerticalAlign = -1;
+    /// Цвет текста заголовка: запись цвета.
+    bool writeTitleTextColor = false;
+    std::u16string titleTextColor;
+};
+
+/// Цвет в записи формы — `{3, режим, {значение}}`.  Замер 8.3.27 (ADR-0185):
+/// режим 4 — цвет не задан (`{3,4,{0}}`), режим 0 — абсолютный цвет, причём
+/// `#123456` даёт 5649426, то есть значение упаковано как `R + G*256 +
+/// B*65536`.  Чтение знает ещё режимы 2 (`web:`) и 3 (`style:`) — ADR-0132, —
+/// но запись этих режимов замером не подтверждена и отклоняется: цвет
+/// задаётся `#RRGGBB`, а `auto` снимает значение.
+bool formColorNode(const std::u16string& text, TextNode* out, std::u16string* error) {
+    const std::u16string value = v8::base::trim(text);
+    TextNode node{TextNode::Kind::List, {}, {}};
+    node.children.push_back(TextNode{TextNode::Kind::Value, u"3", {}});
+    TextNode payload{TextNode::Kind::List, {}, {}};
+    if (value.empty() || value == u"auto" || value == u"Auto" || value == u"авто") {
+        node.children.push_back(TextNode{TextNode::Kind::Value, u"4", {}});
+        payload.children.push_back(TextNode{TextNode::Kind::Value, u"0", {}});
+        node.children.push_back(std::move(payload));
+        *out = std::move(node);
+        return true;
+    }
+    if (value.size() == 7 && value[0] == u'#') {
+        std::uint32_t packed = 0;
+        int shift = 0;
+        for (std::size_t i = 1; i < 7; i += 2) {
+            int component = 0;
+            for (std::size_t k = 0; k < 2; ++k) {
+                const char16_t ch = value[i + k];
+                int digit = -1;
+                if (ch >= u'0' && ch <= u'9') {
+                    digit = ch - u'0';
+                } else if (ch >= u'a' && ch <= u'f') {
+                    digit = ch - u'a' + 10;
+                } else if (ch >= u'A' && ch <= u'F') {
+                    digit = ch - u'A' + 10;
+                }
+                if (digit < 0) {
+                    setError(error, u"Цвет «" + value + u"» не разобран: ожидается #RRGGBB");
+                    return false;
+                }
+                component = component * 16 + digit;
+            }
+            packed |= static_cast<std::uint32_t>(component) << shift;
+            shift += 8;
+        }
+        node.children.push_back(TextNode{TextNode::Kind::Value, u"0", {}});
+        payload.children.push_back(
+            TextNode{TextNode::Kind::Value, numberText(packed), {}});
+        node.children.push_back(std::move(payload));
+        *out = std::move(node);
+        return true;
+    }
+    // `web:` и `style:` прочитались бы, но их запись в замере не участвовала:
+    // номер web-цвета и номер элемента стиля — это ссылки в таблицы
+    // платформы, и путать их с абсолютным цветом нельзя.
+    setError(error, u"Цвет «" + value +
+                       u"» не записывается: поддержаны только #RRGGBB и auto");
+    return false;
+}
+
+/// Проверка «значение из таблицы замера»: -1 — не писать, иначе 0..maximum.
+bool groupPropertyInRange(int value, int maximum, const char16_t* what,
+                          std::u16string* error) {
+    if (value < -1 || value > maximum) {
+        setError(error, std::u16string(what) + u": недопустимое значение " +
+                            numberText(static_cast<std::uint64_t>(value < 0 ? 0 : value)));
+        return false;
+    }
+    return true;
+}
 
 /// Пишет свойства группы в узел расположения.  Замер 8.3.27 дал такое
 /// соответствие: ориентация — поля 1, 22 и 27 (вертикальная — `0,0,0`,
@@ -4451,29 +4586,48 @@ struct FormGroupLayout {
 /// слабое — 2, обычное — 3); показ заголовка — поле 4 (0 скрыт, 1 показан);
 /// поведение — поля 10, 24 и 28 (обычное — `0,0,0`, сворачиваемое — `1,1,1`,
 /// всплывающее — `1,2,2`); свёрнутость — поле 12 (0 раскрыта, 1 свёрнута).
+/// Остальные свойства — замер ADR-0185: ширина колонок — 2, фон — 9,
+/// представление управления — 11, левое поле — 13, заголовок свёрнутой
+/// группы — 14, отступы — 15 и 16, выравнивание содержимого — 17 и 18,
+/// «через интервал» — 19, выравнивание детей — 20.
 bool patchFormGroupLayout(TextNode* item, const FormGroupLayout& props, std::u16string* error) {
     if (props.orientation < 0 && props.behavior < 0 && props.representation < 0 &&
-        props.showTitle < 0 && props.collapsed < 0) {
+        props.showTitle < 0 && props.collapsed < 0 && props.horizontalSpacing < 0 &&
+        props.verticalSpacing < 0 && props.horizontalAlign < 0 &&
+        props.verticalAlign < 0 && props.throughAlign < 0 && props.showLeftMargin < 0 &&
+        props.childItemsWidth < 0 && props.controlRepresentation < 0 &&
+        props.childrenAlign < 0 && !props.writeBackColor && !props.writeCollapsedTitle) {
         return true;
     }
-    if (props.orientation > 3) {
-        setError(error, u"Недопустимая ориентация группы: " +
-                            numberText(static_cast<std::uint64_t>(props.orientation)));
+    if (!groupPropertyInRange(props.orientation, 3, u"Ориентация группы", error) ||
+        !groupPropertyInRange(props.behavior, 2, u"Поведение группы", error) ||
+        !groupPropertyInRange(props.representation, 3, u"Представление группы", error) ||
+        !groupPropertyInRange(props.horizontalSpacing, 5, u"Отступ по горизонтали", error) ||
+        !groupPropertyInRange(props.verticalSpacing, 5, u"Отступ по вертикали", error) ||
+        !groupPropertyInRange(props.horizontalAlign, 3, u"Выравнивание по горизонтали", error) ||
+        !groupPropertyInRange(props.verticalAlign, 3, u"Выравнивание по вертикали", error) ||
+        !groupPropertyInRange(props.throughAlign, 2, u"«Через интервал»", error) ||
+        !groupPropertyInRange(props.childItemsWidth, 5, u"Ширина колонок группы", error) ||
+        !groupPropertyInRange(props.controlRepresentation, 1, u"Представление управления", error)) {
         return false;
     }
-    if (props.behavior > 2) {
-        setError(error, u"Недопустимое поведение группы: " +
-                            numberText(static_cast<std::uint64_t>(props.behavior)));
+    if (props.childrenAlign >= 0 && props.childrenAlign < 1) {
+        setError(error, u"Выравнивание детей: недопустимое значение 0");
         return false;
     }
-    if (props.representation > 3) {
-        setError(error, u"Недопустимое представление группы: " +
-                            numberText(static_cast<std::uint64_t>(props.representation)));
+    if (props.childrenAlign == 4 || props.childrenAlign > 6) {
+        setError(error, u"Выравнивание детей: значение " +
+                            numberText(static_cast<std::uint64_t>(props.childrenAlign)) +
+                            u" не измерено (поддержаны 1, 2, 3, 5 и 6)");
         return false;
     }
     TextNode* layout = item == nullptr ? nullptr : findFormLayoutNode(*item, u"29");
     if (layout == nullptr || layout->children.size() < 29) {
         setError(error, u"У группы нет узла расположения");
+        return false;
+    }
+    TextNode color;
+    if (props.writeBackColor && !formColorNode(props.backColor, &color, error)) {
         return false;
     }
     // Ориентация: положение 1 — «горизонтальная», 22 и 27 повторяют её с
@@ -4508,6 +4662,127 @@ bool patchFormGroupLayout(TextNode* item, const FormGroupLayout& props, std::u16
     }
     if (props.collapsed >= 0) {
         setIntegerChild(*layout, 12, props.collapsed != 0 ? 1 : 0);
+    }
+    if (props.childItemsWidth >= 0) {
+        setIntegerChild(*layout, 2, props.childItemsWidth);
+    }
+    if (props.writeBackColor) {
+        if (layout->children.size() > 9) {
+            layout->children[9] = std::move(color);
+        }
+    }
+    if (props.controlRepresentation >= 0) {
+        setIntegerChild(*layout, 11, props.controlRepresentation);
+    }
+    if (props.showLeftMargin >= 0) {
+        setIntegerChild(*layout, 13, props.showLeftMargin != 0 ? 1 : 0);
+    }
+    if (props.writeCollapsedTitle) {
+        setLocalizedText(*layout, 14, props.collapsedTitle);
+    }
+    if (props.horizontalSpacing >= 0) {
+        setIntegerChild(*layout, 15, props.horizontalSpacing);
+    }
+    if (props.verticalSpacing >= 0) {
+        setIntegerChild(*layout, 16, props.verticalSpacing);
+    }
+    if (props.horizontalAlign >= 0) {
+        setIntegerChild(*layout, 17, props.horizontalAlign);
+    }
+    if (props.verticalAlign >= 0) {
+        setIntegerChild(*layout, 18, props.verticalAlign);
+    }
+    if (props.throughAlign >= 0) {
+        setIntegerChild(*layout, 19, props.throughAlign);
+    }
+    if (props.childrenAlign >= 0) {
+        setIntegerChild(*layout, 20, props.childrenAlign);
+    }
+    return true;
+}
+
+/// Пишет свойства группы в саму запись элемента — ADR-0185.  Положения
+/// проверены по разбору payload: доступность — 10 (умолчание 1), «только
+/// чтение» — 11, ширина — 12, высота — 13, растяжение — 14 и 15 (0 — нет,
+/// 1 — да, 2 — не задано), цвет текста заголовка — 16, видимость — 22
+/// (умолчание 1), представление подсказки — 23, положение в родителе — 27 и 28
+/// (0 — левое/верх, 1 — центр, 2 — правое/низ, 3 — не задано).
+///
+/// Запись проверена только у обычной группы (вид 5): у страницы, группы
+/// страниц и группы кнопок те же положения заняты другими свойствами, поэтому
+/// для них функция отказывает, а не пишет.
+bool patchFormGroupRecord(TextNode* item, const FormGroupRecord& props, std::u16string* error) {
+    if (props.enabled < 0 && props.readOnly < 0 && props.width < 0 && props.height < 0 &&
+        props.horizontalStretch < 0 && props.verticalStretch < 0 && props.visible < 0 &&
+        props.toolTipRepresentation < 0 && props.groupHorizontalAlign < 0 &&
+        props.groupVerticalAlign < 0 && !props.writeTitleTextColor) {
+        return true;
+    }
+    if (item == nullptr || item->children.size() < 29) {
+        setError(error, u"Запись группы короче измеренной");
+        return false;
+    }
+    if (item->children.size() > 5 && item->children[5].isInteger() &&
+        item->children[5].toInteger() != 5) {
+        setError(error, u"Свойства записи поддержаны только у обычной группы: "
+                        u"у страницы и группы кнопок эти положения заняты другим");
+        return false;
+    }
+    if (!groupPropertyInRange(props.toolTipRepresentation, 8, u"Представление подсказки",
+                              error) ||
+        !groupPropertyInRange(props.groupHorizontalAlign, 3, u"Положение по горизонтали",
+                              error) ||
+        !groupPropertyInRange(props.groupVerticalAlign, 3, u"Положение по вертикали", error)) {
+        return false;
+    }
+    // Промежуточное значение 4 у представления подсказки в замере не
+    // встретилось: у платформы это «авто», которое пишется нулём.
+    if (props.toolTipRepresentation == 4) {
+        setError(error, u"Представление подсказки: значение 4 не измерено "
+                        u"(поддержаны 0, 1, 2, 3, 5, 6, 7 и 8)");
+        return false;
+    }
+    if (props.horizontalStretch > 2 || props.verticalStretch > 2) {
+        setError(error, u"Растяжение группы: ожидается 0, 1 или 2");
+        return false;
+    }
+    TextNode color;
+    if (props.writeTitleTextColor &&
+        !formColorNode(props.titleTextColor, &color, error)) {
+        return false;
+    }
+    if (props.enabled >= 0) {
+        setIntegerChild(*item, 10, props.enabled != 0 ? 1 : 0);
+    }
+    if (props.readOnly >= 0) {
+        setIntegerChild(*item, 11, props.readOnly != 0 ? 1 : 0);
+    }
+    if (props.width >= 0) {
+        setIntegerChild(*item, 12, props.width);
+    }
+    if (props.height >= 0) {
+        setIntegerChild(*item, 13, props.height);
+    }
+    if (props.horizontalStretch >= 0) {
+        setIntegerChild(*item, 14, props.horizontalStretch);
+    }
+    if (props.verticalStretch >= 0) {
+        setIntegerChild(*item, 15, props.verticalStretch);
+    }
+    if (props.writeTitleTextColor) {
+        item->children[16] = std::move(color);
+    }
+    if (props.visible >= 0) {
+        setIntegerChild(*item, 22, props.visible != 0 ? 1 : 0);
+    }
+    if (props.toolTipRepresentation >= 0) {
+        setIntegerChild(*item, 23, props.toolTipRepresentation);
+    }
+    if (props.groupHorizontalAlign >= 0) {
+        setIntegerChild(*item, 27, props.groupHorizontalAlign);
+    }
+    if (props.groupVerticalAlign >= 0) {
+        setIntegerChild(*item, 28, props.groupVerticalAlign);
     }
     return true;
 }
@@ -4662,8 +4937,58 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
             setIntegerChild(*layout, 8, draft.multiLine ? 1 : 2);
         }
     }
-    if ((draft.updateOrientation || draft.updateRepresentation || draft.updateShowTitle ||
-         draft.updateBehavior || draft.updateCollapsed) && group) {
+    if (group) {
+        // У группы ширина и высота, доступность, видимость и «только чтение»
+        // лежат в самой записи элемента, а не в узле расположения (ADR-0185).
+        FormGroupRecord record;
+        if (draft.updateEnabled) {
+            record.enabled = draft.enabled ? 1 : 0;
+        }
+        if (draft.updateVisible) {
+            record.visible = draft.visible ? 1 : 0;
+        }
+        if (draft.updateReadOnly) {
+            record.readOnly = draft.readOnly ? 1 : 0;
+        }
+        if (draft.updateWidth) {
+            record.width = draft.width > 0 ? draft.width : 0;
+        }
+        if (draft.updateHeight) {
+            record.height = draft.height > 0 ? draft.height : 0;
+        }
+        if (draft.updateStretch) {
+            record.horizontalStretch = draft.horizontalStretch;
+            record.verticalStretch = draft.verticalStretch;
+        }
+        if (draft.updateToolTipRepresentation) {
+            record.toolTipRepresentation = draft.toolTipRepresentation;
+        }
+        if (draft.updateGroupHorizontalAlign) {
+            record.groupHorizontalAlign = draft.groupHorizontalAlign;
+        }
+        if (draft.updateGroupVerticalAlign) {
+            record.groupVerticalAlign = draft.groupVerticalAlign;
+        }
+        if (draft.updateTitleTextColor) {
+            record.writeTitleTextColor = true;
+            record.titleTextColor = draft.titleTextColor;
+        }
+        if (!patchFormGroupRecord(item, record, error)) {
+            return false;
+        }
+    }
+    if (draft.updateOrientation || draft.updateRepresentation ||
+        draft.updateShowTitle || draft.updateBehavior || draft.updateCollapsed ||
+        draft.updateHorizontalSpacing || draft.updateVerticalSpacing ||
+        draft.updateHorizontalAlign || draft.updateVerticalAlign ||
+        draft.updateThroughAlign || draft.updateShowLeftMargin ||
+        draft.updateChildItemsWidth || draft.updateChildrenAlign ||
+        draft.updateControlRepresentation || draft.updateBackColor ||
+        draft.updateCollapsedTitle) {
+        if (!group) {
+            setError(error, u"«" + itemWanted + u"» — не группа: свойство группы не пишется");
+            return false;
+        }
         if (layout == nullptr) {
             setError(error, u"У группы «" + itemWanted + u"» нет узла макета");
             return false;
@@ -4684,6 +5009,41 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
         if (draft.updateCollapsed) {
             props.collapsed = draft.collapsed ? 1 : 0;
         }
+        if (draft.updateHorizontalSpacing) {
+            props.horizontalSpacing = draft.horizontalSpacing;
+        }
+        if (draft.updateVerticalSpacing) {
+            props.verticalSpacing = draft.verticalSpacing;
+        }
+        if (draft.updateHorizontalAlign) {
+            props.horizontalAlign = draft.horizontalAlign;
+        }
+        if (draft.updateVerticalAlign) {
+            props.verticalAlign = draft.verticalAlign;
+        }
+        if (draft.updateThroughAlign) {
+            props.throughAlign = draft.throughAlign;
+        }
+        if (draft.updateShowLeftMargin) {
+            props.showLeftMargin = draft.showLeftMargin ? 1 : 0;
+        }
+        if (draft.updateChildItemsWidth) {
+            props.childItemsWidth = draft.childItemsWidth;
+        }
+        if (draft.updateChildrenAlign) {
+            props.childrenAlign = draft.childrenAlign;
+        }
+        if (draft.updateControlRepresentation) {
+            props.controlRepresentation = draft.controlRepresentation;
+        }
+        if (draft.updateBackColor) {
+            props.writeBackColor = true;
+            props.backColor = draft.backColor;
+        }
+        if (draft.updateCollapsedTitle) {
+            props.writeCollapsedTitle = true;
+            props.collapsedTitle = draft.collapsedTitle;
+        }
         if (!patchFormGroupLayout(item, props, error)) {
             return false;
         }
@@ -4698,7 +5058,15 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
         !draft.updateMultiLine && !draft.updateWidth && !draft.updateHeight &&
         !draft.updateOrientation && !draft.updateRepresentation &&
         !draft.updateShowTitle && !draft.updateBehavior && !draft.updateCollapsed &&
-        !draft.updateColumnsCount) {
+        !draft.updateColumnsCount && !draft.updateHorizontalSpacing &&
+        !draft.updateVerticalSpacing && !draft.updateHorizontalAlign &&
+        !draft.updateVerticalAlign && !draft.updateGroupHorizontalAlign &&
+        !draft.updateGroupVerticalAlign && !draft.updateThroughAlign &&
+        !draft.updateShowLeftMargin && !draft.updateChildItemsWidth &&
+        !draft.updateChildrenAlign && !draft.updateControlRepresentation &&
+        !draft.updateStretch &&
+        !draft.updateToolTipRepresentation && !draft.updateBackColor &&
+        !draft.updateTitleTextColor && !draft.updateCollapsedTitle) {
         setError(error, u"Не указаны изменения элемента формы");
         return false;
     }
@@ -5968,7 +6336,35 @@ bool addFormGroup(DatabaseEditor& editor, const FormGroupDraft& draft, FormWrite
     props.representation = draft.representation;
     props.showTitle = draft.showTitle;
     props.collapsed = draft.collapsed;
+    props.horizontalSpacing = draft.horizontalSpacing;
+    props.verticalSpacing = draft.verticalSpacing;
+    props.horizontalAlign = draft.horizontalAlign;
+    props.verticalAlign = draft.verticalAlign;
+    props.throughAlign = draft.throughAlign;
+    props.showLeftMargin = draft.showLeftMargin;
+    props.childItemsWidth = draft.childItemsWidth;
+    props.childrenAlign = draft.childrenAlign;
+    props.controlRepresentation = draft.controlRepresentation;
+    props.writeBackColor = draft.writeBackColor;
+    props.backColor = draft.backColor;
+    props.writeCollapsedTitle = draft.writeCollapsedTitle;
+    props.collapsedTitle = draft.collapsedTitle;
     if (!patchFormGroupLayout(&groupNode, props, error)) {
+        return false;
+    }
+    FormGroupRecord record;
+    record.enabled = draft.enabled;
+    record.readOnly = draft.readOnly;
+    record.width = draft.width;
+    record.height = draft.height;
+    record.horizontalStretch = draft.horizontalStretch;
+    record.verticalStretch = draft.verticalStretch;
+    record.toolTipRepresentation = draft.toolTipRepresentation;
+    record.groupHorizontalAlign = draft.groupHorizontalAlign;
+    record.groupVerticalAlign = draft.groupVerticalAlign;
+    record.writeTitleTextColor = draft.writeTitleTextColor;
+    record.titleTextColor = draft.titleTextColor;
+    if (!patchFormGroupRecord(&groupNode, record, error)) {
         return false;
     }
     if (!appendToContainer(container, kGroupsCollection, groupNode, error)) {

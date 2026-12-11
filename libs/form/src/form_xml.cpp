@@ -93,8 +93,115 @@ int alignmentOf(const Node* node, std::u16string_view name) {
     return -1;
 }
 
-int intOf(const Node* node, std::u16string_view name, int fallback) {
-    const Node* child = elementChild(node, name);
+/// Отступ внутри группы: номер из записи по слову выгрузки — замер 8.3.27
+/// (ADR-0185): `None` — 1, `Half` — 2, `Single` — 3, `OneAndHalf` — 4,
+/// `Double` — 5.  -1 — тега нет.
+int spacingOf(const Node* node, std::u16string_view name) {
+    const std::u16string value = elementText(node, name);
+    if (value == u"None") {
+        return 1;
+    }
+    if (value == u"Half") {
+        return 2;
+    }
+    if (value == u"Single") {
+        return 3;
+    }
+    if (value == u"OneAndHalf") {
+        return 4;
+    }
+    if (value == u"Double") {
+        return 5;
+    }
+    return -1;
+}
+
+/// «Через интервал»: 0 — использовать, 1 — не использовать (ADR-0185).
+int throughAlignOf(const Node* node) {
+    const std::u16string value = elementText(node, u"ThroughAlign");
+    if (value == u"Use") {
+        return 0;
+    }
+    if (value == u"DontUse") {
+        return 1;
+    }
+    return -1;
+}
+
+/// Ширина колонок группы: `Equal` — 1, `LeftWide` — 2, `LeftWidest` — 3,
+/// `LeftNarrow` — 4, `LeftNarrowest` — 5 (ADR-0185).
+int childItemsWidthOf(const Node* node) {
+    const std::u16string value = elementText(node, u"ChildItemsWidth");
+    if (value == u"Equal") {
+        return 1;
+    }
+    if (value == u"LeftWide") {
+        return 2;
+    }
+    if (value == u"LeftWidest") {
+        return 3;
+    }
+    if (value == u"LeftNarrow") {
+        return 4;
+    }
+    if (value == u"LeftNarrowest") {
+        return 5;
+    }
+    return -1;
+}
+
+/// Выравнивание детей: `None` — 1, `ItemsLeftTitlesLeft` — 2,
+/// `ItemsRightTitlesLeft` — 3, `ItemsRightTitlesRight` — 5,
+/// `TitlesLeftDataAuto` — 6 (ADR-0185).
+int childrenAlignOf(const Node* node) {
+    const std::u16string value = elementText(node, u"ChildrenAlign");
+    if (value == u"None") {
+        return 1;
+    }
+    if (value == u"ItemsLeftTitlesLeft") {
+        return 2;
+    }
+    if (value == u"ItemsRightTitlesLeft") {
+        return 3;
+    }
+    if (value == u"ItemsRightTitlesRight") {
+        return 5;
+    }
+    if (value == u"TitlesLeftDataAuto") {
+        return 6;
+    }
+    return -1;
+}
+
+/// Представление подсказки: `None` — 1, `Balloon` — 2, `Button` — 3,
+/// `ShowTop` — 5, `ShowLeft` — 6, `ShowBottom` — 7, `ShowRight` — 8 (ADR-0185).
+int toolTipRepresentationOf(const Node* node) {
+    const std::u16string value = elementText(node, u"ToolTipRepresentation");
+    if (value == u"None") {
+        return 1;
+    }
+    if (value == u"Balloon") {
+        return 2;
+    }
+    if (value == u"Button") {
+        return 3;
+    }
+    if (value == u"ShowTop") {
+        return 5;
+    }
+    if (value == u"ShowLeft") {
+        return 6;
+    }
+    if (value == u"ShowBottom") {
+        return 7;
+    }
+    if (value == u"ShowRight") {
+        return 8;
+    }
+    return -1;
+}
+
+int intOf(const Node* node, std::u16string_view name, int fallback) {    const Node* child = elementChild(node, name);
     if (child == nullptr) {
         return fallback;
     }
@@ -345,6 +452,24 @@ Item parseItem(const Node* node) {
     item.horizontalAlign = alignmentOf(node, u"HorizontalAlign");
     item.backColor = elementText(node, u"BackColor");
     item.textColor = elementText(node, u"TextColor");
+    // Свойства обычной группы из записи элемента (замер 8.3.27, ADR-0185):
+    // представление подсказки, отступы, «через интервал», левое поле, ширина
+    // колонок, выравнивание детей и заголовок свёрнутой группы.  Цвет текста
+    // заголовка группы — отдельный тег, а не `TextColor` декорации.
+    item.toolTipRepresentation = toolTipRepresentationOf(node);
+    item.horizontalSpacing = spacingOf(node, u"HorizontalSpacing");
+    item.verticalSpacing = spacingOf(node, u"VerticalSpacing");
+    item.throughAlign = throughAlignOf(node);
+    item.showLeftMargin = flagOf(node, u"ShowLeftMargin");
+    item.childItemsWidth = childItemsWidthOf(node);
+    item.childrenAlign = childrenAlignOf(node);
+    if (elementText(node, u"ControlRepresentation") == u"Picture") {
+        item.controlRepresentation = 1;
+    }
+    item.collapsedTitle = elementText(node, u"CollapsedRepresentationTitle");
+    if (!elementText(node, u"TitleTextColor").empty()) {
+        item.textColor = elementText(node, u"TitleTextColor");
+    }
     item.titleDataPath = elementText(node, u"TitleDataPath");
     item.locationInCommandBar = elementText(node, u"LocationInCommandBar");
     item.hyperlink = boolOf(node, u"Hiperlink", boolOf(node, u"Hyperlink", false));

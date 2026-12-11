@@ -1415,6 +1415,65 @@ Item parseItem(const TextNode& node) {
             // на элемент стиля (`style:ИтогиФон`) или абсолютным цветом.
             // У обычной группы это заливка панели итогов.
             item.backColor = colorAt(*layout, 9);
+            // Остальные свойства узла расположения обычной группы — замер
+            // 8.3.27 (ADR-0185): ширина колонок — 2, представление управления —
+            // 11, левое поле — 13, заголовок свёрнутой группы — 14, отступы —
+            // 15 и 16, «через интервал» — 19, выравнивание детей — 20.
+            // Ноль в отступах и ширине колонок — «не задано», как и в записи
+            // платформы.
+            const int childItemsWidth = layoutInteger(*layout, 2);
+            if (childItemsWidth >= 1 && childItemsWidth <= 5) {
+                item.childItemsWidth = childItemsWidth;
+            }
+            if (layoutInteger(*layout, 11) == 1) {
+                item.controlRepresentation = 1;
+            }
+            const int leftMargin = layoutInteger(*layout, 13);
+            if (leftMargin == 0 || leftMargin == 1) {
+                item.showLeftMargin = leftMargin;
+            }
+            const TextNode* collapsedTitle = layout->child(14);
+            if (collapsedTitle != nullptr && collapsedTitle->isList()) {
+                item.collapsedTitle = localizedText(*collapsedTitle);
+            }
+            const int horizontalSpacing = layoutInteger(*layout, 15);
+            if (horizontalSpacing >= 1 && horizontalSpacing <= 5) {
+                item.horizontalSpacing = horizontalSpacing;
+            }
+            const int verticalSpacing = layoutInteger(*layout, 16);
+            if (verticalSpacing >= 1 && verticalSpacing <= 5) {
+                item.verticalSpacing = verticalSpacing;
+            }
+            const int throughAlign = layoutInteger(*layout, 19);
+            if (throughAlign >= 0 && throughAlign <= 2) {
+                item.throughAlign = throughAlign;
+            }
+            const int childrenAlign = layoutInteger(*layout, 20);
+            if (childrenAlign >= 1 && childrenAlign <= 6 && childrenAlign != 4) {
+                item.childrenAlign = childrenAlign;
+            }
+        }
+        // Доступность, «только чтение» и цвет текста заголовка стоят до
+        // счётчика детей: их смещения постоянны (ADR-0185).  Представление
+        // подсказки лежит после пар детей, поэтому считается от их числа.
+        if (nameIndex != kNoIndex) {
+            const int enabled = integerChild(node, nameIndex + 4);
+            if (enabled == 0 || enabled == 1) {
+                item.enabled = enabled != 0;
+            }
+            const int readOnly = integerChild(node, nameIndex + 5);
+            if (readOnly == 0 || readOnly == 1) {
+                item.readOnly = readOnly != 0;
+            }
+            item.textColor = colorAt(node, nameIndex + 10);
+        }
+        const int toolTipChildCount = integerChild(node, 21);
+        if (toolTipChildCount >= 0 && toolTipChildCount <= 200) {
+            const std::size_t tailShift = 2 * static_cast<std::size_t>(toolTipChildCount);
+            const int toolTip = integerChild(node, 23 + tailShift);
+            if (toolTip >= 1 && toolTip <= 8) {
+                item.toolTipRepresentation = toolTip;
+            }
         }
         readGroupGeometry(node, nameIndex, &item);
     }

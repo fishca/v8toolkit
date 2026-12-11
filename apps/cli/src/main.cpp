@@ -10525,6 +10525,505 @@ int runFormMoveFieldDb(const std::vector<std::string>& args,
 }
 
 /// «v8tool form set-item-db»: свойства любого элемента формы прямо в базе.
+/// Свойства обычной группы в параметрах командной строки: замер записи —
+/// ADR-0184 и ADR-0185.  Таблица общая для `form add-group-db` и
+/// `form set-item-db`: слова платформенной выгрузки и числа равнозначны.
+/// Значение -1 — параметр не задавали.
+struct GroupCliProperties {
+    int orientation = -1;
+    int behavior = -1;
+    int representation = -1;
+    int showTitle = -1;
+    int collapsed = -1;
+    int horizontalSpacing = -1;
+    int verticalSpacing = -1;
+    int horizontalAlign = -1;
+    int verticalAlign = -1;
+    int groupHorizontalAlign = -1;
+    int groupVerticalAlign = -1;
+    int throughAlign = -1;
+    int showLeftMargin = -1;
+    int childItemsWidth = -1;
+    int childrenAlign = -1;
+    int controlRepresentation = -1;
+    int horizontalStretch = -1;
+    int verticalStretch = -1;
+    int width = -1;
+    int height = -1;
+    int toolTipRepresentation = -1;
+    int enabled = -1;
+    int readOnly = -1;
+    int visible = -1;
+    bool writeBackColor = false;
+    std::u16string backColor;
+    bool writeTitleTextColor = false;
+    std::u16string titleTextColor;
+    bool writeCollapsedTitle = false;
+    std::u16string collapsedTitle;
+};
+
+enum class GroupOptionResult {
+    /// Параметр не относится к группе — его разбирает вызывающий.
+    Unknown,
+    /// Параметр разобран и записан в `GroupCliProperties`.
+    Applied,
+    /// Параметр наш, но значение недопустимо; текст — в `error`.
+    Failed,
+};
+
+bool groupBoolValue(const std::string& value, int* out) {
+    if (value == "true" || value == "1") {
+        *out = 1;
+        return true;
+    }
+    if (value == "false" || value == "0") {
+        *out = 0;
+        return true;
+    }
+    return false;
+}
+
+bool groupStretchValue(const std::string& value, int* out) {
+    if (groupBoolValue(value, out)) {
+        return true;
+    }
+    if (value == "auto" || value == "Auto" || value == "2") {
+        *out = 2;
+        return true;
+    }
+    return false;
+}
+
+bool groupSpacingValue(const std::string& value, int* out) {
+    if (value == "Auto" || value == "0") {
+        *out = 0;
+        return true;
+    }
+    if (value == "None" || value == "1") {
+        *out = 1;
+        return true;
+    }
+    if (value == "Half" || value == "2") {
+        *out = 2;
+        return true;
+    }
+    if (value == "Single" || value == "3") {
+        *out = 3;
+        return true;
+    }
+    if (value == "OneAndHalf" || value == "4") {
+        *out = 4;
+        return true;
+    }
+    if (value == "Double" || value == "5") {
+        *out = 5;
+        return true;
+    }
+    return false;
+}
+
+/// Выравнивание и положение: 0 — левое/верх, 1 — центр, 2 — правое/низ,
+/// 3 — не задано.
+bool groupAlignValue(const std::string& value, int* out) {
+    if (value == "Left" || value == "Top" || value == "0") {
+        *out = 0;
+        return true;
+    }
+    if (value == "Center" || value == "1") {
+        *out = 1;
+        return true;
+    }
+    if (value == "Right" || value == "Bottom" || value == "2") {
+        *out = 2;
+        return true;
+    }
+    if (value == "Auto" || value == "3") {
+        *out = 3;
+        return true;
+    }
+    return false;
+}
+
+bool groupThroughAlignValue(const std::string& value, int* out) {
+    if (value == "Use" || value == "0") {
+        *out = 0;
+        return true;
+    }
+    if (value == "DontUse" || value == "1") {
+        *out = 1;
+        return true;
+    }
+    if (value == "Auto" || value == "2") {
+        *out = 2;
+        return true;
+    }
+    return false;
+}
+
+bool groupChildItemsWidthValue(const std::string& value, int* out) {
+    if (value == "Auto" || value == "0") {
+        *out = 0;
+        return true;
+    }
+    if (value == "Equal" || value == "1") {
+        *out = 1;
+        return true;
+    }
+    if (value == "LeftWide" || value == "2") {
+        *out = 2;
+        return true;
+    }
+    if (value == "LeftWidest" || value == "3") {
+        *out = 3;
+        return true;
+    }
+    if (value == "LeftNarrow" || value == "4") {
+        *out = 4;
+        return true;
+    }
+    if (value == "LeftNarrowest" || value == "5") {
+        *out = 5;
+        return true;
+    }
+    return false;
+}
+
+bool groupChildrenAlignValue(const std::string& value, int* out) {
+    if (value == "None" || value == "1") {
+        *out = 1;
+        return true;
+    }
+    if (value == "ItemsLeftTitlesLeft" || value == "2") {
+        *out = 2;
+        return true;
+    }
+    if (value == "ItemsRightTitlesLeft" || value == "3") {
+        *out = 3;
+        return true;
+    }
+    if (value == "ItemsRightTitlesRight" || value == "5") {
+        *out = 5;
+        return true;
+    }
+    if (value == "TitlesLeftDataAuto" || value == "6") {
+        *out = 6;
+        return true;
+    }
+    return false;
+}
+
+bool groupToolTipValue(const std::string& value, int* out) {
+    if (value == "Auto" || value == "0") {
+        *out = 0;
+        return true;
+    }
+    if (value == "None" || value == "1") {
+        *out = 1;
+        return true;
+    }
+    if (value == "Balloon" || value == "2") {
+        *out = 2;
+        return true;
+    }
+    if (value == "Button" || value == "3") {
+        *out = 3;
+        return true;
+    }
+    if (value == "ShowTop" || value == "5") {
+        *out = 5;
+        return true;
+    }
+    if (value == "ShowLeft" || value == "6") {
+        *out = 6;
+        return true;
+    }
+    if (value == "ShowBottom" || value == "7") {
+        *out = 7;
+        return true;
+    }
+    if (value == "ShowRight" || value == "8") {
+        *out = 8;
+        return true;
+    }
+    return false;
+}
+
+bool groupOrientationValue(const std::string& value, int* out) {
+    if (value == "Vertical" || value == "0") {
+        *out = 0;
+        return true;
+    }
+    if (value == "Horizontal" || value == "1") {
+        *out = 1;
+        return true;
+    }
+    if (value == "AlwaysHorizontal" || value == "2") {
+        *out = 2;
+        return true;
+    }
+    if (value == "HorizontalIfPossible" || value == "3") {
+        *out = 3;
+        return true;
+    }
+    return false;
+}
+
+bool groupBehaviorValue(const std::string& value, int* out) {
+    if (value == "Usual" || value == "0") {
+        *out = 0;
+        return true;
+    }
+    if (value == "Collapsible" || value == "1") {
+        *out = 1;
+        return true;
+    }
+    if (value == "PopUp" || value == "2") {
+        *out = 2;
+        return true;
+    }
+    return false;
+}
+
+bool groupRepresentationValue(const std::string& value, int* out) {
+    if (value == "None" || value == "0") {
+        *out = 0;
+        return true;
+    }
+    if (value == "Strong" || value == "1") {
+        *out = 1;
+        return true;
+    }
+    if (value == "Weak" || value == "2") {
+        *out = 2;
+        return true;
+    }
+    if (value == "Normal" || value == "3") {
+        *out = 3;
+        return true;
+    }
+    return false;
+}
+
+/// Разбор одного параметра свойства группы: `--имя значение` (ADR-0185).
+GroupOptionResult parseGroupCliOption(const std::string& option, const std::string& value,
+                                      GroupCliProperties* out, std::u16string* error) {
+    const std::string optionName = option;
+    int number = 0;
+    if (optionName == "--orientation") {
+        if (!groupOrientationValue(value, &number)) {
+            *error = u"Для --orientation ожидается Vertical, Horizontal, "
+                     u"AlwaysHorizontal, HorizontalIfPossible или 0..3";
+            return GroupOptionResult::Failed;
+        }
+        out->orientation = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--behavior") {
+        if (!groupBehaviorValue(value, &number)) {
+            *error = u"Для --behavior ожидается Usual, Collapsible, PopUp или 0..2";
+            return GroupOptionResult::Failed;
+        }
+        out->behavior = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--representation") {
+        if (!groupRepresentationValue(value, &number)) {
+            *error = u"Для --representation ожидается None, Strong, Weak, Normal или 0..3";
+            return GroupOptionResult::Failed;
+        }
+        out->representation = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--show-title") {
+        if (!groupBoolValue(value, &number)) {
+            *error = u"Для --show-title ожидается true или false";
+            return GroupOptionResult::Failed;
+        }
+        out->showTitle = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--collapsed") {
+        if (!groupBoolValue(value, &number)) {
+            *error = u"Для --collapsed ожидается true или false";
+            return GroupOptionResult::Failed;
+        }
+        out->collapsed = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--hspacing") {
+        if (!groupSpacingValue(value, &number)) {
+            *error = u"Для --hspacing ожидается None, Half, Single, OneAndHalf, "
+                     u"Double, Auto или 0..5";
+            return GroupOptionResult::Failed;
+        }
+        out->horizontalSpacing = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--vspacing") {
+        if (!groupSpacingValue(value, &number)) {
+            *error = u"Для --vspacing ожидается None, Half, Single, OneAndHalf, "
+                     u"Double, Auto или 0..5";
+            return GroupOptionResult::Failed;
+        }
+        out->verticalSpacing = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--halign") {
+        if (!groupAlignValue(value, &number)) {
+            *error = u"Для --halign ожидается Left, Center, Right, Auto или 0..3";
+            return GroupOptionResult::Failed;
+        }
+        out->horizontalAlign = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--valign") {
+        if (!groupAlignValue(value, &number)) {
+            *error = u"Для --valign ожидается Top, Center, Bottom, Auto или 0..3";
+            return GroupOptionResult::Failed;
+        }
+        out->verticalAlign = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--group-halign") {
+        if (!groupAlignValue(value, &number)) {
+            *error = u"Для --group-halign ожидается Left, Center, Right, Auto или 0..3";
+            return GroupOptionResult::Failed;
+        }
+        out->groupHorizontalAlign = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--group-valign") {
+        if (!groupAlignValue(value, &number)) {
+            *error = u"Для --group-valign ожидается Top, Center, Bottom, Auto или 0..3";
+            return GroupOptionResult::Failed;
+        }
+        out->groupVerticalAlign = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--through-align") {
+        if (!groupThroughAlignValue(value, &number)) {
+            *error = u"Для --through-align ожидается Use, DontUse, Auto или 0..2";
+            return GroupOptionResult::Failed;
+        }
+        out->throughAlign = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--left-margin") {
+        if (!groupBoolValue(value, &number)) {
+            *error = u"Для --left-margin ожидается true или false";
+            return GroupOptionResult::Failed;
+        }
+        out->showLeftMargin = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--child-items-width") {
+        if (!groupChildItemsWidthValue(value, &number)) {
+            *error = u"Для --child-items-width ожидается Equal, LeftWide, "
+                     u"LeftWidest, LeftNarrow, LeftNarrowest, Auto или 0..5";
+            return GroupOptionResult::Failed;
+        }
+        out->childItemsWidth = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--control-representation") {
+        if (value == "Picture" || value == "1") {
+            out->controlRepresentation = 1;
+            return GroupOptionResult::Applied;
+        }
+        if (value == "None" || value == "0") {
+            out->controlRepresentation = 0;
+            return GroupOptionResult::Applied;
+        }
+        *error = u"Для --control-representation ожидается Picture или None (0..1)";
+        return GroupOptionResult::Failed;
+    }
+    if (optionName == "--children-align") {
+        if (!groupChildrenAlignValue(value, &number)) {
+            *error = u"Для --children-align ожидается None, ItemsLeftTitlesLeft, "
+                     u"ItemsRightTitlesLeft, ItemsRightTitlesRight, "
+                     u"TitlesLeftDataAuto или 1, 2, 3, 5, 6";
+            return GroupOptionResult::Failed;
+        }
+        out->childrenAlign = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--hstretch") {
+        if (!groupStretchValue(value, &number)) {
+            *error = u"Для --hstretch ожидается true, false или auto";
+            return GroupOptionResult::Failed;
+        }
+        out->horizontalStretch = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--vstretch") {
+        if (!groupStretchValue(value, &number)) {
+            *error = u"Для --vstretch ожидается true, false или auto";
+            return GroupOptionResult::Failed;
+        }
+        out->verticalStretch = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--tooltip-representation") {
+        if (!groupToolTipValue(value, &number)) {
+            *error = u"Для --tooltip-representation ожидается None, Balloon, "
+                     u"Button, ShowTop, ShowLeft, ShowBottom, ShowRight, Auto "
+                     u"или 0..3, 5..8";
+            return GroupOptionResult::Failed;
+        }
+        out->toolTipRepresentation = number;
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--enabled" || optionName == "--read-only" || optionName == "--visible") {
+        if (!groupBoolValue(value, &number)) {
+            *error = u"Для " + v8::base::fromUtf8(optionName) + u" ожидается true или false";
+            return GroupOptionResult::Failed;
+        }
+        if (optionName == "--enabled") {
+            out->enabled = number;
+        } else if (optionName == "--read-only") {
+            out->readOnly = number;
+        } else {
+            out->visible = number;
+        }
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--width" || optionName == "--height") {
+        int parsed = 0;
+        try {
+            parsed = std::stoi(value);
+        } catch (...) {
+            *error = u"Для " + v8::base::fromUtf8(optionName) + u" ожидается число";
+            return GroupOptionResult::Failed;
+        }
+        if (parsed < 0) {
+            *error = u"Для " + v8::base::fromUtf8(optionName) + u" ожидается число не меньше нуля";
+            return GroupOptionResult::Failed;
+        }
+        if (optionName == "--width") {
+            out->width = parsed;
+        } else {
+            out->height = parsed;
+        }
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--back-color") {
+        out->writeBackColor = true;
+        out->backColor = v8::base::fromUtf8(value);
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--title-text-color") {
+        out->writeTitleTextColor = true;
+        out->titleTextColor = v8::base::fromUtf8(value);
+        return GroupOptionResult::Applied;
+    }
+    if (optionName == "--collapsed-title") {
+        out->writeCollapsedTitle = true;
+        out->collapsedTitle = v8::base::fromUtf8(value);
+        return GroupOptionResult::Applied;
+    }
+    return GroupOptionResult::Unknown;
+}
+
 int runFormSetItemDb(const std::vector<std::string>& args,
                      const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 7 || paths.size() < 7) {
@@ -10533,9 +11032,16 @@ int runFormSetItemDb(const std::vector<std::string>& args,
                    u"[--visible true|false] [--enabled true|false] "
                    u"[--read-only true|false] [--multi-line true|false] "
                    u"[--title-location 0..5] [--width N] [--height N] "
-                   u"[--show-title true|false] [--orientation 0|1] "
+                   u"[--show-title true|false] [--orientation 0..3] "
                    u"[--representation 0..3] [--behavior 0..2] "
-                   u"[--collapsed true|false] [--apply]");
+                   u"[--collapsed true|false] [--hspacing 0..5] [--vspacing 0..5] "
+                   u"[--halign 0..3] [--valign 0..3] [--group-halign 0..3] "
+                   u"[--group-valign 0..3] [--through-align 0..2] "
+                   u"[--left-margin true|false] [--child-items-width 0..5] "
+                   u"[--children-align 1,2,3,5,6] [--hstretch true|false|auto] "
+                   u"[--vstretch true|false|auto] [--tooltip-representation 0..3,5..8] "
+                   u"[--back-color #RRGGBB|auto] [--title-text-color #RRGGBB|auto] "
+                   u"[--collapsed-title текст] [--apply]");
         return 2;
     }
     v8::metadata::FormItemUpdate draft;
@@ -10562,6 +11068,8 @@ int runFormSetItemDb(const std::vector<std::string>& args,
             return false;
         }
     };
+    GroupCliProperties groupProps;
+    std::u16string optionError;
     for (std::size_t i = 7; i < args.size(); ++i) {
         const std::string& option = args[i];
         if (option == "--apply") {
@@ -10579,86 +11087,140 @@ int runFormSetItemDb(const std::vector<std::string>& args,
         } else if (option == "--tooltip") {
             draft.tooltip = v8::base::fromUtf8(value);
             draft.updateTooltip = true;
-        } else if (option == "--visible") {
-            if (!parseBool(value, &draft.visible)) {
-                printError(u"Для --visible ожидается true или false");
-                return 2;
-            }
-            draft.updateVisible = true;
-        } else if (option == "--enabled") {
-            if (!parseBool(value, &draft.enabled)) {
-                printError(u"Для --enabled ожидается true или false");
-                return 2;
-            }
-            draft.updateEnabled = true;
-        } else if (option == "--read-only") {
-            if (!parseBool(value, &draft.readOnly)) {
-                printError(u"Для --read-only ожидается true или false");
-                return 2;
-            }
-            draft.updateReadOnly = true;
-        } else if (option == "--show-title") {
-            if (!parseBool(value, &draft.showTitle)) {
-                printError(u"Для --show-title ожидается true или false");
-                return 2;
-            }
-            draft.updateShowTitle = true;
         } else if (option == "--multi-line") {
             if (!parseBool(value, &draft.multiLine)) {
                 printError(u"Для --multi-line ожидается true или false");
                 return 2;
             }
             draft.updateMultiLine = true;
-        } else if (option == "--collapsed") {
-            if (!parseBool(value, &draft.collapsed)) {
-                printError(u"Для --collapsed ожидается true или false");
-                return 2;
-            }
-            draft.updateCollapsed = true;
         } else if (option == "--title-location") {
             if (!parseInt(value, &draft.titleLocation)) {
                 printError(u"Для --title-location ожидается число 0..5");
                 return 2;
             }
             draft.updateTitleLocation = true;
-        } else if (option == "--width") {
-            if (!parseInt(value, &draft.width)) {
-                printError(u"Для --width ожидается число");
-                return 2;
-            }
-            draft.updateWidth = true;
-        } else if (option == "--height") {
-            if (!parseInt(value, &draft.height)) {
-                printError(u"Для --height ожидается число");
-                return 2;
-            }
-            draft.updateHeight = true;
-        } else if (option == "--orientation") {
-            if (!parseInt(value, &draft.orientation) || draft.orientation < 0 ||
-                draft.orientation > 3) {
-                printError(u"Для --orientation ожидается 0..3 "
-                           u"(0 — вертикальная, 1 — горизонтальная, "
-                           u"2 — всегда горизонтальная, 3 — если помещается)");
-                return 2;
-            }
-            draft.updateOrientation = true;
-        } else if (option == "--representation") {
-            if (!parseInt(value, &draft.representation) || draft.representation < 0 ||
-                draft.representation > 3) {
-                printError(u"Для --representation ожидается 0..3");
-                return 2;
-            }
-            draft.updateRepresentation = true;
-        } else if (option == "--behavior") {
-            if (!parseInt(value, &draft.behavior) || draft.behavior < 0 || draft.behavior > 2) {
-                printError(u"Для --behavior ожидается 0..2");
-                return 2;
-            }
-            draft.updateBehavior = true;
         } else {
-            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(option));
-            return 2;
+            // Остальные свойства — общая таблица группы (ADR-0185).
+            const GroupOptionResult parsed =
+                parseGroupCliOption(option, value, &groupProps, &optionError);
+            if (parsed == GroupOptionResult::Failed) {
+                printError(optionError);
+                return 2;
+            }
+            if (parsed == GroupOptionResult::Unknown) {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(option));
+                return 2;
+            }
         }
+    }
+    if (groupProps.orientation >= 0) {
+        draft.updateOrientation = true;
+        draft.orientation = groupProps.orientation;
+    }
+    if (groupProps.behavior >= 0) {
+        draft.updateBehavior = true;
+        draft.behavior = groupProps.behavior;
+    }
+    if (groupProps.representation >= 0) {
+        draft.updateRepresentation = true;
+        draft.representation = groupProps.representation;
+    }
+    if (groupProps.showTitle >= 0) {
+        draft.updateShowTitle = true;
+        draft.showTitle = groupProps.showTitle != 0;
+    }
+    if (groupProps.collapsed >= 0) {
+        draft.updateCollapsed = true;
+        draft.collapsed = groupProps.collapsed != 0;
+    }
+    if (groupProps.horizontalSpacing >= 0) {
+        draft.updateHorizontalSpacing = true;
+        draft.horizontalSpacing = groupProps.horizontalSpacing;
+    }
+    if (groupProps.verticalSpacing >= 0) {
+        draft.updateVerticalSpacing = true;
+        draft.verticalSpacing = groupProps.verticalSpacing;
+    }
+    if (groupProps.horizontalAlign >= 0) {
+        draft.updateHorizontalAlign = true;
+        draft.horizontalAlign = groupProps.horizontalAlign;
+    }
+    if (groupProps.verticalAlign >= 0) {
+        draft.updateVerticalAlign = true;
+        draft.verticalAlign = groupProps.verticalAlign;
+    }
+    if (groupProps.groupHorizontalAlign >= 0) {
+        draft.updateGroupHorizontalAlign = true;
+        draft.groupHorizontalAlign = groupProps.groupHorizontalAlign;
+    }
+    if (groupProps.groupVerticalAlign >= 0) {
+        draft.updateGroupVerticalAlign = true;
+        draft.groupVerticalAlign = groupProps.groupVerticalAlign;
+    }
+    if (groupProps.throughAlign >= 0) {
+        draft.updateThroughAlign = true;
+        draft.throughAlign = groupProps.throughAlign;
+    }
+    if (groupProps.showLeftMargin >= 0) {
+        draft.updateShowLeftMargin = true;
+        draft.showLeftMargin = groupProps.showLeftMargin != 0;
+    }
+    if (groupProps.childItemsWidth >= 0) {
+        draft.updateChildItemsWidth = true;
+        draft.childItemsWidth = groupProps.childItemsWidth;
+    }
+    if (groupProps.childrenAlign >= 0) {
+        draft.updateChildrenAlign = true;
+        draft.childrenAlign = groupProps.childrenAlign;
+    }
+    if (groupProps.controlRepresentation >= 0) {
+        draft.updateControlRepresentation = true;
+        draft.controlRepresentation = groupProps.controlRepresentation;
+    }
+    if (groupProps.horizontalStretch >= 0 || groupProps.verticalStretch >= 0) {
+        draft.updateStretch = true;
+        if (groupProps.horizontalStretch >= 0) {
+            draft.horizontalStretch = groupProps.horizontalStretch;
+        }
+        if (groupProps.verticalStretch >= 0) {
+            draft.verticalStretch = groupProps.verticalStretch;
+        }
+    }
+    if (groupProps.toolTipRepresentation >= 0) {
+        draft.updateToolTipRepresentation = true;
+        draft.toolTipRepresentation = groupProps.toolTipRepresentation;
+    }
+    if (groupProps.enabled >= 0) {
+        draft.updateEnabled = true;
+        draft.enabled = groupProps.enabled != 0;
+    }
+    if (groupProps.readOnly >= 0) {
+        draft.updateReadOnly = true;
+        draft.readOnly = groupProps.readOnly != 0;
+    }
+    if (groupProps.visible >= 0) {
+        draft.updateVisible = true;
+        draft.visible = groupProps.visible != 0;
+    }
+    if (groupProps.width >= 0) {
+        draft.updateWidth = true;
+        draft.width = groupProps.width;
+    }
+    if (groupProps.height >= 0) {
+        draft.updateHeight = true;
+        draft.height = groupProps.height;
+    }
+    if (groupProps.writeBackColor) {
+        draft.updateBackColor = true;
+        draft.backColor = groupProps.backColor;
+    }
+    if (groupProps.writeTitleTextColor) {
+        draft.updateTitleTextColor = true;
+        draft.titleTextColor = groupProps.titleTextColor;
+    }
+    if (groupProps.writeCollapsedTitle) {
+        draft.updateCollapsedTitle = true;
+        draft.collapsedTitle = groupProps.collapsedTitle;
     }
     v8::storage::WriteOptions options;
     std::u16string error;
@@ -11146,7 +11708,20 @@ int runFormAddGroupDb(const std::vector<std::string>& args,
                    u"[--orientation Vertical|Horizontal|AlwaysHorizontal|HorizontalIfPossible] "
                    u"[--behavior Usual|Collapsible|PopUp] "
                    u"[--representation None|Strong|Weak|Normal] "
-                   u"[--show-title true|false] [--collapsed true|false] [--apply]");
+                   u"[--show-title true|false] [--collapsed true|false] "
+                   u"[--hspacing None|Half|Single|OneAndHalf|Double] "
+                   u"[--vspacing ...] [--halign Left|Center|Right|Auto] "
+                   u"[--valign Top|Center|Bottom|Auto] [--group-halign ...] "
+                   u"[--group-valign ...] [--through-align Use|DontUse|Auto] "
+                   u"[--left-margin true|false] "
+                   u"[--child-items-width Equal|LeftWide|LeftWidest|LeftNarrow|LeftNarrowest] "
+                   u"[--children-align None|ItemsLeftTitlesLeft|ItemsRightTitlesLeft|"
+                   u"ItemsRightTitlesRight|TitlesLeftDataAuto] "
+                   u"[--hstretch true|false|auto] [--vstretch true|false|auto] "
+                   u"[--enabled true|false] [--read-only true|false] "
+                   u"[--tooltip-representation None|Balloon|Button|ShowTop|ShowLeft|"
+                   u"ShowBottom|ShowRight|Auto] [--back-color #RRGGBB|auto] "
+                   u"[--title-text-color #RRGGBB|auto] [--collapsed-title текст] [--apply]");
         return 2;
     }
     v8::metadata::FormGroupDraft draft;
@@ -11154,71 +11729,65 @@ int runFormAddGroupDb(const std::vector<std::string>& args,
     draft.form = v8::base::fromUtf8(args[5]);
     draft.name = v8::base::fromUtf8(args[6]);
     bool apply = false;
-    // Слова платформенной выгрузки и числа 0..3 равнозначны: так же устроены
-    // `form set-item-db` (числа) и правка Form.xml (слова).
-    auto parseOrientation = [](const std::string& value, int* out) {
-        if (value == "Vertical" || value == "0") { *out = 0; return true; }
-        if (value == "Horizontal" || value == "1") { *out = 1; return true; }
-        if (value == "AlwaysHorizontal" || value == "2") { *out = 2; return true; }
-        if (value == "HorizontalIfPossible" || value == "3") { *out = 3; return true; }
-        return false;
-    };
-    auto parseBehavior = [](const std::string& value, int* out) {
-        if (value == "Usual" || value == "0") { *out = 0; return true; }
-        if (value == "Collapsible" || value == "1") { *out = 1; return true; }
-        if (value == "PopUp" || value == "2") { *out = 2; return true; }
-        return false;
-    };
-    auto parseRepresentation = [](const std::string& value, int* out) {
-        if (value == "None" || value == "0") { *out = 0; return true; }
-        if (value == "Strong" || value == "1") { *out = 1; return true; }
-        if (value == "Weak" || value == "2") { *out = 2; return true; }
-        if (value == "Normal" || value == "3") { *out = 3; return true; }
-        return false;
-    };
+    GroupCliProperties groupProps;
+    std::u16string optionError;
     for (std::size_t i = 7; i < args.size(); ++i) {
-        if (args[i] == "--title" && i + 1 < args.size()) {
-            draft.title = v8::base::fromUtf8(args[++i]);
-            continue;
-        }
-        if (args[i] == "--orientation" && i + 1 < args.size()) {
-            if (!parseOrientation(args[++i], &draft.orientation)) {
-                printError(u"Для --orientation ожидается Vertical, Horizontal, "
-                           u"AlwaysHorizontal, HorizontalIfPossible или 0..3");
-                return 2;
-            }
-            continue;
-        }
-        if (args[i] == "--behavior" && i + 1 < args.size()) {
-            if (!parseBehavior(args[++i], &draft.behavior)) {
-                printError(u"Для --behavior ожидается Usual, Collapsible, PopUp или 0..2");
-                return 2;
-            }
-            continue;
-        }
-        if (args[i] == "--representation" && i + 1 < args.size()) {
-            if (!parseRepresentation(args[++i], &draft.representation)) {
-                printError(u"Для --representation ожидается None, Strong, Weak, "
-                           u"Normal или 0..3");
-                return 2;
-            }
-            continue;
-        }
-        if (args[i] == "--show-title" && i + 1 < args.size()) {
-            draft.showTitle = (args[++i] == "true" || args[i] == "1") ? 1 : 0;
-            continue;
-        }
-        if (args[i] == "--collapsed" && i + 1 < args.size()) {
-            draft.collapsed = (args[++i] == "true" || args[i] == "1") ? 1 : 0;
-            continue;
-        }
         if (args[i] == "--apply") {
             apply = true;
             continue;
         }
-        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
-        return 2;
+        if (args[i] == "--title" && i + 1 < args.size()) {
+            draft.title = v8::base::fromUtf8(args[++i]);
+            continue;
+        }
+        if (i + 1 >= args.size()) {
+            printError(u"Не хватает значения для " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+        const std::string option = args[i];
+        const std::string value = args[++i];
+        const GroupOptionResult parsed =
+            parseGroupCliOption(option, value, &groupProps, &optionError);
+        if (parsed == GroupOptionResult::Failed) {
+            printError(optionError);
+            return 2;
+        }
+        if (parsed == GroupOptionResult::Unknown) {
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(option));
+            return 2;
+        }
     }
+    if (groupProps.orientation >= 0) {
+        draft.orientation = groupProps.orientation;
+    }
+    draft.behavior = groupProps.behavior;
+    draft.representation = groupProps.representation;
+    draft.showTitle = groupProps.showTitle;
+    draft.collapsed = groupProps.collapsed;
+    draft.horizontalSpacing = groupProps.horizontalSpacing;
+    draft.verticalSpacing = groupProps.verticalSpacing;
+    draft.horizontalAlign = groupProps.horizontalAlign;
+    draft.verticalAlign = groupProps.verticalAlign;
+    draft.groupHorizontalAlign = groupProps.groupHorizontalAlign;
+    draft.groupVerticalAlign = groupProps.groupVerticalAlign;
+    draft.throughAlign = groupProps.throughAlign;
+    draft.showLeftMargin = groupProps.showLeftMargin;
+    draft.childItemsWidth = groupProps.childItemsWidth;
+    draft.childrenAlign = groupProps.childrenAlign;
+    draft.controlRepresentation = groupProps.controlRepresentation;
+    draft.horizontalStretch = groupProps.horizontalStretch;
+    draft.verticalStretch = groupProps.verticalStretch;
+    draft.width = groupProps.width;
+    draft.height = groupProps.height;
+    draft.toolTipRepresentation = groupProps.toolTipRepresentation;
+    draft.enabled = groupProps.enabled;
+    draft.readOnly = groupProps.readOnly;
+    draft.writeBackColor = groupProps.writeBackColor;
+    draft.backColor = groupProps.backColor;
+    draft.writeTitleTextColor = groupProps.writeTitleTextColor;
+    draft.titleTextColor = groupProps.titleTextColor;
+    draft.writeCollapsedTitle = groupProps.writeCollapsedTitle;
+    draft.collapsedTitle = groupProps.collapsedTitle;
     v8::storage::WriteOptions options;
     std::u16string error;
     const std::unique_ptr<v8::storage::DatabaseEditor> editor =
