@@ -7,6 +7,7 @@
 #include "form_field_dialog.h"
 #include "form_group_dialog.h"
 #include "form_button_dialog.h"
+#include "form_decoration_dialog.h"
 #include "object_inspector.h"
 
 #include <algorithm>
@@ -1411,6 +1412,10 @@ void FormView::setAddButtonHandler(std::function<void(const NewButton&)> handler
     addButtonHandler_ = std::move(handler);
 }
 
+void FormView::setAddDecorationHandler(std::function<void(const NewDecoration&)> handler) {
+    addDecorationHandler_ = std::move(handler);
+}
+
 void FormView::setRemoveItemHandler(std::function<bool(const QString&, QString*)> handler) {
     removeItemHandler_ = std::move(handler);
 }
@@ -1620,6 +1625,33 @@ void FormView::addButtonToForm() {
                               QFileInfo(QString::fromStdString(result.backup)).fileName()));
 }
 
+void FormView::addDecorationToForm() {
+    // Надпись есть только в форме из базы: у XML-выгрузки нет ни писателя
+    // декораций, ни замеренной записи (ADR-0179).
+    if (addDecorationHandler_ == nullptr) {
+        return;
+    }
+    FormDecorationDialog dialog(this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const QString name = dialog.decorationName();
+    if (name.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Новая надпись"),
+                             QStringLiteral("Укажите имя надписи."));
+        return;
+    }
+    NewDecoration request;
+    request.name = name;
+    request.title = dialog.decorationTitle();
+    // Выбранная группа (или страница) — контейнер надписи; любой другой
+    // элемент оставляет надпись на верхнем уровне формы.
+    if (selectedItem_ != nullptr && selectedItem_->type == v8::form::ItemType::Group) {
+        request.container = toQString(selectedItem_->name);
+    }
+    addDecorationHandler_(request);
+}
+
 void FormView::removeSelectedItem() {
     if (selectedItem_ == nullptr || selectedItem_->id.empty()) {
         return;
@@ -1771,6 +1803,11 @@ void FormView::showStructureMenu(const QPoint& position) {
     QAction* addButton = menu.addAction(QStringLiteral("Добавить кнопку…"));
     addButton->setEnabled(canAddButton);
     connect(addButton, &QAction::triggered, this, [this] { addButtonToForm(); });
+    // Надпись пишется только в форму из базы: контейнер — выбранная группа
+    // или страница, иначе верхний уровень (ADR-0179).
+    QAction* addDecoration = menu.addAction(QStringLiteral("Добавить надпись…"));
+    addDecoration->setEnabled(!xmlSource && addDecorationHandler_ != nullptr);
+    connect(addDecoration, &QAction::triggered, this, [this] { addDecorationToForm(); });
     menu.addSeparator();
 
     QAction* properties = menu.addAction(QStringLiteral("Свойства"));

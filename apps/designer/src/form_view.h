@@ -139,6 +139,17 @@ public:
     };
     void setAddButtonHandler(std::function<void(const NewButton&)> handler);
 
+    /// Надпись формы из базы: запись декорации снята с платформы 8.3.27, и
+    /// контейнер выбирает дерево — группа кладёт надпись внутрь себя, любой
+    /// другой элемент оставляет её на верхнем уровне (ADR-0179).
+    struct NewDecoration {
+        QString name;
+        QString title;
+        /// Пусто — верхний уровень формы.
+        QString container;
+    };
+    void setAddDecorationHandler(std::function<void(const NewDecoration&)> handler);
+
     /// Удаление и порядок элемента формы из базы.  Обработчик получает имя
     /// элемента и возвращает false с текстом ошибки; открытую вкладку после
     /// правки перечитывает MainWindow, поэтому элемент передаётся именем, а
@@ -179,6 +190,7 @@ private:
     void addFieldToForm();
     void addGroupToForm();
     void addButtonToForm();
+    void addDecorationToForm();
     void removeSelectedItem();
     void moveSelectedItem(int offset);
     /// Правка элемента формы из дерева: контекстное меню правой кнопкой,
@@ -306,6 +318,7 @@ private:
     std::function<void(const QString&)> addFieldHandler_;
     std::function<void(const QString&)> addGroupHandler_;
     std::function<void(const NewButton&)> addButtonHandler_;
+    std::function<void(const NewDecoration&)> addDecorationHandler_;
     std::function<bool(const QString&, QString*)> removeItemHandler_;
     std::function<bool(const QString&, int, QString*)> moveItemHandler_;
     std::function<bool(const v8::form::Item&, QString*)> saveItemHandler_;

@@ -8863,6 +8863,79 @@ bool MainWindow::writeButtonToFormInDatabase(const QString& catalogName,
     return true;
 }
 
+bool MainWindow::writeDecorationToFormInDatabase(const QString& catalogName,
+                                                 const QString& formName, const QString& name,
+                                                 const QString& title, const QString& container,
+                                                 QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("База не открыта.");
+        }
+        return false;
+    }
+    if (name.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Укажите имя надписи.");
+        }
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось определить файл базы.");
+        }
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::FormDecorationDraft draft;
+    draft.catalog = catalogName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.name = name.trimmed().toStdU16String();
+    draft.title = title.trimmed().toStdU16String();
+    draft.group = container.trimmed().toStdU16String();
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::addFormDecoration(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось применить изменение:\n%1")
+                         .arg(toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    refreshOpenFormView(result.uuid, formName, toQString(draft.name));
+    appendOutput(QStringLiteral("В форму «%1» добавлена надпись «%2»")
+                     .arg(formName, toQString(draft.name)));
+    return true;
+}
+
 bool MainWindow::removeFormItemFromDatabase(const QString& catalogName,
                                             const QString& formName, const QString& itemName,
                                             QString* error) {
@@ -9017,6 +9090,19 @@ bool MainWindow::addFormButtonByName(const QString& objectName, const QString& f
                          .arg(buttonName, error));
         qWarning("v8designer: кнопка «%s» не добавлена в форму «%s»: %s",
                  qUtf8Printable(buttonName), qUtf8Printable(formName), qUtf8Printable(error));
+        return false;
+    }
+    return true;
+}
+
+bool MainWindow::addFormDecorationByName(const QString& objectName, const QString& formName,
+                                         const QString& name, const QString& title,
+                                         const QString& container) {
+    QString error;
+    if (!writeDecorationToFormInDatabase(objectName, formName, name, title, container, &error)) {
+        appendOutput(QStringLiteral("Не удалось добавить надпись «%1»: %2").arg(name, error));
+        qWarning("v8designer: надпись «%s» не добавлена в форму «%s»: %s",
+                 qUtf8Printable(name), qUtf8Printable(formName), qUtf8Printable(error));
         return false;
     }
     return true;
@@ -9871,6 +9957,18 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
                 QMessageBox::warning(this, QStringLiteral("Новая кнопка"), error);
             }
         });
+        // Надпись: контейнер выбирает дерево — группа или страница кладут её
+        // внутрь себя, любой другой элемент оставляет на верхнем уровне
+        // (ADR-0179).
+        view->setAddDecorationHandler(
+            [this, ownerName, formName](const FormView::NewDecoration& decoration) {
+                QString error;
+                if (!writeDecorationToFormInDatabase(ownerName, formName, decoration.name,
+                                                     decoration.title, decoration.container,
+                                                     &error)) {
+                    QMessageBox::warning(this, QStringLiteral("Новая надпись"), error);
+                }
+            });
         view->setRemoveItemHandler(
             [this, ownerName, formName](const QString& item, QString* error) {
                 return removeFormItemFromDatabase(ownerName, formName, item, error);

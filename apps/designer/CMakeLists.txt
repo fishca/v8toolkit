@@ -105,6 +105,7 @@ qt_add_executable(v8designer
     src/form_field_dialog.cpp
     src/form_group_dialog.cpp
     src/form_button_dialog.cpp
+  src/form_decoration_dialog.cpp
     src/form_create_dialog.cpp
     src/session_parameter_dialog.cpp
     src/common_attribute_dialog.cpp
@@ -137,6 +138,7 @@ qt_add_executable(v8designer
     src/form_field_dialog.h
     src/form_group_dialog.h
     src/form_button_dialog.h
+  src/form_decoration_dialog.h
     src/form_create_dialog.h
     src/session_parameter_dialog.h
     src/common_attribute_dialog.h

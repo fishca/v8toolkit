@@ -30,6 +30,7 @@
 #include <QTreeWidgetItem>
 
 #include "catalog_attribute_dialog.h"
+#include "form_decoration_dialog.h"
 #include "form_field_dialog.h"
 #include "formdesign/form_designer.h"
 #include "formdesign/form_inspector.h"
@@ -530,6 +531,28 @@ int main(int argc, char** argv) {
                                         arguments.at(formAddButtonIndex + 2),
                                         arguments.at(formAddButtonIndex + 3), optional(4),
                                         optional(5), optional(6))) {
+            catalogFailed = true;
+        }
+    }
+
+    // `--form-add-decoration <объект> <форма> <надпись> [<заголовок>]
+    // [<контейнер>]`: надпись тем же писателем, что пункт «Добавить надпись…»
+    // у формы из базы; контейнер — группа или страница, пусто — верхний
+    // уровень (ADR-0179).
+    const int formAddDecorationIndex =
+        arguments.indexOf(QStringLiteral("--form-add-decoration"));
+    if (formAddDecorationIndex >= 0 && formAddDecorationIndex + 3 < arguments.size()) {
+        const auto optional = [&arguments, formAddDecorationIndex](int offset) {
+            if (formAddDecorationIndex + offset >= arguments.size()) {
+                return QString();
+            }
+            const QString value = arguments.at(formAddDecorationIndex + offset);
+            return value.startsWith(QStringLiteral("--")) ? QString() : value;
+        };
+        if (!window.addFormDecorationByName(
+                arguments.at(formAddDecorationIndex + 1),
+                arguments.at(formAddDecorationIndex + 2),
+                arguments.at(formAddDecorationIndex + 3), optional(4), optional(5))) {
             catalogFailed = true;
         }
     }
@@ -1052,6 +1075,9 @@ int main(int argc, char** argv) {
                                        QStringLiteral("Артикул"),
                                        QStringLiteral("Уникальный код товара"));
                 dialog = attribute;
+            } else if (dialogName == QStringLiteral("decoration")) {
+                // Диалог надписи формы из базы: имя и текст (ADR-0179).
+                dialog = new FormDecorationDialog(&window);
             } else if (dialogName == QStringLiteral("field")) {
                 dialog = new FormFieldDialog(&window);
             } else if (dialogName == QStringLiteral("template")) {

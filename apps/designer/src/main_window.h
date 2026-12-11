@@ -233,6 +233,10 @@ public:
                               const QString& itemName);
     bool moveFormItemByName(const QString& objectName, const QString& formName,
                             const QString& itemName, bool up);
+    /// Smoke-путь надписи формы (`--form-add-decoration`).
+    bool addFormDecorationByName(const QString& objectName, const QString& formName,
+                                 const QString& name, const QString& title,
+                                 const QString& container);
 
     /// Smoke-путь: создать графу журнала (`--add-journal-column`).
     bool addDocumentJournalColumnByName(const QString& journal, const QString& name,
@@ -585,6 +589,11 @@ private:
                                      const QString& name, const QString& title,
                                      const QString& command, const QString& action,
                                      QString* error);
+    /// Надпись формы из базы: тот же путь, что у кнопки, но контейнер
+    /// выбирает дерево — группа кладёт надпись внутрь себя (ADR-0179).
+    bool writeDecorationToFormInDatabase(const QString& objectName, const QString& formName,
+                                         const QString& name, const QString& title,
+                                         const QString& container, QString* error);
     /// Удаление и порядок элемента формы из базы (ADR-0177): их вызывают
     /// дерево структуры формы (ADR-0178) и smoke-пути `--form-remove-item`/
     /// `--form-move-item`.  Открытая вкладка перечитывается внутри.
