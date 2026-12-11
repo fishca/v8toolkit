@@ -951,3 +951,42 @@ V8_TEST(mxl_edit_grouping_level_rule) {
     v8::mxl::recomputeGroupingLevels(&disjoint);
     CHECK_EQ(disjoint.at(1).level, 0);
 }
+
+/// Группировки колонок: тот же блок корня (`hg`), что у строк (`vg`), и та же
+/// правка — порядок по началу, уровень по пересечениям, свёрнутость в файле
+/// (ADR-0175, продолжение).  В макетах БП такие блоки не встречались, поэтому
+/// проверка идёт на синтетическом листе.
+V8_TEST(mxl_edit_column_groupings_edit_and_roundtrip) {
+    v8::mxl::EditSession session = createGrid(3, 8);
+    std::u16string error;
+    CHECK(session.addColumnGrouping(1, 3, u"Блок", true, &error));
+    CHECK(session.addColumnGrouping(0, 4, u"Весь", false, &error));
+    CHECK_EQ(session.document().columnGroupings.size(), 2u);
+    if (session.document().columnGroupings.size() == 2u) {
+        CHECK_EQ(session.document().columnGroupings.at(0).begin, 0);
+        CHECK_EQ(session.document().columnGroupings.at(0).level, 0);
+        CHECK_EQ(session.document().columnGroupings.at(0).title, u"Весь");
+        CHECK(!session.document().columnGroupings.at(0).expanded);
+        CHECK_EQ(session.document().columnGroupings.at(1).begin, 1);
+        CHECK_EQ(session.document().columnGroupings.at(1).level, 1);
+        CHECK_EQ(session.document().columnGroupings.at(1).title, u"Блок");
+    }
+    CHECK(session.setColumnGroupingExpanded(1, false, &error));
+    CHECK(!session.document().columnGroupings.at(1).expanded);
+
+    // Запись и повторное чтение: `hg` переносится вместе с заголовком и
+    // свернутостью.
+    std::vector<std::uint8_t> bytes;
+    CHECK(session.toBytes(&bytes, &error));
+    CHECK(error.empty());
+    v8::mxl::Document again;
+    CHECK(v8::mxl::parseBytes(bytes, &again, &error));
+    CHECK(again.columnGroupings == session.document().columnGroupings);
+
+    // Удаление пересчитывает уровни, неверный диапазон отклоняется.
+    CHECK(session.removeColumnGrouping(0, &error));
+    CHECK_EQ(session.document().columnGroupings.size(), 1u);
+    CHECK_EQ(session.document().columnGroupings.at(0).level, 0);
+    CHECK(!session.removeColumnGrouping(5, &error));
+    CHECK(!session.addColumnGrouping(3, 1, u"", true, &error));
+}

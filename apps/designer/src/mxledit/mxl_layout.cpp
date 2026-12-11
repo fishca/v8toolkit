@@ -91,7 +91,11 @@ void MxlLayout::ensureSize(int rows, int columns) {
             }
             const double units =
                 column < documentColumnCount_ ? columnUnitsFor(column) : kDefaultColumnUnits;
-            x += units / kColumnUnitsPerChar * characterWidth_;
+            double width = units / kColumnUnitsPerChar * characterWidth_;
+            if (collapseGroups_ && columnHiddenByGroup(column)) {
+                width = 0.0;
+            }
+            x += width;
         }
         columnLeft_.push_back(x); // правая граница последней колонки
         columnCount_ = wantedColumns;
@@ -136,6 +140,21 @@ bool MxlLayout::rowHiddenByGroup(int row) const {
             continue;
         }
         if (row > grouping.begin && row <= grouping.end) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool MxlLayout::columnHiddenByGroup(int column) const {
+    if (!valid() || column < 0) {
+        return false;
+    }
+    for (const v8::mxl::Grouping& grouping : document_->columnGroupings) {
+        if (grouping.expanded) {
+            continue;
+        }
+        if (column > grouping.begin && column <= grouping.end) {
             return true;
         }
     }

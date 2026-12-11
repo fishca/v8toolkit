@@ -133,6 +133,9 @@ public:
     v8::mxledit::MxlEditor* currentMxlEditor() const;
     /// Сохраняет действующий макет; false — отмена выбора файла или ошибка.
     bool saveCurrentMxl();
+    /// «Сохранить макет как…»: пишет копию в выбранный файл (и, если файл уже
+    /// был, оставляет рядом резервную копию `.bak-…`).
+    bool saveCurrentMxlAs();
     /// Скриптовое сохранение действующего макета из базы (`--save-template`):
     /// тот же путь записи, что у «Сохранить», но без вопроса о записи.
     bool saveCurrentTemplateToBase();
@@ -485,6 +488,10 @@ private:
     /// Создание макета объекта из дерева: диалог, запись описателя, пустое тело
     /// MXL и открытие редактора (P6).
     void addObjectTemplateFromTree(int categoryIndex, int objectIndex);
+    /// Удаление макета объекта из дерева: подтверждение, запись через
+    /// `removeObjectTemplate`, бэкап базы и перечитывание дерева.
+    void deleteObjectTemplateFromTree(const QString& kind, const QString& objectName,
+                                      const QString& templateName);
     /// Сохранение макета из базы в тело базы: проверка документа и round-trip,
     /// подтверждение, бэкап и перечитывание дерева (§5.10 плана).
     /// `interactive == false` — скриптовый прогон `--save-template`: без
@@ -702,6 +709,7 @@ private:
     QAction* newMxlAction_ = nullptr;
     QAction* openMxlAction_ = nullptr;
     QAction* saveMxlAction_ = nullptr;
+    QAction* saveMxlAsAction_ = nullptr;
     int mxlNewCounter_ = 0;
     QHash<QWidget*, QPlainTextEdit*> moduleTabEditors_;
     QHash<QWidget*, CatalogModuleBinding> moduleBindings_;

@@ -1873,6 +1873,16 @@ int runGroup(const std::vector<std::string>& tokens, MxlOutput* output) {
                 }
                 output->line(line);
             }
+            for (const v8::mxl::Grouping& grouping : document.columnGroupings) {
+                std::u16string line = u"колонки " + numberText(grouping.begin + 1) + u":" +
+                                      numberText(grouping.end + 1) + u", уровень " +
+                                      numberText(grouping.level) +
+                                      (grouping.expanded ? u", развёрнута" : u", свёрнута");
+                if (!grouping.title.empty()) {
+                    line += u", «" + grouping.title + u"»";
+                }
+                output->line(line);
+            }
         }
         return kOk;
     }
@@ -1881,15 +1891,15 @@ int runGroup(const std::vector<std::string>& tokens, MxlOutput* output) {
                       fromUtf8(action));
         return kUsage;
     }
-    if (!parseArguments(rest, {"dry-run", "no-backup", "rebuild", "json", "collapsed"},
-                        {"out", "rows", "title", "index"}, &parsed, &error)) {
+    if (!parseArguments(rest, {"dry-run", "no-backup", "rebuild", "json", "collapsed", "columns"},
+                        {"out", "rows", "cols", "title", "index"}, &parsed, &error)) {
         output->error(error);
         return kUsage;
     }
     if (!parsed.positional.empty()) {
-        output->error(u"Использование: v8tool mxl group <файл.mxl> add --rows 1:3 "
-                      u"[--title «…»] [--collapsed] | remove --index N | expand --index N | "
-                      u"collapse --index N");
+        output->error(u"Использование: v8tool mxl group <файл.mxl> add --rows 1:3|--cols A:C "
+                      u"[--title «…»] [--collapsed] | remove --index N [--columns] | "
+                      u"expand --index N [--columns] | collapse --index N [--columns]");
         return kUsage;
     }
     EditOptions options;
@@ -1903,6 +1913,7 @@ int runGroup(const std::vector<std::string>& tokens, MxlOutput* output) {
         return kFailure;
     }
     const auto indexText = parsed.get("index");
+    const bool columns = parsed.has("columns");
     if (action != "add") {
         int value = 0;
         if (!indexText.has_value() || !parseInt(*indexText, &value) || value <= 0) {
@@ -1911,19 +1922,42 @@ int runGroup(const std::vector<std::string>& tokens, MxlOutput* output) {
         }
         const int index = value - 1;
         if (action == "remove") {
-            if (!loaded.session.removeRowGrouping(index, &error)) {
+            const bool removed = columns ? loaded.session.removeColumnGrouping(index, &error)
+                                         : loaded.session.removeRowGrouping(index, &error);
+            if (!removed) {
                 output->error(error);
                 return kFailure;
             }
             return finishEdit(output, loaded, options, u"Группировка удалена");
         }
-        if (!loaded.session.setRowGroupingExpanded(index, action == "expand", &error)) {
+        const bool expanded = action == "expand";
+        const bool changed =
+            columns ? loaded.session.setColumnGroupingExpanded(index, expanded, &error)
+                    : loaded.session.setRowGroupingExpanded(index, expanded, &error);
+        if (!changed) {
             output->error(error);
             return kFailure;
         }
         return finishEdit(output, loaded, options,
                           action == "expand" ? u"Группировка развёрнута"
                                              : u"Группировка свёрнута");
+    }
+    const std::u16string title =
+        parsed.get("title").has_value() ? fromUtf8(*parsed.get("title")) : std::u16string();
+    if (const auto colsText = parsed.get("cols"); colsText.has_value()) {
+        int left = 0;
+        int right = 0;
+        if (!parseColumnsRange(*colsText, &left, &right)) {
+            output->error(u"Диапазон колонок не разобран (--cols A:C): " +
+                          fromUtf8(*colsText));
+            return kUsage;
+        }
+        if (!loaded.session.addColumnGrouping(left, right, title, !parsed.has("collapsed"),
+                                              &error)) {
+            output->error(error);
+            return kFailure;
+        }
+        return finishEdit(output, loaded, options, u"Группировка колонок добавлена");
     }
     const auto rowsText = parsed.get("rows");
     int top = 0;
@@ -1933,8 +1967,6 @@ int runGroup(const std::vector<std::string>& tokens, MxlOutput* output) {
                       fromUtf8(rowsText.value_or(std::string())));
         return kUsage;
     }
-    const std::u16string title =
-        parsed.get("title").has_value() ? fromUtf8(*parsed.get("title")) : std::u16string();
     if (!loaded.session.addRowGrouping(top, bottom, title, !parsed.has("collapsed"), &error)) {
         output->error(error);
         return kFailure;
@@ -2706,9 +2738,9 @@ void printUsage(MxlOutput* output) {
                  u"[--rows 1:3|--cols A:C|--range A1:C3] | remove --name Имя");
     output->line(u"  v8tool mxl break <файл.mxl> list [--json] | add --row N | --col C | "
                  u"remove --row N | --col C | clear");
-    output->line(u"  v8tool mxl group <файл.mxl> list [--json] | add --rows 1:3 "
-                 u"[--title «…»] [--collapsed] | remove --index N | expand --index N | "
-                 u"collapse --index N");
+    output->line(u"  v8tool mxl group <файл.mxl> list [--json] | add --rows 1:3|--cols A:C "
+                 u"[--title «…»] [--collapsed] | remove --index N [--columns] | "
+                 u"expand --index N [--columns] | collapse --index N [--columns]");
     output->line(u"  v8tool mxl drawing <файл.mxl> list [--json] | add --kind "
                  u"rectangle|text|line --range A1:C3 [--text \"…\"] [--format N] [--auto-size] | "
                  u"add --picture <картинка.png> --range A1:C3 [--picture-size real|stretch] | "

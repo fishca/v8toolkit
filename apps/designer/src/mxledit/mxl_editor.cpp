@@ -5,7 +5,9 @@
 #include <utility>
 
 #include <QApplication>
+#include <QByteArray>
 #include <QCheckBox>
+#include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -40,6 +42,41 @@ QString sizeText(const v8::mxl::Document& document) {
         .arg(static_cast<qlonglong>(document.rows.size()))
         .arg(std::max(0, document.maxColumn() + 1));
 }
+
+/// Имя резервной копии рядом с файлом: `<файл>.bak-ГГГГММДД-ЧЧММСС` — то же,
+/// что у `v8tool mxl save` (ADR-0126).  Если копия с этой секундой уже есть,
+/// добавляется `-2`, `-3`…, чтобы не затереть предыдущую.
+QString backupPathFor(const QString& path) {
+    const QString stamp =
+        QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
+    QString candidate = path + QStringLiteral(".bak-") + stamp;
+    int suffix = 2;
+    while (QFileInfo::exists(candidate)) {
+        candidate = path + QStringLiteral(".bak-") + stamp + QStringLiteral("-%1").arg(suffix);
+        ++suffix;
+    }
+    return candidate;
+}
+
+/// Нужна ли копия перед перезаписью: файл существует и его содержимое
+/// отличается от того, что собираемся записать.  Совпадающие байты — не
+/// повод плодить копии: «сохранил без правок» не должен трогать каталог.
+bool needsBackup(const QString& path, const std::vector<std::uint8_t>& bytes) {
+    if (!QFileInfo::exists(path)) {
+        return false;
+    }
+    QFile existing(path);
+    if (!existing.open(QIODevice::ReadOnly)) {
+        // Прочитать не смогли — копию всё равно не сделать; пусть запись
+        // провалится с понятной ошибкой ниже, чем молча потерять старый файл.
+        return true;
+    }
+    const QByteArray current = existing.readAll();
+    const QByteArray expected(reinterpret_cast<const char*>(bytes.data()),
+                              static_cast<qsizetype>(bytes.size()));
+    return current != expected;
+}
+
 
 } // namespace
 
@@ -203,6 +240,18 @@ void MxlEditor::buildUi() {
                                     QStringLiteral("mxlUngroup"));
     connect(ungroupButton, &QToolButton::clicked, canvas_,
             [this] { canvas_->ungroupSelectedRows(); });
+
+    auto* groupColumnsButton =
+        addButton(QStringLiteral("Группировать колонки"),
+                  QStringLiteral("Сгруппировать выделенные колонки"), QStringLiteral("mxlGroupCols"));
+    connect(groupColumnsButton, &QToolButton::clicked, canvas_,
+            [this] { canvas_->groupSelectedColumns(); });
+    auto* ungroupColumnsButton = addButton(
+        QStringLiteral("Снять группировку колонок"),
+        QStringLiteral("Снять группировки с выделенных колонок"),
+        QStringLiteral("mxlUngroupCols"));
+    connect(ungroupColumnsButton, &QToolButton::clicked, canvas_,
+            [this] { canvas_->ungroupSelectedColumns(); });
 
     auto* previewButton = addButton(QStringLiteral("Просмотр…"),
                                     QStringLiteral("Предпросмотр печати с разрывами страниц"),
@@ -419,6 +468,19 @@ bool MxlEditor::saveAs(const QString& path, QString* error) {
     if (!toBytes(&bytes, error)) {
         return false;
     }
+    // Перезапись существующего файла без копии запрещена: макет мог быть
+    // открыт из базы или собран долгой правкой, и «сохранить» не должно
+    // оставлять человека без прежней версии (§4.3 плана).
+    QString backup;
+    if (needsBackup(path, bytes)) {
+        backup = backupPathFor(path);
+        if (!QFile::copy(path, backup)) {
+            if (error != nullptr) {
+                *error = QStringLiteral("Не удалось создать резервную копию: %1").arg(backup);
+            }
+            return false;
+        }
+    }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly)) {
         if (error != nullptr) {
@@ -437,6 +499,10 @@ bool MxlEditor::saveAs(const QString& path, QString* error) {
     filePath_ = path;
     title_ = QFileInfo(path).fileName();
     updateTitle();
+    if (!backup.isEmpty()) {
+        emit statusMessage(
+            QStringLiteral("Сохранено, резервная копия: %1").arg(QFileInfo(backup).fileName()));
+    }
     return true;
 }
 

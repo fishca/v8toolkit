@@ -675,6 +675,9 @@ void MainWindow::buildMenu() {
     saveMxlAction_ = fileMenu->addAction(QStringLiteral("Сохранить макет"));
     saveMxlAction_->setEnabled(false);
     connect(saveMxlAction_, &QAction::triggered, this, [this] { saveCurrentMxl(); });
+    saveMxlAsAction_ = fileMenu->addAction(QStringLiteral("Сохранить макет как…"));
+    saveMxlAsAction_->setEnabled(false);
+    connect(saveMxlAsAction_, &QAction::triggered, this, [this] { saveCurrentMxlAs(); });
 
     fileMenu->addSeparator();
     QAction* openAction = fileMenu->addAction(QStringLiteral("Открыть файл базы 1CD…"));
@@ -2809,6 +2812,22 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                                 deleteExchangePlanForm(objectName, formName);
                             });
                 }
+            }
+            if (section.kind == v8::metadata::cf::SectionKind::Templates && formIndex >= 0 &&
+                formIndex < static_cast<int>(section.entries.size()) &&
+                v8::metadata::isTemplateOwnerKind(object.typeTitle)) {
+                // Удаление макета из дерева: платформа это позволяет, API
+                // появилось в ADR-0172 (продолжение); подтверждение и бэкап
+                // базы — как у остальных записей.
+                menu.addSeparator();
+                QAction* removeTemplate = menu.addAction(QStringLiteral("Удалить макет…"));
+                const QString ownerTitle = toQString(object.typeTitle);
+                const QString ownerName = toQString(object.name);
+                const QString templateName = toQString(section.entries[formIndex].name);
+                connect(removeTemplate, &QAction::triggered, this,
+                        [this, ownerTitle, ownerName, templateName] {
+                            deleteObjectTemplateFromTree(ownerTitle, ownerName, templateName);
+                        });
             }
             menu.exec(tree_->viewport()->mapToGlobal(anchor));
             return;
@@ -4957,6 +4976,48 @@ void MainWindow::addObjectTemplateFromTree(int categoryIndex, int objectIndex) {
     const QString title = toQString(result.name);
     const QString elementName = toQString(v8::metadata::cf::referencePayloadName(result.uuid));
     openTemplateTab(title, elementName, body, ref);
+}
+
+void MainWindow::deleteObjectTemplateFromTree(const QString& kind, const QString& objectName,
+                                              const QString& templateName) {
+    if (QMessageBox::question(
+            this, QStringLiteral("Удалить макет"),
+            QStringLiteral("Удалить макет «%1» у объекта «%2»?\n\n"
+                           "Описатель макета, его тело и записи в версиях будут удалены из "
+                           "базы; рядом останется резервная копия файла базы.")
+                .arg(templateName, objectName)) != QMessageBox::Yes) {
+        return;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        QMessageBox::warning(this, QStringLiteral("Удалить макет"),
+                             QStringLiteral("Макеты правятся только в файловой базе 1CD."));
+        return;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Удалить макет"), toQString(failure));
+        return;
+    }
+    v8::metadata::ObjectResult result;
+    if (!v8::metadata::removeObjectTemplate(*editor, kind.toStdU16String(),
+                                            objectName.toStdU16String(),
+                                            templateName.toStdU16String(), &result, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        QMessageBox::warning(this, QStringLiteral("Удалить макет"), toQString(failure));
+        return;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    appendOutput(QStringLiteral("Макет «%1» удалён у объекта «%2»").arg(templateName, objectName));
 }
 
 bool MainWindow::addObjectKindByName(const QString& kind, const QString& name) {
@@ -7733,6 +7794,9 @@ void MainWindow::updateDesignerActions() {
     if (saveMxlAction_ != nullptr) {
         saveMxlAction_->setEnabled(mxlActive);
     }
+    if (saveMxlAsAction_ != nullptr) {
+        saveMxlAsAction_->setEnabled(mxlActive);
+    }
     if (mxlActive) {
         // У вкладки макета «Отменить» и «Повторить» — её undo-стек, а не формы.
         if (undoFormAction_ != nullptr) {
@@ -9836,6 +9900,42 @@ bool MainWindow::saveMxlEditor(v8::mxledit::MxlEditor* editor) {
 
 bool MainWindow::saveCurrentMxl() {
     return saveMxlEditor(currentMxlEditor());
+}
+
+bool MainWindow::saveCurrentMxlAs() {
+    v8::mxledit::MxlEditor* editor = currentMxlEditor();
+    if (editor == nullptr) {
+        return false;
+    }
+    QString suggested = editor->filePath();
+    if (suggested.isEmpty()) {
+        suggested = editor->displayTitle();
+        suggested.remove(QLatin1Char('*'));
+        suggested = suggested.trimmed();
+        if (suggested.isEmpty()) {
+            suggested = QStringLiteral("Макет");
+        }
+    }
+    if (!suggested.endsWith(QStringLiteral(".mxl"), Qt::CaseInsensitive)) {
+        suggested += QStringLiteral(".mxl");
+    }
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Сохранить макет как"), suggested,
+        QStringLiteral("Макеты 1С (*.mxl);;Все файлы (*)"));
+    if (path.isEmpty()) {
+        return false;
+    }
+    QString error;
+    if (!editor->saveAs(path, &error)) {
+        appendOutput(error);
+        return false;
+    }
+    const int index = tabs_->indexOf(editor);
+    if (index >= 0) {
+        tabs_->setTabToolTip(index, path);
+    }
+    appendOutput(QStringLiteral("Макет сохранён в файл: %1").arg(path));
+    return true;
 }
 
 bool MainWindow::saveCurrentTemplateToBase() {

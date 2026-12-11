@@ -292,6 +292,51 @@ V8_TEST(mxl_editor_save_and_load_round_trip) {
     }
 }
 
+V8_TEST(mxl_editor_save_keeps_backup_of_replaced_file) {
+    QTemporaryDir directory;
+    CHECK(directory.isValid());
+    const QString path = directory.filePath(QStringLiteral("макет.mxl"));
+
+    MxlEditor editor;
+    showEditor(editor);
+    editor.newDocument(2, 2);
+    editor.canvas()->setFill(v8::mxl::CellFill::Text, QStringLiteral("Первая"), QString());
+    QApplication::processEvents();
+    QString error;
+    CHECK(editor.saveAs(path, &error));
+    CHECK(error.isEmpty());
+    QFile firstFile(path);
+    CHECK(firstFile.open(QIODevice::ReadOnly));
+    const QByteArray firstBytes = firstFile.readAll();
+    firstFile.close();
+    CHECK(!firstBytes.isEmpty());
+
+    // Вторая правка и перезапись того же файла: рядом должна появиться копия
+    // прежнего содержимого, иначе «Сохранить» необратимо затирает макет.
+    editor.canvas()->setFill(v8::mxl::CellFill::Text, QStringLiteral("Вторая"), QString());
+    QApplication::processEvents();
+    CHECK(editor.saveAs(path, &error));
+    CHECK(error.isEmpty());
+
+    const QStringList backups =
+        QDir(directory.path()).entryList({QStringLiteral("*.bak-*")}, QDir::Files);
+    CHECK_EQ(backups.size(), 1);
+    if (!backups.isEmpty()) {
+        QFile backup(directory.filePath(backups.first()));
+        CHECK(backup.open(QIODevice::ReadOnly));
+        CHECK(backup.readAll() == firstBytes);
+    }
+    QFile secondFile(path);
+    CHECK(secondFile.open(QIODevice::ReadOnly));
+    CHECK(secondFile.readAll() != firstBytes);
+    secondFile.close();
+
+    // Совпадающее содержимое копию не плодит: сохранение без правок.
+    CHECK(editor.saveAs(path, &error));
+    CHECK(error.isEmpty());
+    CHECK_EQ(QDir(directory.path()).entryList({QStringLiteral("*.bak-*")}, QDir::Files).size(), 1);
+}
+
 V8_TEST(mxl_editor_paste_from_clipboard) {
     MxlEditor editor;
     showEditor(editor);
@@ -606,4 +651,43 @@ V8_TEST(mxl_preview_splits_by_page_breaks_and_size) {
     v8::mxledit::MxlPrintPreviewDialog split(document);
     CHECK_EQ(split.pageCount(), 2);
     CHECK_EQ(split.currentPage(), 1);
+}
+
+/// Группировки колонок: правка из холста, метка «+/−» в заголовке, скрытие
+/// свёрнутых колонок раскладкой и отмена (ADR-0175, продолжение).
+V8_TEST(mxl_editor_column_groupings_and_collapse) {
+    MxlEditor editor;
+    showEditor(editor);
+    editor.newDocument(3, 6);
+    MxlEditCanvas* canvas = editor.canvas();
+    canvas->selectRange(1, 0, 3, 0);
+    QApplication::processEvents();
+    canvas->groupSelectedColumns();
+    QApplication::processEvents();
+    CHECK_EQ(editor.editDocument().columnGroupings.size(), 1u);
+    if (!editor.editDocument().columnGroupings.empty()) {
+        const v8::mxl::Grouping& grouping = editor.editDocument().columnGroupings.front();
+        CHECK_EQ(grouping.begin, 1);
+        CHECK_EQ(grouping.end, 3);
+        CHECK(grouping.expanded);
+        CHECK(!canvas->columnGroupingToggleRect(0).isEmpty());
+    }
+
+    // Свёрнутая группировка убирает колонку из раскладки: ширина 0, соседние
+    // остаются на месте — так же скрыты строки свёрнутой группы.
+    canvas->toggleColumnGroupingExpanded(0);
+    QApplication::processEvents();
+    CHECK(!editor.editDocument().columnGroupings.front().expanded);
+    MxlLayout layout;
+    layout.setDocument(&editor.editDocument());
+    layout.setCollapseGroups(true);
+    CHECK_EQ(layout.columnWidth(2), 0.0);
+    CHECK(layout.columnWidth(1) > 0.0);
+    CHECK(layout.columnWidth(4) > 0.0);
+
+    // Две операции в стеке: разворот и создание — отменяются обе.
+    editor.undo();
+    editor.undo();
+    QApplication::processEvents();
+    CHECK(editor.editDocument().columnGroupings.empty());
 }

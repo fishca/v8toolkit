@@ -174,6 +174,7 @@ ADR фиксирует **почему** решение принято, каки�
 | [0173](0173-mxl-drawings-and-patterns.md) | Рисунки в макетах MXL: линия, прямоугольник, надпись; узоры заливки 1…17 | implemented, продолжает [0171](0171-mxl-model-and-writing.md) |
 | [0174](0174-mxl-pictures.md) | Картинки в макетах MXL: таблица картинок, вписывание, вставка из редактора и CLI | implemented, продолжает [0173](0173-mxl-drawings-and-patterns.md) |
 | [0175](0175-mxl-page-breaks-and-groupings.md) | Разрывы страниц и группировки строк в MXL: измерение, правка, CLI, вид и предпросмотр печати; закрепление области — не содержимое макета | implemented, продолжает [0171](0171-mxl-model-and-writing.md), [0173](0173-mxl-drawings-and-patterns.md), [0174](0174-mxl-pictures.md) |
+| [0176](0176-object-template-removal-plans-and-column-groupings.md) | Макеты объектов: удаление, планы обмена/счетов/видов характеристик, группировки колонок в правке и редакторе; замеры печати и скрытия строк | implemented, продолжает [0171](0171-mxl-model-and-writing.md), [0172](0172-object-templates.md), [0175](0175-mxl-page-breaks-and-groupings.md) |
 | [0042](0042-update-database.md) | Обновление конфигурации базы данных из конфигуратора | accepted, временное: применяет 1С |
 | [0041](0041-catalog-attributes.md) | Создание и правка реквизитов справочника | accepted |
 | [0040](0040-catalog-modules.md) | Правка модулей справочника | accepted |

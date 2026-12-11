@@ -1,5 +1,5 @@
 /// Макеты объектов (`Справочник.Макет`, `Документ.Макет`, `Отчёт.Макет`,
-/// `Обработка.Макет`).
+/// `Обработка.Макет`, макеты планов обмена/счетов/видов характеристик).
 ///
 /// Замер 8.3.27 (документ `Заказ` с двумя макетами, загруженными XML-выгрузкой
 /// через `/LoadConfigFromFiles` + `/UpdateDBCfg`; затем `1cd config
@@ -41,6 +41,13 @@ constexpr TemplateOwnerKindEntry kTemplateOwnerKindEntries[] = {
     {u"Document", u"Документ", u"061d872a-5787-460e-95ac-ed74ea3a3e84"},
     {u"Report", u"Отчет", u"631b75a0-29e2-11d6-a3c7-0050bae0a776"},
     {u"DataProcessor", u"Обработка", u"bf845118-327b-4682-b5c6-285d2a0eb296"},
+    // Планы: коллекция `Templates` есть в их описателях на том же месте, что у
+    // документа (замерено по шаблонам планов в config_writer.cpp), поэтому
+    // макеты пишутся тем же движком.
+    {u"ExchangePlan", u"План обмена", u"857c4a91-e5f4-4fac-86ec-787626f1c108"},
+    {u"ChartOfAccounts", u"План счетов", u"238e7e88-3c5f-48b2-8a3b-81ebbecb20ed"},
+    {u"ChartOfCharacteristicTypes", u"План видов характеристик",
+     u"82a1b659-b220-4d94-a9bd-14d757b95a48"},
 };
 
 /// Тип макета: имя платформы, число описателя и подпись (ADR-0109).
@@ -306,6 +313,92 @@ appendTemplateUuid(std::u16string_view text, const std::u16string& uuid, std::u1
     return result;
 }
 
+/// Убирает UUID макета из коллекции описателя владельца: счётчик уменьшается на
+/// единицу, элемент исчезает, остальные остаются в прежнем порядке.  Пустая
+/// коллекция пишется ровно как `{guid,0}` — так её оставляет платформа
+/// (замер ADR-0172).  Формат проверяется до записи: собранную не ядром
+/// коллекцию правка превратила бы в мусор.
+std::optional<std::u16string> removeTemplateUuid(std::u16string_view text,
+                                                 const std::u16string& uuid,
+                                                 std::u16string* error) {
+    const std::u16string marker = u"{" + std::u16string(kTemplatesCollection);
+    const std::size_t markerPos = text.find(marker);
+    if (markerPos == std::u16string_view::npos) {
+        setError(error, u"В описателе объекта нет коллекции макетов");
+        return std::nullopt;
+    }
+    std::size_t i = markerPos + marker.size();
+    if (i >= text.size() || text[i] != u',') {
+        setError(error, u"Коллекция макетов объекта имеет неизвестный формат");
+        return std::nullopt;
+    }
+    ++i;
+    const std::size_t countStart = i;
+    while (i < text.size() && text[i] >= u'0' && text[i] <= u'9') {
+        ++i;
+    }
+    if (i == countStart) {
+        setError(error, u"В коллекции макетов объекта нет счётчика");
+        return std::nullopt;
+    }
+    const std::uint64_t count = static_cast<std::uint64_t>(
+        std::stoull(v8::base::toUtf8(text.substr(countStart, i - countStart))));
+    const std::size_t listEnd = text.find(u'}', i);
+    if (listEnd == std::u16string_view::npos) {
+        setError(error, u"Коллекция макетов объекта не закрыта");
+        return std::nullopt;
+    }
+    if (i != listEnd && text[i] != u',') {
+        setError(error, u"Коллекция макетов объекта имеет неизвестный формат");
+        return std::nullopt;
+    }
+    std::vector<std::u16string> entries;
+    for (std::size_t pos = i; pos < listEnd;) {
+        if (text[pos] == u',' || text[pos] == u'\r' || text[pos] == u'\n' || text[pos] == u' ') {
+            ++pos;
+            continue;
+        }
+        const std::size_t start = pos;
+        while (pos < listEnd && text[pos] != u',' && text[pos] != u'\r' && text[pos] != u'\n') {
+            ++pos;
+        }
+        std::u16string entry(text.substr(start, pos - start));
+        while (!entry.empty() && entry.back() == u' ') {
+            entry.pop_back();
+        }
+        if (!entry.empty()) {
+            entries.push_back(std::move(entry));
+        }
+    }
+    if (entries.size() != count) {
+        setError(error, u"Число макетов в коллекции не совпадает со счётчиком");
+        return std::nullopt;
+    }
+    std::u16string list = u"{" + std::u16string(kTemplatesCollection) + u",";
+    std::uint64_t kept = 0;
+    std::u16string tail;
+    bool removed = false;
+    for (const std::u16string& entry : entries) {
+        if (v8::base::equalsIgnoreCase(entry, uuid)) {
+            removed = true;
+            continue;
+        }
+        tail += u",";
+        tail += entry;
+        ++kept;
+    }
+    if (!removed) {
+        setError(error, u"Макет «" + uuid + u"» не найден в коллекции макетов объекта");
+        return std::nullopt;
+    }
+    list += numberText(kept);
+    list += tail;
+    list += u"}";
+    std::u16string result(text);
+    result.replace(markerPos, listEnd - markerPos + 1, list);
+    return result;
+}
+
 /// Владелец по виду и имени: UUID, текст описателя и его поля.
 bool findTemplateOwner(const std::vector<FileRow>& rows, std::u16string_view configText,
                        const TemplateOwnerKindEntry& kind, std::u16string_view ownerName,
@@ -560,6 +653,95 @@ bool addObjectTemplate(DatabaseEditor& editor, const ObjectTemplateDraft& draft,
                         v8::storage::deflateStored(versionsPayload), versionsPayload.size(),
                         error)) {
         return false;
+    }
+    std::size_t removedCaches = cachesReset;
+    if (!resetStructuralCaches(editor, &removedCaches, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = uuid;
+        result->name = name;
+        result->configurationCreated = configurationCreated;
+        result->cachesReset = removedCaches;
+    }
+    return true;
+}
+
+bool removeObjectTemplate(DatabaseEditor& editor, std::u16string_view ownerKind,
+                          std::u16string_view ownerName, std::u16string_view templateName,
+                          ObjectResult* result, std::u16string* error) {
+    const TemplateOwnerKindEntry* kind = findTemplateOwnerKind(ownerKind);
+    if (kind == nullptr) {
+        setError(error, templateOwnerKindsMessage());
+        return false;
+    }
+    const std::u16string name = v8::base::trim(templateName);
+    if (name.empty()) {
+        setError(error, u"Не указано имя макета");
+        return false;
+    }
+    std::vector<FileRow> rows;
+    std::u16string configText;
+    bool configurationCreated = false;
+    std::size_t cachesReset = 0;
+    if (!loadWorkingConfiguration(editor, &rows, &configText, nullptr, &configurationCreated,
+                                  &cachesReset, error)) {
+        return false;
+    }
+    std::u16string ownerUuid;
+    std::u16string ownerText;
+    if (!findTemplateOwner(rows, configText, *kind, ownerName, &ownerUuid, &ownerText, nullptr,
+                           error)) {
+        return false;
+    }
+    std::u16string uuid;
+    if (!findTemplateUuid(rows, ownerText, name, &uuid, error)) {
+        return false;
+    }
+    const std::optional<std::u16string> updatedOwner =
+        removeTemplateUuid(ownerText, uuid, error);
+    if (!updatedOwner.has_value()) {
+        return false;
+    }
+    // Файлы макета: описатель `<uuid>` и части `<uuid>.<n>`.  Имена собираются
+    // до правок — после удаления строк их уже не найти.
+    const std::vector<std::u16string> names = objectFileNames(rows, uuid);
+    const FileRow* ownerRow = findFile(rows, ownerUuid);
+    if (ownerRow == nullptr) {
+        setError(error, u"В конфигурации нет описателя объекта «" +
+                            v8::base::trim(ownerName) + u"»");
+        return false;
+    }
+    const FileRow* versionsRow = nullptr;
+    std::u16string versionsText;
+    if (!readVersionsRow(rows, &versionsRow, &versionsText, error)) {
+        return false;
+    }
+    std::optional<std::u16string> updatedVersions =
+        removeVersionEntries(versionsText, names, error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    updatedVersions = upsertVersion(*updatedVersions, ownerUuid, error);
+    if (!updatedVersions.has_value()) {
+        return false;
+    }
+    const std::vector<std::uint8_t> ownerPayload = encodePayload(*updatedOwner);
+    if (!replaceFileRow(editor, kConfigTable, *ownerRow, v8::storage::deflateStored(ownerPayload),
+                        ownerPayload.size(), error)) {
+        return false;
+    }
+    const std::vector<std::uint8_t> versionsPayload = encodePayload(*updatedVersions);
+    if (!replaceFileRow(editor, kConfigTable, *versionsRow,
+                        v8::storage::deflateStored(versionsPayload), versionsPayload.size(),
+                        error)) {
+        return false;
+    }
+    for (const std::u16string& fileName : names) {
+        const FileRow* row = findRowData(rows, fileName);
+        if (row != nullptr && !editor.deleteRecord(kConfigTable, row->record, error)) {
+            return false;
+        }
     }
     std::size_t removedCaches = cachesReset;
     if (!resetStructuralCaches(editor, &removedCaches, error)) {

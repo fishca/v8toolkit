@@ -1160,6 +1160,50 @@ bool EditSession::setRowGroupingExpanded(int index, bool expanded, std::u16strin
     return true;
 }
 
+bool EditSession::addColumnGrouping(int begin, int end, std::u16string_view title, bool expanded,
+                                    std::u16string* error) {
+    if (!validColumn(begin) || !validColumn(end) || end < begin) {
+        return fail(error, u"Диапазон группировки колонок задан неверно: " + numberText(begin) +
+                               u":" + numberText(end));
+    }
+    Grouping grouping;
+    grouping.begin = begin;
+    grouping.end = end;
+    grouping.expanded = expanded;
+    grouping.title = std::u16string(title);
+    const auto at = std::upper_bound(document_.columnGroupings.begin(),
+                                     document_.columnGroupings.end(), begin,
+                                     [](int value, const Grouping& grouping) {
+                                         return value < grouping.begin;
+                                     });
+    document_.columnGroupings.insert(at, std::move(grouping));
+    recomputeGroupingLevels(&document_.columnGroupings);
+    touch();
+    return true;
+}
+
+bool EditSession::removeColumnGrouping(int index, std::u16string* error) {
+    if (index < 0 || index >= static_cast<int>(document_.columnGroupings.size())) {
+        return fail(error, u"Номер группировки колонок вне списка: " + numberText(index));
+    }
+    document_.columnGroupings.erase(document_.columnGroupings.begin() + index);
+    recomputeGroupingLevels(&document_.columnGroupings);
+    touch();
+    return true;
+}
+
+bool EditSession::setColumnGroupingExpanded(int index, bool expanded, std::u16string* error) {
+    if (index < 0 || index >= static_cast<int>(document_.columnGroupings.size())) {
+        return fail(error, u"Номер группировки колонок вне списка: " + numberText(index));
+    }
+    if (document_.columnGroupings[static_cast<std::size_t>(index)].expanded == expanded) {
+        return true;
+    }
+    document_.columnGroupings[static_cast<std::size_t>(index)].expanded = expanded;
+    touch();
+    return true;
+}
+
 bool EditSession::merge(CellAddress leftTop, CellAddress rightBottom, std::u16string* error) {
     if (!validAddress(leftTop, error) || !validAddress(rightBottom, error)) {
         return false;

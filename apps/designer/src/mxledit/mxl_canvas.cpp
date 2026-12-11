@@ -664,6 +664,7 @@ void MxlEditCanvas::paintEvent(QPaintEvent*) {
     painter.restore();
     paintHeaders(painter);
     paintRowGroupings(painter);
+    paintColumnGroupings(painter);
 
     // Ручка автозаполнения — в координатах виджета, поверх листа.
     const QRectF handle = fillHandleRect();
@@ -882,6 +883,11 @@ void MxlEditCanvas::mousePressEvent(QMouseEvent* event) {
         return;
     }
     if (position.y() < kColumnHeaderHeight) {
+        // Метка «+/−» группировки колонок в заголовке: сворачивает и разворачивает.
+        if (const int grouping = columnGroupingAtPoint(position); grouping >= 0) {
+            toggleColumnGroupingExpanded(grouping);
+            return;
+        }
         const int column = layout_.columnAt(toDocument(position).x());
         if (column >= 0) {
             anchorColumn_ = column;
@@ -1301,6 +1307,158 @@ int MxlEditCanvas::groupingAtPoint(const QPoint& point) const {
         }
     }
     return -1;
+}
+
+void MxlEditCanvas::groupSelectedColumns() {
+    if (host_ == nullptr || !layout_.valid()) {
+        return;
+    }
+    const int left = selection_.left;
+    const int right = selection_.right;
+    if (right <= left) {
+        host_->editStatus(QStringLiteral("Для группировки нужно выделить больше одной колонки"));
+        return;
+    }
+    if (!runEditHere(QStringLiteral("Сгруппировать колонки"), 0, 0,
+                     [left, right](v8::mxl::EditSession& session, std::u16string* error) {
+                         return session.addColumnGrouping(left, right, std::u16string(), true,
+                                                          error);
+                     })) {
+        return;
+    }
+    host_->editStatus(
+        QStringLiteral("Колонки %1:%2 сгруппированы").arg(left + 1).arg(right + 1));
+}
+
+void MxlEditCanvas::ungroupSelectedColumns() {
+    if (host_ == nullptr || !layout_.valid()) {
+        return;
+    }
+    const int left = selection_.left;
+    const int right = selection_.right;
+    const v8::mxl::Document& document = host_->editDocument();
+    std::vector<int> indexes;
+    for (std::size_t i = 0; i < document.columnGroupings.size(); ++i) {
+        const v8::mxl::Grouping& grouping = document.columnGroupings[i];
+        if (grouping.begin <= right && left <= grouping.end) {
+            indexes.push_back(static_cast<int>(i));
+        }
+    }
+    if (indexes.empty()) {
+        host_->editStatus(QStringLiteral("На выделенных колонках группировок нет"));
+        return;
+    }
+    const bool ok = runEditHere(
+        QStringLiteral("Снять группировку колонок"), 0, 0,
+        [indexes](v8::mxl::EditSession& session, std::u16string* error) {
+            for (auto it = indexes.rbegin(); it != indexes.rend(); ++it) {
+                if (!session.removeColumnGrouping(*it, error)) {
+                    return false;
+                }
+            }
+            return true;
+        });
+    if (ok) {
+        host_->editStatus(QStringLiteral("Группировки колонок сняты"));
+    }
+}
+
+void MxlEditCanvas::toggleColumnGroupingExpanded(int index) {
+    if (host_ == nullptr || !layout_.valid()) {
+        return;
+    }
+    const v8::mxl::Document& document = host_->editDocument();
+    if (index < 0 || index >= static_cast<int>(document.columnGroupings.size())) {
+        return;
+    }
+    const bool expanded = document.columnGroupings[static_cast<std::size_t>(index)].expanded;
+    const bool ok = runEditHere(
+        expanded ? QStringLiteral("Свернуть группировку колонок")
+                 : QStringLiteral("Развернуть группировку колонок"),
+        0, 0,
+        [index, expanded](v8::mxl::EditSession& session, std::u16string* error) {
+            return session.setColumnGroupingExpanded(index, !expanded, error);
+        });
+    if (ok) {
+        host_->editStatus(expanded ? QStringLiteral("Группировка колонок свёрнута")
+                                   : QStringLiteral("Группировка колонок развёрнута"));
+    }
+}
+
+QRectF MxlEditCanvas::columnGroupingToggleRect(int index) const {
+    if (host_ == nullptr || !layout_.valid()) {
+        return QRectF();
+    }
+    const v8::mxl::Document& document = host_->editDocument();
+    if (index < 0 || index >= static_cast<int>(document.columnGroupings.size())) {
+        return QRectF();
+    }
+    const v8::mxl::Grouping& grouping =
+        document.columnGroupings[static_cast<std::size_t>(index)];
+    const double width = layout_.columnWidth(grouping.begin) * zoom_;
+    if (width <= 0.0) {
+        return QRectF(); // колонка скрыта свёрнутой внешней группировкой
+    }
+    const double left = kRowHeaderWidth + layout_.columnLeft(grouping.begin) * zoom_ -
+                        horizontalScrollBar()->value();
+    const double size = 9.0;
+    const double top = 2.0 + std::min(grouping.level, 2) * (size + 1.0);
+    return QRectF(left + 2.0 + std::min(grouping.level, 4) * (size + 1.0), top, size, size);
+}
+
+int MxlEditCanvas::columnGroupingAtPoint(const QPoint& point) const {
+    if (host_ == nullptr) {
+        return -1;
+    }
+    const int count = static_cast<int>(host_->editDocument().columnGroupings.size());
+    for (int index = count - 1; index >= 0; --index) {
+        const QRectF rect = columnGroupingToggleRect(index);
+        if (!rect.isEmpty() && rect.adjusted(-1, -1, 1, 1).contains(point)) {
+            return index;
+        }
+    }
+    return -1;
+}
+
+void MxlEditCanvas::paintColumnGroupings(QPainter& painter) {
+    if (host_ == nullptr || !layout_.valid()) {
+        return;
+    }
+    const v8::mxl::Document& document = host_->editDocument();
+    if (document.columnGroupings.empty()) {
+        return;
+    }
+    painter.save();
+    QFont font = layout_.baseFont();
+    font.setPixelSize(8);
+    painter.setFont(font);
+    const QColor line(96, 120, 168);
+    const double scroll = horizontalScrollBar()->value();
+    for (std::size_t i = 0; i < document.columnGroupings.size(); ++i) {
+        const v8::mxl::Grouping& grouping = document.columnGroupings[i];
+        const QRectF toggle = columnGroupingToggleRect(static_cast<int>(i));
+        if (toggle.isEmpty()) {
+            continue;
+        }
+        // Линия под заголовком показывает, какие колонки накрыты группировкой.
+        const double x0 = kRowHeaderWidth + layout_.columnLeft(grouping.begin) * zoom_ - scroll;
+        const double last = std::min(grouping.end, std::max(0, layout_.columnCount() - 1));
+        const double x1 = kRowHeaderWidth +
+                          (layout_.columnLeft(last) + layout_.columnWidth(last)) * zoom_ - scroll;
+        painter.setPen(QPen(line, 1.0));
+        painter.drawLine(QPointF(x0, kColumnHeaderHeight - 3.0),
+                         QPointF(x1, kColumnHeaderHeight - 3.0));
+        painter.setBrush(QColor(232, 238, 248));
+        painter.drawRect(toggle);
+        const QPointF center = toggle.center();
+        painter.drawLine(QPointF(center.x() - 2.5, center.y()),
+                         QPointF(center.x() + 2.5, center.y()));
+        if (!grouping.expanded) {
+            painter.drawLine(QPointF(center.x(), center.y() - 2.5),
+                             QPointF(center.x(), center.y() + 2.5));
+        }
+    }
+    painter.restore();
 }
 
 void MxlEditCanvas::paintPageBreaks(QPainter& painter) {

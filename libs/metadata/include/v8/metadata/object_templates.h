@@ -15,7 +15,8 @@ class DatabaseEditor;
 namespace v8::metadata {
 
 /// Макеты объекта (`Справочник.Макет`, `Документ.Макет`, `Отчёт.Макет`,
-/// `Обработка.Макет`).
+/// `Обработка.Макет`, `ПланОбмена.Макет`, `ПланСчетов.Макет`,
+/// `ПланВидовХарактеристик.Макет`).
 ///
 /// Платформа хранит макет так же, как общий: файл-описатель `<uuid>` в
 /// `CONFIG` и тело `<uuid>.0`.  Отличие — в описателе родителя: UUID макета
@@ -42,7 +43,8 @@ namespace v8::metadata {
 
 /// Владелец макета: вид объекта и имя.
 struct TemplateOwner {
-    /// `Catalog`, `Document`, `Report`, `DataProcessor` (или русское название
+    /// `Catalog`, `Document`, `Report`, `DataProcessor`, `ExchangePlan`,
+    /// `ChartOfAccounts`, `ChartOfCharacteristicTypes` (или русское название
     /// вида).
     std::u16string kind;
     std::u16string name;
@@ -85,6 +87,13 @@ bool listObjectTemplates(const std::filesystem::path& databasePath, std::u16stri
 /// отклоняются.  Тело не пишется — его кладёт `writeObjectTemplatePayload`.
 bool addObjectTemplate(v8::storage::DatabaseEditor& editor, const ObjectTemplateDraft& draft,
                        ObjectResult* result, std::u16string* error);
+
+/// Удаляет макет объекта: UUID убирается из коллекции `Templates` описателя
+/// владельца, файлы `<uuid>` и `<uuid>.<n>` удаляются, записи в `versions`
+/// снимаются, версия владельца поднимается.  Макет, которого нет, — ошибка.
+bool removeObjectTemplate(v8::storage::DatabaseEditor& editor, std::u16string_view ownerKind,
+                          std::u16string_view ownerName, std::u16string_view templateName,
+                          ObjectResult* result, std::u16string* error);
 
 /// Читает тело макета `<uuid>.0` байтами.  Отсутствующее тело — не ошибка:
 /// `bytes` остаётся пустым.

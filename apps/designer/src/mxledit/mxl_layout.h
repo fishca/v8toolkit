@@ -145,6 +145,8 @@ private:
     double rowUnitsFor(int row) const;
     /// Строка скрыта свёрнутой группировкой (учитывается при `collapseGroups_`).
     bool rowHiddenByGroup(int row) const;
+    /// Колонка скрыта свёрнутой группировкой колонок: получает нулевую ширину.
+    bool columnHiddenByGroup(int column) const;
     /// Высота строки с автоподбором по содержимому.
     double autoRowHeight(int row) const;
 

@@ -251,6 +251,14 @@ public:
     bool removeRowGrouping(int index, std::u16string* error);
     bool setRowGroupingExpanded(int index, bool expanded, std::u16string* error);
 
+    // Группировка колонок: блок `hg` корня.  В макетах БП не встречалась, но
+    // читается и пишется так же, как строки (ADR-0175), поэтому правка устроена
+    // зеркально: блоки пересекаются, уровень — число пересекающихся ранее.
+    bool addColumnGrouping(int begin, int end, std::u16string_view title, bool expanded,
+                           std::u16string* error);
+    bool removeColumnGrouping(int index, std::u16string* error);
+    bool setColumnGroupingExpanded(int index, bool expanded, std::u16string* error);
+
     // --- графические объекты -----------------------------------------------
 
     // Добавить рисунок.  Номер рисунка (`Drawing::id`) — наибольший занятый + 1,

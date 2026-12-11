@@ -355,17 +355,20 @@ void printUsage() {
     printLine(u"                                                 (--text <текст>|--file <файл>) "
               u"(--dry-run, --no-backup)");
     printLine(u"  v8tool 1cd templates <файл.1CD> <вид> <объект>  макеты справочника, документа, "
-              u"отчёта, обработки");
+              u"отчёта, обработки и планов");
     printLine(u"  v8tool 1cd addtemplate <файл.1CD> <вид> <объект> <имя> [--type …] [--synonym] "
               u"[--comment] [--uuid]");
     printLine(u"                                                 вид — Catalog, Document, Report, "
-              u"DataProcessor; тип — SpreadsheetDocument по умолчанию");
+              u"DataProcessor, ExchangePlan, ChartOfAccounts, ChartOfCharacteristicTypes;");
+    printLine(u"                                                 тип — SpreadsheetDocument по умолчанию");
     printLine(u"                                                 (--dry-run, --no-backup)");
     printLine(u"  v8tool 1cd templatepayload <файл.1CD> <вид> <объект> <имя> [--out <файл>]  "
               u"тело макета байтами");
     printLine(u"  v8tool 1cd settemplatepayload <файл.1CD> <вид> <объект> <имя> "
               u"(--file <файл>|--text <текст>)");
     printLine(u"                                                 (--dry-run, --no-backup)");
+    printLine(u"  v8tool 1cd removetemplate <файл.1CD> <вид> <объект> <имя>  удалить макет "
+              u"у объекта");
     printLine(u"  v8tool 1cd addplantabular <файл.1CD> <план> <имя> [--synonym]");
     printLine(u"  v8tool 1cd removeplantabular <файл.1CD> <план> <имя>");
     printLine(u"  v8tool 1cd addplantabattr <файл.1CD> <план> <ТЧ> <имя> [--type …]");
@@ -5565,6 +5568,43 @@ int runObjectTemplateCommand(const std::string& subcommand,
         }
         return 0;
     }
+    if (subcommand == "removetemplate") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool 1cd removetemplate <база> <вид> <объект> <имя> "
+                       u"[--dry-run] [--no-backup]");
+            return 2;
+        }
+        v8::storage::WriteOptions options;
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            if (args[i] == "--dry-run") {
+                options.dryRun = true;
+            } else if (args[i] == "--no-backup") {
+                options.backup = false;
+            } else {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        const std::u16string name = v8::base::fromUtf8(args[6]);
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(basePath, options, &error);
+        if (editor == nullptr) {
+            printError(error);
+            return 1;
+        }
+        v8::metadata::ObjectResult result;
+        if (!v8::metadata::removeObjectTemplate(*editor, kind, owner, name, &result, &error) ||
+            !editor->save(&error)) {
+            printError(error);
+            return 1;
+        }
+        if (options.dryRun) {
+            printLine(u"Проверка пройдена, файл не изменён: макет «" + name + u"»");
+        } else {
+            printLine(u"Макет «" + result.name + u"» удалён у объекта «" + owner + u"»");
+        }
+        return 0;
+    }
     if (subcommand == "settemplatepayload") {
         if (args.size() < 7) {
             printError(u"Использование: v8tool 1cd settemplatepayload <база> <вид> <объект> "
@@ -5632,7 +5672,7 @@ int runOneCd(const std::vector<std::string>& args,
                    u"config, blobs, desc, verify, set, putblob, addrow, delrow, repack, addcatalog, "
                    u"objects, object, addobject, setobject, removeobject, values, addvalue, "
                    u"setvalue, removevalue, movevalue, payload, setpayload, templates, "
-                   u"addtemplate, templatepayload, settemplatepayload, documentattrs, "
+                   u"addtemplate, removetemplate, templatepayload, settemplatepayload, documentattrs, "
                    u"documenttabulars, journalcolumns, addjournalcolumn, setjournalcolumn, "
                    u"removejournalcolumn или initconfig");
         return 2;
@@ -5761,7 +5801,8 @@ int runOneCd(const std::vector<std::string>& args,
         return runObjectPayloadCommand(subcommand, args, paths);
     }
     if (subcommand == "templates" || subcommand == "addtemplate" ||
-        subcommand == "templatepayload" || subcommand == "settemplatepayload") {
+        subcommand == "removetemplate" || subcommand == "templatepayload" ||
+        subcommand == "settemplatepayload") {
         return runObjectTemplateCommand(subcommand, args, paths);
     }
     if (subcommand == "info") {

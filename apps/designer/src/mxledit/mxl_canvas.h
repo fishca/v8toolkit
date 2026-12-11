@@ -197,6 +197,15 @@ public:
     /// Прямоугольники меток «+/−» в заголовке строк: для тестов и кликов.
     QRectF groupingToggleRect(int index) const;
 
+    /// Сгруппировать выделенные колонки (блок `hg` корня, ADR-0175).
+    void groupSelectedColumns();
+    /// Снять группировки колонок, пересекающиеся с выделенными.
+    void ungroupSelectedColumns();
+    /// Свернуть/развернуть группировку колонок по 0-базному индексу.
+    void toggleColumnGroupingExpanded(int index);
+    /// Прямоугольники меток «+/−» в заголовке колонок.
+    QRectF columnGroupingToggleRect(int index) const;
+
 signals:
     /// Выделение изменилось: панель формата и строка состояния перечитывают
     /// значения из модели.
@@ -255,6 +264,10 @@ private:
     void paintRowGroupings(QPainter& painter);
     /// Индекс группировки по точке в заголовке строк (-1 — метки нет).
     int groupingAtPoint(const QPoint& point) const;
+    /// Группировки колонок: метки «+/−» в заголовке колонок.
+    void paintColumnGroupings(QPainter& painter);
+    /// Индекс группировки колонок по точке в заголовке (-1 — метки нет).
+    int columnGroupingAtPoint(const QPoint& point) const;
     void paintSelection(QPainter& painter, const QRectF& visible);
     QRectF selectionRect() const;
     QRectF fillHandleRect() const;

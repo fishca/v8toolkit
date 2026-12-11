@@ -4909,6 +4909,13 @@ V8_TEST(metadata_object_template_round_trip) {
     // (`Справочник.Номенклатура`, три макета), раскладка та же, что у документа.
     CHECK(v8::metadata::isTemplateOwnerKind(u"Catalog"));
     CHECK(v8::metadata::isTemplateOwnerKind(u"Справочник"));
+    // Планы обмена, счетов и видов характеристик держат коллекцию `Templates`
+    // в своих описателях на том же месте (шаблоны планов в config_writer.cpp).
+    CHECK(v8::metadata::isTemplateOwnerKind(u"ExchangePlan"));
+    CHECK(v8::metadata::isTemplateOwnerKind(u"План обмена"));
+    CHECK(v8::metadata::isTemplateOwnerKind(u"ChartOfAccounts"));
+    CHECK(v8::metadata::isTemplateOwnerKind(u"План счетов"));
+    CHECK(v8::metadata::isTemplateOwnerKind(u"ChartOfCharacteristicTypes"));
     CHECK(!v8::metadata::isTemplateOwnerKind(u"Enum"));
 
     v8::metadata::ObjectTemplateDraft draft;
@@ -5111,6 +5118,101 @@ V8_TEST(metadata_object_template_round_trip) {
     CHECK(v8::metadata::readObjectTemplatePayload(file.path(), u"Catalog", u"Товары", u"Карточка",
                                                  &cartBody, &error));
     CHECK(cartBody == platformEmpty);
+}
+
+/// Удаление макета объекта: UUID уходит из коллекции `Templates` описателя
+/// владельца, файлы `<uuid>` и `<uuid>.0` и записи `versions` — тоже, а соседний
+/// макет остаётся нетронутым и читается (продолжение ADR-0172).
+V8_TEST(metadata_object_template_removal) {
+    TempFile file("object-template-removal");
+    std::u16string error;
+    CHECK(file.write(v8test::buildInfileDatabase(4096, false)));
+    std::u16string documentUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(v8::metadata::createInitialConfiguration(*editor, {}, nullptr, &error));
+        v8::metadata::ObjectDraft draft;
+        draft.kind = u"Document";
+        draft.name = u"Заказ";
+        v8::metadata::ObjectResult document;
+        CHECK(v8::metadata::addObject(*editor, draft, &document, &error));
+        documentUuid = document.uuid;
+        CHECK(editor->save(&error));
+    }
+    const std::vector<std::uint8_t> payload{0x01, 0x02, 0x03};
+    std::u16string firstUuid;
+    std::u16string secondUuid;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        for (const char16_t* name : {u"Первый", u"Второй"}) {
+            v8::metadata::ObjectTemplateDraft draft;
+            draft.owner.kind = u"Document";
+            draft.owner.name = u"Заказ";
+            draft.name = name;
+            v8::metadata::ObjectResult created;
+            CHECK(v8::metadata::addObjectTemplate(*editor, draft, &created, &error));
+            if (std::u16string(name) == u"Первый") {
+                firstUuid = created.uuid;
+            } else {
+                secondUuid = created.uuid;
+            }
+        }
+        CHECK(v8::metadata::writeObjectTemplatePayload(*editor, u"Document", u"Заказ", u"Первый",
+                                                       payload, nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    CHECK(!firstUuid.empty());
+    CHECK(!secondUuid.empty());
+    CHECK(firstUuid != secondUuid);
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        v8::metadata::ObjectResult removed;
+        CHECK(v8::metadata::removeObjectTemplate(*editor, u"Документ", u"Заказ", u"Первый",
+                                                 &removed, &error));
+        CHECK_EQ(removed.uuid, firstUuid);
+        CHECK(editor->save(&error));
+    }
+    // В коллекции остался только второй макет, и счётчик это отражает.
+    std::u16string documentText;
+    CHECK(readConfigText(file.path(), documentUuid, &documentText, &error));
+    CHECK(documentText.find(u"{3daea016-69b7-4ed4-9453-127911372fe6,1," + secondUuid) !=
+          std::u16string::npos);
+    CHECK(documentText.find(firstUuid) == std::u16string::npos);
+    // Файлы удалённого макета и его записи в `versions` удалены.
+    std::u16string unused;
+    CHECK(!readConfigText(file.path(), firstUuid, &unused, &error));
+    CHECK(!readConfigText(file.path(), firstUuid + u".0", &unused, &error));
+    std::u16string versions;
+    CHECK(readConfigText(file.path(), u"versions", &versions, &error));
+    CHECK(versions.find(firstUuid) == std::u16string::npos);
+    CHECK(versions.find(secondUuid) != std::u16string::npos);
+    // Соседний макет жив: список и тело.
+    std::vector<v8::metadata::ObjectTemplateInfo> templates;
+    CHECK(v8::metadata::listObjectTemplates(file.path(), u"Document", u"Заказ", &templates,
+                                            &error));
+    CHECK_EQ(templates.size(), 1u);
+    if (templates.size() == 1u) {
+        CHECK_EQ(templates.front().uuid, secondUuid);
+        CHECK_EQ(templates.front().name, u"Второй");
+    }
+    std::vector<std::uint8_t> body;
+    CHECK(!v8::metadata::readObjectTemplatePayload(file.path(), u"Document", u"Заказ", u"Первый",
+                                                   &body, &error));
+    // Повторное удаление — ошибка с человеческой причиной.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        CHECK(!v8::metadata::removeObjectTemplate(*editor, u"Document", u"Заказ", u"Первый",
+                                                  nullptr, &error));
+        CHECK(error.find(u"не найден") != std::u16string::npos);
+    }
 }
 
 /// Хранилище настроек: вид без настраиваемых свойств, но с внутренними
