@@ -742,12 +742,6 @@ void printMxlSummary(const v8::mxl::Document& document, MxlOutput* output) {
 
 namespace {
 
-// ---- общие опции правки ---------------------------------------------------
-
-constexpr std::initializer_list<std::string_view> kEditFlags = {"dry-run", "no-backup",
-                                                               "rebuild", "json"};
-constexpr std::initializer_list<std::string_view> kEditValues = {"out"};
-
 // ---- summary --------------------------------------------------------------
 
 int runSummary(const std::vector<std::string>& tokens, MxlOutput* output) {
