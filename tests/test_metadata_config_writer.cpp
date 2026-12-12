@@ -1519,6 +1519,196 @@ V8_TEST(metadata_form_item_events_in_place) {
     }
 }
 
+/// Заготовка обработчика: директива и параметры из замера корпуса УТ 11.5.22
+/// (ADR-0193), тело — строка из одного табулятора, строки CRLF.
+V8_TEST(metadata_form_handler_signatures) {
+    using v8::metadata::FormEventBinding;
+    const auto server = v8::metadata::formHandlerSignature(u"Form", u"OnCreateAtServer");
+    CHECK(server.known);
+    CHECK_EQ(server.directive, u"НаСервере");
+    CHECK_EQ(server.parameters, u"Отказ, СтандартнаяОбработка");
+    const auto client = v8::metadata::formHandlerSignature(u"InputField", u"OnChange");
+    CHECK(client.known);
+    CHECK_EQ(client.directive, u"НаКлиенте");
+    CHECK_EQ(client.parameters, u"Элемент");
+    // У таблицы директивa без контекста — иначе платформа не скомпилирует.
+    const auto noContext =
+        v8::metadata::formHandlerSignature(u"Table", u"OnGetDataAtServer");
+    CHECK(noContext.known);
+    CHECK_EQ(noContext.directive, u"НаСервереБезКонтекста");
+    CHECK_EQ(noContext.parameters, u"ИмяЭлемента, Настройки, Строки");
+    // Сочетание, которого в корпусе нет: у обычной группы событий не бывает.
+    CHECK(!v8::metadata::formHandlerSignature(u"UsualGroup", u"Click").known);
+
+    CHECK_EQ(v8::metadata::formHandlerStub(u"Form", u"OnOpen", u"ПриОткрытии"),
+             u"&НаКлиенте\r\nПроцедура ПриОткрытии(Отказ)\r\n\t\r\nКонецПроцедуры");
+
+    // Объявление ищется без учёта регистра (BSL его не различает), но не в
+    // комментарии и не по префиксу имени.
+    CHECK(v8::metadata::formModuleHasHandler(
+        u"&НаКлиенте\r\nПроцедура ПриОткрытии(Отказ)\r\nКонецПроцедуры\r\n",
+        u"приоткрытии"));
+    CHECK(!v8::metadata::formModuleHasHandler(
+        u"// Процедура ПриОткрытии(Отказ)\r\n", u"ПриОткрытии"));
+    CHECK(!v8::metadata::formModuleHasHandler(
+        u"&НаКлиенте\r\nПроцедура ПриОткрытии2(Отказ)\r\nКонецПроцедуры\r\n",
+        u"ПриОткрытии"));
+    CHECK(v8::metadata::formModuleHasHandler(
+        u"&НаСервере\r\nФункция Значение() Экспорт\r\nКонецФункции\r\n", u"Значение"));
+
+    // Модуль без кода: заготовка целиком; повтор ничего не добавляет.
+    std::u16string module;
+    std::vector<std::u16string> created;
+    std::u16string error;
+    CHECK(v8::metadata::ensureFormHandlers(module, u"Form",
+                                           {{u"OnOpen", u"ПриОткрытии"}}, &created,
+                                           &error));
+    CHECK_EQ(created.size(), 1u);
+    CHECK_EQ(module,
+             u"&НаКлиенте\r\nПроцедура ПриОткрытии(Отказ)\r\n\t\r\nКонецПроцедуры\r\n");
+    created.clear();
+    CHECK(v8::metadata::ensureFormHandlers(module, u"Form",
+                                           {{u"OnOpen", u"ПриОткрытии"}}, &created,
+                                           &error));
+    CHECK(created.empty());
+
+    // Модуль с кодом: новая процедура идёт через пустую строку.
+    std::u16string existing =
+        u"&НаСервере\r\nПроцедура ПриСозданииНаСервере(Отказ, СтандартнаяОбработка)\r\n"
+        u"КонецПроцедуры\r\n";
+    created.clear();
+    CHECK(v8::metadata::ensureFormHandlers(existing, u"Form",
+                                           {{u"OnClose", u"ПриЗакрытии"}}, &created,
+                                           &error));
+    CHECK_EQ(created.size(), 1u);
+    CHECK_EQ(existing,
+             u"&НаСервере\r\nПроцедура ПриСозданииНаСервере(Отказ, СтандартнаяОбработка)\r\n"
+             u"КонецПроцедуры\r\n\r\n&НаКлиенте\r\nПроцедура ПриЗакрытии(ЗавершениеРаботы)\r\n"
+             u"\t\r\nКонецПроцедуры\r\n");
+
+    // Неизмеренное сочетание — ошибка, модуль не меняется.
+    std::u16string untouched = u"&НаКлиенте\r\nПроцедура Тест()\r\nКонецПроцедуры\r\n";
+    const std::u16string before = untouched;
+    created.clear();
+    error.clear();
+    CHECK(!v8::metadata::ensureFormHandlers(untouched, u"UsualGroup",
+                                            {{u"Click", u"Нажатие"}}, &created, &error));
+    CHECK_EQ(untouched, before);
+    CHECK(error.find(u"не измерено") != std::u16string::npos);
+
+    // Текст модуля в виде базы: BOM убирается, одиночный LF становится CRLF.
+    CHECK_EQ(v8::metadata::normalizeFormModule(u"\xFEFFА=1;\nБ=2;\r\n"),
+             u"А=1;\r\nБ=2;\r\n");
+    CHECK_EQ(v8::metadata::normalizeFormModule(u""), std::u16string());
+}
+
+/// Модуль формы в двоичной записи (`form module-db`/`set-module-db`, замер
+/// ADR-0193): текст лежит третьим элементом корня, после заголовка.
+V8_TEST(metadata_form_module_round_trip) {
+    TempFile file("form-module");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    const std::u16string moduleText =
+        u"&НаКлиенте\r\nПроцедура ПриОткрытии(Отказ)\r\n\tСообщить(1);\r\nКонецПроцедуры\r\n";
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+        CHECK(v8::metadata::updateFormModule(*editor, u"Справочник1", u"Цель", moduleText,
+                                             nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        // Чтение видит текст модуля в CONFIGSAVE.
+        v8::metadata::FormModuleInfo info;
+        CHECK(v8::metadata::readFormModule(file.path(), u"Справочник1", u"Цель", &info,
+                                           &error));
+        CHECK(info.present);
+        CHECK_EQ(info.uuid, form.uuid);
+        CHECK_EQ(info.text, moduleText);
+    }
+    {
+        // Событие дописывает заготовку в тот же модуль, не теряя прежний код.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormEventsUpdate update;
+        update.catalog = u"Справочник1";
+        update.form = u"Цель";
+        update.events.set.push_back({u"OnClose", u"ПриЗакрытии"});
+        v8::metadata::FormWriteResult result;
+        CHECK(v8::metadata::updateFormEvents(*editor, update, &result, &error));
+        CHECK_EQ(result.handlersCreated.size(), 1u);
+        if (result.handlersCreated.size() == 1u) {
+            CHECK_EQ(result.handlersCreated[0], u"ПриЗакрытии");
+        }
+        CHECK(editor->save(&error));
+    }
+    {
+        v8::metadata::FormModuleInfo info;
+        CHECK(v8::metadata::readFormModule(file.path(), u"Справочник1", u"Цель", &info,
+                                           &error));
+        CHECK(info.text.find(moduleText) == 0);
+        CHECK(info.text.find(u"Процедура ПриЗакрытии(ЗавершениеРаботы)") !=
+              std::u16string::npos);
+        // Модуль пишется третьим элементом корня, заголовок остаётся первым.
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        v8::metadata::cf::TextNode root;
+        CHECK(parseStagedFormText(rows, form.uuid, &root, &error));
+        CHECK(root.children.size() > 2);
+        if (root.children.size() > 2) {
+            CHECK(root.children[0].toInteger() >= 3);
+            CHECK(root.children[1].isList());
+            CHECK(root.children[2].isString());
+            CHECK_EQ(root.children[2].scalar(), info.text);
+        }
+    }
+    // `createHandlers = false`: событие пишется, модуль не меняется.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormEventsUpdate update;
+        update.catalog = u"Справочник1";
+        update.form = u"Цель";
+        update.createHandlers = false;
+        update.events.set.push_back({u"BeforeClose", u"ПередЗакрытием"});
+        v8::metadata::FormWriteResult result;
+        CHECK(v8::metadata::updateFormEvents(*editor, update, &result, &error));
+        CHECK(result.handlersCreated.empty());
+        CHECK(editor->save(&error));
+    }
+    {
+        v8::metadata::FormModuleInfo info;
+        CHECK(v8::metadata::readFormModule(file.path(), u"Справочник1", u"Цель", &info,
+                                           &error));
+        CHECK(info.text.find(u"ПередЗакрытием") == std::u16string::npos);
+    }
+}
 /// События самой формы в двоичной записи (`form set-events-db`, замер
 /// ADR-0192): запись набора лежит среди полей заголовка и заменяется целиком.
 V8_TEST(metadata_form_events_in_place) {

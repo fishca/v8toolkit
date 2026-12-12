@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "v8/base/string_utils.h"
+#include "v8/metadata/form_events.h"
 #include "v8/xml/document.h"
 
 namespace v8::form {
@@ -264,11 +265,8 @@ bool readDocument(const std::filesystem::path& path,
     return true;
 }
 
-bool saveDocument(const std::filesystem::path& path,
-                  v8::xml::XmlDocument& document, FormSaveResult* out) {
-    const std::string outputBytes = document.serializeUtf8();
-
-    // Резервная копия: правка XML должна быть обратимой без git.
+/// Метка времени резервной копии: `YYYYmmdd-HHMMSS`.
+std::string backupTimestamp() {
     const auto now = std::chrono::system_clock::now();
     const std::time_t time = std::chrono::system_clock::to_time_t(now);
     std::tm localTime{};
@@ -279,8 +277,16 @@ bool saveDocument(const std::filesystem::path& path,
 #endif
     std::ostringstream suffix;
     suffix << ".bak-" << std::put_time(&localTime, "%Y%m%d-%H%M%S");
+    return suffix.str();
+}
+
+bool saveDocument(const std::filesystem::path& path,
+                  v8::xml::XmlDocument& document, FormSaveResult* out) {
+    const std::string outputBytes = document.serializeUtf8();
+
+    // Резервная копия: правка XML должна быть обратимой без git.
     std::filesystem::path backup = path;
-    backup += suffix.str();
+    backup += backupTimestamp();
     std::error_code copyError;
     std::filesystem::copy_file(path, backup,
                                std::filesystem::copy_options::overwrite_existing,
@@ -306,6 +312,99 @@ bool saveDocument(const std::filesystem::path& path,
     out->backup.assign(reinterpret_cast<const char*>(backupUtf8.data()),
                        backupUtf8.size());
     out->ok = true;
+    return true;
+}
+
+/// Модуль формы лежит рядом с Form.xml: `<…>/Ext/Form/Module.bsl` — так его
+/// кладёт платформа при выгрузке конфигурации (замер ADR-0193).
+std::filesystem::path formModulePath(const std::filesystem::path& formPath) {
+    return formPath.parent_path() / "Form" / "Module.bsl";
+}
+
+/// Текст файла модуля; файла может не быть — у формы без кода модуля нет.
+std::u16string readModuleFile(const std::filesystem::path& modulePath) {
+    std::ifstream input(modulePath, std::ios::binary);
+    if (!input) {
+        return {};
+    }
+    const std::string bytes((std::istreambuf_iterator<char>(input)),
+                            std::istreambuf_iterator<char>());
+    input.close();
+    std::string_view view(bytes);
+    if (view.size() >= 3 && static_cast<unsigned char>(view[0]) == 0xEF &&
+        static_cast<unsigned char>(view[1]) == 0xBB &&
+        static_cast<unsigned char>(view[2]) == 0xBF) {
+        view.remove_prefix(3);
+    }
+    return v8::base::fromUtf8(view);
+}
+
+/// Дописывает заготовки процедур-обработчиков в `Ext/Form/Module.bsl`
+/// (ADR-0193): директива и параметры — из замера корпуса, уже объявленные
+/// процедуры не дублируются.  Файл модуля создаётся, если его не было.
+bool writeFormHandlers(const std::filesystem::path& formPath, std::u16string_view tag,
+                       const std::vector<EventBinding>& events, FormSaveResult* out) {
+    if (events.empty()) {
+        return true;
+    }
+    std::vector<v8::metadata::FormEventBinding> bindings;
+    bindings.reserve(events.size());
+    for (const EventBinding& event : events) {
+        v8::metadata::FormEventBinding binding;
+        binding.name = event.name;
+        binding.handler = event.handler;
+        bindings.push_back(std::move(binding));
+    }
+    const std::filesystem::path modulePath = formModulePath(formPath);
+    std::u16string module =
+        v8::metadata::normalizeFormModule(readModuleFile(modulePath));
+    std::vector<std::u16string> created;
+    std::u16string error;
+    if (!v8::metadata::ensureFormHandlers(module, tag, bindings, &created, &error)) {
+        out->error = v8::base::toUtf8(error);
+        return false;
+    }
+    if (created.empty()) {
+        return true;
+    }
+    // Резервная копия модуля: правка должна быть обратимой без git.
+    if (std::filesystem::exists(modulePath)) {
+        const std::string suffix = ".bak-" + backupTimestamp();
+        std::filesystem::path backup = modulePath;
+        backup += suffix;
+        std::error_code copyError;
+        std::filesystem::copy_file(modulePath, backup,
+                                   std::filesystem::copy_options::overwrite_existing,
+                                   copyError);
+        if (copyError) {
+            out->error = "не удалось создать резервную копию модуля: " +
+                         copyError.message();
+            return false;
+        }
+        const std::u8string backupUtf8 = backup.u8string();
+        out->moduleBackup.assign(reinterpret_cast<const char*>(backupUtf8.data()),
+                                 backupUtf8.size());
+    }
+    std::error_code directoryError;
+    std::filesystem::create_directories(modulePath.parent_path(), directoryError);
+    std::ofstream file(modulePath, std::ios::binary | std::ios::trunc);
+    if (!file) {
+        out->error = "не удалось открыть Module.bsl для записи";
+        return false;
+    }
+    // Выгрузка платформы пишет модуль как UTF-8 с BOM; строки — CRLF.
+    const std::string bom("\xEF\xBB\xBF");
+    file.write(bom.data(), static_cast<std::streamsize>(bom.size()));
+    const std::string text = v8::base::toUtf8(module);
+    file.write(text.data(), static_cast<std::streamsize>(text.size()));
+    file.flush();
+    if (!file) {
+        out->error = "ошибка записи Module.bsl";
+        return false;
+    }
+    for (const std::u16string& handler : created) {
+        out->handlersCreated.push_back(v8::base::toUtf8(handler));
+    }
     return true;
 }
 
@@ -947,6 +1046,12 @@ bool saveFormItemProperties(const std::filesystem::path& path,
     // Обработчики событий `<Events>` — замер 8.3.27 (ADR-0191): добавление,
     // замена по имени события, снятие одного или всех; пустой итог удаляет блок.
     if (edit.updateEvents) {
+        // Заготовки процедур — до записи XML: если процедуру создать нельзя
+        // (сочетание вида элемента и события не измерено), Form.xml не меняется.
+        if (edit.createHandlers &&
+            !writeFormHandlers(path, item->localName(), edit.events, out)) {
+            return false;
+        }
         writeEvents(*item, edit.events, edit.removeEvents, edit.clearEvents);
     }
 
@@ -976,7 +1081,8 @@ bool saveFormEvents(const std::filesystem::path& path,
                     const std::vector<EventBinding>& events,
                     const std::vector<std::u16string>& removeEvents,
                     bool clearEvents,
-                    FormSaveResult* result) {
+                    FormSaveResult* result,
+                    bool createHandlers) {
     FormSaveResult local;
     FormSaveResult* out = result != nullptr ? result : &local;
     *out = FormSaveResult();
@@ -988,6 +1094,9 @@ bool saveFormEvents(const std::filesystem::path& path,
     Node* root = document.documentElement();
     if (root == nullptr || root->localName() != u"Form") {
         out->error = "в файле нет корневого элемента Form";
+        return false;
+    }
+    if (createHandlers && !writeFormHandlers(path, u"Form", events, out)) {
         return false;
     }
     // Блок событий формы стоит между `<AutoCommandBar>` и `<ChildItems>`;

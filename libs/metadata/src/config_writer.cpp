@@ -5757,6 +5757,51 @@ std::u16string firstUnsupportedContainerProperty(const FormItemUpdate& draft, in
     return {};
 }
 
+namespace {
+
+/// Третий элемент корня формы — текст модуля (замер ADR-0193): у формы без
+/// кода это пустая строка, сам элемент есть всегда.
+TextNode* formModuleNode(TextNode& root) {
+    constexpr std::size_t kModuleIndex = 2;
+    while (root.children.size() <= kModuleIndex) {
+        TextNode empty;
+        empty.kind = TextNode::Kind::String;
+        root.children.push_back(std::move(empty));
+    }
+    return &root.children[kModuleIndex];
+}
+
+/// Дописывает в модуль формы заготовки процедур для поставленных обработчиков
+/// (ADR-0193) — как Конфигуратор при выборе события.  Модуль, где процедура уже
+/// объявлена, не меняется; сочетание вида элемента и события без замера —
+/// ошибка: заготовка с чужой директивой не скомпилируется.
+bool ensureFormHandlersInRoot(TextNode& root, const std::u16string& tag,
+                              const v8::metadata::FormEventEdit& edit,
+                              FormWriteResult* result, std::u16string* error) {
+    if (edit.set.empty()) {
+        return true;
+    }
+    TextNode* module = formModuleNode(root);
+    std::u16string text = module->isList() ? std::u16string() : module->value;
+    std::vector<std::u16string> created;
+    if (!v8::metadata::ensureFormHandlers(text, tag, edit.set, &created, error)) {
+        return false;
+    }
+    if (created.empty()) {
+        return true;
+    }
+    module->kind = TextNode::Kind::String;
+    module->value = std::move(text);
+    if (result != nullptr) {
+        for (std::u16string& handler : created) {
+            result->handlersCreated.push_back(std::move(handler));
+        }
+    }
+    return true;
+}
+
+} // namespace
+
 bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
                     FormWriteResult* result, std::u16string* error) {
     if (result != nullptr) {
@@ -6186,6 +6231,10 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
         }
         if (!patchFormEvents(*item, draft.events, tag,
                              ownerKind == FormOwnerKind::Document, error)) {
+            return false;
+        }
+        if (draft.createHandlers &&
+            !ensureFormHandlersInRoot(targetRoot, tag, draft.events, result, error)) {
             return false;
         }
     }
@@ -7071,8 +7120,100 @@ bool updateFormEvents(DatabaseEditor& editor, const FormEventsUpdate& draft,
                          ownerKind == FormOwnerKind::Document, error)) {
         return false;
     }
+    if (draft.createHandlers &&
+        !ensureFormHandlersInRoot(root, u"Form", draft.events, result, error)) {
+        return false;
+    }
     return writeFormPayload(editor, stagedRows, rows, payloadIndex, root, formUuid,
                             result, error);
+}
+
+bool readFormModule(const std::filesystem::path& databasePath, std::u16string_view owner,
+                    std::u16string_view form, FormModuleInfo* info, std::u16string* error) {
+    if (info != nullptr) {
+        *info = FormModuleInfo{};
+    }
+    const std::u16string formWanted = v8::base::trim(form);
+    if (formWanted.empty()) {
+        setError(error, u"Не задано имя формы");
+        return false;
+    }
+    const std::unique_ptr<Database> database = Database::open(databasePath, error);
+    if (database == nullptr) {
+        return false;
+    }
+    const Table* appliedTable = database->findTable(kConfigTable);
+    const Table* stagedTable = database->findTable(kStagedTable);
+    if (appliedTable == nullptr) {
+        setError(error, u"В базе нет таблицы CONFIG — это не информационная база 1C");
+        return false;
+    }
+    std::vector<FileRow> appliedRows;
+    std::vector<FileRow> stagedRows;
+    if (!readFileRows(*appliedTable, appliedRows, error)) {
+        return false;
+    }
+    if (stagedTable != nullptr && !readFileRows(*stagedTable, stagedRows, error)) {
+        return false;
+    }
+    const std::vector<FileRow>& rows = stagedRows.empty() ? appliedRows : stagedRows;
+    std::size_t formIndex = rows.size();
+    std::u16string formUuid;
+    if (!selectObjectForm(rows, v8::base::trim(owner), formWanted, &formIndex, &formUuid,
+                          error)) {
+        return false;
+    }
+    const FileRow* payload = findFile(rows, formUuid + u".0");
+    if (payload == nullptr) {
+        setError(error, u"У формы «" + formWanted + u"» нет payload");
+        return false;
+    }
+    std::u16string payloadText;
+    if (!decodeStoredText(*payload, &payloadText, error)) {
+        return false;
+    }
+    TextNode root;
+    v8::metadata::cf::TextError parseError;
+    if (!v8::metadata::cf::parseText(payloadText, root, &parseError)) {
+        setError(error, u"Форма «" + formWanted + u"» не разобрана: " + parseError.toString());
+        return false;
+    }
+    if (info != nullptr) {
+        info->uuid = formUuid;
+        const TextNode* module = root.child(2);
+        if (module != nullptr && !module->isList()) {
+            info->present = true;
+            info->text = module->value;
+        }
+    }
+    return true;
+}
+
+bool updateFormModule(DatabaseEditor& editor, std::u16string_view owner,
+                      std::u16string_view form, std::u16string_view text,
+                      FormWriteResult* result, std::u16string* error) {
+    if (result != nullptr) {
+        *result = FormWriteResult{};
+    }
+    const std::u16string formWanted = v8::base::trim(form);
+    if (formWanted.empty()) {
+        setError(error, u"Не задано имя формы");
+        return false;
+    }
+    std::vector<FileRow> stagedRows;
+    std::vector<FileRow> rows;
+    std::size_t payloadIndex = 0;
+    std::u16string formUuid;
+    TextNode root;
+    if (!readFormPayloadForWrite(editor, v8::base::trim(owner), formWanted, &stagedRows,
+                                 &rows, &payloadIndex, &formUuid, &root, error)) {
+        return false;
+    }
+    TextNode* module = formModuleNode(root);
+    module->kind = TextNode::Kind::String;
+    module->value = std::u16string(text);
+    return writeFormPayload(editor, stagedRows, rows, payloadIndex, root, formUuid, result,
+                            error);
 }
 
 bool addFormButton(DatabaseEditor& editor, const FormButtonDraft& draft, FormWriteResult* result,

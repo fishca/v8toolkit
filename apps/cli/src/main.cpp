@@ -60,6 +60,7 @@ std::u16string u16Number(std::uint32_t value) {
     return std::u16string(text.begin(), text.end());
 }
 
+
 void setupConsole() {
 #if defined(_WIN32)
     SetConsoleOutputCP(CP_UTF8);
@@ -455,11 +456,18 @@ void printUsage() {
               u"[--button-group-representation Auto|Compact] "
                    u"[--command-source None|Form|FormCommandPanelGlobalCommands|Item.<имя>] "
                    u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events] "
-                   u"[--apply]");
+                   u"[--no-handlers] [--apply]");
     printLine(u"  v8tool form set-events-db <база> <справочник> <форма> "
-              u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events] [--apply]");
+              u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events] "
+              u"[--no-handlers] [--apply]");
     printLine(u"                                                события самой формы "
               u"в CONFIGSAVE");
+    printLine(u"  v8tool form module-db <база> <владелец> <форма> [--out <файл>]");
+    printLine(u"                                                модуль формы из базы "
+              u"(как Ext/Form/Module.bsl)");
+    printLine(u"  v8tool form set-module-db <база> <владелец> <форма> --file <модуль.bsl>");
+    printLine(u"                                                [--check] [--apply] — "
+              u"записать модуль формы");
     printLine(u"  v8tool form add-group-db <база> <справочник> <форма> <группа> "
               u"[--title текст] [--orientation Vertical|Horizontal|AlwaysHorizontal|"
               u"HorizontalIfPossible] [--behavior Usual|Collapsible|PopUp] "
@@ -10056,6 +10064,33 @@ void printField(std::u16string_view title, std::u16string_view value) {
     printLine(fieldLine(title, value));
 }
 
+/// Заготовки процедур, дописанные в модуль формы (ADR-0193): печать только
+/// при непустом списке, чтобы вывод прочих команд формы не менялся.
+void printHandlersCreated(const std::vector<std::u16string>& handlers) {
+    if (handlers.empty()) {
+        return;
+    }
+    std::u16string list;
+    for (const std::u16string& handler : handlers) {
+        if (!list.empty()) {
+            list += u", ";
+        }
+        list += handler;
+    }
+    printField(u"Созданы обработчики:", list);
+}
+
+/// Число строк текста: считает переводы строк платформы (CRLF).
+std::uint32_t textLineCount(const std::u16string& text) {
+    std::uint32_t lines = text.empty() ? 0 : 1;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == u'\n') {
+            ++lines;
+        }
+    }
+    return lines;
+}
+
 /// «v8tool inspect <проект>»: проект 1C:EDT из адаптера (ADR-0036).
 int runInspect(const std::filesystem::path& path, bool full) {
     v8::base::DiagnosticSink diagnostics;
@@ -11341,7 +11376,7 @@ int runFormSetItemDb(const std::vector<std::string>& args,
                    u"[--button-group-representation Auto|Compact] "
                    u"[--command-source None|Form|FormCommandPanelGlobalCommands|Item.<имя>] "
                    u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events] "
-                   u"[--apply]");
+                   u"[--no-handlers] [--apply]");
         return 2;
     }
     v8::metadata::FormItemUpdate draft;
@@ -11378,6 +11413,11 @@ int runFormSetItemDb(const std::vector<std::string>& args,
         }
         if (option == "--clear-events") {
             draft.events.clear = true;
+            continue;
+        }
+        if (option == "--no-handlers") {
+            // Заготовки процедур в модуль формы не дописываются (ADR-0193).
+            draft.createHandlers = false;
             continue;
         }
         if (i + 1 >= args.size()) {
@@ -11617,10 +11657,168 @@ int runFormSetItemDb(const std::vector<std::string>& args,
         return 1;
     }
     printField(u"UUID формы:", result.uuid);
+    printHandlersCreated(result.handlersCreated);
     printField(u"Состояние:", apply ? u"применена в CONFIG" : u"ожидает применения (CONFIGSAVE)");
     return 0;
 }
 
+/// «v8tool form module-db»: модуль формы из базы.  Текст тот же, что в
+/// `Ext/Form/Module.bsl` выгрузки: третий элемент корня двоичной записи формы,
+/// строки CRLF (замер ADR-0193).  С `--out` файл пишется UTF-8 с BOM — так его
+/// пишет платформа, и выгрузку можно сравнить побайтово.
+int runFormModuleDb(const std::vector<std::string>& args,
+                    const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 6 || paths.size() < 6) {
+        printError(u"Использование: v8tool form module-db <база> <владелец> <форма> "
+                   u"[--out <файл>]");
+        return 2;
+    }
+    std::string outPath;
+    for (std::size_t i = 6; i < args.size(); ++i) {
+        if (args[i] == "--out") {
+            if (i + 1 >= args.size()) {
+                printError(u"Не хватает значения для --out");
+                return 2;
+            }
+            outPath = args[++i];
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+        return 2;
+    }
+    v8::metadata::FormModuleInfo info;
+    std::u16string error;
+    if (!v8::metadata::readFormModule(paths[3], v8::base::fromUtf8(args[4]),
+                                      v8::base::fromUtf8(args[5]), &info, &error)) {
+        printError(error);
+        return 1;
+    }
+    printField(u"UUID формы:", info.uuid);
+    printField(u"Символов в модуле:", u16Number(static_cast<std::uint32_t>(info.text.size())));
+    printField(u"Строк:", u16Number(textLineCount(info.text)));
+    if (outPath.empty()) {
+        printLine(info.text);
+        return 0;
+    }
+    std::ofstream stream(std::filesystem::path(v8::base::fromUtf8(outPath)),
+                         std::ios::binary | std::ios::trunc);
+    if (!stream) {
+        printError(u"Не удалось открыть файл для записи: " + v8::base::fromUtf8(outPath));
+        return 1;
+    }
+    const std::string bom("\xEF\xBB\xBF");
+    stream.write(bom.data(), static_cast<std::streamsize>(bom.size()));
+    const std::string bytes = v8::base::toUtf8(info.text);
+    stream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    stream.flush();
+    if (!stream) {
+        printError(u"Не удалось записать файл: " + v8::base::fromUtf8(outPath));
+        return 1;
+    }
+    printField(u"Модуль выгружен в:", v8::base::fromUtf8(outPath));
+    return 0;
+}
+
+/// «v8tool form set-module-db»: модуль формы в CONFIGSAVE.  Строки приводятся к
+/// CRLF, BOM убирается — в таком виде текст лежит в двоичной записи формы.
+/// `--check` дополнительно проверяет синтаксис нашим разборщиком BSL: он знает
+/// директивы, но не знает тернарного `?(…)`, поэтому проверка не по умолчанию.
+int runFormSetModuleDb(const std::vector<std::string>& args,
+                       const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 7 || paths.size() < 7) {
+        printError(u"Использование: v8tool form set-module-db <база> <владелец> <форма> "
+                   u"--file <модуль.bsl> [--check] [--apply]");
+        return 2;
+    }
+    std::string filePath;
+    bool apply = false;
+    bool checkSyntax = false;
+    for (std::size_t i = 6; i < args.size(); ++i) {
+        if (args[i] == "--apply") {
+            apply = true;
+            continue;
+        }
+        if (args[i] == "--check") {
+            checkSyntax = true;
+            continue;
+        }
+        if (args[i] == "--file") {
+            if (i + 1 >= args.size()) {
+                printError(u"Не хватает значения для --file");
+                return 2;
+            }
+            filePath = args[++i];
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+        return 2;
+    }
+    if (filePath.empty()) {
+        printError(u"Не указан файл модуля: нужен --file <модуль.bsl>");
+        return 2;
+    }
+    std::ifstream input(std::filesystem::path(v8::base::fromUtf8(filePath)),
+                        std::ios::binary);
+    if (!input) {
+        printError(u"Не удалось открыть файл модуля: " + v8::base::fromUtf8(filePath));
+        return 1;
+    }
+    const std::string bytes((std::istreambuf_iterator<char>(input)),
+                            std::istreambuf_iterator<char>());
+    input.close();
+    std::string_view view(bytes);
+    if (view.size() >= 3 && static_cast<unsigned char>(view[0]) == 0xEF &&
+        static_cast<unsigned char>(view[1]) == 0xBB &&
+        static_cast<unsigned char>(view[2]) == 0xBF) {
+        view.remove_prefix(3);
+    }
+    const std::u16string text =
+        v8::metadata::normalizeFormModule(v8::base::fromUtf8(view));
+    if (checkSyntax) {
+        v8::base::DiagnosticSink diagnostics;
+        const std::unique_ptr<v8::bsl::Module> parsed = v8::bsl::parseModule(text, diagnostics);
+        printDiagnostics(diagnostics);
+        if (parsed == nullptr) {
+            printError(u"Модуль не записан: синтаксис не принят разборщиком.");
+            return 1;
+        }
+    }
+    v8::storage::WriteOptions options;
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(paths[3], options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::updateFormModule(*editor, v8::base::fromUtf8(args[4]),
+                                        v8::base::fromUtf8(args[5]), text, &result,
+                                        &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    if (apply) {
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
+            printError(u"Модуль записан в CONFIGSAVE, но применить не удалось: " + error);
+            editor->discard();
+            return 1;
+        }
+        printField(u"Применено файлов:",
+                   u16Number(static_cast<std::uint32_t>(applied.filesApplied)));
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printField(u"UUID формы:", result.uuid);
+    printField(u"Символов в модуле:", u16Number(static_cast<std::uint32_t>(text.size())));
+    printField(u"Состояние:", apply ? u"применена в CONFIG"
+                                    : u"ожидает применения (CONFIGSAVE)");
+    return 0;
+}
 /// «v8tool form set-events-db»: обработчики событий самой формы прямо в базе.
 int runFormSetEventsDb(const std::vector<std::string>& args,
                        const std::vector<std::filesystem::path>& paths) {
@@ -11642,6 +11840,10 @@ int runFormSetEventsDb(const std::vector<std::string>& args,
         }
         if (option == "--clear-events") {
             draft.events.clear = true;
+            continue;
+        }
+        if (option == "--no-handlers") {
+            draft.createHandlers = false;
             continue;
         }
         if (i + 1 >= args.size()) {
@@ -11703,6 +11905,7 @@ int runFormSetEventsDb(const std::vector<std::string>& args,
         return 1;
     }
     printField(u"UUID формы:", result.uuid);
+    printHandlersCreated(result.handlersCreated);
     printField(u"Состояние:", apply ? u"применена в CONFIG" : u"ожидает применения (CONFIGSAVE)");
     return 0;
 }
@@ -12932,18 +13135,24 @@ int runFormSetForm(const std::vector<std::string>& args,
                    const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 4 || paths.size() < 4) {
         printError(u"Использование: v8tool form set-form <Form.xml> "
-                   u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events]");
+                   u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events] "
+                   u"[--no-handlers]");
         return 2;
     }
     std::vector<v8::form::EventBinding> events;
     std::vector<std::u16string> removeEvents;
     bool clearEvents = false;
     bool changed = false;
+    bool createHandlers = true;
     for (std::size_t i = 4; i < args.size(); ++i) {
         const std::string& option = args[i];
         if (option == "--clear-events") {
             clearEvents = true;
             changed = true;
+            continue;
+        }
+        if (option == "--no-handlers") {
+            createHandlers = false;
             continue;
         }
         if (i + 1 >= args.size()) {
@@ -12986,7 +13195,7 @@ int runFormSetForm(const std::vector<std::string>& args,
     }
     v8::form::FormSaveResult formResult;
     if (!v8::form::saveFormEvents(paths[3], events, removeEvents, clearEvents,
-                                  &formResult)) {
+                                  &formResult, createHandlers)) {
         printError(u"Не удалось сохранить Form.xml: " +
                    v8::base::fromUtf8(formResult.error));
         return 1;
@@ -12994,6 +13203,12 @@ int runFormSetForm(const std::vector<std::string>& args,
     printField(u"Сохранено:", paths[3].u16string());
     if (!formResult.backup.empty()) {
         printField(u"Резервная копия:", v8::base::fromUtf8(formResult.backup));
+    }
+    if (!formResult.moduleBackup.empty()) {
+        printField(u"Копия модуля:", v8::base::fromUtf8(formResult.moduleBackup));
+    }
+    for (const std::string& handler : formResult.handlersCreated) {
+        printField(u"Создан обработчик:", v8::base::fromUtf8(handler));
     }
     return 0;
 }
@@ -13067,6 +13282,12 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
         }
         if (args.size() >= 3 && args[2] == "set-events-db") {
             return runFormSetEventsDb(args, paths);
+        }
+        if (args.size() >= 3 && args[2] == "module-db") {
+            return runFormModuleDb(args, paths);
+        }
+        if (args.size() >= 3 && args[2] == "set-module-db") {
+            return runFormSetModuleDb(args, paths);
         }
         if (args.size() >= 3 && args[2] == "add-group-db") {
             return runFormAddGroupDb(args, paths);

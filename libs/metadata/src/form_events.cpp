@@ -273,6 +273,149 @@ cf::TextNode integerNode(std::int64_t value) {
     return node;
 }
 
+
+/// Директива и параметры процедуры-обработчика — то, что Конфигуратор пишет в
+/// заготовку рядом с объявлением.  Замер 8.3.27 на корпусе УТ 11.5.22
+/// (ADR-0193): 4 606 форм, 42 622 обработчика, 106 сочетаний «вид элемента +
+/// событие».  Для сочетания взят вариант, который встречается в корпусе чаще
+/// остальных; директива решает, где выполняется обработчик (у `OnGetDataAtServer`
+/// таблицы — `&НаСервереБезКонтекста`), поэтому берётся из замера, а не угадывается.
+struct HandlerRow {
+    const char16_t* tag;
+    const char16_t* event;
+    const char16_t* directive;
+    const char16_t* parameters;
+};
+
+constexpr HandlerRow kHandlerRows[] = {
+    {u"CalendarField", u"OnChange", u"НаКлиенте", u"Элемент"},
+    {u"CalendarField", u"OnPeriodOutput", u"НаКлиенте", u"Элемент, ОформлениеПериода"},
+    {u"CalendarField", u"Selection", u"НаКлиенте", u"Элемент, ВыбраннаяДата"},
+    {u"CheckBoxField", u"OnChange", u"НаКлиенте", u"Элемент"},
+    {u"ExtendedTooltip", u"Click", u"НаКлиенте", u"Элемент"},
+    {u"ExtendedTooltip", u"URLProcessing", u"НаКлиенте", u"Элемент, НавигационнаяСсылкаФорматированнойСтроки, СтандартнаяОбработка"},
+    {u"Form", u"AfterWrite", u"НаКлиенте", u"ПараметрыЗаписи"},
+    {u"Form", u"AfterWriteAtServer", u"НаСервере", u"ТекущийОбъект, ПараметрыЗаписи"},
+    {u"Form", u"BeforeClose", u"НаКлиенте", u"Отказ, ЗавершениеРаботы, ТекстПредупреждения, СтандартнаяОбработка"},
+    {u"Form", u"BeforeLoadDataFromSettingsAtServer", u"НаСервере", u"Настройки"},
+    {u"Form", u"BeforeLoadUserSettingsAtServer", u"НаСервере", u"НовыеПользовательскиеНастройкиКД"},
+    {u"Form", u"BeforeLoadVariantAtServer", u"НаСервере", u"НовыеНастройкиКД"},
+    {u"Form", u"BeforeWrite", u"НаКлиенте", u"Отказ, ПараметрыЗаписи"},
+    {u"Form", u"BeforeWriteAtServer", u"НаСервере", u"Отказ, ТекущийОбъект, ПараметрыЗаписи"},
+    {u"Form", u"ChoiceProcessing", u"НаКлиенте", u"ВыбранноеЗначение, ИсточникВыбора"},
+    {u"Form", u"ExternalEvent", u"НаКлиенте", u"Источник, Событие, Данные"},
+    {u"Form", u"FillCheckProcessingAtServer", u"НаСервере", u"Отказ, ПроверяемыеРеквизиты"},
+    {u"Form", u"NavigationProcessing", u"НаКлиенте", u"ОбъектПерехода, СтандартнаяОбработка"},
+    {u"Form", u"NewWriteProcessing", u"НаКлиенте", u"НовыйОбъект, Источник, СтандартнаяОбработка"},
+    {u"Form", u"NotificationProcessing", u"НаКлиенте", u"ИмяСобытия, Параметр, Источник"},
+    {u"Form", u"OnChangeDisplaySettings", u"НаКлиенте", u""},
+    {u"Form", u"OnClose", u"НаКлиенте", u"ЗавершениеРаботы"},
+    {u"Form", u"OnCreateAtServer", u"НаСервере", u"Отказ, СтандартнаяОбработка"},
+    {u"Form", u"OnLoadDataFromSettingsAtServer", u"НаСервере", u"Настройки"},
+    {u"Form", u"OnLoadUserSettingsAtServer", u"НаСервере", u"Настройки"},
+    {u"Form", u"OnLoadVariantAtServer", u"НаСервере", u"Настройки"},
+    {u"Form", u"OnMainServerAvailabilityChange", u"НаКлиенте", u"СтандартнаяОбработка"},
+    {u"Form", u"OnOpen", u"НаКлиенте", u"Отказ"},
+    {u"Form", u"OnReadAtServer", u"НаСервере", u"ТекущийОбъект"},
+    {u"Form", u"OnReopen", u"НаКлиенте", u""},
+    {u"Form", u"OnSaveDataInSettingsAtServer", u"НаСервере", u"Настройки"},
+    {u"Form", u"OnSaveUserSettingsAtServer", u"НаСервере", u"Настройки"},
+    {u"Form", u"OnSaveVariantAtServer", u"НаСервере", u"НастройкиКД"},
+    {u"Form", u"OnUpdateUserSettingSetAtServer", u"НаСервере", u"СтандартнаяОбработка"},
+    {u"Form", u"OnWriteAtServer", u"НаСервере", u"Отказ, ТекущийОбъект, ПараметрыЗаписи"},
+    {u"Form", u"URLGetProcessing", u"НаКлиенте", u"Ключ, Представление, НавигационнаяСсылка, СтандартнаяОбработка"},
+    {u"Form", u"URLListGetProcessing", u"НаКлиенте", u"СписокНавигационныхСсылок, КлючПоУмолчанию"},
+    {u"Form", u"URLProcessing", u"НаКлиенте", u"НавигационнаяСсылкаФорматированнойСтроки, СтандартнаяОбработка"},
+    {u"FormattedDocumentField", u"OnChange", u"НаКлиенте", u"Элемент"},
+    {u"GraphicalSchemaField", u"OnActivate", u"НаКлиенте", u"Элемент"},
+    {u"GraphicalSchemaField", u"Selection", u"НаКлиенте", u"Элемент"},
+    {u"HTMLDocumentField", u"DocumentComplete", u"НаКлиенте", u"Элемент"},
+    {u"HTMLDocumentField", u"OnClick", u"НаКлиенте", u"Элемент, ДанныеСобытия, СтандартнаяОбработка"},
+    {u"InputField", u"AutoComplete", u"НаКлиенте", u"Элемент, Текст, ДанныеВыбора, ПараметрыПолученияДанных, Ожидание, СтандартнаяОбработка"},
+    {u"InputField", u"ChoiceProcessing", u"НаКлиенте", u"Элемент, ВыбранноеЗначение, СтандартнаяОбработка"},
+    {u"InputField", u"Clearing", u"НаКлиенте", u"Элемент, СтандартнаяОбработка"},
+    {u"InputField", u"Creating", u"НаКлиенте", u"Элемент, СтандартнаяОбработка"},
+    {u"InputField", u"EditTextChange", u"НаКлиенте", u"Элемент, Текст, СтандартнаяОбработка"},
+    {u"InputField", u"MultipleValueOpening", u"НаКлиенте", u"Элемент, Идентификатор, СтандартнаяОбработка"},
+    {u"InputField", u"OnChange", u"НаКлиенте", u"Элемент"},
+    {u"InputField", u"Opening", u"НаКлиенте", u"Элемент, СтандартнаяОбработка"},
+    {u"InputField", u"StartChoice", u"НаКлиенте", u"Элемент, ДанныеВыбора, СтандартнаяОбработка"},
+    {u"InputField", u"StartListChoice", u"НаКлиенте", u"Элемент, СтандартнаяОбработка"},
+    {u"InputField", u"TextEditEnd", u"НаКлиенте", u"Элемент, Текст, ДанныеВыбора, ПараметрыПолученияДанных, СтандартнаяОбработка"},
+    {u"InputField", u"Tuning", u"НаКлиенте", u"Элемент, Направление, СтандартнаяОбработка"},
+    {u"LabelDecoration", u"Click", u"НаКлиенте", u"Элемент"},
+    {u"LabelDecoration", u"URLProcessing", u"НаКлиенте", u"Элемент, НавигационнаяСсылкаФорматированнойСтроки, СтандартнаяОбработка"},
+    {u"LabelField", u"Click", u"НаКлиенте", u"Элемент, СтандартнаяОбработка"},
+    {u"LabelField", u"OnChange", u"НаКлиенте", u"Элемент"},
+    {u"LabelField", u"URLProcessing", u"НаКлиенте", u"Элемент, НавигационнаяСсылкаФорматированнойСтроки, СтандартнаяОбработка"},
+    {u"Pages", u"OnCurrentPageChange", u"НаКлиенте", u"Элемент, ТекущаяСтраница"},
+    {u"PictureDecoration", u"Click", u"НаКлиенте", u"Элемент"},
+    {u"PictureDecoration", u"Drag", u"НаКлиенте", u"Элемент, ПараметрыПеретаскивания, СтандартнаяОбработка"},
+    {u"PictureDecoration", u"DragCheck", u"НаКлиенте", u"Элемент, ПараметрыПеретаскивания, СтандартнаяОбработка"},
+    {u"PictureField", u"Click", u"НаКлиенте", u"Элемент, СтандартнаяОбработка"},
+    {u"RadioButtonField", u"OnChange", u"НаКлиенте", u"Элемент"},
+    {u"SpreadSheetDocumentField", u"AdditionalDetailProcessing", u"НаКлиенте", u"Элемент, Расшифровка, СтандартнаяОбработка"},
+    {u"SpreadSheetDocumentField", u"BeforePrint", u"НаКлиенте", u"Элемент, ДиалогПечати, Отказ"},
+    {u"SpreadSheetDocumentField", u"BeforeWrite", u"НаКлиенте", u"Элемент, Копирование, Отказ"},
+    {u"SpreadSheetDocumentField", u"DetailProcessing", u"НаКлиенте", u"Элемент, Расшифровка, СтандартнаяОбработка, ДополнительныеПараметры"},
+    {u"SpreadSheetDocumentField", u"Drag", u"НаКлиенте", u"Элемент, ПараметрыПеретаскивания, СтандартнаяОбработка, Область"},
+    {u"SpreadSheetDocumentField", u"DragCheck", u"НаКлиенте", u"Элемент, ПараметрыПеретаскивания, СтандартнаяОбработка, Область"},
+    {u"SpreadSheetDocumentField", u"OnActivate", u"НаКлиенте", u"Элемент"},
+    {u"SpreadSheetDocumentField", u"OnChange", u"НаКлиенте", u"Элемент"},
+    {u"SpreadSheetDocumentField", u"OnChangeAreaContent", u"НаКлиенте", u"Элемент, Область"},
+    {u"SpreadSheetDocumentField", u"Selection", u"НаКлиенте", u"Элемент, Область, СтандартнаяОбработка"},
+    {u"SpreadSheetDocumentField", u"URLProcessing", u"НаКлиенте", u"Элемент, НавигационнаяСсылкаФорматированнойСтроки, СтандартнаяОбработка"},
+    {u"Table", u"AfterDeleteRow", u"НаКлиенте", u"Элемент"},
+    {u"Table", u"BeforeAddRow", u"НаКлиенте", u"Элемент, Отказ, Копирование, Родитель, Группа, Параметр"},
+    {u"Table", u"BeforeCollapse", u"НаКлиенте", u"Элемент, Строка, Отказ"},
+    {u"Table", u"BeforeDeleteRow", u"НаКлиенте", u"Элемент, Отказ"},
+    {u"Table", u"BeforeEditEnd", u"НаКлиенте", u"Элемент, НоваяСтрока, ОтменаРедактирования, Отказ"},
+    {u"Table", u"BeforeExpand", u"НаКлиенте", u"Элемент, Строка, Отказ"},
+    {u"Table", u"BeforeLoadUserSettingsAtServer", u"НаСервере", u"Элемент, Настройки"},
+    {u"Table", u"BeforeRowChange", u"НаКлиенте", u"Элемент, Отказ"},
+    {u"Table", u"ChoiceProcessing", u"НаКлиенте", u"Элемент, ВыбранноеЗначение, СтандартнаяОбработка"},
+    {u"Table", u"Drag", u"НаКлиенте", u"Элемент, ПараметрыПеретаскивания, СтандартнаяОбработка, Строка, Поле"},
+    {u"Table", u"DragCheck", u"НаКлиенте", u"Элемент, ПараметрыПеретаскивания, СтандартнаяОбработка, Строка, Поле"},
+    {u"Table", u"DragEnd", u"НаКлиенте", u"Элемент, ПараметрыПеретаскивания, СтандартнаяОбработка"},
+    {u"Table", u"DragStart", u"НаКлиенте", u"Элемент, ПараметрыПеретаскивания, Выполнение"},
+    {u"Table", u"NewWriteProcessing", u"НаКлиенте", u"НовыйОбъект, Источник, СтандартнаяОбработка"},
+    {u"Table", u"OnActivateCell", u"НаКлиенте", u"Элемент"},
+    {u"Table", u"OnActivateField", u"НаКлиенте", u"Элемент"},
+    {u"Table", u"OnActivateRow", u"НаКлиенте", u"Элемент"},
+    {u"Table", u"OnChange", u"НаКлиенте", u"Элемент"},
+    {u"Table", u"OnCurrentParentChange", u"НаКлиенте", u"Элемент"},
+    {u"Table", u"OnEditEnd", u"НаКлиенте", u"Элемент, НоваяСтрока, ОтменаРедактирования"},
+    {u"Table", u"OnGetDataAtServer", u"НаСервереБезКонтекста", u"ИмяЭлемента, Настройки, Строки"},
+    {u"Table", u"OnLoadUserSettingsAtServer", u"НаСервере", u"Элемент, Настройки"},
+    {u"Table", u"OnStartEdit", u"НаКлиенте", u"Элемент, НоваяСтрока, Копирование"},
+    {u"Table", u"OnUpdateUserSettingSetAtServer", u"НаСервере", u"Элемент, СтандартнаяОбработка"},
+    {u"Table", u"RefreshRequestProcessing", u"НаКлиенте", u"Элемент"},
+    {u"Table", u"Selection", u"НаКлиенте", u"Элемент, ВыбраннаяСтрока, Поле, СтандартнаяОбработка"},
+    {u"Table", u"ValueChoice", u"НаКлиенте", u"Элемент, Значение, СтандартнаяОбработка"},
+    {u"TextDocumentField", u"OnChange", u"НаКлиенте", u"Элемент"},
+    {u"TrackBarField", u"OnChange", u"НаКлиенте", u"Элемент"},
+};
+
+constexpr char16_t kCr = u'\r';
+constexpr char16_t kLf = u'\n';
+constexpr std::u16string_view kCrLf = u"\r\n";
+
+/// Символ, который может быть частью имени процедуры или переменной.
+bool isIdentChar(char16_t ch) {
+    return (ch >= u'0' && ch <= u'9') || (ch >= u'a' && ch <= u'z') ||
+           (ch >= u'A' && ch <= u'Z') || (ch >= u'а' && ch <= u'я') ||
+           (ch >= u'А' && ch <= u'Я') || ch == u'_' || ch == u'ё' || ch == u'Ё';
+}
+
+bool isBlankChar(char16_t ch) {
+    return ch == u' ' || ch == u'\t';
+}
+
+bool endsWithCrLf(std::u16string_view text) {
+    return text.size() >= 2 && text[text.size() - 2] == kCr &&
+           text[text.size() - 1] == kLf;
+}
+
 } // namespace
 
 std::u16string formEventName(std::u16string_view guid) {
@@ -460,8 +603,157 @@ cf::TextNode makeFormEventRecord(const std::vector<FormEventBinding>& events,
     return record;
 }
 
+FormHandlerSignature formHandlerSignature(std::u16string_view tag,
+                                         std::u16string_view event) {
+    for (const HandlerRow& row : kHandlerRows) {
+        if (std::u16string_view(row.tag) == tag && std::u16string_view(row.event) == event) {
+            FormHandlerSignature signature;
+            signature.directive = row.directive;
+            signature.parameters = row.parameters;
+            signature.known = true;
+            return signature;
+        }
+    }
+    return FormHandlerSignature{};
+}
+
+std::u16string formHandlerStub(std::u16string_view tag, std::u16string_view event,
+                               std::u16string_view handler) {
+    const FormHandlerSignature signature = formHandlerSignature(tag, event);
+    std::u16string stub;
+    if (!signature.directive.empty()) {
+        stub += u'&';
+        stub += signature.directive;
+        stub += kCrLf;
+    }
+    stub += u"Процедура ";
+    stub += handler;
+    stub += u'(';
+    stub += signature.parameters;
+    stub += u')';
+    stub += kCrLf;
+    // Тело незаполненного обработчика — строка из одного табулятора: так
+    // выглядят процедуры без кода в корпусе (замер ADR-0193).
+    stub += u'\t';
+    stub += kCrLf;
+    stub += u"КонецПроцедуры";
+    return stub;
+}
+
+bool formModuleHasHandler(std::u16string_view module, std::u16string_view handler) {
+    if (handler.empty()) {
+        return false;
+    }
+    // BSL не различает регистр: `Процедура приизменении` — та же процедура.
+    const std::u16string folded = v8::base::foldCase(module);
+    const std::u16string wanted = v8::base::foldCase(handler);
+    const std::u16string_view view(folded);
+    for (const std::u16string_view keyword : {std::u16string_view(u"процедура"),
+                                              std::u16string_view(u"функция")}) {
+        std::size_t search = 0;
+        while (true) {
+            const std::size_t position = view.find(keyword, search);
+            if (position == std::u16string_view::npos) {
+                break;
+            }
+            search = position + keyword.size();
+            // Ключевое слово стоит в начале строки (после директивы или без неё):
+            // упоминание в комментарии или строковом литерале — не объявление.
+            bool lineStart = true;
+            for (std::size_t back = position; back > 0; --back) {
+                const char16_t ch = view[back - 1];
+                if (ch == kLf) {
+                    break;
+                }
+                if (!isBlankChar(ch)) {
+                    lineStart = false;
+                    break;
+                }
+            }
+            if (!lineStart) {
+                continue;
+            }
+            std::size_t cursor = position + keyword.size();
+            while (cursor < view.size() && isBlankChar(view[cursor])) {
+                ++cursor;
+            }
+            if (cursor + wanted.size() > view.size()) {
+                continue;
+            }
+            if (view.substr(cursor, wanted.size()) != std::u16string_view(wanted)) {
+                continue;
+            }
+            std::size_t after = cursor + wanted.size();
+            while (after < view.size() && isBlankChar(view[after])) {
+                ++after;
+            }
+            if (after < view.size() && view[after] == u'(') {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool ensureFormHandlers(std::u16string& module, std::u16string_view tag,
+                        const std::vector<FormEventBinding>& events,
+                        std::vector<std::u16string>* created, std::u16string* error) {
+    std::u16string text = module;
+    for (const FormEventBinding& binding : events) {
+        if (binding.name.empty() || binding.handler.empty()) {
+            continue;
+        }
+        if (formModuleHasHandler(text, binding.handler)) {
+            continue;
+        }
+        if (!formHandlerSignature(tag, binding.name).known) {
+            if (error != nullptr) {
+                *error = u"Обработчик «" + binding.handler + u"»: сочетание вида «" +
+                         std::u16string(tag) + u"» и события «" + binding.name +
+                         u"» не измерено — заготовку процедуры создать нельзя";
+            }
+            return false;
+        }
+        const std::u16string stub = formHandlerStub(tag, binding.name, binding.handler);
+        if (text.empty()) {
+            text = stub;
+        } else {
+            // Между процедурами платформы ровно одна пустая строка (замер ADR-0193).
+            if (!endsWithCrLf(text)) {
+                text += kCrLf;
+            }
+            text += kCrLf;
+            text += stub;
+        }
+        text += kCrLf;
+        if (created != nullptr) {
+            created->push_back(binding.handler);
+        }
+    }
+    module = std::move(text);
+    return true;
+}
+
+std::u16string normalizeFormModule(std::u16string_view text) {
+    std::u16string out;
+    out.reserve(text.size() + 2);
+    if (!text.empty() && text.front() == u'\xFEFF') {
+        text.remove_prefix(1);
+    }
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char16_t ch = text[i];
+        if (ch == kCr && i + 1 < text.size() && text[i + 1] == kLf) {
+            out += kCrLf;
+            ++i;
+            continue;
+        }
+        if (ch == kLf) {
+            out += kCrLf;
+            continue;
+        }
+        out.push_back(ch);
+    }
+    return out;
+}
+
 } // namespace v8::metadata
-
-
-
-

@@ -131,6 +131,10 @@ struct FormItemEdit {
     std::vector<std::u16string> removeEvents;
     bool updateEvents = false;
     bool clearEvents = false;
+    /// Дописать в `Ext/Form/Module.bsl` заготовки процедур для поставленных
+    /// событий — как Конфигуратор (ADR-0193).  Файл модуля создаётся, если его
+    /// не было; уже объявленные процедуры не дублируются.
+    bool createHandlers = true;
     bool updateTitleFont = false;
     bool updateShortcut = false;
     bool updateFormat = false;
@@ -175,6 +179,10 @@ struct FormSaveResult {
     std::string error;
     /// Путь резервной копии в UTF-8, если она создана.
     std::string backup;
+    /// Путь резервной копии модуля формы в UTF-8, если модуль правился.
+    std::string moduleBackup;
+    /// Заготовки процедур, дописанные в модуль формы (UTF-8), ADR-0193.
+    std::vector<std::string> handlersCreated;
 };
 
 /// Записывает `Title`, `Visible`, `Width`, `Height` выбранного элемента в
@@ -188,12 +196,14 @@ bool saveFormItemProperties(const std::filesystem::path& path,
 /// снимаются, пустой итоговый список удаляет блок.  Блок встаёт между
 /// `<AutoCommandBar>` и `<ChildItems>` — на месте платформы (замер ADR-0191).
 /// Так события правятся в XML-выгрузке; двоичную форму правит
-/// `form set-events-db`.
+/// `form set-events-db`.  `createHandlers` дописывает заготовки процедур в
+/// `Ext/Form/Module.bsl` (ADR-0193).
 bool saveFormEvents(const std::filesystem::path& path,
                     const std::vector<EventBinding>& events,
                     const std::vector<std::u16string>& removeEvents,
                     bool clearEvents,
-                    FormSaveResult* result = nullptr);
+                    FormSaveResult* result = nullptr,
+                    bool createHandlers = true);
 
 /// Добавляет `InputField` в `<ChildItems>` родительской группы/страницы.
 /// `id` нового элемента подбирается как максимальный числовой id + 1.

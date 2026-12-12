@@ -88,4 +88,47 @@ struct FormEventEdit {
 std::vector<FormEventBinding> applyFormEventEdit(
     const std::vector<FormEventBinding>& current, const FormEventEdit& edit);
 
+/// Объявление процедуры-обработчика: директива компиляции и параметры.
+/// Директива решает, где выполняется обработчик, поэтому неверная не даст
+/// форме скомпилироваться; параметры платформа передаёт по позиции.
+struct FormHandlerSignature {
+    /// «НаКлиенте», «НаСервере», «НаСервереБезКонтекста»; пусто — без директивы.
+    std::u16string directive;
+    /// «Элемент, Отказ»; пусто — процедура без параметров.
+    std::u16string parameters;
+    /// Сочетание вида элемента и события измерено в корпусе.
+    bool known = false;
+};
+
+/// Подпись обработчика для вида элемента (`InputField`, `Table`, `Form`, …) и
+/// имени события.  Замер по корпусу УТ 11.5.22: 106 сочетаний, 4 606 форм,
+/// 42 622 обработчика (ADR-0193).
+FormHandlerSignature formHandlerSignature(std::u16string_view tag,
+                                          std::u16string_view event);
+
+/// Заготовка процедуры-обработчика — то, что Конфигуратор дописывает в модуль
+/// формы при выборе события: директива, объявление и пустое тело.  Тело —
+/// строка из одного табулятора: так выглядят незаполненные обработчики корпуса
+/// (замер ADR-0193).  Строки — CRLF, как в модулях платформы.
+std::u16string formHandlerStub(std::u16string_view tag, std::u16string_view event,
+                               std::u16string_view handler);
+
+/// Объявлена ли в модуле процедура или функция с таким именем.
+bool formModuleHasHandler(std::u16string_view module, std::u16string_view handler);
+
+/// Текст модуля в том виде, в каком его хранит платформа: без BOM, строки —
+/// CRLF (так лежит модуль и в двоичной записи формы, и в `Module.bsl`
+/// выгрузки — замер ADR-0193).
+std::u16string normalizeFormModule(std::u16string_view text);
+
+/// Дописывает в конец модуля заготовки обработчиков `events` (только `set`:
+/// снять или заменить обработчик можно и без процедуры).  Уже объявленные
+/// процедуры не трогаются, поэтому повторная правка ничего не дублирует.
+/// `created` получает имена созданных заготовок.  Сочетание вида элемента и
+/// события без замера — ошибка: заготовка с чужой директивой не скомпилируется,
+/// и форма перестанет открываться.
+bool ensureFormHandlers(std::u16string& module, std::u16string_view tag,
+                        const std::vector<FormEventBinding>& events,
+                        std::vector<std::u16string>* created, std::u16string* error);
+
 } // namespace v8::metadata

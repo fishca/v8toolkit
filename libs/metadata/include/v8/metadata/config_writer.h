@@ -1559,6 +1559,9 @@ struct FormDraft {
 struct FormWriteResult {
     /// UUID of the new form (the name of its descriptor file in `CONFIG`).
     std::u16string uuid;
+    /// Заготовки процедур, дописанные в модуль формы при правке событий
+    /// (ADR-0193): пусто, если процедуры уже были или создание выключено.
+    std::vector<std::u16string> handlersCreated;
 };
 
 /// Creates an empty managed form of an existing catalog in the staged
@@ -1836,6 +1839,10 @@ struct FormItemUpdate {
     /// событий не измерены (кнопки, обычные группы, страницы), правка
     /// отклоняется, а не пишется наугад.
     v8::metadata::FormEventEdit events;
+    /// Дописать в модуль формы заготовки процедур для поставленных событий
+    /// (ADR-0193); у вида элемента, для которого директива обработчика не
+    /// измерена, правка отклоняется целиком.
+    bool createHandlers = true;
 };
 
 bool updateFormItem(v8::storage::DatabaseEditor& editor, const FormItemUpdate& draft,
@@ -1852,11 +1859,40 @@ struct FormEventsUpdate {
     std::u16string catalog;
     std::u16string form;
     v8::metadata::FormEventEdit events;
+    /// Дописать заготовки процедур-обработчиков в модуль формы — так делает
+    /// Конфигуратор при выборе события (ADR-0193).  Выключение оставляет
+    /// модуль как есть: процедуру пишет пользователь.
+    bool createHandlers = true;
 };
 
 bool updateFormEvents(v8::storage::DatabaseEditor& editor,
                       const FormEventsUpdate& draft, FormWriteResult* result,
                       std::u16string* error);
+
+
+/// Модуль формы в двоичной записи: текст лежит третьим элементом корня, после
+/// заголовка, и совпадает с `Ext/Form/Module.bsl` XML-выгрузки символ в символ
+/// (BOM в файле выгрузки — не часть текста; строки — CRLF, замер ADR-0193).
+struct FormModuleInfo {
+    std::u16string uuid;
+    std::u16string text;
+    /// Модуль объявлен (у формы без модуля третий элемент — пустая строка).
+    bool present = false;
+};
+
+/// Читает модуль формы из базы: из `CONFIGSAVE`, если в базе есть неприменённая
+/// конфигурация, иначе из `CONFIG`.
+bool readFormModule(const std::filesystem::path& databasePath, std::u16string_view owner,
+                    std::u16string_view form, FormModuleInfo* info,
+                    std::u16string* error);
+
+/// Записывает модуль формы в staged-конфигурацию (`CONFIGSAVE`): текст кладётся
+/// третьим элементом корня формы.  Пустой текст допустим — это модуль без кода.
+/// Применение — платформой (`/UpdateDBCfg`) или `applyStagedConfiguration`.
+/// Синтаксис BSL проверяет вызывающая сторона: библиотека не знает про `bsl`.
+bool updateFormModule(v8::storage::DatabaseEditor& editor, std::u16string_view owner,
+                      std::u16string_view form, std::u16string_view text,
+                      FormWriteResult* result, std::u16string* error);
 
 
 /// Создание обычной группы в форме без Конфигуратора.  Запись группы — шаблон,

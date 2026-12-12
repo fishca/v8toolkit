@@ -3786,14 +3786,13 @@ V8_TEST(form_xml_writes_events) {
     // Запись `<Events>` в выгрузке: `--event` добавляет или заменяет
     // обработчик, `--remove-event` снимает его, пустой список удаляет блок;
     // тег встаёт перед `<ChildItems>` с отступами строки (ADR-0191).
-    const std::filesystem::path path =
-        std::filesystem::temp_directory_path() / "v8_form_writer_events_test.xml";
-    std::filesystem::remove(path);
-    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
-        if (entry.path().filename().string().find("v8_form_writer_events_test.xml.bak-") == 0) {
-            std::filesystem::remove(entry.path());
-        }
-    }
+    // Заготовки процедур пишутся в `Form/Module.bsl` рядом с Form.xml
+    // (ADR-0193), поэтому у теста своя папка: модуль — общий файл формы.
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "v8_form_writer_events_test";
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    const std::filesystem::path path = directory / "Form.xml";
     const std::string xml =
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"\n"
@@ -3833,8 +3832,22 @@ V8_TEST(form_xml_writes_events) {
           != std::string::npos);
     // Тег стоит перед закрывающим тегом элемента.
     CHECK(saved.find("<Events>") < saved.find("</InputField>"));
+    // Заготовка процедуры дописана в `Form/Module.bsl` — как в Конфигураторе
+    // (ADR-0193): директива и параметры из замера корпуса, тело — табулятор.
+    const std::filesystem::path modulePath = path.parent_path() / "Form" / "Module.bsl";
+    CHECK(std::filesystem::exists(modulePath));
+    CHECK_EQ(result.handlersCreated.size(), 1u);
+    {
+        std::ifstream input(modulePath, std::ios::binary);
+        const std::string module((std::istreambuf_iterator<char>(input)),
+                                 std::istreambuf_iterator<char>());
+        input.close();
+        CHECK(module.find("&НаКлиенте\r\nПроцедура СтатусПриИзменении(Элемент)\r\n"
+                          "\t\r\nКонецПроцедуры\r\n") != std::string::npos);
+    }
 
-    // Второе событие добавляется, а не затирает первое.
+    // Второе событие добавляется, а не затирает первое: у новой процедуры своя
+    // заготовка, прежняя остаётся в модуле — так же поступает и Конфигуратор.
     edit.events = {{u"Clearing", u"СтатусОчистка"}};
     CHECK(v8::form::saveFormItemProperties(path, edit, &result));
     saved = readBack();
@@ -3842,14 +3855,21 @@ V8_TEST(form_xml_writes_events) {
           != std::string::npos);
     CHECK(saved.find("<Event name=\"Clearing\">СтатусОчистка</Event>")
           != std::string::npos);
+    CHECK_EQ(result.handlersCreated.size(), 1u);
+    // Повторная установка того же обработчика второй заготовки не добавляет.
+    edit.events = {{u"Clearing", u"СтатусОчистка"}};
+    CHECK(v8::form::saveFormItemProperties(path, edit, &result));
+    CHECK_EQ(result.handlersCreated.size(), 0u);
 
-    // Замена обработчика по имени события.
+    // Замена обработчика по имени события: у нового имени своя заготовка,
+    // прежняя процедура в модуле остаётся (Конфигуратор её не удаляет).
     edit.events = {{u"OnChange", u"ДругойОбработчик"}};
     CHECK(v8::form::saveFormItemProperties(path, edit, &result));
     saved = readBack();
     CHECK(saved.find("<Event name=\"OnChange\">ДругойОбработчик</Event>")
           != std::string::npos);
     CHECK(saved.find("СтатусПриИзменении") == std::string::npos);
+    CHECK_EQ(result.handlersCreated.size(), 1u);
 
     // Снятие одного события.
     edit.events.clear();
@@ -3860,10 +3880,13 @@ V8_TEST(form_xml_writes_events) {
     CHECK(saved.find("<Event name=\"OnChange\">ДругойОбработчик</Event>")
           != std::string::npos);
 
-    // Группа получает блок перед своим `<ChildItems>`.
+    // Группа получает блок перед своим `<ChildItems>`.  Заготовку обработчика
+    // для обычной группы не создать: сочетание «UsualGroup + OnCurrentPageChange»
+    // в корпусе не измерено — проверяется только место блока.
     v8::form::FormItemEdit groupEdit;
     groupEdit.id = u"6";
     groupEdit.updateEvents = true;
+    groupEdit.createHandlers = false;
     groupEdit.events = {{u"OnCurrentPageChange", u"СтраницыПриСмене"}};
     CHECK(v8::form::saveFormItemProperties(path, groupEdit, &result));
     saved = readBack();
@@ -3883,28 +3906,18 @@ V8_TEST(form_xml_writes_events) {
     CHECK(saved.find("<Events>") == std::string::npos);
     CHECK(saved.find("\n\n") == std::string::npos);
 
-    std::filesystem::remove(path);
-    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
-        if (entry.path().filename().string().find(
-                "v8_form_writer_events_test.xml.bak-") == 0) {
-            std::filesystem::remove(entry.path());
-        }
-    }
+    std::filesystem::remove_all(directory);
 }
 
 V8_TEST(form_xml_writes_form_events) {
     // `<Events>` самой формы (`form set-form --event`): блок встаёт между
     // `<AutoCommandBar>` и `<ChildItems>` — на месте платформы (ADR-0191),
     // обработчики добавляются и снимаются, пустой список удаляет блок.
-    const std::filesystem::path path =
-        std::filesystem::temp_directory_path() / "v8_form_writer_form_events_test.xml";
-    std::filesystem::remove(path);
-    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
-        if (entry.path().filename().string().find(
-                "v8_form_writer_form_events_test.xml.bak-") == 0) {
-            std::filesystem::remove(entry.path());
-        }
-    }
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "v8_form_writer_form_events_test";
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    const std::filesystem::path path = directory / "Form.xml";
     const std::string xml =
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"\n"
@@ -3938,6 +3951,20 @@ V8_TEST(form_xml_writes_form_events) {
     // Блок — после командной панели и до элементов.
     CHECK(saved.find("</AutoCommandBar>") < saved.find("<Events>"));
     CHECK(saved.find("<Events>") < saved.find("<ChildItems>"));
+    // Заготовка обработчика дописана в `Form/Module.bsl` рядом с Form.xml:
+    // у серверного события — директива `&НаСервере` (ADR-0193).
+    CHECK_EQ(result.handlersCreated.size(), 1u);
+    {
+        const std::filesystem::path modulePath = directory / "Form" / "Module.bsl";
+        CHECK(std::filesystem::exists(modulePath));
+        std::ifstream input(modulePath, std::ios::binary);
+        const std::string module((std::istreambuf_iterator<char>(input)),
+                                 std::istreambuf_iterator<char>());
+        input.close();
+        CHECK(module.find("&НаСервере\r\n"
+                          "Процедура ПриСозданииНаСервере(Отказ, СтандартнаяОбработка)\r\n"
+                          "\t\r\nКонецПроцедуры\r\n") != std::string::npos);
+    }
 
     // Второй обработчик дописывается, замена идёт по имени события.
     CHECK(v8::form::saveFormEvents(path, {{u"BeforeWrite", u"ПередЗаписью"}}, {}, false,
@@ -3963,14 +3990,16 @@ V8_TEST(form_xml_writes_form_events) {
     saved = readBack();
     CHECK(saved.find("<Events>") == std::string::npos);
     CHECK(saved.find("\n\n") == std::string::npos);
+    // `createHandlers = false` (ключ `--no-handlers`): события пишутся, модуль
+    // не меняется — размер файла тот же.
+    const std::filesystem::path modulePath = directory / "Form" / "Module.bsl";
+    const auto moduleSize = std::filesystem::file_size(modulePath);
+    CHECK(v8::form::saveFormEvents(path, {{u"BeforeClose", u"ПередЗакрытием"}}, {}, false,
+                                   &result, false));
+    CHECK_EQ(std::filesystem::file_size(modulePath), moduleSize);
+    CHECK(result.handlersCreated.empty());
 
-    std::filesystem::remove(path);
-    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
-        if (entry.path().filename().string().find(
-                "v8_form_writer_form_events_test.xml.bak-") == 0) {
-            std::filesystem::remove(entry.path());
-        }
-    }
+    std::filesystem::remove_all(directory);
 }
 
 
