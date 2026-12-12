@@ -1044,3 +1044,68 @@ V8_TEST(cf_object_view_of_common_module_has_no_composition) {
     CHECK(view.section(u"Реквизиты") == nullptr);
     CHECK(view.section(u"Формы") == nullptr);
 }
+
+V8_TEST(cf_reader_reads_tabular_attributes_in_15_and_report_layouts) {
+    // Таблица реквизитов табличной части у каждого вида объектов своя: у
+    // справочника и документа это `888744e1`, у обработок в формате 1.5 —
+    // `5d24a9d1`, у отчётов 8.3 — `c339c860`.  Все три вложены в элемент ТЧ
+    // третьим членом (`{<запись свойств>},"1",{<таблица>…}`).  Без GUID
+    // обработки и отчёты показывали ТЧ без колонок (ADR-0229).
+    const std::u16string column =
+        u"{" + descriptor(kQuantityGuid, u"Количество", u"Количество") + u"}";
+    const std::u16string dpSection =
+        u"{" + descriptor(kRowsGuid, u"Услуги", u"Услуги") + u",\"1\"," +
+        entryTable(u"5d24a9d1-098e-11d6-b9b8-0050bae0a95d", column) + u"}";
+    const std::u16string reportSection =
+        u"{" + descriptor(kRowsGuid, u"Поля", u"Поля") + u",\"1\"," +
+        entryTable(u"c339c860-29e2-11d6-a3c7-0050bae0a776", column) + u"}";
+
+    const std::u16string processing =
+        u"{1," + descriptor(kCatalogGuid, u"Выгрузка", u"Выгрузка") + u",5," +
+        entryTable(u"2bcef0d1-0981-11d6-b9b8-0050bae0a95d", dpSection) + u"," +
+        u"{3daea016-69b7-4ed4-9453-127911372fe6,0},{45556acb-826a-4f73-898a-6025fc9536e1,0}," +
+        u"{d5b0e5ed-256d-401c-9c36-f630cafd8a62,0},{ec6bb5e5-b7a8-4d75-bec9-658107a699cf,0}}";
+    const std::u16string report =
+        u"{1," + descriptor(kWarehouseGuid, u"Остатки", u"Остатки") + u",5," +
+        u"{3daea016-69b7-4ed4-9453-127911372fe6,0},{7e7123e0-29e2-11d6-a3c7-0050bae0a776,0}," +
+        u"{a3b368c0-29e2-11d6-a3c7-0050bae0a776,0}," +
+        entryTable(u"b077d780-29e2-11d6-a3c7-0050bae0a776", reportSection) + u"," +
+        u"{e7ff38c0-ec3c-47a0-ae90-20c73ca72246,0}}";
+
+    const std::u16string config =
+        u"{216," + descriptor(kRootGuid, u"Управление", u"Управление") + u"," +
+        u"{\"bf845118-327b-4682-b5c6-285d2a0eb296\",1,\"" + kCatalogGuid + u"\"}," +
+        u"{\"631b75a0-29e2-11d6-a3c7-0050bae0a776\",1,\"" + kWarehouseGuid + u"\"}}";
+
+    const std::vector<v8test::TestElement> elements = {
+        {u"root", textBytes(u"{2," + std::u16string(kRootGuid) + u",}"), true, 0},
+        {kRootGuid, textBytes(config), true, 0},
+        {kCatalogGuid, textBytes(processing), true, 0},
+        {kWarehouseGuid, textBytes(report), true, 0},
+    };
+
+    const auto reader = openSynthetic(".cf", elements);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        return;
+    }
+
+    for (const char16_t* guid : {kCatalogGuid, kWarehouseGuid}) {
+        v8::metadata::cf::Object* object = reader->configuration().object(guid);
+        CHECK(object != nullptr);
+        if (object == nullptr) {
+            continue;
+        }
+        CHECK(reader->loadSections(*object));
+        const v8::metadata::cf::Section* tabular =
+            object->section(v8::metadata::cf::SectionKind::TabularSections);
+        CHECK(tabular != nullptr);
+        if (tabular == nullptr) {
+            continue;
+        }
+        CHECK_EQ(tabular->entries.size(), std::size_t{1});
+        CHECK_EQ(tabular->entries[0].children.size(), std::size_t{1});
+        CHECK_EQ(tabular->entries[0].children[0].name, u"Количество");
+    }
+}
+

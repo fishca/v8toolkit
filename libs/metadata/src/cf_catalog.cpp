@@ -99,11 +99,23 @@ const TableGuidDefinition kSectionTableGuids[] = {
     {u"fdf816d2-1ead-11d5-b975-0050bae0a95d", SectionKind::Forms},
     {u"888744e1-b616-11d4-9436-004095e12fc7", SectionKind::TabularAttributes},
 
-    // Universal format 1.5 tables (external processing and similar).
+    // Universal format 1.5 tables (external processing and similar).  В этом
+    // формате таблица реквизитов табличной части — не `888744e1`, а
+    // `5d24a9d1`: она вложена в элемент ТЧ третьим членом, рядом с записью
+    // свойств `{11,…}`.  Без её GUID колонки ТЧ не читались ни у одной
+    // обработки УТ 11.5 (ADR-0229).
     {u"2bcef0d1-0981-11d6-b9b8-0050bae0a95d", SectionKind::TabularSections},
     {u"d5b0e5ed-256d-401c-9c36-f630cafd8a62", SectionKind::Forms},
     {u"ec6bb5e5-b7a8-4d75-bec9-658107a699cf", SectionKind::Attributes},
     {u"45556acb-826a-4f73-898a-6025fc9536e1", SectionKind::Commands},
+    {u"5d24a9d1-098e-11d6-b9b8-0050bae0a95d", SectionKind::TabularAttributes},
+
+    // Reports (format 8.3): таблицы лежат в корне записи объекта GUID-ами вида
+    // `*-29e2-11d6-a3c7-0050bae0a776`.  Реквизиты табличной части вложены в
+    // элемент ТЧ так же, как у документов, но своей таблицей — `c339c860`.
+    // Замер: отчёт «НаличиеСчетовФактур» УТ 11.5.22, ТЧ «ДополнительныеПоля»
+    // (`{0,{11,…}},"1",{c339c860…,2,…}`, ADR-0229).
+    {u"c339c860-29e2-11d6-a3c7-0050bae0a776", SectionKind::TabularAttributes},
 
     // Documents (format 1.6).
     {u"21c53e09-8950-4b5e-a6a0-1054f1bbc274", SectionKind::TabularSections},
