@@ -920,7 +920,67 @@ V8_TEST(form_xml_parses_table_command_bar_and_search_additions) {
     // платформы, а не из хвоста имени: «Add» иначе попадал в панель как есть.
     CHECK_EQ(table.children[0].children[0].title, u"Добавить");
     CHECK_EQ(table.children[0].children[1].title, u"Переместить вверх");
+    // Представления в выгрузке нет — платформа пишет `<Representation>` только
+    // для заданного в Конфигураторе вида, — а «Добавить» на панели табличной
+    // части 1С рисует подписью: у клиента 8.3.27 кнопка занимает 84 px (замер,
+    // ADR-0210).  Вид остаётся `Auto`.
+    CHECK(table.children[0].children[0].buttonRepresentation.empty());
+    CHECK(table.children[0].children[1].buttonRepresentation.empty());
     CHECK_EQ(table.children[1].dataPath, u"Список.Ссылка");
+}
+
+V8_TEST(form_xml_standard_command_representation_keeps_explicit_and_form_paths) {
+    // Тег платформы не перебивается: `<Representation>Text</Representation>`
+    // у стандартной команды элемента — заданный вид, а у команды формы
+    // (`Form.StandardCommand.Write`) вид, когда он важен, платформа пишет сама
+    // (ADR-0210).
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <ChildItems>
+        <Table name="Список" id="5">
+            <DataPath>Список</DataPath>
+            <AutoCommandBar name="СписокКоманднаяПанель" id="-1">
+                <ChildItems>
+                    <Button name="Удалить" id="7">
+                        <Type>CommandBarButton</Type>
+                        <Representation>Text</Representation>
+                        <CommandName>Form.Item.Список.StandardCommand.Delete</CommandName>
+                    </Button>
+                </ChildItems>
+            </AutoCommandBar>
+        </Table>
+        <Button name="ФормаЗаписать" id="8">
+            <Type>CommandBarButton</Type>
+            <CommandName>Form.StandardCommand.Write</CommandName>
+        </Button>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK_EQ(form.items.size(), 2u);
+    if (form.items.size() != 2u) {
+        return;
+    }
+    const v8::form::Item& table = form.items[0];
+    CHECK_EQ(table.children.size(), 1u);
+    if (table.children.size() == 1u) {
+        CHECK_EQ(table.children[0].children.size(), 1u);
+        if (table.children[0].children.size() == 1u) {
+            CHECK_EQ(table.children[0].children[0].buttonRepresentation, u"Text");
+        }
+    }
+    CHECK(form.items[1].buttonRepresentation.empty());
+}
+
+V8_TEST(form_standard_command_path_from_command_name) {
+    // Вид стандартной команды из пути выгрузки: одну и ту же форму записи
+    // платформа пишет и командой формы, и командой элемента таблицы (ADR-0210).
+    CHECK_EQ(v8::form::standardCommandFromPath(u"Form.StandardCommand.Add"), u"Add");
+    CHECK_EQ(v8::form::standardCommandFromPath(
+                 u"Form.Item.ПрочиеРасходы.StandardCommand.MoveUp"),
+             u"MoveUp");
+    CHECK(v8::form::standardCommandFromPath(u"Form.Command.ДобавитьБилет").empty());
 }
 
 
@@ -3151,10 +3211,12 @@ V8_TEST(form_binary_command_bar_buttons_take_titles_and_pictures_from_commands) 
     CHECK_EQ(bar.children[1].title, u"Записать");
     CHECK_EQ(bar.children[1].buttonRepresentation, u"Picture");
     CHECK_EQ(bar.children[2].buttonRepresentation, u"Picture");
-    // Стандартная команда таблицы записи в форме не имеет: подпись и
-    // пиктограмма выводятся из имени кнопки.
+    // Стандартная команда таблицы записи в форме не имеет: подпись берётся из
+    // имени кнопки, а представление остаётся `Auto` — у клиента 8.3.27
+    // «Добавить» на панели табличной части подписана, а не пиктограмма
+    // (замер, ADR-0210).
     CHECK_EQ(bar.children[3].title, u"Добавить");
-    CHECK_EQ(bar.children[3].buttonRepresentation, u"Picture");
+    CHECK(bar.children[3].buttonRepresentation.empty());
 }
 
 V8_TEST(form_binary_picture_and_representation) {

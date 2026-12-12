@@ -7425,6 +7425,18 @@ bool MainWindow::selectOpenFormPage(int index) {
     return true;
 }
 
+bool MainWindow::setOpenFormPreviewWidth(int width) {
+    if (tabs_ == nullptr) {
+        return false;
+    }
+    auto* view = dynamic_cast<FormView*>(tabs_->currentWidget());
+    if (view == nullptr) {
+        return false;
+    }
+    view->setPreviewWidth(width);
+    return true;
+}
+
 bool MainWindow::saveOpenForm() {
     if (tabs_ == nullptr) {
         return false;

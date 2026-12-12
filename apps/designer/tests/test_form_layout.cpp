@@ -329,6 +329,17 @@ V8_TEST(form_layout_compact_button_group_is_icons_only) {
     group.buttonRepresentation = u"Compact";
     CHECK(v8::formui::layout::isCompactButtonGroup(group));
 
+    // Двоичная запись называет компактность номером 2 в блоке группы кнопок, а
+    // слова `Compact` не хранит вовсе; без второго признака у формы из базы
+    // стрелки выходили подписями 142 и 134 px вместо пиктограмм по 30 (замер
+    // клиента 8.3.27, ADR-0210).
+    v8::form::Item fromRecord = item(v8::form::ItemType::Group);
+    fromRecord.groupKind = 6;
+    fromRecord.buttonGroupRepresentation = 2;
+    CHECK(v8::formui::layout::isCompactButtonGroup(fromRecord));
+    fromRecord.buttonGroupRepresentation = 0;
+    CHECK(!v8::formui::layout::isCompactButtonGroup(fromRecord));
+
     // У отдельной кнопки и у обычной группы `Compact` не встречается: панель
     // показывает их подписями.
     v8::form::Item button = item(v8::form::ItemType::Button);
@@ -336,6 +347,36 @@ V8_TEST(form_layout_compact_button_group_is_icons_only) {
     CHECK(!v8::formui::layout::isCompactButtonGroup(button));
     group.groupKind = 5;
     CHECK(!v8::formui::layout::isCompactButtonGroup(group));
+}
+
+V8_TEST(form_layout_auto_button_is_icon_only_when_it_has_a_picture) {
+    // `Auto` у кнопки панели: картинка есть — пиктограмма («Разбить строку»
+    // 30 px у клиента 8.3.27), картинки нет — подпись («Добавить билет» 121 px)
+    // (замер, ADR-0210).
+    v8::form::Item withPicture = item(v8::form::ItemType::Button);
+    withPicture.picture = u"CommonPicture.РазбитьСтроку";
+    CHECK(v8::formui::layout::isAutoIconButton(withPicture));
+
+    v8::form::Item withoutPicture = item(v8::form::ItemType::Button);
+    CHECK(!v8::formui::layout::isAutoIconButton(withoutPicture));
+
+    // Заданный вид главнее: `Text` оставляет подпись даже с картинкой, а
+    // `Picture` рисует пиктограмму независимо от правила `Auto`.
+    v8::form::Item text = withPicture;
+    text.buttonRepresentation = u"Text";
+    CHECK(!v8::formui::layout::isAutoIconButton(text));
+    v8::form::Item picture = withPicture;
+    picture.buttonRepresentation = u"Picture";
+    CHECK(!v8::formui::layout::isAutoIconButton(picture));
+
+    // Подменю и кнопку по умолчанию правило не трогает: у подменю `Auto` —
+    // пиктограмма с подписью («ЭДО», «Печать» клиента 8.3.27).
+    v8::form::Item popup = withPicture;
+    popup.popup = true;
+    CHECK(!v8::formui::layout::isAutoIconButton(popup));
+    v8::form::Item defaultButton = withPicture;
+    defaultButton.defaultButton = true;
+    CHECK(!v8::formui::layout::isAutoIconButton(defaultButton));
 }
 
 V8_TEST(form_layout_standard_submenu_look) {

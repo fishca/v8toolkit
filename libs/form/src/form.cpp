@@ -2243,13 +2243,14 @@ std::u16string standardCommandFromName(std::u16string_view name) {
     return std::u16string();
 }
 
-/// Представление кнопки, которое 1С выводит для стандартной команды:
-/// «Записать», «Провести», «Добавить» и перемещение строк стоят на панели
-/// пиктограммами, «Провести и закрыть» — подписью (так их пишет и
-/// XML-выгрузка тегом <Representation>Picture</Representation>).
-std::u16string representationForStandardCommand(std::u16string_view standard) {
-    if (standard == u"Write" || standard == u"Post" || standard == u"Add" ||
-        standard == u"MoveUp" || standard == u"MoveDown") {
+/// Представление кнопки, которое 1С выводит для стандартной команды, когда
+/// записи представления нет: «Записать» и «Провести» стоят пиктограммами (так
+/// их пишет и XML-выгрузка тегом <Representation>Picture</Representation>), а
+/// «Провести и закрыть» — подписью.  У команды таблицы без записи в форме вид
+/// не выводится вовсе: подпись берётся из имени, представление остаётся `Auto`,
+/// и 1С рисует «Добавить» подписью 84 px (замер клиента 8.3.27, ADR-0210).
+std::u16string standardCommandRepresentation(std::u16string_view standard) {
+    if (standard == u"Write" || standard == u"Post") {
         return u"Picture";
     }
     return std::u16string();
@@ -2307,7 +2308,7 @@ void applyCommandReferences(Form* form) {
                     }
                     if (item.buttonRepresentation.empty()) {
                         item.buttonRepresentation =
-                            representationForStandardCommand(command->standardCommand);
+                            standardCommandRepresentation(command->standardCommand);
                     }
                     if (item.buttonRepresentation == u"Picture") {
                         item.commandBarButton = true;
@@ -2322,12 +2323,12 @@ void applyCommandReferences(Form* form) {
                     }
                 } else if (item.title.empty()) {
                     // Стандартная команда таблицы: записи в форме нет, 1С
-                    // подписывает её по виду команды.
+                    // подписывает её по виду команды.  Представление остаётся
+                    // `Auto` (пустым): у клиента 8.3.27 «Добавить» на панели
+                    // табличной части — подпись 84 px, а не пиктограмма, и
+                    // прежний вывод «вид = Picture по имени кнопки» сужал её до
+                    // 30 px (замер, ADR-0210).
                     item.title = humanTitleFromName(item.name);
-                    if (item.buttonRepresentation.empty()) {
-                        item.buttonRepresentation = representationForStandardCommand(
-                            standardCommandFromName(item.name));
-                    }
                 }
             }
             walk(&item.children);
@@ -2337,6 +2338,18 @@ void applyCommandReferences(Form* form) {
 }
 
 } // namespace
+
+std::u16string standardCommandFromPath(std::u16string_view commandName) {
+    constexpr std::u16string_view kMarker = u"StandardCommand.";
+    const std::size_t marker = commandName.rfind(kMarker);
+    if (marker == std::u16string_view::npos) {
+        return std::u16string();
+    }
+    const std::u16string_view rest = commandName.substr(marker + kMarker.size());
+    const std::size_t dot = rest.find_first_of(u'.');
+    const std::u16string_view tail = rest.substr(0, dot);
+    return std::u16string(tail);
+}
 
 bool looksLikeForm(std::span<const std::uint8_t> payload) {
     const std::optional<std::u16string> decoded = metadata::cf::decodeText(payload);

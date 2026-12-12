@@ -259,16 +259,11 @@ std::u16string standardCommandTitle(std::u16string_view command) {
     // Стандартная команда приходит в двух видах: командой формы
     // (`Form.StandardCommand.WriteAndClose`) и командой элемента-таблицы
     // (`Form.Item.ПрочиеРасходы.StandardCommand.Add`).  Подпись у неё одна,
-    // различается только префикс, поэтому сравнение идёт по хвосту после
+    // различается только префикс, поэтому вид берётся хвостом после
     // `StandardCommand.` — иначе кнопки панели таблицы оставались английскими
     // именами («Add», «MoveUp») вместо «Добавить», «Переместить вверх»
     // (ADR-0148).
-    constexpr std::u16string_view kStandardMarker = u"StandardCommand.";
-    std::u16string_view name = command;
-    if (const std::size_t marker = command.rfind(kStandardMarker);
-        marker != std::u16string_view::npos) {
-        name = command.substr(marker + kStandardMarker.size());
-    }
+    const std::u16string name = standardCommandFromPath(command);
     if (name == u"WriteAndClose") {
         return u"Записать и закрыть";
     }

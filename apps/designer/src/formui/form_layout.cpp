@@ -81,9 +81,27 @@ bool showsPicture(const v8::form::Item& item) {
 
 bool isCompactButtonGroup(const v8::form::Item& item) {
     // Группа кнопок (`ButtonGroup`) в модели — вид 6; `Compact` платформа
-    // пишет только ей, а не отдельной кнопке.
+    // пишет только ей, а не отдельной кнопке.  Выгрузка называет его словом
+    // (`<Representation>Compact</Representation>`), двоичная запись — номером
+    // 2 в блоке `{2,…}` (`buttonGroupRepresentation`, замер ADR-0189); без
+    // второго признака у формы из базы группа не опознавалась, и стрелки
+    // «Переместить вверх/вниз» выходили подписями 142 и 134 px вместо двух
+    // пиктограмм по 30 вплотную (ADR-0210).
     return item.type == v8::form::ItemType::Group && item.groupKind == 6 &&
-           item.buttonRepresentation == u"Compact";
+           (item.buttonRepresentation == u"Compact" ||
+            item.buttonGroupRepresentation == 2);
+}
+
+bool isAutoIconButton(const v8::form::Item& item) {
+    // `Auto` (`<Representation>` в записи нет) у обычной кнопки панели: вид
+    // выбирает картинка — есть пиктограмма, нет подписи.  У клиента 8.3.27
+    // «Разбить строку» на панели таблицы — значок 30 px, а «Добавить билет»
+    // без картинки — подпись 121 px (замер, ADR-0210).  Подменю и кнопку по
+    // умолчанию правило не трогает: у подменю та же `Auto` даёт пиктограмму с
+    // подписью («ЭДО», «Печать»), а у кнопки по умолчанию подпись важнее.
+    return item.type == v8::form::ItemType::Button && !item.popup &&
+           !item.defaultButton && item.buttonRepresentation.empty() &&
+           showsPicture(item);
 }
 
 bool isHorizontal(const v8::form::Item& item) {

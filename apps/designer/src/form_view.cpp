@@ -864,6 +864,13 @@ QString FormView::previewGeometryDump() const {
     return text;
 }
 
+void FormView::setPreviewWidth(int width) {
+    previewFixedWidth_ = width > 0 ? width : 0;
+    if (previewContent_ != nullptr && !form_.items.empty()) {
+        fillPreview();
+    }
+}
+
 void FormView::refreshAppearance() {
     fillPreview();
     update();
@@ -2885,9 +2892,14 @@ void FormView::fillPreview() {
     // последнюю колонку (у клиента поле 259 -> 161 px, ADR-0154).
     constexpr int kPreviewMargin = 16;   // фон формы вокруг листа
     constexpr int kSheetBorder = 1;      // рамка листа
-    const int surfaceWidth = v8::formui::layout::kPageContentWidth +
-                             2 * v8::formui::style::kPageInset + 2 * kSheetBorder +
-                             2 * kPreviewMargin;
+    const int designWidth = v8::formui::layout::kPageContentWidth +
+                            2 * v8::formui::style::kPageInset + 2 * kSheetBorder +
+                            2 * kPreviewMargin;
+    // Для замеров ширину фиксирует `--form-preview-width`: иначе поверхность
+    // растягивается на видимую область, и одна и та же форма из базы и из
+    // выгрузки даёт разные числа только из-за ширины панелей конструктора
+    // (ADR-0210).
+    const int surfaceWidth = previewFixedWidth_ > 0 ? previewFixedWidth_ : designWidth;
     // Верх и подвал формы стоят у самой рамки листа (1 px), страницы — в поле
     // страницы 8 px; ширина содержимого страницы — 718 px, как у клиента.
     const int savedContentWidth = contentWidth_;
@@ -2895,7 +2907,12 @@ void FormView::fillPreview() {
     addItemsToLayout(previewLayout_, form_.items, true);
     contentWidth_ = savedContentWidth;
 
-    previewContent_->setMinimumWidth(surfaceWidth);
+    if (previewFixedWidth_ > 0) {
+        previewContent_->setFixedWidth(surfaceWidth);
+    } else {
+        previewContent_->setMaximumWidth(QWIDGETSIZE_MAX);
+        previewContent_->setMinimumWidth(surfaceWidth);
+    }
 
     // `<VerticalScroll>` — свойство формы 1С: слова выгрузки 8.3.27 — `auto`,
     // `use`, `useIfNecessary`, `useWithoutStretch` (замер ADR-0197; позиция
@@ -4047,9 +4064,10 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
             // тега `Representation` в записи нет: у клиента 8.3.27 кнопка
             // занимает 871…912 — 42 px со стрелкой (ADR-0207).
             const bool platformPictureOnly = child.popup && standard.pictureOnly;
+            const bool autoIcon = v8::formui::layout::isAutoIconButton(child);
             const bool iconOnly = (child.buttonRepresentation == u"Picture" &&
                                    !child.popup && !child.defaultButton) ||
-                                  popupIcon || platformPictureOnly;
+                                  autoIcon || popupIcon || platformPictureOnly;
             const bool pictureAndText =
                 !iconOnly &&
                 ((!child.popup && child.buttonRepresentation == u"PictureAndText") ||
@@ -4096,6 +4114,13 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                     button->setPadding(15);
                 } else if (child.popup) {
                     button->setPadding(11);
+                } else if (table != nullptr) {
+                    // Панель таблицы: у клиента 8.3.27 подпись 56 px занимает
+                    // кнопку 84 («Добавить»), 93 — 121 («Добавить билет»),
+                    // 280 — 308 («Заполнить полученными авансами и
+                    // билетами»), то есть поля по 14, а не по 12: прежние 12
+                    // давали 80, 117 и 304 (замер, ADR-0210).
+                    button->setPadding(14);
                 } else {
                     button->setPadding(12);
                 }

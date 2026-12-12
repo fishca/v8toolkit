@@ -100,6 +100,14 @@ public:
     /// сравнения с формой 1С: `--form-preview-screenshot` пишет его в файл.
     QPixmap grabPreview() const;
 
+    /// Ширина поверхности формы для замеров.  По умолчанию поверхность
+    /// растягивается на видимую область (у 1С форма тоже занимает окно), но
+    /// таблица раскладки тогда зависит от ширины панелей конструктора, и две
+    /// формы с одним содержимым дают разные числа.  `--form-preview-width`
+    /// фиксирует ширину, и сверка с окном 1С идёт на одной поверхности
+    /// (ADR-0210).
+    void setPreviewWidth(int width);
+
     /// Рамки контролов превью по элементам формы (TSV: имя, вид, x, y, ширина,
     /// высота в пикселях поверхности).  Раскладка сверяется с окном 1С по
     /// числам, а не на глаз: `--form-preview-dump` пишет эту таблицу в файл.
@@ -404,6 +412,9 @@ private:
     QScrollArea* previewArea_ = nullptr;
     QWidget* previewContent_ = nullptr;
     QVBoxLayout* previewLayout_ = nullptr;
+    /// Ширина поверхности для замеров (`--form-preview-width`); 0 — поверхность
+    /// растягивается на видимую область, как окно клиента (ADR-0210).
+    int previewFixedWidth_ = 0;
     QTableWidget* attributes_ = nullptr;
     QTableWidget* commands_ = nullptr;
     QTabWidget* formPages_ = nullptr;

@@ -473,6 +473,11 @@ bool commandBarLocationFromWord(std::u16string_view word, int* code);
 /// Русское название положения командной панели: нет, авто, сверху, снизу.
 std::u16string commandBarLocationTitle(int code);
 
+/// Вид стандартной команды платформы по пути кнопки в `Form.xml`:
+/// `Form.StandardCommand.Add` и `Form.Item.ПрочиеРасходы.StandardCommand.Add`
+/// дают `Add`.  Пусто — путь стандартной командой не является (команда формы).
+std::u16string standardCommandFromPath(std::u16string_view commandName);
+
 /// Parsed managed form.
 struct Form {
     /// Serialization version: 3 for forms written by older platforms, 4 for

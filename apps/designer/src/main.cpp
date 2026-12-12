@@ -232,7 +232,8 @@ int main(int argc, char** argv) {
             argument == QStringLiteral("--inspector-tab") ||
             argument == QStringLiteral("--form-event") ||
             argument == QStringLiteral("--form-header") ||
-            argument == QStringLiteral("--form-filter")) {
+            argument == QStringLiteral("--form-filter") ||
+            argument == QStringLiteral("--form-preview-width")) {
             ++i;
             continue;
         }
@@ -1031,6 +1032,16 @@ int main(int argc, char** argv) {
         window.openFormXmlFile(arguments.at(formXmlIndex + 1), page, itemName,
                                titleEdit,
                                arguments.contains(QStringLiteral("--form-save")));
+    }
+
+    // `--form-preview-width <px>` фиксирует ширину поверхности формы.  Без него
+    // поверхность растягивается на видимую область (у 1С форма тоже занимает
+    // окно), но тогда таблица раскладки зависит от ширины панелей конструктора:
+    // одна и та же форма из базы и из выгрузки давала 927 и 990 px поверхности
+    // и 40+ расхождений в числах, которых в форме нет (ADR-0210).
+    const int previewWidthIndex = arguments.indexOf(QStringLiteral("--form-preview-width"));
+    if (previewWidthIndex >= 0 && previewWidthIndex + 1 < arguments.size()) {
+        window.setOpenFormPreviewWidth(arguments.at(previewWidthIndex + 1).toInt());
     }
 
     // `--form-event <элемент>=<Событие>:<Процедура>` ставит обработчик события
