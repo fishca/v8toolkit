@@ -207,21 +207,73 @@ v8::form::ObjectAttribute formAttributeFromEntry(const v8::metadata::cf::Entry& 
     return attribute;
 }
 
+/// Вид объекта-владельца формы в терминах модели формы: у выгрузки это имя
+/// элемента коллекции (`Document`), у конфигурации — подпись вида («Документ»).
+std::u16string formObjectKind(const std::u16string& typeTitle) {
+    if (typeTitle == u"Документ") {
+        return u"Document";
+    }
+    if (typeTitle == u"Справочник") {
+        return u"Catalog";
+    }
+    return typeTitle;
+}
+
+/// Объект конфигурации по строке типа реквизита: «СправочникСсылка.Банки» →
+/// справочник «Банки».  Составной тип перечисляет виды через запятую, поэтому
+/// берётся первый вид, объект которого есть в конфигурации.  nullptr — тип не
+/// ссылочный или объекта в конфигурации нет.
+v8::metadata::cf::Object* findReferenceObject(v8::metadata::cf::Reader& reader,
+                                              const std::u16string& typeText,
+                                              std::u16string* typeName) {
+    std::size_t start = 0;
+    while (start < typeText.size()) {
+        const std::size_t comma = typeText.find(u',', start);
+        std::u16string part = typeText.substr(
+            start, comma == std::u16string::npos ? std::u16string::npos : comma - start);
+        while (!part.empty() && (part.front() == u' ' || part.front() == u'\t')) {
+            part.erase(part.begin());
+        }
+        while (!part.empty() && (part.back() == u' ' || part.back() == u'\t')) {
+            part.pop_back();
+        }
+        const std::size_t dot = part.find(u'.');
+        if (dot != std::u16string::npos) {
+            const std::u16string_view prefix = std::u16string_view(part).substr(0, dot);
+            const bool reference = prefix == u"СправочникСсылка" ||
+                                   prefix == u"ДокументСсылка";
+            if (reference) {
+                const std::u16string name = part.substr(dot + 1);
+                for (v8::metadata::cf::Category& category :
+                     reader.configuration().categories) {
+                    for (v8::metadata::cf::Object& object : category.objects) {
+                        if (!v8::base::equalsIgnoreCase(object.name, name)) {
+                            continue;
+                        }
+                        *typeName = part;
+                        return &object;
+                    }
+                }
+            }
+        }
+        if (comma == std::u16string::npos) {
+            break;
+        }
+        start = comma + 1;
+    }
+    return nullptr;
+}
+
 /// Описание документа/справочника из конфигурации в той же модели, что и
 /// XML-выгрузка объекта: синонимы, UUID и виды реквизитов.  Двоичная форма
 /// ссылается на реквизиты UUID, и без этого слоя поля показывались бы именами
 /// UUID, как в базе для разработки.
-v8::form::ObjectInfo formObjectInfo(const v8::metadata::cf::Object& object) {
+v8::form::ObjectInfo formObjectInfo(v8::metadata::cf::Reader& reader,
+                                    const v8::metadata::cf::Object& object) {
     v8::form::ObjectInfo info;
     info.name = object.name;
     info.synonym = object.synonym;
-    if (object.typeTitle == u"Документ") {
-        info.kind = u"Document";
-    } else if (object.typeTitle == u"Справочник") {
-        info.kind = u"Catalog";
-    } else {
-        info.kind = object.typeTitle;
-    }
+    info.kind = formObjectKind(object.typeTitle);
     for (const v8::metadata::cf::Section& section : object.sections) {
         if (section.kind == v8::metadata::cf::SectionKind::Attributes) {
             for (const v8::metadata::cf::Entry& entry : section.entries) {
@@ -231,6 +283,49 @@ v8::form::ObjectInfo formObjectInfo(const v8::metadata::cf::Object& object) {
             for (const v8::metadata::cf::Entry& entry : section.entries) {
                 info.tabularSections.push_back(formAttributeFromEntry(entry));
             }
+        }
+    }
+    // Реквизиты чужих объектов, на которые ссылаются реквизиты формы: в
+    // двоичной записи вложенный реквизит ссылочного поля адресован GUID-ом, и
+    // без метаданных объекта-цели путь показывал бы UUID вместо имени
+    // (`Объект.dfe34051-….40bed47b-…` вместо `Объект.Банк.Город`, ADR-0227).
+    // Ссылочными бывают и колонки табличных частей: у «Акта о расхождениях
+    // после приемки» колонка `НоменклатураПартнера` ссылается на справочник,
+    // а вложенный `Артикул` записан её GUID-ом.
+    const auto addReference = [&reader, &info](const v8::form::ObjectAttribute& attribute) {
+        std::u16string typeName;
+        v8::metadata::cf::Object* target =
+            findReferenceObject(reader, attribute.typeName, &typeName);
+        if (target == nullptr) {
+            return;
+        }
+        const bool known = std::any_of(
+            info.references.begin(), info.references.end(),
+            [&typeName](const v8::form::ObjectReference& reference) {
+                return v8::base::equalsIgnoreCase(reference.typeName, typeName);
+            });
+        if (known || !reader.loadSections(*target)) {
+            return;
+        }
+        v8::form::ObjectReference reference;
+        reference.typeName = typeName;
+        reference.kind = formObjectKind(target->typeTitle);
+        for (const v8::metadata::cf::Section& section : target->sections) {
+            if (section.kind != v8::metadata::cf::SectionKind::Attributes) {
+                continue;
+            }
+            for (const v8::metadata::cf::Entry& entry : section.entries) {
+                reference.attributes.push_back(formAttributeFromEntry(entry));
+            }
+        }
+        info.references.push_back(std::move(reference));
+    };
+    for (const v8::form::ObjectAttribute& attribute : info.attributes) {
+        addReference(attribute);
+    }
+    for (const v8::form::ObjectAttribute& table : info.tabularSections) {
+        for (const v8::form::ObjectAttribute& column : table.columns) {
+            addReference(column);
         }
     }
     return info;
@@ -7130,7 +7225,7 @@ void MainWindow::openCfEntry(QTreeWidgetItem* item) {
             category.typeTitle == u"Справочник" ? toQString(object.name) : QString();
         const QString formDocument =
             category.typeTitle == u"Документ" ? toQString(object.name) : QString();
-        const v8::form::ObjectInfo objectInfo = formObjectInfo(object);
+        const v8::form::ObjectInfo objectInfo = formObjectInfo(*cfReader_, object);
         openFormTab(title, key, payload, formCatalog, toQString(entry.name), &objectInfo,
                     formDocument);
     } else {
@@ -7656,7 +7751,7 @@ bool MainWindow::openContentByName(const QString& objectQuery, const QString& en
             object->typeTitle == u"Справочник" ? toQString(object->name) : QString();
         const QString formDocument =
             object->typeTitle == u"Документ" ? toQString(object->name) : QString();
-        const v8::form::ObjectInfo objectInfo = formObjectInfo(*object);
+        const v8::form::ObjectInfo objectInfo = formObjectInfo(*cfReader_, *object);
         openFormTab(title, key, payload, formCatalog, toQString(entry->name), &objectInfo,
                     formDocument);
     } else {

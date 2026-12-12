@@ -450,6 +450,23 @@ struct ObjectAttribute {
     std::vector<ObjectAttribute> columns;
 };
 
+/// Метаданные объекта, на который указывает реквизит ссылочного типа
+/// («СправочникСсылка.Банки»).  Двоичная форма адресует вложенный реквизит
+/// чужого объекта его GUID-ом (`Объект.<guid Банка>.<guid Города>`), и имя
+/// этого реквизита есть только в метаданных объекта-цели — своё описание формы
+/// чужих реквизитов не содержит (ADR-0227).
+struct ObjectReference {
+    /// Строка типа реквизита так, как её пишут метаданные: у составного типа
+    /// это несколько записей через запятую («СправочникСсылка.Банки,
+    /// ДокументСсылка.…»), поэтому запись заводится на каждый вид.
+    std::u16string typeName;
+    /// Вид объекта-цели (`Catalog`, `Document`): от него зависят имена
+    /// стандартных реквизитов — `-2` это `Code` у справочника и `Number` у
+    /// документа.
+    std::u16string kind;
+    std::vector<ObjectAttribute> attributes;
+};
+
 /// Metadata object of a form: a document, catalog, data processor, …
 struct ObjectInfo {
     /// Collection element name from the dump, e.g. "Document".
@@ -458,6 +475,10 @@ struct ObjectInfo {
     std::u16string synonym;
     std::vector<ObjectAttribute> attributes;
     std::vector<ObjectAttribute> tabularSections;
+    /// Реквизиты чужих объектов, на которые ссылаются реквизиты формы:
+    /// заполняет вызывающий (`parseForm` от метаданных не зависит), а разбор
+    /// пути берёт из них имена вложенных реквизитов.
+    std::vector<ObjectReference> references;
 };
 
 /// Вертикальная прокрутка формы (`<VerticalScroll>`).  Значения и их номера

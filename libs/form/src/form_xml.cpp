@@ -256,7 +256,13 @@ int intOf(const Node* node, std::u16string_view name, int fallback) {    const N
     return digits ? value : fallback;
 }
 
-TitleLocation titleLocationOf(const Node* node) {
+/// Положение заголовка.  У поля и группы тег отсутствует, когда значение
+/// равно умолчанию «Авто»; у таблицы умолчание — «Нет»: из 910 таблиц
+/// справочников УТ 11.5.22 явное `None` не встречается ни разу, а `Auto` и
+/// `Top` записаны, и двоичная запись у таблиц без тега хранит 0 (замер
+/// ADR-0227).
+TitleLocation titleLocationOf(const Node* node,
+                              TitleLocation fallback = TitleLocation::Auto) {
     const std::u16string value = elementText(node, u"TitleLocation");
     if (value == u"None") {
         return TitleLocation::None;
@@ -273,7 +279,7 @@ TitleLocation titleLocationOf(const Node* node) {
     if (value == u"Bottom") {
         return TitleLocation::Bottom;
     }
-    return TitleLocation::Auto;
+    return fallback;
 }
 
 GroupRepresentation representationOf(const Node* node) {
@@ -433,7 +439,8 @@ Item parseItem(const Node* node) {
     item.multiLine = boolOf(node, u"MultiLine", false);
     item.showTitle = boolOf(node, u"ShowTitle", true);
     item.collapsed = boolOf(node, u"Collapsed", false);
-    item.titleLocation = titleLocationOf(node);
+    item.titleLocation = local == u"Table" ? titleLocationOf(node, TitleLocation::None)
+                                           : titleLocationOf(node);
     item.widthUnits = intOf(node, u"Width", -1);
     item.heightUnits = intOf(node, u"Height", -1);
     // Платформа пишет `AutoMaxWidth=false` только вместе с `MaxWidth`: это

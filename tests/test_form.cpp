@@ -393,6 +393,17 @@ std::u16string labelDecorationItem(int id, std::u16string_view name,
     return joinSlots(fields);
 }
 
+/// Таблица с положением заголовка: `{55, {номер, GUID}, 0, 0, 0, "<имя>",
+/// <TitleLocation>, …}` — поле стоит сразу после имени (замер ADR-0227: у
+/// «Остатков бонусных баллов» с `<TitleLocation>Top</TitleLocation>` там 3).
+std::u16string tableItemWithTitleLocation(int id, std::u16string_view name,
+                                          int titleLocation) {
+    std::vector<std::u16string> fields = {
+        u"55", itemRef(id), u"0", u"0", u"0", std::u16string(name),
+        number(titleLocation), localized(u""), localized(u"")};
+    return joinSlots(fields);
+}
+
 std::u16string tableItem(int id, std::u16string_view name, std::u16string_view title,
                          const std::vector<std::u16string>& children) {
     std::vector<std::u16string> fields = {
@@ -6306,4 +6317,194 @@ V8_TEST(form_xml_group_representation_default_is_weak) {
     CHECK(form.items[1].representation == v8::form::GroupRepresentation::None);
     CHECK(form.items[2].representation == v8::form::GroupRepresentation::Normal);
     CHECK(form.items[3].representation == v8::form::GroupRepresentation::Strong);
+}
+
+V8_TEST(object_info_nested_reference_attribute_paths) {
+    // Вложенный реквизит поля ссылочного типа: двоичная запись адресует его
+    // GUID-ом реквизита чужого объекта (`Объект.<guid Банка>.<guid Города>`), и
+    // имя есть только в метаданных объекта-цели.  Замер 40 форм `Catalogs` УТ
+    // 11.5.22: 60 таких путей, до правки все оставались GUID-ами (ADR-0227).
+    v8::form::ObjectInfo info;
+    info.kind = u"Catalog";
+    info.name = u"БанковскиеСчетаОрганизаций";
+    v8::form::ObjectAttribute bank;
+    bank.guid = u"dfe34051-239d-4487-9094-f4621e4b1a0c";
+    bank.name = u"Банк";
+    bank.typeName = u"СправочникСсылка.Банки";
+    bank.kind = v8::form::ValueKind::Reference;
+    info.attributes.push_back(bank);
+    // Табличная часть нужна, чтобы проверить: код `-2` у реквизита ссылочного
+    // типа — не номер строки, и синоним «Номер строки» такому полю не ставится.
+    v8::form::ObjectAttribute goods;
+    goods.guid = u"aaaaaaaa-1111-1111-1111-111111111111";
+    goods.name = u"Товары";
+    info.tabularSections.push_back(goods);
+
+    v8::form::ObjectReference reference;
+    reference.typeName = u"СправочникСсылка.Банки";
+    reference.kind = u"Catalog";
+    v8::form::ObjectAttribute city;
+    city.guid = u"40bed47b-7754-4a70-b51a-47385fd46e83";
+    city.name = u"Город";
+    reference.attributes.push_back(city);
+    info.references.push_back(reference);
+
+    const std::u16string prefix = u"Объект.dfe34051-239d-4487-9094-f4621e4b1a0c.";
+    v8::form::Item path;
+    path.type = v8::form::ItemType::Field;
+    path.fieldKind = v8::form::FieldKind::Input;
+    path.dataPath = prefix + u"40bed47b-7754-4a70-b51a-47385fd46e83";
+    v8::form::Item code;
+    code.type = v8::form::ItemType::Field;
+    code.fieldKind = v8::form::FieldKind::Input;
+    code.dataPath = prefix + u"-2";
+    v8::form::Item description;
+    description.type = v8::form::ItemType::Field;
+    description.fieldKind = v8::form::FieldKind::Input;
+    description.dataPath = prefix + u"-3";
+    v8::form::Form form;
+    form.items = {path, code, description};
+
+    v8::form::applyObjectInfo(info, &form);
+    CHECK_EQ(form.items[0].dataPath, u"Объект.Банк.Город");
+    CHECK_EQ(form.items[1].dataPath, u"Объект.Банк.Code");
+    CHECK_EQ(form.items[2].dataPath, u"Объект.Банк.Description");
+    // Подпись вложенного реквизита платформа не выводит: у выгрузки путь
+    // `Объект.Банк.Code` тоже без синонима.
+    CHECK(form.items[1].synonym.empty());
+    CHECK_EQ(form.items[1].standardColumn, 0);
+
+    // У документа те же коды значат другое: `-2` — номер, `-3` — дата.
+    v8::form::ObjectInfo document;
+    document.kind = u"Document";
+    document.name = u"РеализацияТоваровУслуг";
+    v8::form::ObjectAttribute contractor;
+    contractor.guid = u"bbbbbbbb-2222-2222-2222-222222222222";
+    contractor.name = u"Контрагент";
+    contractor.typeName = u"СправочникСсылка.Контрагенты";
+    contractor.kind = v8::form::ValueKind::Reference;
+    document.attributes.push_back(contractor);
+    v8::form::ObjectReference counterparties;
+    counterparties.typeName = u"СправочникСсылка.Контрагенты";
+    counterparties.kind = u"Document";
+    document.references.push_back(counterparties);
+    const std::u16string documentPrefix =
+        u"Объект.bbbbbbbb-2222-2222-2222-222222222222.";
+    v8::form::Item number;
+    number.type = v8::form::ItemType::Field;
+    number.fieldKind = v8::form::FieldKind::Input;
+    number.dataPath = documentPrefix + u"-2";
+    v8::form::Item date;
+    date.type = v8::form::ItemType::Field;
+    date.fieldKind = v8::form::FieldKind::Input;
+    date.dataPath = documentPrefix + u"-3";
+    v8::form::Form documentForm;
+    documentForm.items = {number, date};
+    v8::form::applyObjectInfo(document, &documentForm);
+    CHECK_EQ(documentForm.items[0].dataPath, u"Объект.Контрагент.Number");
+    CHECK_EQ(documentForm.items[1].dataPath, u"Объект.Контрагент.Date");
+}
+
+V8_TEST(object_info_nested_reference_without_metadata_keeps_path) {
+    // Описания объекта-цели нет (форма открыта из одного `Form.xml`) — путь
+    // остаётся как пришёл: выдуманное имя хуже видимого GUID-а.
+    v8::form::ObjectInfo info;
+    info.kind = u"Catalog";
+    info.name = u"БанковскиеСчетаОрганизаций";
+    v8::form::ObjectAttribute bank;
+    bank.guid = u"dfe34051-239d-4487-9094-f4621e4b1a0c";
+    bank.name = u"Банк";
+    bank.typeName = u"СправочникСсылка.Банки";
+    info.attributes.push_back(bank);
+
+    v8::form::Item path;
+    path.type = v8::form::ItemType::Field;
+    path.fieldKind = v8::form::FieldKind::Input;
+    path.dataPath =
+        u"Объект.dfe34051-239d-4487-9094-f4621e4b1a0c.40bed47b-7754-4a70-b51a-47385fd46e83";
+    v8::form::Form form;
+    form.items = {path};
+    v8::form::applyObjectInfo(info, &form);
+    CHECK_EQ(form.items[0].dataPath,
+             u"Объект.dfe34051-239d-4487-9094-f4621e4b1a0c.40bed47b-7754-4a70-b51a-47385fd46e83");
+}
+
+V8_TEST(form_binary_standard_command_caption_ignores_number_suffix) {
+    // Имя элемента формы уникально, и вторая кнопка поиска получает номер:
+    // «ФормаНайти1» в «Настройке отчетов для расшифровки»
+    // (`ВариантыАнализаЦелевыхПоказателей`, УТ 11.5.22).  Вид команды у обеих
+    // кнопок `Find`, поэтому подпись — «Найти», а не имя элемента (ADR-0227).
+    const std::vector<std::u16string> items = {
+        buttonItemFlags(1, u"ФормаНайти", u"", true, true, 3, kZeroGuid),
+        buttonItemFlags(2, u"ФормаНайти1", u"", true, true, 3, kZeroGuid),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(0, {}),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{2});
+    if (form.items.size() != 2u) {
+        return;
+    }
+    CHECK_EQ(form.items[0].title, u"Найти");
+    CHECK_EQ(form.items[1].title, u"Найти");
+    CHECK_EQ(form.items[1].commandName, u"Form.StandardCommand.Find");
+}
+
+V8_TEST(form_binary_table_title_location) {
+    // Положение заголовка таблицы — поле сразу после имени: у «Остатков
+    // бонусных баллов» с `<TitleLocation>Top</TitleLocation>` там 3, у таблицы
+    // без тега — 0 (`None`).  Умолчание у таблицы не `Auto`, как у поля: из 910
+    // таблиц справочников УТ 11.5.22 явное `None` не встречается ни разу
+    // (ADR-0227).
+    const std::vector<std::u16string> items = {
+        tableItemWithTitleLocation(1, u"ОстаткиБаллов", 3),
+        tableItemWithTitleLocation(2, u"ЦеновыеГруппы", 0),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(0, {}),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{2});
+    if (form.items.size() != 2u) {
+        return;
+    }
+    CHECK(form.items[0].titleLocation == v8::form::TitleLocation::Top);
+    CHECK(form.items[1].titleLocation == v8::form::TitleLocation::None);
+}
+
+V8_TEST(form_xml_table_title_location_default_is_none) {
+    // Тег `<TitleLocation>` в выгрузке не пишется, когда значение равно
+    // умолчанию: у таблицы это `None`, у поля — `Auto`.  Замер 910 таблиц
+    // справочников УТ 11.5.22: явное `None` не встречается ни разу, `Auto` (7)
+    // и `Top` (27) записаны; двоичная запись у таблиц без тега хранит 0
+    // (ADR-0227).
+    const std::u16string formXml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"
+      xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <ChildItems>
+        <Table name="ТаблицаСЗаголовком" id="1">
+            <TitleLocation>Top</TitleLocation>
+        </Table>
+        <Table name="Список" id="2"/>
+        <InputField name="Поле" id="3"/>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(formXml, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{3});
+    if (form.items.size() != 3u) {
+        return;
+    }
+    CHECK(form.items[0].titleLocation == v8::form::TitleLocation::Top);
+    CHECK(form.items[1].titleLocation == v8::form::TitleLocation::None);
+    CHECK(form.items[2].titleLocation == v8::form::TitleLocation::Auto);
 }

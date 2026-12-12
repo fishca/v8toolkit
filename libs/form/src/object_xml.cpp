@@ -145,6 +145,27 @@ const ObjectAttribute* findAttribute(const std::vector<ObjectAttribute>& list,
     return nullptr;
 }
 
+/// Метаданные объекта-цели по строке типа реквизита.  У составного типа
+/// строка перечисляет несколько видов через запятую («СправочникСсылка.Банки,
+/// ДокументСсылка.…»), поэтому запись ищется вхождением: сравнение целиком не
+/// нашло бы ни один вид составного типа.
+const ObjectReference* findReference(const ObjectInfo& info,
+                                    std::u16string_view typeName) {
+    if (typeName.empty()) {
+        return nullptr;
+    }
+    const std::u16string folded = v8::base::foldCase(typeName);
+    for (const ObjectReference& reference : info.references) {
+        if (reference.typeName.empty()) {
+            continue;
+        }
+        if (folded.find(v8::base::foldCase(reference.typeName)) != std::u16string::npos) {
+            return &reference;
+        }
+    }
+    return nullptr;
+}
+
 void applyToItem(const ObjectAttribute& attribute, Item* item) {
     if (item->synonym.empty() && !attribute.synonym.empty()) {
         item->synonym = attribute.synonym;
@@ -217,6 +238,36 @@ std::u16string nestedSegmentName(const std::u16string& itemName,
         }
     }
     return std::u16string(segment);
+}
+
+/// Вложенный реквизит поля ссылочного типа (`Объект.Банк.Город`): в двоичной
+/// записи оба отрезка — GUID-ы реквизитов, своего и чужого объекта, поэтому имя
+/// второго есть только в метаданных объекта-цели.  Стандартные реквизиты
+/// записаны номерами, и их имена зависят от вида цели: `-2` — `Code` у
+/// справочника и `Number` у документа, `-3` — `Description` и `Date`.  Замер
+/// 40 форм `Catalogs` УТ 11.5.22: 60 путей `Объект.<реквизит>.<вложенный>`, из
+/// которых разрешаются все 60 (ADR-0227).
+void applyNestedReferencePath(const ObjectInfo& info, Item* item,
+                              const ObjectAttribute& attribute,
+                              std::u16string_view segment) {
+    const ObjectReference* reference = findReference(info, attribute.typeName);
+    if (reference == nullptr || attribute.name.empty()) {
+        return;
+    }
+    const bool catalog = v8::base::equalsIgnoreCase(reference->kind, u"Catalog") ||
+                         v8::base::equalsIgnoreCase(reference->kind, u"Справочник");
+    std::u16string name;
+    if (segment == u"-2") {
+        name = catalog ? u"Code" : u"Number";
+    } else if (segment == u"-3") {
+        name = catalog ? u"Description" : u"Date";
+    } else if (const ObjectAttribute* nested =
+                   findAttribute(reference->attributes, segment)) {
+        name = nested->name;
+    }
+    if (!name.empty()) {
+        item->dataPath = u"Объект." + attribute.name + u"." + name;
+    }
 }
 
 /// Путь к данным поля объекта: двоичная запись адресует реквизиты UUID
@@ -314,6 +365,13 @@ void applyObjectPathNames(const ObjectInfo& info, Item* item) {
               : segments[1];
     const ObjectAttribute* section = findAttribute(info.tabularSections, segments[0]);
     if (section == nullptr) {
+        // Вложенный реквизит поля ссылочного типа: первый отрезок — GUID или
+        // имя реквизита своего объекта (`Банк`), второй — реквизит объекта-цели
+        // (`Город`).  Имя берётся из метаданных цели, а не из выгрузки: у
+        // выгрузки путь уже именной, а записи формы чужой реквизит неизвестен.
+        if (const ObjectAttribute* attribute = findAttribute(info.attributes, segments[0])) {
+            applyNestedReferencePath(info, item, *attribute, segments[1]);
+        }
         return;
     }
     std::u16string columnName;
@@ -330,7 +388,25 @@ void applyObjectPathNames(const ObjectInfo& info, Item* item) {
     }
     path += columnName;
     if (segments.size() == 3) {
-        path += u"." + nestedSegmentName(item->name, columnName, segments[2]);
+        // Вложенный реквизит ссылочной колонки: GUID принадлежит объекту, на
+        // который она ссылается, и имя есть в его метаданных.  Имя элемента
+        // формы (`nestedSegmentName`) — запасной путь для случая, когда
+        // описания объекта-цели нет: оно склеено из имён, и у
+        // «НоменклатураПартнера» + «Артикул» давало `НоменклатураАртикул`
+        // вместо `Артикул` (ADR-0227).
+        std::u16string nested;
+        if (const ObjectAttribute* column = findAttribute(section->columns, columnKey)) {
+            if (const ObjectReference* reference = findReference(info, column->typeName)) {
+                if (const ObjectAttribute* attribute =
+                        findAttribute(reference->attributes, segments[2])) {
+                    nested = attribute->name;
+                }
+            }
+        }
+        if (nested.empty()) {
+            nested = nestedSegmentName(item->name, columnName, segments[2]);
+        }
+        path += u"." + nested;
     }
     item->dataPath = std::move(path);
 }
@@ -388,6 +464,14 @@ void applyItem(const ObjectInfo& info, Item* item, std::u16string_view listRoot)
                 secondDot == std::u16string::npos ? std::u16string()
                                                   : rest.substr(secondDot + 1);
             const ObjectAttribute* attribute = nullptr;
+            // Первый отрезок — табличная часть своего объекта: у поля внутри
+            // таблицы путь `Объект.<ТЧ>.<колонка>`.  У реквизита ссылочного
+            // типа тот же вид пути (`Объект.Банк.Город`), но второй отрезок —
+            // реквизит чужого объекта, и стандартные коды табличной части к
+            // нему не относятся: `Объект.Банк.-2` — это код банка, а не номер
+            // строки (ADR-0227).
+            const ObjectAttribute* sectionAttribute =
+                column.empty() ? nullptr : findAttribute(info.tabularSections, section);
             if (!section.empty() && column.empty()) {
                 attribute = findAttribute(info.attributes, section);
                 if (attribute == nullptr) {
@@ -401,15 +485,12 @@ void applyItem(const ObjectInfo& info, Item* item, std::u16string_view listRoot)
                         }
                     }
                 }
-            } else if (!column.empty()) {
-                if (const ObjectAttribute* sectionAttribute =
-                        findAttribute(info.tabularSections, section)) {
-                    attribute = findAttribute(sectionAttribute->columns, column);
-                }
+            } else if (sectionAttribute != nullptr) {
+                attribute = findAttribute(sectionAttribute->columns, column);
             }
             if (attribute != nullptr) {
                 applyToItem(*attribute, item);
-            } else if (!column.empty() &&
+            } else if (sectionAttribute != nullptr &&
                        v8::base::equalsIgnoreCase(column, u"LineNumber")) {
                 // Стандартная колонка номера строки табличной части: в
                 // описании объекта её нет, а платформа подписывает колонку
@@ -421,7 +502,8 @@ void applyItem(const ObjectInfo& info, Item* item, std::u16string_view listRoot)
                 if (item->synonym.empty()) {
                     item->synonym = u"Номер строки";
                 }
-            } else if (!column.empty() && column.starts_with(u'-')) {
+            } else if (sectionAttribute != nullptr && !column.empty() &&
+                       column.starts_with(u'-')) {
                 // Стандартный реквизит табличной части: в описании объекта
                 // его нет, но 1С подписывает колонку его синонимом.  Метрика
                 // по форме «АвансовыйОтчет» УТ 11.5: путь `{3,{1},{0,guid ТЧ},

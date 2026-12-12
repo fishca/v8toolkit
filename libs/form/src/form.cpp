@@ -1530,6 +1530,14 @@ constexpr std::u16string_view kDynamicListTypeGuid =
 constexpr std::u16string_view kStandardPeriodTypeGuid =
     u"2fdc88ec-7c9b-43cd-8ba5-873f043bdd88";
 
+/// GUID встроенного типа «Компоновщик настроек» (`dcsset:SettingsComposer`
+/// выгрузки): реквизит формы такого типа записан ссылкой
+/// `{"Pattern",{"#",cab0d12b-…}}`, а поля адресуются номерами.  GUID снят с
+/// реквизита «КомпоновщикНастроек» формы «Настройка отборов»
+/// (`ВариантыАнализаЦелевыхПоказателей`) УТ 11.5.22 (ADR-0227).
+constexpr std::u16string_view kSettingsComposerTypeGuid =
+    u"cab0d12b-3c88-4993-8edc-8c3827cadc7d";
+
 /// Вид значения по записи типа двоичной формы: `{"Pattern",{"N",10,4}}` —
 /// число, `{"S"}` — строка, `{"B"}` — булево, `{"D"}` — дата, `{"#",guid}` —
 /// ссылка или определяемый тип (без описания метаданных их не отличить).
@@ -2107,6 +2115,21 @@ Item parseItem(const TextNode& node, bool column = false) {
     // значений, `{2,{1},{0,guid}}` — табличная часть объекта.  У таблицы имя
     // стоит на поле раньше, чем у поля, поэтому и путь сдвинут на поле позже.
     if (isTableCode(item.typeCode) && nameIndex != kNoIndex) {
+        // Положение заголовка таблицы — поле сразу после имени (шестое):
+        // у «Остатков бонусных баллов» с `<TitleLocation>Top</TitleLocation>`
+        // там 3.  Значение по умолчанию у таблицы не `Auto`, как у поля, а
+        // `None`: тег не пишется, когда значение равно умолчанию, и из 910
+        // таблиц справочников УТ 11.5.22 явное `None` не встречается ни разу,
+        // а `Auto` (7) и `Top` (27) записаны (замер ADR-0227).
+        item.titleLocation = TitleLocation::None;
+        if (const TextNode* location = node.child(nameIndex + 1)) {
+            if (location->isInteger()) {
+                const int value = toInt(location->toInteger());
+                if (value >= 0 && value <= 5) {
+                    item.titleLocation = static_cast<TitleLocation>(value);
+                }
+            }
+        }
         if (const TextNode* path = node.child(nameIndex + 6)) {
             // У таблицы путь читается так же, как у поля: ссылка на
             // табличную часть объекта (`{2,{1},{0,guid}}`) нужна, чтобы
@@ -2416,8 +2439,19 @@ void applyFormAttributesToItems(const Form& form, std::vector<Item>* items, bool
                 }
             }
             if (table != nullptr) {
+                // Таблица, привязанная к полю реквизита формы, а не к самому
+                // реквизиту: «КомпоновщикНастроекПользовательскиеНастройки» —
+                // это `КомпоновщикНастроек.UserSettings`, и номер поля стоит
+                // вторым отрезком пути (`{2,{1},{1}}`).  У таблицы самого
+                // реквизита второго отрезка нет, поэтому имя поля берётся
+                // только когда номер разобран (ADR-0227).
+                const Attribute* column = item.columnId >= 0
+                                              ? findFormColumn(*table, item.columnId)
+                                              : nullptr;
                 if (item.dataPath.empty()) {
-                    item.dataPath = table->name;
+                    item.dataPath = column == nullptr || column->name.empty()
+                                        ? table->name
+                                        : table->name + u"." + column->name;
                 }
                 applyFormTableColumns(item, *table, isDynamicListTable(form, item));
             }
@@ -2815,14 +2849,23 @@ std::u16string standardCommandFromName(std::u16string_view name) {
 /// (ADR-0217).
 std::u16string standardCommandFromSuffix(std::u16string_view name) {
     const std::u16string folded = v8::base::foldCase(name);
+    // Имя элемента формы уникально, и платформа дописывает к нему номер, если
+    // такое имя уже занято: в «Настройке отчетов для расшифровки» две кнопки
+    // поиска — «ФормаНайти» и «ФормаНайти1», и вид у обеих `Find` (замер 40
+    // форм `Catalogs`, ADR-0227).  Цифры отбрасываются только для поиска вида:
+    // само имя элемента остаётся прежним.
+    std::size_t end = folded.size();
+    while (end > 0 && folded[end - 1] >= u'0' && folded[end - 1] <= u'9') {
+        --end;
+    }
     const StandardCommandName* best = nullptr;
     std::size_t bestLength = 0;
     for (const StandardCommandName& entry : kStandardCommandNames) {
         const std::size_t length = std::char_traits<char16_t>::length(entry.name);
-        if (length == 0 || length > folded.size() || length <= bestLength) {
+        if (length == 0 || length > end || length <= bestLength) {
             continue;
         }
-        if (folded.compare(folded.size() - length, length, entry.name) != 0) {
+        if (folded.compare(end - length, length, entry.name) != 0) {
             continue;
         }
         best = &entry;
@@ -3254,6 +3297,25 @@ void fillStandardPeriodColumns(Attribute* attribute) {
     }
 }
 
+/// Поля компоновщика настроек.  Как и у стандартного периода, состав полей
+/// задаёт платформа, а поле адресует настройку номером: элементу
+/// «КомпоновщикНастроекПользовательскиеНастройки» формы «Настройка отборов»
+/// соответствует путь `{2,{1},{1}}`, и выгрузка пишет
+/// `КомпоновщикНастроек.UserSettings`.  Из 20 путей с `SettingsComposer` в
+/// выгрузке УТ 11.5.22 девятнадцать ведут в `UserSettings`; номер снят
+/// замером (ADR-0227), остальные номера остаются без имён — путь тогда
+/// собирается без последнего отрезка.
+void fillSettingsComposerColumns(Attribute* attribute) {
+    if (attribute == nullptr) {
+        return;
+    }
+    attribute->typeHint = u"dcsset:SettingsComposer";
+    Attribute column;
+    column.id = 1;
+    column.name = u"UserSettings";
+    attribute->columns.push_back(std::move(column));
+}
+
 bool looksLikeForm(std::span<const std::uint8_t> payload) {
     const std::optional<std::u16string> decoded = metadata::cf::decodeText(payload);
     if (!decoded.has_value()) {
@@ -3440,6 +3502,11 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
                     // Стандартный период: состав полей задаёт платформа, в
                     // записи реквизита их нет (ADR-0220).
                     fillStandardPeriodColumns(&attribute);
+                }
+                if (attribute.typeGuid == kSettingsComposerTypeGuid) {
+                    // Компоновщик настроек: поле адресует настройку номером,
+                    // имени в записи формы нет (ADR-0227).
+                    fillSettingsComposerColumns(&attribute);
                 }
                 // Колонки реквизита-таблицы значений: счётчик — тринадцатое
                 // поле записи, сами колонки идут следом.  Подписи колонок 1С
