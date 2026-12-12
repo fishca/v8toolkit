@@ -2847,6 +2847,11 @@ std::u16string standardCommandFromName(std::u16string_view name) {
 /// «ФормаСправка», «СписокСоздать».  Берётся самый длинный известный вид,
 /// которым имя заканчивается, иначе «удалить» съело бы «ОтменитьУдаление»
 /// (ADR-0217).
+/// Вид стандартной команды по хвосту имени элемента: имя кнопки склеено из
+/// префикса (области видимости) и вида команды — «СписокРаспоряженийНайти» в
+/// панели формы, «ФормаСправка», «СписокСоздать».  Берётся самый длинный
+/// известный вид, которым имя заканчивается, иначе «удалить» съело бы
+/// «ОтменитьУдаление» (ADR-0217).
 std::u16string standardCommandFromSuffix(std::u16string_view name) {
     const std::u16string folded = v8::base::foldCase(name);
     // Имя элемента формы уникально, и платформа дописывает к нему номер, если
@@ -2872,6 +2877,16 @@ std::u16string standardCommandFromSuffix(std::u16string_view name) {
         bestLength = length;
     }
     return best == nullptr ? std::u16string() : std::u16string(best->standard);
+}
+
+/// Уточнения, которые платформа дописывает после вида команды в имени
+/// элемента: «ФормаНайтиВсеДействия» — это `Find` в области «все действия»,
+/// «ИзменитьФормуВсеФункции» — `CustomizeForm` в той же области.  Замер 40
+/// форм `Reports` УТ 11.5.22 (ADR-0228).  Без списка имя «НайтиСледующий»
+/// следовало бы считать `Find`, а это другая команда — её вида в словаре нет,
+/// и подписью остаётся имя элемента.
+bool isCommandQualifier(std::u16string_view folded) {
+    return folded == u"вседействия" || folded == u"всефункции";
 }
 
 /// Представление кнопки, которое 1С выводит для стандартной команды, когда
@@ -2989,6 +3004,23 @@ void applyCommandReferences(Form* form) {
                         const std::u16string suffix = stripTablePrefix(table, item.name);
                         std::u16string kind =
                             standardCommandFromName(suffix.empty() ? item.name : suffix);
+                        if (kind.empty()) {
+                            // «ФормаНайтиВсеДействия» и
+                            // «ИзменитьФормуВсеФункции»: уточнение области
+                            // видимости отбрасывается, вид ищется по остатку
+                            // имени (ADR-0228).
+                            const std::u16string_view full =
+                                suffix.empty() ? std::u16string_view(item.name)
+                                               : std::u16string_view(suffix);
+                            const std::u16string folded = v8::base::foldCase(full);
+                            for (std::size_t length = 1; length < folded.size(); ++length) {
+                                if (!isCommandQualifier(folded.substr(length))) {
+                                    continue;
+                                }
+                                kind = standardCommandFromSuffix(full.substr(0, length));
+                                break;
+                            }
+                        }
                         if (kind.empty()) {
                             kind = standardCommandFromSuffix(item.name);
                         }
@@ -3333,6 +3365,32 @@ bool looksLikeForm(std::span<const std::uint8_t> payload) {
     return formFormatVersion(root) >= 0;
 }
 
+std::u16string mainAttributeName(std::u16string_view objectKind) {
+    // У отчёта автоматический реквизит формы называется `Отчет`, у остальных
+    // видов — `Объект`: в 25 формах `Reports` выгрузки УТ 11.5.22 корень
+    // `Отчет` встречается 40 раз, а `Объект` — ни разу; в формах документов,
+    // справочников и обработок — наоборот (ADR-0228).
+    if (v8::base::equalsIgnoreCase(objectKind, u"Report") ||
+        v8::base::equalsIgnoreCase(objectKind, u"Отчет")) {
+        return u"Отчет";
+    }
+    return u"Объект";
+}
+
+/// Переименование корня пути главного реквизита: двоичная запись собирает пути
+/// от `Объект.` (так главный реквизит называется у документа, справочника и
+/// обработки), а у отчёта его имя — `Отчет` (ADR-0228).
+void renameMainAttributeRoot(std::vector<Item>* items, std::u16string_view root) {
+    constexpr std::u16string_view from = u"Объект.";
+    for (Item& item : *items) {
+        if (item.dataPath.starts_with(from)) {
+            item.dataPath =
+                std::u16string(root) + u"." + item.dataPath.substr(from.size());
+        }
+        renameMainAttributeRoot(&item.children, root);
+    }
+}
+
 bool parseForm(std::span<const std::uint8_t> payload, Form* form,
                std::u16string* error, std::u16string_view objectKind) {
     const auto fail = [error](std::u16string_view message) {
@@ -3614,6 +3672,14 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
     // Подписи кнопок — из команд формы: кнопка хранит номер команды, а не
     // текст, поэтому без разрешения ссылок командная панель пуста.
     applyCommandReferences(form);
+    // Главный реквизит формы называется по-разному: у отчёта это `Отчет`, а не
+    // `Объект`.  Двоичная запись адресует его без имени (`{2,{1},{0,guid}}`),
+    // поэтому пути собираются от `Объект.`, а корень переименовывается
+    // последним проходом — после всех проходов, которые его читают (ADR-0228).
+    if (const std::u16string main = mainAttributeName(form->object.kind);
+        !main.empty() && main != u"Объект") {
+        renameMainAttributeRoot(&form->items, main);
+    }
 
     if (form->items.empty() && form->moduleText.empty()) {
         return fail(u"Форма не содержит элементов.");

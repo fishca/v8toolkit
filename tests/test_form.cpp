@@ -6508,3 +6508,76 @@ V8_TEST(form_xml_table_title_location_default_is_none) {
     CHECK(form.items[1].titleLocation == v8::form::TitleLocation::None);
     CHECK(form.items[2].titleLocation == v8::form::TitleLocation::Auto);
 }
+
+V8_TEST(form_binary_report_main_attribute_root) {
+    // Главный реквизит формы отчёта называется `Отчет`, а не `Объект`: в 25
+    // формах `Reports` УТ 11.5.22 корень `Отчет` встречается 40 раз, `Объект` —
+    // ни разу.  Двоичная запись адресует главный реквизит без имени, поэтому
+    // разбор собирает путь от `Объект.` и переименовывает корень после всех
+    // проходов (ADR-0228).
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"НачалоПериода", 2, u"", 1, true, {},
+                  u"{2,{1},{0,11111111-2222-3333-4444-555555555555}}"),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(0, {}),
+                    listSection(0, {}));
+    v8::form::Form report;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &report, &error, u"Report"));
+    CHECK(error.empty());
+    CHECK_EQ(report.items.size(), std::size_t{1});
+    if (report.items.size() != 1u) {
+        return;
+    }
+    // Без описания объекта путь остаётся GUID-ом, но корень уже отчёта.
+    CHECK_EQ(report.items[0].dataPath, u"Отчет.11111111-2222-3333-4444-555555555555");
+
+    // С описанием объекта имя подставляется, и корень сохраняется.
+    v8::form::ObjectInfo info;
+    info.kind = u"Отчет";
+    info.name = u"НаличиеСчетовФактур";
+    v8::form::ObjectAttribute period;
+    period.guid = u"11111111-2222-3333-4444-555555555555";
+    period.name = u"НачалоПериода";
+    period.synonym = u"Начало периода";
+    info.attributes.push_back(period);
+    v8::form::applyObjectInfo(info, &report);
+    CHECK_EQ(report.items[0].dataPath, u"Отчет.НачалоПериода");
+    CHECK_EQ(report.items[0].synonym, u"Начало периода");
+
+    // У документа корень тот же, что и раньше.
+    v8::form::Form document;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &document, &error, u"Document"));
+    CHECK_EQ(document.items[0].dataPath, u"Объект.11111111-2222-3333-4444-555555555555");
+}
+
+V8_TEST(form_xml_report_paths_resolve_like_binary) {
+    // Выгрузка отчёта пишет тот же путь с корнем `Отчет`, и описание объекта
+    // подставляется так же, как у двоичной формы: иначе поле отчёта теряло
+    // синоним («Начало периода») и подпись (ADR-0228).
+    const std::u16string formXml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"
+      xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <ChildItems>
+        <InputField name="НачалоПериода" id="1">
+            <DataPath>Отчет.11111111-2222-3333-4444-555555555555</DataPath>
+        </InputField>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(formXml, &form, &error));
+    CHECK(error.empty());
+    v8::form::ObjectInfo info;
+    info.kind = u"Отчет";
+    info.name = u"НаличиеСчетовФактур";
+    v8::form::ObjectAttribute period;
+    period.guid = u"11111111-2222-3333-4444-555555555555";
+    period.name = u"НачалоПериода";
+    period.synonym = u"Начало периода";
+    info.attributes.push_back(period);
+    v8::form::applyObjectInfo(info, &form);
+    CHECK_EQ(form.items[0].dataPath, u"Отчет.НачалоПериода");
+    CHECK_EQ(form.items[0].synonym, u"Начало периода");
+}

@@ -246,10 +246,12 @@ std::u16string nestedSegmentName(const std::u16string& itemName,
 /// записаны номерами, и их имена зависят от вида цели: `-2` — `Code` у
 /// справочника и `Number` у документа, `-3` — `Description` и `Date`.  Замер
 /// 40 форм `Catalogs` УТ 11.5.22: 60 путей `Объект.<реквизит>.<вложенный>`, из
-/// которых разрешаются все 60 (ADR-0227).
+/// которых разрешаются все 60 (ADR-0227).  `root` — корень главного реквизита
+/// вместе с точкой (`Объект.` либо `Отчет.`, ADR-0228).
 void applyNestedReferencePath(const ObjectInfo& info, Item* item,
                               const ObjectAttribute& attribute,
-                              std::u16string_view segment) {
+                              std::u16string_view segment,
+                              std::u16string_view root) {
     const ObjectReference* reference = findReference(info, attribute.typeName);
     if (reference == nullptr || attribute.name.empty()) {
         return;
@@ -266,7 +268,7 @@ void applyNestedReferencePath(const ObjectInfo& info, Item* item,
         name = nested->name;
     }
     if (!name.empty()) {
-        item->dataPath = u"Объект." + attribute.name + u"." + name;
+        item->dataPath = std::u16string(root) + attribute.name + u"." + name;
     }
 }
 
@@ -278,8 +280,10 @@ void applyNestedReferencePath(const ObjectInfo& info, Item* item,
 /// перенос делается здесь, после разбора: разбор формы от метаданных не
 /// зависит (ADR-0218).  В модели путь становится таким же, как у выгрузки, —
 /// панель свойств показывает «Объект.ОплатаПоставщикам», а не UUID.
-void applyObjectPathNames(const ObjectInfo& info, Item* item) {
-    constexpr std::u16string_view root = u"Объект.";
+/// `root` — корень главного реквизита вместе с точкой: `Объект.` у документа,
+/// справочника и обработки, `Отчет.` у отчёта (ADR-0228).
+void applyObjectPathNames(const ObjectInfo& info, Item* item,
+                          std::u16string_view root) {
     if (!item->dataPath.starts_with(root)) {
         return;
     }
@@ -309,29 +313,29 @@ void applyObjectPathNames(const ObjectInfo& info, Item* item) {
         // реквизиты документа «Number» и «Date»; номера -2 и -3 встречаются
         // в записи пути там, где вид значения ещё не разобран.
         if (key == u"-2") {
-            item->dataPath = document ? u"Объект.Number" : u"Объект.Code";
+            item->dataPath = std::u16string(root) + (document ? u"Number" : u"Code");
             return;
         }
         if (key == u"-3") {
-            item->dataPath = document ? u"Объект.Date" : u"Объект.Description";
+            item->dataPath = std::u16string(root) + (document ? u"Date" : u"Description");
             return;
         }
         if (document && (v8::base::equalsIgnoreCase(key, u"Code") ||
                          v8::base::equalsIgnoreCase(key, u"Код"))) {
-            item->dataPath = u"Объект.Number";
+            item->dataPath = std::u16string(root) + u"Number";
             return;
         }
         if (document && (v8::base::equalsIgnoreCase(key, u"Description") ||
                          v8::base::equalsIgnoreCase(key, u"Наименование"))) {
-            item->dataPath = u"Объект.Date";
+            item->dataPath = std::u16string(root) + u"Date";
             return;
         }
         if (const ObjectAttribute* attribute = findAttribute(info.attributes, key)) {
-            item->dataPath = u"Объект." + attribute->name;
+            item->dataPath = std::u16string(root) + attribute->name;
             return;
         }
         if (const ObjectAttribute* section = findAttribute(info.tabularSections, key)) {
-            item->dataPath = u"Объект." + section->name;
+            item->dataPath = std::u16string(root) + section->name;
             return;
         }
         // Колонка табличной части без UUID самой таблицы (двоичная запись
@@ -351,7 +355,7 @@ void applyObjectPathNames(const ObjectInfo& info, Item* item) {
             section = &table;
         }
         if (column != nullptr) {
-            item->dataPath = u"Объект." + section->name + u"." + column->name;
+            item->dataPath = std::u16string(root) + section->name + u"." + column->name;
         }
         return;
     }
@@ -370,7 +374,7 @@ void applyObjectPathNames(const ObjectInfo& info, Item* item) {
         // (`Город`).  Имя берётся из метаданных цели, а не из выгрузки: у
         // выгрузки путь уже именной, а записи формы чужой реквизит неизвестен.
         if (const ObjectAttribute* attribute = findAttribute(info.attributes, segments[0])) {
-            applyNestedReferencePath(info, item, *attribute, segments[1]);
+            applyNestedReferencePath(info, item, *attribute, segments[1], root);
         }
         return;
     }
@@ -382,7 +386,7 @@ void applyObjectPathNames(const ObjectInfo& info, Item* item) {
     } else {
         columnName = std::u16string(columnKey);
     }
-    std::u16string path = u"Объект." + section->name + u".";
+    std::u16string path = std::u16string(root) + section->name + u".";
     if (total) {
         path += u"Total";
     }
@@ -453,7 +457,15 @@ void applyItem(const ObjectInfo& info, Item* item, std::u16string_view listRoot)
         const std::u16string root = firstDot == std::u16string::npos
                                         ? path
                                         : path.substr(0, firstDot);
-        if (v8::base::equalsIgnoreCase(root, u"Объект")) {
+        const std::u16string main = mainAttributeName(info.kind);
+        // Главный реквизит формы: `Объект` у документа, справочника и
+        // обработки, `Отчет` у отчёта (ADR-0228).  Оба корня равноправны:
+        // двоичная запись собирает пути от `Объект.` и переименовывает корень
+        // после разбора, а выгрузка пишет имя главного реквизита из
+        // метаданных.
+        if (v8::base::equalsIgnoreCase(root, u"Объект") ||
+            v8::base::equalsIgnoreCase(root, main)) {
+            const std::u16string prefix = root + u".";
             const std::u16string rest = firstDot == std::u16string::npos
                                             ? std::u16string()
                                             : path.substr(firstDot + 1);
@@ -553,7 +565,7 @@ void applyItem(const ObjectInfo& info, Item* item, std::u16string_view listRoot)
                     item->valueKind = ValueKind::String;
                 }
             }
-            applyObjectPathNames(info, item);
+            applyObjectPathNames(info, item, prefix);
         }
     }
 }
