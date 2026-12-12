@@ -903,6 +903,12 @@ QString FormView::formModelDump() const {
         int service = 0;
         QString title;
         QString synonym;
+        /// Подпись, которую видит пользователь: заголовок, затем синоним,
+        /// затем имя.  Выгрузка материализует `<Title>` там, где двоичная
+        /// запись его опускает (у колонки таблицы значений, у поля реквизита
+        /// формы), поэтому сравнивать разборы по сырому `title` — это
+        /// сравнивать способ записи, а не подпись (ADR-0217).
+        QString caption;
         QString dataPath;
     };
     std::vector<Row> rows;
@@ -925,6 +931,9 @@ QString FormView::formModelDump() const {
             row.service = isServiceItem(item) ? 1 : 0;
             row.title = toQString(item.title);
             row.synonym = toQString(item.synonym);
+            row.caption = !row.title.isEmpty()
+                              ? row.title
+                              : (!row.synonym.isEmpty() ? row.synonym : row.name);
             row.dataPath = toQString(item.dataPath);
             rows.push_back(row);
             for (const v8::form::Item& child : item.children) {
@@ -936,7 +945,8 @@ QString FormView::formModelDump() const {
     }
     QString text = QStringLiteral(
         "path\tname\tkind\ttype\tgroupKind\tfieldKind\tvisible\tshowTitle\t"
-        "titleLocation\trepresentation\tchildren\tservice\ttitle\tsynonym\tdataPath\n");
+        "titleLocation\trepresentation\tchildren\tservice\ttitle\tsynonym\t"
+        "caption\tdataPath\n");
     for (const Row& row : rows) {
         text += row.path + QLatin1Char('\t') + row.name + QLatin1Char('\t') + row.kind +
                 QLatin1Char('\t') + QString::number(row.type) + QLatin1Char('\t') +
@@ -948,8 +958,8 @@ QString FormView::formModelDump() const {
                 QString::number(row.representation) + QLatin1Char('\t') +
                 QString::number(row.children) + QLatin1Char('\t') +
                 QString::number(row.service) + QLatin1Char('\t') + row.title +
-                QLatin1Char('\t') + row.synonym + QLatin1Char('\t') + row.dataPath +
-                QLatin1Char('\n');
+                QLatin1Char('\t') + row.synonym + QLatin1Char('\t') + row.caption +
+                QLatin1Char('\t') + row.dataPath + QLatin1Char('\n');
     }
     return text;
 }

@@ -58,7 +58,8 @@ if ($Limit -gt 0 -and $forms.Count -gt $Limit) { $forms = $forms[0..($Limit - 1)
 
 # Модель сравнивается по строкам-элементам: служебные записи (подсказка,
 # контекстное меню) в выгрузке не хранятся как дети, и их число заведомо
-# разное, поэтому `children` в сравнении не участвует.
+# разное, поэтому `children` в сравнении не участвует.  Ключ — путь в дереве,
+# а не имя: одинаковые имена встречаются у разных таблиц.
 function Read-Model([string]$path) {
     $rows = @{}
     if (-not (Test-Path -LiteralPath $path)) { return $rows }
@@ -70,13 +71,14 @@ function Read-Model([string]$path) {
         if ($parts.Count -lt $header.Count) { continue }
         $row = @{}
         for ($c = 0; $c -lt $header.Count; $c++) { $row[$header[$c]] = $parts[$c] }
-        $rows[$row['name']] = $row
+        $rows[$row['path']] = $row
     }
     return $rows
 }
 
-$props = @('kind', 'type', 'groupKind', 'fieldKind', 'visible', 'showTitle',
-           'titleLocation', 'representation', 'title', 'synonym', 'dataPath')
+$modelCompareProps = @('kind', 'type', 'groupKind', 'fieldKind', 'visible', 'showTitle',
+                       'titleLocation', 'representation', 'caption', 'synonym', 'dataPath')
+$modelPropTotals = @{}
 $results = New-Object System.Collections.ArrayList
 $index = 0
 foreach ($form in $forms) {
@@ -103,6 +105,9 @@ foreach ($form in $forms) {
     $diff = 0
     $rows = 0
     $modelDiff = ''
+    $modelRows = 0
+    $missing = 0
+    $modelPropText = ''
     if ((Test-Path -LiteralPath $xmlTsv) -and (Test-Path -LiteralPath $dbTsv)) {
         $a = Get-Content -LiteralPath $xmlTsv -Encoding UTF8
         $b = Get-Content -LiteralPath $dbTsv -Encoding UTF8
@@ -116,18 +121,33 @@ foreach ($form in $forms) {
         $xmlRows = Read-Model $xmlModel
         $dbRows = Read-Model $dbModel
         $differing = New-Object System.Collections.ArrayList
-        foreach ($name in $xmlRows.Keys) {
-            if (-not $dbRows.ContainsKey($name)) { [void]$differing.Add(('{0}: нет в базе' -f $name)); continue }
-            if ($xmlRows[$name]['service'] -ne '0') { continue }
+        $counts = @{}
+        foreach ($path in $xmlRows.Keys) {
+            if ($xmlRows[$path]['service'] -ne '0') { continue }
+            if (-not $dbRows.ContainsKey($path)) {
+                $missing++
+                [void]$differing.Add(('{0}: нет в базе' -f $xmlRows[$path]['name']))
+                continue
+            }
             $changed = @()
-            foreach ($prop in $props) {
-                if ($xmlRows[$name][$prop] -ne $dbRows[$name][$prop]) {
-                    $changed += ('{0}:{1}/{2}' -f $prop, $xmlRows[$name][$prop], $dbRows[$name][$prop])
+            foreach ($prop in $modelCompareProps) {
+                if ($xmlRows[$path][$prop] -ne $dbRows[$path][$prop]) {
+                    $changed += ('{0}:{1}/{2}' -f $prop, $xmlRows[$path][$prop], $dbRows[$path][$prop])
+                    if ($counts.ContainsKey($prop)) { $counts[$prop]++ } else { $counts[$prop] = 1 }
                 }
             }
-            if ($changed.Count -gt 0) { [void]$differing.Add("$name $($changed -join ',')") }
+            if ($changed.Count -gt 0) {
+                [void]$differing.Add("$($xmlRows[$path]['name']) $($changed -join ',')")
+            }
         }
+        $modelRows = $differing.Count - $missing
         $modelDiff = $differing -join ' | '
+        $modelPropText = (($counts.GetEnumerator() | Sort-Object Value -Descending |
+            ForEach-Object { '{0}={1}' -f $_.Key, $_.Value }) -join ';')
+        foreach ($key in $counts.Keys) {
+            if ($modelPropTotals.ContainsKey($key)) { $modelPropTotals[$key] += $counts[$key] }
+            else { $modelPropTotals[$key] = $counts[$key] }
+        }
     }
 
     Write-Output ("[{0}/{1}] {2}/{3}/{4}: {5} (строк {6}, расхождений {7}){8}" -f `
@@ -135,7 +155,9 @@ foreach ($form in $forms) {
         $(if ($modelDiff) { " модель: $modelDiff" } else { '' }))
     [void]$results.Add([pscustomobject]@{
         Kind = $form.Kind; Object = $form.Object; Form = $form.Form
-        Status = $status; Rows = $rows; Diff = $diff; Model = $modelDiff
+        Status = $status; Rows = $rows; Diff = $diff
+        ModelRows = $modelRows; Missing = $missing; ModelProps = $modelPropText
+        Model = $modelDiff
     })
 }
 
@@ -144,4 +166,14 @@ $results | Export-Csv -LiteralPath $report -Delimiter "`t" -NoTypeInformation -E
 Write-Output ''
 Write-Output '=== итог ==='
 $results | Group-Object Status | ForEach-Object { '{0}: {1}' -f $_.Name, $_.Count }
+if ($Model) {
+    $totalRows = ($results | Measure-Object -Property ModelRows -Sum).Sum
+    $totalMissing = ($results | Measure-Object -Property Missing -Sum).Sum
+    Write-Output ("модель: строк с расхождениями {0}, нет в базе {1}" -f $totalRows, $totalMissing)
+    if ($modelPropTotals.Count -gt 0) {
+        $line = ($modelPropTotals.GetEnumerator() | Sort-Object Value -Descending |
+            ForEach-Object { '{0}={1}' -f $_.Key, $_.Value }) -join ', '
+        Write-Output ("свойства модели: {0}" -f $line)
+    }
+}
 Write-Output ("отчёт: {0}" -f $report)

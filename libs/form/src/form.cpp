@@ -1617,7 +1617,15 @@ Item parseItem(const TextNode& node, bool column = false) {
     // «ПровестиИЗакрыть», `.8.0 = 13` — «ЗаписатьДокумент».  Без ссылки
     // кнопки остаются безымянными, и панель не рисуется вовсе.
     if (isButtonCode(item.typeCode) && nameIndex != kNoIndex) {
-        item.commandId = referenceId(node.child(nameIndex + 3));
+        if (const TextNode* reference = node.child(nameIndex + 3)) {
+            item.commandId = referenceId(reference);
+            // GUID из той же ссылки отличает команду формы от стандартной:
+            // обе записаны парой `{номер, GUID коллекции}` (ADR-0217).
+            if (reference->isList() && reference->children.size() > 1 &&
+                reference->children[1].isGuid()) {
+                item.commandRefGuid = reference->children[1].normalizedGuid();
+            }
+        }
         // Свойства кнопки стоят сразу после ссылки на команду.  Отображение:
         // 0 — подпись, 1 — пиктограмма, 2 — пиктограмма с подписью, 3 —
         // значение по умолчанию (платформа тег `<Representation>` не пишет и
@@ -2189,40 +2197,71 @@ void applyFormAttribute(const Attribute& attribute, Item* item) {
     }
 }
 
+/// Колонки таблицы значения: подписи, вид значения и путь данных.  Обход идёт
+/// по всему поддереву таблицы, а не по прямым детям: колонки лежат и в
+/// «Группа колонок» (`ColumnGroup`), и поле внутри группы оставалось без
+/// реквизита — подписью ему становился синоним самой таблицы («Таблица
+/// документов закупки» у колонки «Сумма», ADR-0217).  Путь данных колонки —
+/// `<реквизит>.<имя колонки>`, как в XML-выгрузке; у динамического списка его
+/// не ставят: там колонка без пути в шапку не попадает (ADR-0203).
+void applyFormTableColumns(Item& table, const Attribute& attribute, bool dynamicList) {
+    const std::function<void(std::vector<Item>*)> walk = [&](std::vector<Item>* items) {
+        for (Item& child : *items) {
+            if (child.type == ItemType::Field || child.type == ItemType::Column) {
+                const Attribute* column = findFormColumn(attribute, child.columnId);
+                if (column == nullptr) {
+                    column = findFormColumnByName(attribute, table.name, child.name);
+                }
+                if (column != nullptr) {
+                    if (!dynamicList && child.dataPath.empty() && !column->name.empty()) {
+                        child.dataPath = attribute.name + u"." + column->name;
+                    }
+                    applyFormAttribute(*column, &child);
+                }
+            }
+            walk(&child.children);
+        }
+    };
+    walk(&table.children);
+}
+
 /// Подписи из реквизитов формы.  Двоичная форма не пишет заголовок поля,
 /// который 1С выводит по синониму реквизита формы, а колонки таблицы значений
 /// адресует номерами, а не именами: без этого шага поля панели назывались бы
 /// «Поле», а колонки — «ТаблицаИтоговПоВалютамВалюта».  Номера пути
 /// подставляются так же, как applyObjectInfo подставляет UUID реквизитов
-/// объекта (ADR-0127).
+/// объекта (ADR-0127).  Путь данных ставится и элементу, и таблице: модель
+/// двоичной формы без него расходилась с выгрузкой у всех элементов,
+/// привязанных к реквизитам формы (ADR-0216), а раскладка ищет реквизит по
+/// пути (ADR-0217).
 void applyFormAttributesToItems(const Form& form, std::vector<Item>* items, bool insideTable) {
     for (Item& item : *items) {
-        if (!insideTable && item.type != ItemType::Table) {
+        if (item.type == ItemType::Table) {
+            const Attribute* table = findFormAttribute(form, item.attributeId);
+            if (table == nullptr || table->columns.empty()) {
+                const Attribute* byName = findFormAttributeByName(form, item.name);
+                if (byName != nullptr) {
+                    table = byName;
+                }
+            }
+            if (table != nullptr) {
+                if (item.dataPath.empty()) {
+                    item.dataPath = table->name;
+                }
+                applyFormTableColumns(item, *table, isDynamicListTable(form, item));
+            }
+            applyFormAttributesToItems(form, &item.children, true);
+            continue;
+        }
+        if (!insideTable) {
             if (const Attribute* attribute = findFormAttribute(form, item.attributeId)) {
+                if (item.dataPath.empty()) {
+                    item.dataPath = attribute->name;
+                }
                 applyFormAttribute(*attribute, &item);
             }
         }
-        if (item.type == ItemType::Table && !item.children.empty()) {
-            const Attribute* table = findFormAttribute(form, item.attributeId);
-            if (table == nullptr || table->columns.empty()) {
-                table = findFormAttributeByName(form, item.name);
-            }
-            if (table != nullptr) {
-                for (Item& child : item.children) {
-                    if (child.type != ItemType::Field && child.type != ItemType::Column) {
-                        continue;
-                    }
-                    const Attribute* column = findFormColumn(*table, child.columnId);
-                    if (column == nullptr) {
-                        column = findFormColumnByName(*table, item.name, child.name);
-                    }
-                    if (column != nullptr) {
-                        applyFormAttribute(*column, &child);
-                    }
-                }
-            }
-        }
-        applyFormAttributesToItems(form, &item.children, item.type == ItemType::Table);
+        applyFormAttributesToItems(form, &item.children, insideTable);
     }
 }
 
@@ -2275,6 +2314,52 @@ void linkDynamicListColumns(const Form& form, std::vector<Item>* items) {
 }
 
 // ------------------------------------------------ команды кнопок ----
+/// Имя стандартной команды платформы → вид, которым её адресует выгрузка
+/// (`Form.StandardCommand.<вид>`).  Двоичная форма отдельного поля не пишет:
+/// у команды формы вид выводится из её имени, у кнопки панели — из хвоста
+/// имени элемента (`<Таблица>Найти`, `ФормаСправка`).  Замер по 40 формам
+/// `Documents` УТ 11.5.22 (ADR-0217): без словаря кнопки панели подписывались
+/// «Find»/«CancelSearch», а кнопки формы — «ФормаСправка», «СписокСоздать».
+struct StandardCommandName {
+    const char16_t* name;
+    const char16_t* standard;
+};
+
+const StandardCommandName kStandardCommandNames[] = {
+    {u"провестиизкрыть", u"PostAndClose"},
+    {u"провестиизакрыть", u"PostAndClose"},
+    {u"записатьизкрыть", u"WriteAndClose"},
+    {u"записатьизакрыть", u"WriteAndClose"},
+    {u"провестидокумент", u"Post"},
+    {u"провести", u"Post"},
+    {u"записатьдокумент", u"Write"},
+    {u"записать", u"Write"},
+    {u"добавить", u"Add"},
+    {u"переместитьвверх", u"MoveUp"},
+    {u"переместитьвниз", u"MoveDown"},
+    {u"копировать", u"Copy"},
+    {u"удалить", u"Delete"},
+    {u"обновить", u"Refresh"},
+    // Команды панели таблицы: у кнопки нет записи команды, ссылка ведёт в
+    // коллекцию стандартных команд платформы.
+    {u"найти", u"Find"},
+    {u"отменитьпоиск", u"CancelSearch"},
+    {u"расширенныйпоиск", u"AdvancedSearch"},
+    {u"закончитьредактирование", u"EndEdit"},
+    {u"сортироватьповозрастанию", u"SortAsc"},
+    {u"сортироватьпоубыванию", u"SortDesc"},
+    // Стандартные команды самой формы и списка: имя кнопки склеено из
+    // префикса («Форма», «Список», имя таблицы) и вида команды.
+    {u"справка", u"Help"},
+    {u"изменитьформу", u"CustomizeForm"},
+    {u"создать", u"Create"},
+    {u"выделитьвсе", u"SelectAll"},
+    {u"установитьпометкуудаления", u"SetDeletionMark"},
+    {u"историяизменений", u"ChangeHistory"},
+    {u"отменапроведения", u"UndoPosting"},
+    {u"перечитать", u"Reread"},
+};
+
 /// Вид стандартной команды платформы по имени команды формы.  Отдельного
 /// поля у двоичной формы нет, а имена стандартных команд постоянны:
 /// «ПровестиИЗакрыть», «ЗаписатьДокумент», «Добавить».  Пусто — команда
@@ -2282,32 +2367,35 @@ void linkDynamicListColumns(const Form& form, std::vector<Item>* items) {
 /// `Form.StandardCommand.<вид>`.
 std::u16string standardCommandFromName(std::u16string_view name) {
     const std::u16string folded = v8::base::foldCase(name);
-    struct Entry {
-        const char16_t* name;
-        const char16_t* standard;
-    };
-    static const Entry kNames[] = {
-        {u"провестиизкрыть", u"PostAndClose"},
-        {u"провестиизакрыть", u"PostAndClose"},
-        {u"записатьизкрыть", u"WriteAndClose"},
-        {u"записатьизакрыть", u"WriteAndClose"},
-        {u"провестидокумент", u"Post"},
-        {u"провести", u"Post"},
-        {u"записатьдокумент", u"Write"},
-        {u"записать", u"Write"},
-        {u"добавить", u"Add"},
-        {u"переместитьвверх", u"MoveUp"},
-        {u"переместитьвниз", u"MoveDown"},
-        {u"копировать", u"Copy"},
-        {u"удалить", u"Delete"},
-        {u"обновить", u"Refresh"},
-    };
-    for (const Entry& entry : kNames) {
+    for (const StandardCommandName& entry : kStandardCommandNames) {
         if (folded == entry.name) {
             return entry.standard;
         }
     }
     return std::u16string();
+}
+
+/// Вид стандартной команды по хвосту имени элемента: имя кнопки склеено из
+/// префикса и вида команды — «СписокРаспоряженийНайти» в панели формы,
+/// «ФормаСправка», «СписокСоздать».  Берётся самый длинный известный вид,
+/// которым имя заканчивается, иначе «удалить» съело бы «ОтменитьУдаление»
+/// (ADR-0217).
+std::u16string standardCommandFromSuffix(std::u16string_view name) {
+    const std::u16string folded = v8::base::foldCase(name);
+    const StandardCommandName* best = nullptr;
+    std::size_t bestLength = 0;
+    for (const StandardCommandName& entry : kStandardCommandNames) {
+        const std::size_t length = std::char_traits<char16_t>::length(entry.name);
+        if (length == 0 || length > folded.size() || length <= bestLength) {
+            continue;
+        }
+        if (folded.compare(folded.size() - length, length, entry.name) != 0) {
+            continue;
+        }
+        best = &entry;
+        bestLength = length;
+    }
+    return best == nullptr ? std::u16string() : std::u16string(best->standard);
 }
 
 /// Представление кнопки, которое 1С выводит для стандартной команды, когда
@@ -2338,75 +2426,141 @@ std::u16string humanTitleFromName(std::u16string_view name) {
     return result;
 }
 
+/// Имя элемента без имени таблицы впереди: у кнопки панели таблицы имя
+/// склеено из имени таблицы и имени команды («ТаблицаДокументовЗакупки» +
+/// «Найти»).  Пусто — имя таблицей не начинается.
+std::u16string stripTablePrefix(std::u16string_view table, std::u16string_view name) {
+    if (table.empty() || name.size() <= table.size()) {
+        return {};
+    }
+    const std::u16string foldedTable = v8::base::foldCase(table);
+    const std::u16string foldedName = v8::base::foldCase(name);
+    if (foldedTable.empty() || foldedName.size() <= foldedTable.size() ||
+        foldedName.compare(0, foldedTable.size(), foldedTable) != 0) {
+        return {};
+    }
+    return std::u16string(name.substr(table.size()));
+}
+
 /// Ссылки кнопок на команды формы: двоичная кнопка хранит номер команды и
 /// своей подписи не имеет, поэтому до этого шага панель остаётся безымянной
-/// (1С же подписывает кнопки синонимами команд).  Стандартные команды таблиц
-/// записи в форме не имеют — для них подпись собирается из имени кнопки.
+/// (1С же подписывает кнопки синонимами команд).  Ссылка записана парой
+/// `{номер, GUID коллекции}`: у команды формы GUID общий на всю коллекцию, у
+/// стандартной команды платформы — свой.  Без сравнения GUID «Найти» с
+/// номером 3 находила первую команду формы с тем же номером и подписывалась
+/// «Исключить строки» (ADR-0217).  Стандартные команды таблиц записи в форме
+/// не имеют — их подпись берётся из имени кнопки после имени таблицы.
 void applyCommandReferences(Form* form) {
     for (Command& command : form->commands) {
         if (command.standardCommand.empty()) {
             command.standardCommand = standardCommandFromName(command.name);
         }
     }
-    const auto findCommand = [form](int id) -> const Command* {
+    const auto findCommand = [form](int id, std::u16string_view guid) -> const Command* {
         if (id < 0) {
             return nullptr;
         }
+        const Command* byNumber = nullptr;
         for (const Command& command : form->commands) {
-            if (command.id == id) {
+            if (command.id != id) {
+                continue;
+            }
+            // Пустой GUID — в записи его нет: тогда годится номер, как раньше.
+            if (guid.empty() || command.collectionGuid.empty()) {
+                if (byNumber == nullptr) {
+                    byNumber = &command;
+                }
+                continue;
+            }
+            if (v8::base::equalsIgnoreCase(command.collectionGuid, guid)) {
                 return &command;
             }
         }
-        return nullptr;
+        return byNumber;
     };
-    std::function<void(std::vector<Item>*)> walk = [&](std::vector<Item>* items) {
-        for (Item& item : *items) {
-            if (item.type == ItemType::Button && item.commandId >= 0) {
-                if (const Command* command = findCommand(item.commandId)) {
-                    item.synonym = command->synonym;
-                    item.commandName = u"Form.Command." + command->name;
-                    if (item.title.empty()) {
-                        item.title = command->synonym.empty()
-                                         ? humanTitleFromName(command->name)
-                                         : command->synonym;
+    const std::function<void(std::vector<Item>*, std::u16string_view)> walk =
+        [&](std::vector<Item>* items, std::u16string_view table) {
+            for (Item& item : *items) {
+                const std::u16string_view tableForChildren =
+                    item.type == ItemType::Table ? std::u16string_view(item.name) : table;
+                if (item.type == ItemType::Button && item.commandId >= 0) {
+                    if (const Command* command =
+                            findCommand(item.commandId, item.commandRefGuid)) {
+                        item.commandName = u"Form.Command." + command->name;
+                        if (item.title.empty()) {
+                            item.title = command->synonym.empty()
+                                             ? humanTitleFromName(command->name)
+                                             : command->synonym;
+                        }
+                        if (item.tooltip.empty() && !command->synonym.empty()) {
+                            item.tooltip = command->synonym;
+                        }
+                        // Сочетание клавиш меню «Еще» берёт у команды: в записи
+                        // кнопки его нет (ADR-0213).
+                        if (item.shortcut.empty() && !command->shortcut.empty()) {
+                            item.shortcut = command->shortcut;
+                        }
+                        if (item.buttonRepresentation.empty()) {
+                            item.buttonRepresentation =
+                                standardCommandRepresentation(command->standardCommand);
+                        }
+                        if (item.buttonRepresentation == u"Picture") {
+                            item.commandBarButton = true;
+                        }
+                        // Картинка кнопки с `Representation=Picture` живёт в
+                        // команде, а не в записи кнопки: «Считать карту
+                        // лояльности» у клиента УТ — значок 30 px.
+                        if (item.picture.empty() && !command->picture.empty() &&
+                            item.buttonRepresentation != u"Text") {
+                            item.picture = command->picture;
+                            item.pictureTransparent = command->pictureTransparent;
+                        }
+                    } else {
+                        // Стандартная команда платформы: записи в форме нет,
+                        // ссылка ведёт в её собственную коллекцию.  Имя
+                        // элемента склеено из префикса и вида команды:
+                        // «ТаблицаНайти» — в панели таблицы, «СписокСправка»,
+                        // «ФормаСправка» — в панели формы, поэтому префикс
+                        // ищется и по имени таблицы, и по хвосту словаря.
+                        // Представление остаётся `Auto` (пустым): у клиента
+                        // 8.3.27 «Добавить» на панели табличной части —
+                        // подпись 84 px, а не пиктограмма (ADR-0210).
+                        const std::u16string suffix = stripTablePrefix(table, item.name);
+                        std::u16string kind =
+                            standardCommandFromName(suffix.empty() ? item.name : suffix);
+                        if (kind.empty()) {
+                            kind = standardCommandFromSuffix(item.name);
+                        }
+                        if (!kind.empty() && item.commandName.empty()) {
+                            item.commandName =
+                                table.empty()
+                                    ? u"Form.StandardCommand." + kind
+                                    : u"Form.Item." + std::u16string(table) +
+                                          u".StandardCommand." + kind;
+                        }
+                        if (item.title.empty()) {
+                            const std::u16string caption = standardCommandTitle(kind);
+                            // Неизвестный словарю вид подписывается так же, как
+                            // его подписывает выгрузка: видом команды
+                            // («SetDeletionMark», «Reread»), а не именем
+                            // элемента с префиксом.
+                            if (!caption.empty()) {
+                                item.title = caption;
+                            } else if (!kind.empty()) {
+                                item.title = kind;
+                            } else {
+                                item.title = humanTitleFromName(item.name);
+                            }
+                        }
+                        if (item.buttonRepresentation.empty()) {
+                            item.buttonRepresentation = standardCommandRepresentation(kind);
+                        }
                     }
-                    if (item.tooltip.empty() && !command->synonym.empty()) {
-                        item.tooltip = command->synonym;
-                    }
-                    // Сочетание клавиш меню «Еще» берёт у команды: в записи
-                    // кнопки его нет (ADR-0213).
-                    if (item.shortcut.empty() && !command->shortcut.empty()) {
-                        item.shortcut = command->shortcut;
-                    }
-                    if (item.buttonRepresentation.empty()) {
-                        item.buttonRepresentation =
-                            standardCommandRepresentation(command->standardCommand);
-                    }
-                    if (item.buttonRepresentation == u"Picture") {
-                        item.commandBarButton = true;
-                    }
-                    // Картинка кнопки с `Representation=Picture` живёт в
-                    // команде, а не в записи кнопки: «Считать карту
-                    // лояльности» у клиента УТ — значок 30 px.
-                    if (item.picture.empty() && !command->picture.empty() &&
-                        item.buttonRepresentation != u"Text") {
-                        item.picture = command->picture;
-                        item.pictureTransparent = command->pictureTransparent;
-                    }
-                } else if (item.title.empty()) {
-                    // Стандартная команда таблицы: записи в форме нет, 1С
-                    // подписывает её по виду команды.  Представление остаётся
-                    // `Auto` (пустым): у клиента 8.3.27 «Добавить» на панели
-                    // табличной части — подпись 84 px, а не пиктограмма, и
-                    // прежний вывод «вид = Picture по имени кнопки» сужал её до
-                    // 30 px (замер, ADR-0210).
-                    item.title = humanTitleFromName(item.name);
                 }
+                walk(&item.children, tableForChildren);
             }
-            walk(&item.children);
-        }
-    };
-    walk(&form->items);
+        };
+    walk(&form->items, std::u16string_view());
 }
 
 } // namespace
@@ -2421,6 +2575,84 @@ std::u16string standardCommandFromPath(std::u16string_view commandName) {
     const std::size_t dot = rest.find_first_of(u'.');
     const std::u16string_view tail = rest.substr(0, dot);
     return std::u16string(tail);
+}
+
+std::u16string standardCommandTitle(std::u16string_view standard) {
+    if (standard == u"WriteAndClose") {
+        return u"Записать и закрыть";
+    }
+    if (standard == u"Write") {
+        return u"Записать";
+    }
+    if (standard == u"Undo") {
+        return u"Отменить";
+    }
+    if (standard == u"Redo") {
+        return u"Повторить";
+    }
+    if (standard == u"Create") {
+        return u"Создать";
+    }
+    if (standard == u"Add") {
+        return u"Добавить";
+    }
+    if (standard == u"Copy") {
+        return u"Скопировать";
+    }
+    if (standard == u"Delete") {
+        return u"Удалить";
+    }
+    if (standard == u"MoveUp") {
+        return u"Переместить вверх";
+    }
+    if (standard == u"MoveDown") {
+        return u"Переместить вниз";
+    }
+    if (standard == u"CustomizeForm") {
+        return u"Изменить форму";
+    }
+    if (standard == u"Help") {
+        return u"Справка";
+    }
+    if (standard == u"Print") {
+        return u"Печать";
+    }
+    if (standard == u"CreateBasedOn") {
+        return u"Создать на основании";
+    }
+    if (standard == u"GoTo") {
+        return u"Перейти";
+    }
+    if (standard == u"Close") {
+        return u"Закрыть";
+    }
+    if (standard == u"Refresh") {
+        return u"Обновить";
+    }
+    // Команды панели таблицы: выгрузка адресует их путём
+    // `Form.Item.<Таблица>.StandardCommand.<вид>`, а `<Title>` у кнопки нет —
+    // без словаря подписью становился последний сегмент пути, и кнопки панели
+    // назывались «Find» и «CancelSearch» (ADR-0216).  Подписи — из меню «Еще»
+    // панели списка клиента 8.3.27 (ADR-0204, ADR-0213).
+    if (standard == u"Find") {
+        return u"Найти";
+    }
+    if (standard == u"CancelSearch") {
+        return u"Отменить поиск";
+    }
+    if (standard == u"AdvancedSearch") {
+        return u"Расширенный поиск";
+    }
+    if (standard == u"EndEdit") {
+        return u"Закончить редактирование";
+    }
+    if (standard == u"SortAsc") {
+        return u"Сортировать по возрастанию";
+    }
+    if (standard == u"SortDesc") {
+        return u"Сортировать по убыванию";
+    }
+    return {};
 }
 
 bool looksLikeForm(std::span<const std::uint8_t> payload) {
@@ -2651,6 +2883,11 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
                 }
                 Command command;
                 command.id = referenceId(entry->child(1));
+                // Коллекция команд — второй элемент той же ссылки: по паре
+                // `{номер, GUID}` кнопка находит свою команду (ADR-0217).
+                if (reference->children.size() > 1 && reference->children[1].isGuid()) {
+                    command.collectionGuid = reference->children[1].normalizedGuid();
+                }
                 command.name = findName(*entry, 2);
                 if (command.name.empty()) {
                     continue;

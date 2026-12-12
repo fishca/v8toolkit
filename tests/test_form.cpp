@@ -1,5 +1,6 @@
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -274,6 +275,23 @@ std::u16string commandBarButtonItem(int id, std::u16string_view name, int comman
     fields[6] = localized(u"");
     fields[7] = u"1";
     fields[8] = u"{" + number(commandId) + u"," + kItemGuid + u"}";
+    fields[10] = u"3";
+    return joinSlots(fields);
+}
+
+/// Кнопка панели таблицы со ссылкой на команду из чужой коллекции: у
+/// стандартной команды платформы свой GUID, номер при этом свой у каждой
+/// команды (`{3, c0519548-…}` — «Найти»).  Команды формы лежат в коллекции
+/// `kItemGuid`, поэтому пара `{номер, GUID}` и различает их (ADR-0217).
+std::u16string tableStandardButtonItem(int id, std::u16string_view name, int commandId,
+                                       std::u16string_view collectionGuid) {
+    std::vector<std::u16string> fields(52, u"0");
+    fields[0] = u"31";
+    fields[1] = itemRef(id);
+    fields[5] = std::u16string(name);
+    fields[6] = localized(u"");
+    fields[7] = u"1";
+    fields[8] = u"{" + number(commandId) + u"," + std::u16string(collectionGuid) + u"}";
     fields[10] = u"3";
     return joinSlots(fields);
 }
@@ -1103,6 +1121,228 @@ V8_TEST(form_xml_label_synonym_and_table_standard_command_titles) {
     CHECK_EQ(bar.children.size(), 2u);
     CHECK_EQ(bar.children[0].title, u"Найти");
     CHECK_EQ(bar.children[1].title, u"Отменить поиск");
+}
+
+V8_TEST(form_binary_table_standard_command_title_by_reference_guid) {
+    // Кнопка панели таблицы хранит ссылку парой `{номер, GUID коллекции}`:
+    // команда формы лежит в коллекции `kItemGuid`, стандартная команда
+    // платформы — в своей со своим GUID.  Пока GUID не сравнивался, «Найти» с
+    // номером 3 находила первую команду формы с тем же номером и подписывалась
+    // «Исключить строки»; картинка той команды (значок «минус») рисовала
+    // кнопку пиктограммой 30 px вместо подписи (ADR-0217).
+    const std::u16string standardGuid = u"c0519548-2a9a-44de-a25e-faf01e089d4d";
+    const std::vector<std::u16string> barChildren = {
+        tableStandardButtonItem(2, u"ТаблицаИсключитьСтроки", 3, kItemGuid),
+        tableStandardButtonItem(3, u"ТаблицаНайти", 3, standardGuid),
+    };
+    const std::vector<std::u16string> tableChildren = {
+        groupItem(-1, u"ТаблицаКоманднаяПанель", 9, u"", barChildren),
+    };
+    const std::vector<std::u16string> items = {
+        tableItemWithPath(1, u"Таблица", u"{1,{1}}", tableChildren),
+    };
+    const std::vector<std::u16string> commands = {
+        commandEntry(3, u"ИсключитьСтроки", u"Исключить строки"),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(5, commands));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{1});
+    if (form.items.empty() || form.items[0].children.empty()) {
+        return;
+    }
+    const v8::form::Item& bar = form.items[0].children[0];
+    CHECK_EQ(bar.children.size(), std::size_t{2});
+    if (bar.children.size() != 2) {
+        return;
+    }
+    // Своя команда формы — по паре номеров и GUID коллекции.
+    const v8::form::Item& exclude = bar.children[0];
+    CHECK_EQ(exclude.title, u"Исключить строки");
+    CHECK_EQ(exclude.commandName, u"Form.Command.ИсключитьСтроки");
+    // Стандартная команда: команды формы с таким номером нет, подпись — по
+    // виду команды из имени кнопки после имени таблицы.
+    const v8::form::Item& find = bar.children[1];
+    CHECK_EQ(find.title, u"Найти");
+    CHECK_EQ(find.commandName, u"Form.Item.Таблица.StandardCommand.Find");
+    CHECK(find.synonym.empty());
+    CHECK(find.picture.empty());
+    // Представление остаётся `Auto`: «Найти» на панели — подпись, а не значок.
+    CHECK(find.buttonRepresentation.empty());
+}
+
+V8_TEST(form_binary_form_standard_command_title_from_name_suffix) {
+    // Кнопки панели формы ссылаются на стандартные команды платформы тем же
+    // способом, что и панель таблицы, но имя элемента склеено с префиксом
+    // «Форма»/«Список»: «СписокСправка», «СписокРаспоряженийНайти».  Вид
+    // команды ищется по хвосту словаря, иначе подписью становилось имя
+    // элемента с префиксом (ADR-0217).
+    const std::u16string standardGuid = u"c0519548-2a9a-44de-a25e-faf01e089d4d";
+    const std::vector<std::u16string> barChildren = {
+        tableStandardButtonItem(1, u"СписокСправка", 3, standardGuid),
+        tableStandardButtonItem(2, u"СписокРаспоряженийНайти", 3, standardGuid),
+        tableStandardButtonItem(3, u"ФормаУстановитьПометкуУдаления", 3, standardGuid),
+    };
+    const std::vector<std::u16string> items = {
+        groupItem(-1, u"ФормаКоманднаяПанель", 9, u"", barChildren),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(5, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{1});
+    if (form.items.empty()) {
+        return;
+    }
+    const v8::form::Item& bar = form.items[0];
+    CHECK_EQ(bar.children.size(), std::size_t{3});
+    if (bar.children.size() != 3) {
+        return;
+    }
+    CHECK_EQ(bar.children[0].title, u"Справка");
+    CHECK_EQ(bar.children[0].commandName, u"Form.StandardCommand.Help");
+    CHECK_EQ(bar.children[1].title, u"Найти");
+    CHECK_EQ(bar.children[1].commandName, u"Form.StandardCommand.Find");
+    // Неизвестный словарю вид подписывается видом команды — так же, как это
+    // делает разбор выгрузки.
+    CHECK_EQ(bar.children[2].title, u"SetDeletionMark");
+}
+
+V8_TEST(form_binary_value_table_column_paths_through_column_group) {
+    // Колонки таблицы значения адресованы номером реквизита формы:
+    // `{2,{1},{4}}` — реквизит 1, колонка 4.  Поле лежит в «Группе колонок», а
+    // прежний обход применял реквизиты формы только к прямым детям таблицы:
+    // поле внутри группы получало синоним самой таблицы («Таблица документов
+    // закупки» у колонки «Сумма»), а путь к данным не получал никто — модель
+    // двоичной формы расходилась с выгрузкой (ADR-0217).
+    const std::vector<std::u16string> columns = {
+        valueTableColumn(4, u"Сумма", u"Сумма"),
+        valueTableColumn(7, u"Валюта", u"Валюта"),
+    };
+    const std::vector<std::u16string> groupChildren = {
+        fieldItem(3, u"ИтогиСумма", 2, u"", 0, true, {}, u"{2,{1},{4}}"),
+    };
+    const std::vector<std::u16string> tableChildren = {
+        groupItem(2, u"ИтогиГруппаСумма", 6, u"Сумма", groupChildren),
+        fieldItem(4, u"ИтогиВалюта", 2, u"", 0, true, {}, u"{2,{1},{7}}"),
+    };
+    const std::vector<std::u16string> items = {
+        tableItemWithPath(1, u"Итоги", u"{1,{1}}", tableChildren),
+        fieldItem(5, u"НадписьВалюта", 2, u"", 1, true, {}, u"{1,{12}}"),
+    };
+    const std::vector<std::u16string> attributes = {
+        valueTableAttributeEntry(1, u"Итоги", u"Итоги по валютам", columns),
+        attributeEntry(12, u"Валюта", u"Валюта"),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, attributes),
+                    listSection(5, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{2});
+    if (form.items.size() != 2) {
+        return;
+    }
+    // Таблица получает путь реквизита формы — его же пишет выгрузка.
+    const v8::form::Item& table = form.items[0];
+    CHECK_EQ(table.dataPath, u"Итоги");
+    CHECK_EQ(table.children.size(), std::size_t{2});
+    if (table.children.size() == 2) {
+        const v8::form::Item& sum = table.children[0].children[0];
+        // Колонка внутри «Группы колонок»: подпись своей колонки, путь
+        // `<реквизит>.<колонка>`.
+        CHECK_EQ(sum.synonym, u"Сумма");
+        CHECK_EQ(sum.dataPath, u"Итоги.Сумма");
+        const v8::form::Item& currency = table.children[1];
+        CHECK_EQ(currency.synonym, u"Валюта");
+        CHECK_EQ(currency.dataPath, u"Итоги.Валюта");
+    }
+    // Поле самой формы: путь к реквизиту и его синоним.
+    const v8::form::Item& label = form.items[1];
+    CHECK_EQ(label.dataPath, u"Валюта");
+    CHECK_EQ(label.synonym, u"Валюта");
+}
+
+V8_TEST(form_xml_value_table_columns_inside_column_group) {
+    // Та же беда была у выгрузки: подпись колонки лежит в реквизите-таблице
+    // `<Attributes>`, а обход брал только прямых детей `<Table>`.  Поле в
+    // «Группе колонок» оставалось без подписи, и шапка показывала имя
+    // элемента — «СписокСумма» вместо «Сумма» (ADR-0217).
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <ChildItems>
+        <Table name="Список" id="3">
+            <DataPath>Список</DataPath>
+            <ChildItems>
+                <ColumnGroup name="СписокГруппаСумма" id="4">
+                    <Group>Horizontal</Group>
+                    <ChildItems>
+                        <InputField name="СписокСумма" id="5">
+                            <DataPath>Список.Сумма</DataPath>
+                            <Width>10</Width>
+                        </InputField>
+                    </ChildItems>
+                </ColumnGroup>
+            </ChildItems>
+        </Table>
+    </ChildItems>
+    <Attributes>
+        <Attribute name="Список" id="1">
+            <Type><v8:Type>v8:ValueTable</v8:Type></Type>
+            <Columns>
+                <Column name="Сумма" id="2">
+                    <Title><v8:item><v8:lang>ru</v8:lang><v8:content>Сумма</v8:content></v8:item></Title>
+                </Column>
+                <Column name="Валюта" id="3">
+                    <Title><v8:item><v8:lang>ru</v8:lang><v8:content>Валюта</v8:content></v8:item></Title>
+                </Column>
+            </Columns>
+        </Attribute>
+    </Attributes>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{1});
+    if (form.items.empty() || form.items[0].children.empty()) {
+        return;
+    }
+    const v8::form::Item& table = form.items[0];
+    CHECK_EQ(table.dataPath, u"Список");
+    const v8::form::Item& group = table.children[0];
+    CHECK_EQ(group.groupKind, 2);
+    // Поле колонки лежит внутри группы; служебные дети (расширенная подсказка)
+    // тоже проходят разбор, поэтому колонка ищется по имени.
+    const std::function<const v8::form::Item*(const v8::form::Item&)> find =
+        [&find](const v8::form::Item& node) -> const v8::form::Item* {
+        if (node.name == u"СписокСумма") {
+            return &node;
+        }
+        for (const v8::form::Item& child : node.children) {
+            if (const v8::form::Item* found = find(child)) {
+                return found;
+            }
+        }
+        return nullptr;
+    };
+    const v8::form::Item* column = find(group);
+    CHECK(column != nullptr);
+    if (column == nullptr) {
+        return;
+    }
+    CHECK_EQ(column->dataPath, u"Список.Сумма");
+    CHECK_EQ(column->title, u"Сумма");
+    CHECK_EQ(column->synonym, u"Сумма");
 }
 
 V8_TEST(form_xml_parses_command_bar_search_string_addition) {    // Строка поиска может быть дополнением самой панели, а не таблицы: у

@@ -256,89 +256,10 @@ GroupRepresentation representationOf(const Node* node) {
 }
 
 std::u16string standardCommandTitle(std::u16string_view command) {
-    // Стандартная команда приходит в двух видах: командой формы
-    // (`Form.StandardCommand.WriteAndClose`) и командой элемента-таблицы
-    // (`Form.Item.ПрочиеРасходы.StandardCommand.Add`).  Подпись у неё одна,
-    // различается только префикс, поэтому вид берётся хвостом после
-    // `StandardCommand.` — иначе кнопки панели таблицы оставались английскими
-    // именами («Add», «MoveUp») вместо «Добавить», «Переместить вверх»
-    // (ADR-0148).
-    const std::u16string name = standardCommandFromPath(command);
-    if (name == u"WriteAndClose") {
-        return u"Записать и закрыть";
-    }
-    if (name == u"Write") {
-        return u"Записать";
-    }
-    if (name == u"Undo") {
-        return u"Отменить";
-    }
-    if (name == u"Redo") {
-        return u"Повторить";
-    }
-    if (name == u"Create") {
-        return u"Создать";
-    }
-    if (name == u"Add") {
-        return u"Добавить";
-    }
-    if (name == u"Copy") {
-        return u"Скопировать";
-    }
-    if (name == u"Delete") {
-        return u"Удалить";
-    }
-    if (name == u"MoveUp") {
-        return u"Переместить вверх";
-    }
-    if (name == u"MoveDown") {
-        return u"Переместить вниз";
-    }
-    if (name == u"CustomizeForm") {
-        return u"Изменить форму";
-    }
-    if (name == u"Help") {
-        return u"Справка";
-    }
-    if (name == u"Print") {
-        return u"Печать";
-    }
-    if (name == u"CreateBasedOn") {
-        return u"Создать на основании";
-    }
-    if (name == u"GoTo") {
-        return u"Перейти";
-    }
-    if (name == u"Close") {
-        return u"Закрыть";
-    }
-    if (name == u"Refresh") {
-        return u"Обновить";
-    }
-    // Команды панели таблицы: выгрузка адресует их путём
-    // `Form.Item.<Таблица>.StandardCommand.<вид>`, а `<Title>` у кнопки нет —
-    // без словаря подписью становился последний сегмент пути, и кнопки панели
-    // назывались «Find» и «CancelSearch» (ADR-0216).  Подписи — из меню «Еще»
-    // панели списка клиента 8.3.27 (ADR-0204, ADR-0213).
-    if (name == u"Find") {
-        return u"Найти";
-    }
-    if (name == u"CancelSearch") {
-        return u"Отменить поиск";
-    }
-    if (name == u"AdvancedSearch") {
-        return u"Расширенный поиск";
-    }
-    if (name == u"EndEdit") {
-        return u"Закончить редактирование";
-    }
-    if (name == u"SortAsc") {
-        return u"Сортировать по возрастанию";
-    }
-    if (name == u"SortDesc") {
-        return u"Сортировать по убыванию";
-    }
-    return {};
+    // Вид команды — хвост пути после `StandardCommand.`; словарь подписей
+    // общий с двоичным разбором: подпись по виду команды нужна обоим
+    // (ADR-0217).
+    return v8::form::standardCommandTitle(standardCommandFromPath(command));
 }
 
 /// Подпись кнопки: собственный заголовок, затем словарь стандартных команд,
@@ -949,21 +870,36 @@ void applySchemaInfo(Form* form) {
             if (!v8::base::equalsIgnoreCase(attribute.name, table->dataPath)) {
                 continue;
             }
-            for (Item& column : table->children) {
-                const std::u16string key = lastSegment(column.dataPath.empty()
-                                                           ? column.name
-                                                           : column.dataPath);
-                for (const Attribute& schema : attribute.columns) {
-                    if (!v8::base::equalsIgnoreCase(schema.name, key)) {
+            // Колонки лежат и в «Группе колонок» (`ColumnGroup`): обход идёт
+            // по всему поддереву таблицы, иначе поля внутри группы оставались
+            // с именем элемента в шапке — «ТаблицаДокументовЗакупкиСумма»
+            // вместо «Сумма» (ADR-0217).
+            std::function<void(std::vector<Item>*)> walk;
+            walk = [&attribute, &walk](std::vector<Item>* items) {
+                for (Item& column : *items) {
+                    if (column.type == ItemType::Table) {
                         continue;
                     }
-                    if (column.title.empty() && !schema.synonym.empty()) {
-                        column.title = schema.synonym;
+                    if (column.type == ItemType::Field ||
+                        column.type == ItemType::Column) {
+                        const std::u16string key =
+                            lastSegment(column.dataPath.empty() ? column.name
+                                                                : column.dataPath);
+                        for (const Attribute& schema : attribute.columns) {
+                            if (!v8::base::equalsIgnoreCase(schema.name, key)) {
+                                continue;
+                            }
+                            if (column.title.empty() && !schema.synonym.empty()) {
+                                column.title = schema.synonym;
+                            }
+                            applyAttributeSynonym(schema, &column);
+                            break;
+                        }
                     }
-                    applyAttributeSynonym(schema, &column);
-                    break;
+                    walk(&column.children);
                 }
-            }
+            };
+            walk(&table->children);
             return;
         }
     };
