@@ -2444,6 +2444,86 @@ V8_TEST(object_info_resolves_binary_guid_data_paths) {
     CHECK(form.items[2].children[0].valueKind == v8::form::ValueKind::Number);
 }
 
+V8_TEST(object_info_titles_dynamic_list_columns) {
+    // Шапка формы списка (замер клиента 8.3.27, ADR-0203): колонка
+    // `Список.СуммаОтклонено` подписана синонимом реквизита «Отклонено», а
+    // колонка без DataPath («Перерасход») остаётся без подписи — платформа её
+    // в таблицу списка не выводит, и имя элемента не должно становиться
+    // заголовком.
+    const std::u16string formXml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"
+      xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <Attributes>
+        <Attribute name="Список">
+            <Type>
+                <v8:Type>cfg:DynamicList</v8:Type>
+            </Type>
+            <MainAttribute>true</MainAttribute>
+        </Attribute>
+        <Attribute name="ТаблицаИтогов">
+            <Type>
+                <v8:Type>v8:ValueTable</v8:Type>
+            </Type>
+        </Attribute>
+    </Attributes>
+    <ChildItems>
+        <Table name="Список" id="1">
+            <DataPath>Список</DataPath>
+            <ChildItems>
+                <ColumnGroup name="ГруппаКолонок" id="6">
+                    <ChildItems>
+                        <InputField name="СуммаОтклонено" id="2">
+                            <DataPath>Список.СуммаОтклонено</DataPath>
+                        </InputField>
+                    </ChildItems>
+                </ColumnGroup>
+                <InputField name="Перерасход" id="3">
+                    <Width>15</Width>
+                </InputField>
+            </ChildItems>
+        </Table>
+        <Table name="ТаблицаИтогов" id="4">
+            <DataPath>ТаблицаИтогов</DataPath>
+            <ChildItems>
+                <InputField name="Сумма" id="5">
+                    <DataPath>ТаблицаИтогов.Сумма</DataPath>
+                </InputField>
+            </ChildItems>
+        </Table>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(formXml, &form, &error));
+    CHECK_EQ(form.items.size(), 2u);
+    if (form.items.size() != 2u) {
+        return;
+    }
+    CHECK(v8::form::isDynamicListTable(form, form.items[0]));
+    // Реквизит-таблица значений динамическим списком не считается: её колонки
+    // объявлены в самой форме.
+    CHECK(!v8::form::isDynamicListTable(form, form.items[1]));
+
+    v8::form::ObjectInfo object;
+    object.kind = u"Document";
+    object.name = u"АвансовыйОтчет";
+    v8::form::ObjectAttribute rejected;
+    rejected.name = u"СуммаОтклонено";
+    rejected.synonym = u"Отклонено";
+    rejected.kind = v8::form::ValueKind::Number;
+    object.attributes.push_back(rejected);
+
+    v8::form::applyObjectInfo(object, &form);
+    // Колонка лежит в группе колонок: подпись из метаданных доходит и туда.
+    CHECK_EQ(form.items[0].children.size(), std::size_t{2});
+    CHECK_EQ(form.items[0].children[0].children.size(), std::size_t{1});
+    CHECK_EQ(form.items[0].children[0].children[0].synonym, u"Отклонено");
+    CHECK(form.items[0].children[0].children[0].valueKind == v8::form::ValueKind::Number);
+    CHECK(form.items[0].children[1].synonym.empty());
+    // Значение таблицы итогов подпись из реквизитов объекта не берёт.
+    CHECK(form.items[1].children[0].synonym.empty());
+}
+
 V8_TEST(form_binary_tabular_column_paths_take_titles_from_object) {
     using v8::form::ItemType;
     using v8::form::ValueKind;

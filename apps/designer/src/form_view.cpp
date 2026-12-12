@@ -4730,11 +4730,20 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
     /// Заголовки групп колонок (`ColumnGroup`): 1С рисует их полосой над
     /// шапкой таблицы, а сами колонки остаются обычными.
     std::vector<v8::formui::ColumnGroupSpan> columnGroups;
+    // Колонки динамического списка — поля самого списка: элемент без DataPath
+    // к списку не привязан, и платформа колонкой его не считает (замер
+    // ADR-0203: в форме списка авансовых отчетов «Перерасход» не выводится).
+    const bool dynamicList = v8::form::isDynamicListTable(form_, item);
     const std::function<void(const v8::form::Item&, int)> collect =
         [this, &headers, &columnNames, &columnWidths, &columnPictures, &columnGroups,
-         &collect, &columnLabel](const v8::form::Item& node, int depth) {
+         &collect, &columnLabel, dynamicList](const v8::form::Item& node, int depth) {
             for (const v8::form::Item& child : node.children) {
                 if (!child.visible || isServiceItem(child)) {
+                    continue;
+                }
+                if ((child.type == v8::form::ItemType::Field ||
+                     child.type == v8::form::ItemType::Column) &&
+                    child.dataPath.empty() && dynamicList) {
                     continue;
                 }
                 if (child.type == v8::form::ItemType::Field ||

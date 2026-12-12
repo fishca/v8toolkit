@@ -157,7 +157,27 @@ void applyToItem(const ObjectAttribute& attribute, Item* item) {
     }
 }
 
-void applyItem(const ObjectInfo& info, Item* item) {
+/// Колонка динамического списка: путь `Список.СуммаОтклонено` ссылается не на
+/// реквизит объекта, а на поле списка.  Платформа подписывает такую колонку
+/// синонимом реквизита с тем же именем, если у элемента нет своего `<Title>`
+/// (замер ADR-0203: шапка списка авансовых отчетов).
+void applyListColumn(const ObjectInfo& info, Item* item, std::u16string_view listRoot) {
+    if (listRoot.empty() || item->dataPath.empty()) {
+        return;
+    }
+    const std::u16string prefix = std::u16string(listRoot) + u".";
+    if (item->dataPath.size() <= prefix.size() ||
+        !item->dataPath.starts_with(prefix)) {
+        return;
+    }
+    const std::u16string field = lastSegment(item->dataPath);
+    if (const ObjectAttribute* attribute = findAttribute(info.attributes, field)) {
+        applyToItem(*attribute, item);
+    }
+}
+
+void applyItem(const ObjectInfo& info, Item* item, std::u16string_view listRoot) {
+    applyListColumn(info, item, listRoot);
     const std::u16string path = item->dataPath;
     if (!path.empty()) {
         const std::size_t firstDot = path.find(u'.');
@@ -240,8 +260,21 @@ void applyItem(const ObjectInfo& info, Item* item) {
             }
         }
     }
+}
+
+/// Обход формы с контекстом таблицы: колонки динамического списка получают
+/// синонимы, только пока обход идёт по такой таблице (`listRoot` — её DataPath).
+/// Контекст наследуется вложенными группами: колонки лежат и в группах колонок.
+void applyInForm(const ObjectInfo& info, const Form& form, Item* item,
+                 std::u16string_view listRoot) {
+    applyItem(info, item, listRoot);
+    std::u16string_view childRoot = listRoot;
+    if (item->type == ItemType::Table) {
+        childRoot = isDynamicListTable(form, *item) ? std::u16string_view(item->dataPath)
+                                                    : std::u16string_view();
+    }
     for (Item& child : item->children) {
-        applyItem(info, &child);
+        applyInForm(info, form, &child, childRoot);
     }
 }
 
@@ -355,7 +388,7 @@ void applyObjectInfo(const ObjectInfo& info, Form* form) {
     }
     form->object = info;
     for (Item& item : form->items) {
-        applyItem(info, &item);
+        applyInForm(info, *form, &item, std::u16string_view());
     }
 }
 

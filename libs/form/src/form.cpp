@@ -2840,4 +2840,20 @@ bool formEventsMeasured(const Form& form) {
     return true;
 }
 
+bool isDynamicListTable(const Form& form, const Item& table) {
+    if (table.type != ItemType::Table || table.dataPath.empty()) {
+        return false;
+    }
+    for (const Attribute& attribute : form.attributes) {
+        if (!v8::base::equalsIgnoreCase(attribute.name, table.dataPath)) {
+            continue;
+        }
+        // Тип реквизита пишет выгрузка формы (`<v8:Type>cfg:DynamicList</v8:Type>`);
+        // у двоичной формы тип реквизита неизвестен, и таблицу динамическим
+        // списком не считаем — там колонки разбираются по DataPath.
+        return attribute.typeHint == u"cfg:DynamicList";
+    }
+    return false;
+}
+
 } // namespace v8::form
