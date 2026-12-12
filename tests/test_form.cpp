@@ -1045,8 +1045,67 @@ V8_TEST(form_xml_parses_table_command_bar_and_search_additions) {
     CHECK_EQ(table.children[1].dataPath, u"Список.Ссылка");
 }
 
-V8_TEST(form_xml_parses_command_bar_search_string_addition) {
-    // Строка поиска может быть дополнением самой панели, а не таблицы: у
+V8_TEST(form_xml_label_synonym_and_table_standard_command_titles) {
+    // Два правила выгрузки, без которых панель и подвал расходились с базой
+    // (ADR-0216).  Первое: `<Title>` у поля платформа пишет только там, где
+    // заголовок отличается от синонима реквизита формы, — у надписи «Валюта»
+    // подписи в XML нет, и без переноса синонима раскладка считала надпись
+    // местом под значением (`isValueLabel`) и вовсе не выводила её.
+    // Второе: у кнопок панели таблицы подписи в XML нет, её даёт вид
+    // стандартной команды из пути `Form.Item.<Таблица>.StandardCommand.<вид>`;
+    // без словаря кнопки назывались «Find» и «CancelSearch».
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <ChildItems>
+        <UsualGroup name="ГруппаПодвал" id="1">
+            <Group>Horizontal</Group>
+            <ChildItems>
+                <LabelField name="Валюта" id="2">
+                    <DataPath>Валюта</DataPath>
+                    <TitleLocation>Top</TitleLocation>
+                </LabelField>
+            </ChildItems>
+        </UsualGroup>
+        <Table name="Список" id="3">
+            <DataPath>Список</DataPath>
+            <AutoCommandBar name="СписокКоманднаяПанель" id="-1">
+                <ChildItems>
+                    <Button name="СписокНайти" id="4">
+                        <Type>CommandBarButton</Type>
+                        <CommandName>Form.Item.Список.StandardCommand.Find</CommandName>
+                    </Button>
+                    <Button name="СписокОтменитьПоиск" id="5">
+                        <Type>CommandBarButton</Type>
+                        <CommandName>Form.Item.Список.StandardCommand.CancelSearch</CommandName>
+                    </Button>
+                </ChildItems>
+            </AutoCommandBar>
+        </Table>
+    </ChildItems>
+    <Attributes>
+        <Attribute name="Валюта" id="1">
+            <Title><v8:item><v8:lang>ru</v8:lang><v8:content>Валюта</v8:content></v8:item></Title>
+        </Attribute>
+    </Attributes>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK_EQ(form.items.size(), 2u);
+    const v8::form::Item& label = form.items[0].children[0];
+    CHECK(label.title.empty());
+    CHECK_EQ(label.synonym, u"Валюта");
+    // Синоним делает надпись подписью: заголовок включён, значит это не место
+    // под значение, а подпись 49 px — как у формы из базы.
+    CHECK(label.showTitle);
+    CHECK(label.titleLocation == v8::form::TitleLocation::Top);
+    const v8::form::Item& bar = form.items[1].children[0];
+    CHECK_EQ(bar.children.size(), 2u);
+    CHECK_EQ(bar.children[0].title, u"Найти");
+    CHECK_EQ(bar.children[1].title, u"Отменить поиск");
+}
+
+V8_TEST(form_xml_parses_command_bar_search_string_addition) {    // Строка поиска может быть дополнением самой панели, а не таблицы: у
     // «Прочих расходов» формы документа авансового отчёта она записана
     // `<SearchStringAddition>` внутри `<ChildItems>` панели, и у клиента 8.3.27
     // на странице «Расходы» поле «Поиск (Ctrl+F)» стоит в панели таблицы, а

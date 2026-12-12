@@ -315,6 +315,29 @@ std::u16string standardCommandTitle(std::u16string_view command) {
     if (name == u"Refresh") {
         return u"Обновить";
     }
+    // Команды панели таблицы: выгрузка адресует их путём
+    // `Form.Item.<Таблица>.StandardCommand.<вид>`, а `<Title>` у кнопки нет —
+    // без словаря подписью становился последний сегмент пути, и кнопки панели
+    // назывались «Find» и «CancelSearch» (ADR-0216).  Подписи — из меню «Еще»
+    // панели списка клиента 8.3.27 (ADR-0204, ADR-0213).
+    if (name == u"Find") {
+        return u"Найти";
+    }
+    if (name == u"CancelSearch") {
+        return u"Отменить поиск";
+    }
+    if (name == u"AdvancedSearch") {
+        return u"Расширенный поиск";
+    }
+    if (name == u"EndEdit") {
+        return u"Закончить редактирование";
+    }
+    if (name == u"SortAsc") {
+        return u"Сортировать по возрастанию";
+    }
+    if (name == u"SortDesc") {
+        return u"Сортировать по убыванию";
+    }
     return {};
 }
 
@@ -898,9 +921,26 @@ std::u16string lastSegment(std::u16string_view text) {
                                                            : text.substr(dot + 1));
 }
 
-/// Заголовки колонок и кнопок: в XML подпись колонки лежит в реквизите-таблице,
-/// а подпись кнопки — в описании команды, не в самом элементе.
-void applyTitlesFromSchema(Form* form) {
+/// Подпись элемента из реквизита формы.
+///
+/// В выгрузке `<Title>` пишется только там, где заголовок отличается от
+/// синонима реквизита, — у надписи «Валюта» его нет вовсе.  Двоичная форма
+/// синоним берёт из записи реквизита своими номерами (`applyFormAttribute`),
+/// а выгрузка оставалась без него, и раскладка считала надпись местом под
+/// значение (`isValueLabel`): она пропадала из таблицы раскладки, хотя из базы
+/// стояла подписью 49 px.  Вид значения и многострочность здесь не ставятся:
+/// их форма всегда спрашивает у реквизита при отрисовке (`fieldValueKind`,
+/// `fieldMultiLine`), а поле элемента — то, что объявлено у самого поля.
+void applyAttributeSynonym(const Attribute& attribute, Item* item) {
+    if (item->synonym.empty() && !attribute.synonym.empty()) {
+        item->synonym = attribute.synonym;
+    }
+}
+
+/// Заголовки и синонимы из схемы формы: подпись колонки лежит в
+/// реквизите-таблице, подпись кнопки — в описании команды, а подпись поля
+/// стоит в реквизите формы, не в самом элементе.
+void applySchemaInfo(Form* form) {
     const auto fillTable = [form](Item* table) {
         if (table->dataPath.empty()) {
             return;
@@ -910,26 +950,36 @@ void applyTitlesFromSchema(Form* form) {
                 continue;
             }
             for (Item& column : table->children) {
-                if (!column.title.empty()) {
-                    continue;
-                }
                 const std::u16string key = lastSegment(column.dataPath.empty()
                                                            ? column.name
                                                            : column.dataPath);
                 for (const Attribute& schema : attribute.columns) {
-                    if (v8::base::equalsIgnoreCase(schema.name, key) &&
-                        !schema.synonym.empty()) {
-                        column.title = schema.synonym;
-                        break;
+                    if (!v8::base::equalsIgnoreCase(schema.name, key)) {
+                        continue;
                     }
+                    if (column.title.empty() && !schema.synonym.empty()) {
+                        column.title = schema.synonym;
+                    }
+                    applyAttributeSynonym(schema, &column);
+                    break;
                 }
             }
             return;
         }
     };
-    const std::function<void(Item&)> visit = [&](Item& item) {
+    const std::function<void(Item&, bool)> visit = [&](Item& item, bool insideTable) {
         if (item.type == ItemType::Table) {
             fillTable(&item);
+        }
+        // Поля и группы верхнего уровня адресуют реквизит формы путём, а не
+        // номером: без этого шага подпись бралась бы только из `<Title>`.
+        if (!insideTable && item.type != ItemType::Table && !item.dataPath.empty()) {
+            for (const Attribute& schema : form->attributes) {
+                if (v8::base::equalsIgnoreCase(schema.name, item.dataPath)) {
+                    applyAttributeSynonym(schema, &item);
+                    break;
+                }
+            }
         }
         if (item.type == ItemType::Button) {
             const std::u16string command = lastSegment(item.commandName);
@@ -975,11 +1025,11 @@ void applyTitlesFromSchema(Form* form) {
             }
         }
         for (Item& child : item.children) {
-            visit(child);
+            visit(child, insideTable || item.type == ItemType::Table);
         }
     };
     for (Item& item : form->items) {
-        visit(item);
+        visit(item, false);
     }
 }
 
@@ -1085,7 +1135,7 @@ bool parseFormXml(std::u16string_view xmlText, Form* form, std::u16string* error
             form->commands.push_back(std::move(command));
         }
     }
-    applyTitlesFromSchema(form);
+    applySchemaInfo(form);
     return true;
 }
 

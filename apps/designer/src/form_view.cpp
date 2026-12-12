@@ -887,6 +887,73 @@ void FormView::setPreviewWidth(int width) {
     }
 }
 
+QString FormView::formModelDump() const {
+    struct Row {
+        QString path;
+        QString name;
+        QString kind;
+        int type = 0;
+        int groupKind = 0;
+        int fieldKind = 0;
+        int visible = 1;
+        int showTitle = 1;
+        int titleLocation = 0;
+        int representation = 0;
+        int children = 0;
+        int service = 0;
+        QString title;
+        QString synonym;
+        QString dataPath;
+    };
+    std::vector<Row> rows;
+    // Служебные записи (подсказка, контекстное меню) печатаются: их наличие
+    // объясняет, почему группа из базы занимает строку, а из выгрузки — нет.
+    const std::function<void(const v8::form::Item&, const QString&)> walk =
+        [&](const v8::form::Item& item, const QString& parent) {
+            Row row;
+            row.name = item.name.empty() ? QStringLiteral("(без имени)") : toQString(item.name);
+            row.path = parent.isEmpty() ? row.name : parent + QStringLiteral("/") + row.name;
+            row.kind = itemKindLabel(item);
+            row.type = static_cast<int>(item.type);
+            row.groupKind = item.groupKind;
+            row.fieldKind = static_cast<int>(item.fieldKind);
+            row.visible = item.visible ? 1 : 0;
+            row.showTitle = item.showTitle ? 1 : 0;
+            row.titleLocation = static_cast<int>(item.titleLocation);
+            row.representation = static_cast<int>(item.representation);
+            row.children = int(item.children.size());
+            row.service = isServiceItem(item) ? 1 : 0;
+            row.title = toQString(item.title);
+            row.synonym = toQString(item.synonym);
+            row.dataPath = toQString(item.dataPath);
+            rows.push_back(row);
+            for (const v8::form::Item& child : item.children) {
+                walk(child, row.path);
+            }
+        };
+    for (const v8::form::Item& item : form_.items) {
+        walk(item, QString());
+    }
+    QString text = QStringLiteral(
+        "path\tname\tkind\ttype\tgroupKind\tfieldKind\tvisible\tshowTitle\t"
+        "titleLocation\trepresentation\tchildren\tservice\ttitle\tsynonym\tdataPath\n");
+    for (const Row& row : rows) {
+        text += row.path + QLatin1Char('\t') + row.name + QLatin1Char('\t') + row.kind +
+                QLatin1Char('\t') + QString::number(row.type) + QLatin1Char('\t') +
+                QString::number(row.groupKind) + QLatin1Char('\t') +
+                QString::number(row.fieldKind) + QLatin1Char('\t') +
+                QString::number(row.visible) + QLatin1Char('\t') +
+                QString::number(row.showTitle) + QLatin1Char('\t') +
+                QString::number(row.titleLocation) + QLatin1Char('\t') +
+                QString::number(row.representation) + QLatin1Char('\t') +
+                QString::number(row.children) + QLatin1Char('\t') +
+                QString::number(row.service) + QLatin1Char('\t') + row.title +
+                QLatin1Char('\t') + row.synonym + QLatin1Char('\t') + row.dataPath +
+                QLatin1Char('\n');
+    }
+    return text;
+}
+
 void FormView::refreshAppearance() {
     fillPreview();
     update();

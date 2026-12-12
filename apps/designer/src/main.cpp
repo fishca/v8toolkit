@@ -220,6 +220,8 @@ int main(int argc, char** argv) {
             // пытался открыть PNG или TSV как элемент конфигурации.
             argument == QStringLiteral("--form-preview-screenshot") ||
             argument == QStringLiteral("--form-preview-dump") ||
+            // Модель формы: таблица разбора — тоже со значением.
+            argument == QStringLiteral("--form-model-dump") ||
             // Меню командной панели: подпись кнопки, снимок и таблица строк
             // меню — тоже со значениями (ADR-0212).
             argument == QStringLiteral("--form-preview-menu") ||
@@ -1221,6 +1223,13 @@ int main(int argc, char** argv) {
     // формы: геометрия раскладки сверяется с окном 1С числами, а не на глаз.
     const int formPreviewDumpIndex =
         arguments.indexOf(QStringLiteral("--form-preview-dump"));
+    // `--form-model-dump <файл>` пишет модель открытой формы: путь элемента,
+    // вид, вид группы/поля, флаги видимости и заголовка, представление,
+    // заголовок, синоним и путь данных.  Таблица раскладки показывает следствие
+    // разбора, эта — причину, и расхождение двух разборов одной формы видно
+    // до раскладки (ADR-0216).
+    const int formModelDumpIndex =
+        arguments.indexOf(QStringLiteral("--form-model-dump"));
     // `--form-preview-menu <подпись>` открывает меню командной панели так же,
     // как щелчок по кнопке («Еще», группа формы), `--form-preview-menu-shot`
     // и `--form-preview-menu-dump` пишут снимок меню и таблицу его строк.
@@ -1411,6 +1420,7 @@ int main(int argc, char** argv) {
         });
     } else if ((formPreviewShotIndex >= 0 && formPreviewShotIndex + 1 < arguments.size()) ||
                (formPreviewDumpIndex >= 0 && formPreviewDumpIndex + 1 < arguments.size()) ||
+               (formModelDumpIndex >= 0 && formModelDumpIndex + 1 < arguments.size()) ||
                (formPreviewMenuIndex >= 0 && formPreviewMenuIndex + 1 < arguments.size()) ||
                (formPreviewMenuShotIndex >= 0 && formPreviewMenuShotIndex + 1 < arguments.size()) ||
                (formPreviewMenuDumpIndex >= 0 && formPreviewMenuDumpIndex + 1 < arguments.size())) {
@@ -1423,6 +1433,9 @@ int main(int argc, char** argv) {
         const QString dumpPath = formPreviewDumpIndex >= 0
                                      ? arguments.at(formPreviewDumpIndex + 1)
                                      : QString();
+        const QString modelPath = formModelDumpIndex >= 0
+                                      ? arguments.at(formModelDumpIndex + 1)
+                                      : QString();
         const QString menuLabel = formPreviewMenuIndex >= 0
                                       ? arguments.at(formPreviewMenuIndex + 1)
                                       : QString();
@@ -1432,7 +1445,7 @@ int main(int argc, char** argv) {
         const QString menuDumpPath = formPreviewMenuDumpIndex >= 0
                                          ? arguments.at(formPreviewMenuDumpIndex + 1)
                                          : QString();
-        QTimer::singleShot(800, &application, [&window, path, dumpPath, menuLabel,
+        QTimer::singleShot(800, &application, [&window, path, dumpPath, modelPath, menuLabel,
                                                menuShotPath, menuDumpPath] {
             QString failure;
             if (!menuLabel.isEmpty()) {
@@ -1478,6 +1491,19 @@ int main(int argc, char** argv) {
                         failure = file.errorString();
                     } else {
                         file.write(dump.toUtf8());
+                    }
+                }
+            }
+            if (!modelPath.isEmpty()) {
+                const QString model = window.dumpOpenFormModel();
+                if (model.isEmpty()) {
+                    failure = QStringLiteral("форма не открыта: нечего писать в модель");
+                } else {
+                    QFile file(modelPath);
+                    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                        failure = file.errorString();
+                    } else {
+                        file.write(model.toUtf8());
                     }
                 }
             }

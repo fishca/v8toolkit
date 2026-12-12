@@ -1440,6 +1440,13 @@ QString MainWindow::dumpOpenFormPreviewGeometry() const {
     return QString();
 }
 
+QString MainWindow::dumpOpenFormModel() const {
+    if (FormView* view = currentFormView()) {
+        return view->formModelDump();
+    }
+    return QString();
+}
+
 bool MainWindow::openFormPreviewMenu(const QString& label) {
     if (FormView* view = currentFormView()) {
         return view->openPreviewMenu(label);
