@@ -296,6 +296,41 @@ std::u16string tableStandardButtonItem(int id, std::u16string_view name, int com
     return joinSlots(fields);
 }
 
+/// Кнопка панели с заголовком и признаками: запись
+/// `{31, {номер, GUID}, 0, 0, 0, "<имя>", <заголовок>, <доступность>,
+/// {номер команды, GUID}, …}` — доступность в поле 7, видимость в поле 26
+/// (замер 1228 форм, ADR-0224).
+std::u16string buttonItemFlags(int id, std::u16string_view name,
+                               std::u16string_view title, bool visible, bool enabled,
+                               int commandId, std::u16string_view collectionGuid) {
+    std::vector<std::u16string> fields(52, u"0");
+    fields[0] = u"31";
+    fields[1] = itemRef(id);
+    fields[5] = std::u16string(name);
+    fields[6] = localized(title);
+    fields[7] = enabled ? u"1" : u"0";
+    fields[8] = u"{" + number(commandId) + u"," + std::u16string(collectionGuid) + u"}";
+    fields[10] = u"3";
+    fields[26] = visible ? u"1" : u"0";
+    return joinSlots(fields);
+}
+
+/// Декорация-надпись: запись `{12, {номер, GUID}, 0, 0, 0, 0, "<имя>",
+/// <заголовок>, <подсказка>, 1, …}`; видимость — поле 21 (ADR-0224).
+std::u16string labelDecorationItem(int id, std::u16string_view name,
+                                   std::u16string_view title, bool visible) {
+    std::vector<std::u16string> fields(36, u"0");
+    fields[0] = u"12";
+    fields[1] = itemRef(id);
+    fields[5] = u"0";
+    fields[6] = std::u16string(name);
+    fields[7] = localized(title);
+    fields[8] = localized(u"");
+    fields[9] = u"1";
+    fields[21] = visible ? u"1" : u"0";
+    return joinSlots(fields);
+}
+
 std::u16string tableItem(int id, std::u16string_view name, std::u16string_view title,
                          const std::vector<std::u16string>& children) {
     std::vector<std::u16string> fields = {
@@ -1255,9 +1290,54 @@ V8_TEST(form_binary_form_standard_command_title_from_name_suffix) {
     CHECK_EQ(bar.children[0].commandName, u"Form.StandardCommand.Help");
     CHECK_EQ(bar.children[1].title, u"Найти");
     CHECK_EQ(bar.children[1].commandName, u"Form.StandardCommand.Find");
-    // Неизвестный словарю вид подписывается видом команды — так же, как это
-    // делает разбор выгрузки.
-    CHECK_EQ(bar.children[2].title, u"SetDeletionMark");
+    // Вид команды подписью не становится: кнопка без `<Title>` подписана
+    // словарём платформы, а если вида там нет — именем элемента.  Раньше
+    // подписью был ключ «SetDeletionMark» (ADR-0224).
+    CHECK_EQ(bar.children[2].title, u"Установить пометку удаления");
+}
+
+V8_TEST(form_binary_hidden_button_and_decoration) {
+    // Скрытые элементы запись хранит в своих полях: у кнопки это поле 26
+    // (`<Visible>false</Visible>`), у декорации — поле 21; доступность кнопки
+    // стоит в поле 7.  Пока они не читались, модель двоичной формы считала
+    // скрытую кнопку и скрытую надпись видимыми, и превью рисовало то, чего в
+    // 1С нет: надпись «Счёт списания» и кнопку подбора документов закупки.
+    // Замер 1228 форм `Documents` УТ 11.5.22: 103 скрытые кнопки и 146
+    // декораций дали 0, видимые — 1 (ADR-0224).
+    const std::u16string standardGuid = u"c0519548-2a9a-44de-a25e-faf01e089d4d";
+    const std::vector<std::u16string> barChildren = {
+        buttonItemFlags(1, u"ПодобратьДокументы", u"", false, true, 12, kItemGuid),
+        buttonItemFlags(2, u"ПроверитьКонтрагента", u"Проверить", true, false, 13, kItemGuid),
+    };
+    const std::vector<std::u16string> items = {
+        groupItem(-1, u"ФормаКоманднаяПанель", 9, u"", barChildren),
+        labelDecorationItem(3, u"ЗаголовокСчет", u"Счет списания:", false),
+        labelDecorationItem(4, u"ЗаголовокСклад", u"Склад:", true),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(5, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{3});
+    if (form.items.size() != 3) {
+        return;
+    }
+    const v8::form::Item& bar = form.items[0];
+    CHECK_EQ(bar.children.size(), std::size_t{2});
+    if (bar.children.size() != 2) {
+        return;
+    }
+    CHECK(!bar.children[0].visible);
+    CHECK(bar.children[0].enabled);
+    CHECK(bar.children[1].visible);
+    CHECK(!bar.children[1].enabled);
+    CHECK(!form.items[1].visible);
+    CHECK_EQ(form.items[1].title, u"Счет списания:");
+    CHECK(form.items[2].visible);
+    CHECK_EQ(form.items[2].title, u"Склад:");
 }
 
 V8_TEST(form_binary_value_table_column_paths_through_column_group) {
@@ -1893,6 +1973,85 @@ V8_TEST(form_xml_command_shortcut_reaches_button) {
     CHECK_EQ(bar.children[0].title, u"Записать");
     CHECK_EQ(bar.children[0].shortcut, u"Ctrl+S");
     CHECK_EQ(bar.children[1].shortcut, u"Ctrl+F9");
+}
+
+V8_TEST(form_xml_button_caption_rules) {
+    // Пять правил подписи (ADR-0224).  Собственный `<Title>` кнопки главнее
+    // синонима команды; без заголовка подпись даёт словарь платформы, а
+    // неизвестному виду и общей команде конфигурации — имя элемента
+    // (у общей команды синонима в форме нет).  Форматированный заголовок
+    // приходит текстом, хвостовой пробел и таб снимаются: запись базы их не
+    // хранит.
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <Commands>
+        <Command name="ЗаписатьДокумент" id="3">
+            <Title>
+                <v8:item>
+                    <v8:lang>ru</v8:lang>
+                    <v8:content>Записать</v8:content>
+                </v8:item>
+            </Title>
+        </Command>
+    </Commands>
+    <ChildItems>
+        <AutoCommandBar name="ФормаКоманднаяПанель" id="-1">
+            <ChildItems>
+                <Button name="ФормаЗаписать" id="5">
+                    <Type>CommandBarButton</Type>
+                    <CommandName>Form.Command.ЗаписатьДокумент</CommandName>
+                    <Title>
+                        <v8:item>
+                            <v8:lang>ru</v8:lang>
+                            <v8:content>Сохранить без отправки</v8:content>
+                        </v8:item>
+                    </Title>
+                </Button>
+                <Button name="ФормаПоказатьМножественноеВыделение" id="6">
+                    <Type>CommandBarButton</Type>
+                    <CommandName>Form.StandardCommand.ShowMultipleSelection</CommandName>
+                </Button>
+                <Button name="ФормаОбщаяКомандаПротоколОбменаЕГАИС" id="7">
+                    <Type>CommandBarButton</Type>
+                    <CommandName>CommonCommand.ПротоколОбменаЕГАИС</CommandName>
+                </Button>
+            </ChildItems>
+        </AutoCommandBar>
+        <LabelDecoration name="ЗаголовокСсылка" id="8">
+            <Title formatted="true">
+                <v8:item>
+                    <v8:lang>ru</v8:lang>
+                    <v8:content>См. &lt;link ОткрытьСписок&gt;список&lt;/&gt;</v8:content>
+                </v8:item>
+            </Title>
+        </LabelDecoration>
+        <LabelDecoration name="ЗаголовокСИтогами" id="9">
+            <Title>
+                <v8:item>
+                    <v8:lang>ru</v8:lang>
+                    <v8:content>Итоги суммы без НДС&#9;</v8:content>
+                </v8:item>
+            </Title>
+        </LabelDecoration>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK_EQ(form.items.size(), 3u);
+    if (form.items.size() != 3u) {
+        return;
+    }
+    const v8::form::Item& bar = form.items[0];
+    CHECK_EQ(bar.children.size(), 3u);
+    if (bar.children.size() != 3u) {
+        return;
+    }
+    CHECK_EQ(bar.children[0].title, u"Сохранить без отправки");
+    CHECK_EQ(bar.children[1].title, u"ФормаПоказатьМножественноеВыделение");
+    CHECK_EQ(bar.children[2].title, u"ФормаОбщаяКомандаПротоколОбменаЕГАИС");
+    CHECK_EQ(form.items[1].title, u"См. список");
+    CHECK_EQ(form.items[2].title, u"Итоги суммы без НДС");
 }
 
 V8_TEST(form_xml_writer_updates_extended_properties) {

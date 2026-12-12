@@ -31,19 +31,54 @@ std::u16string elementText(const Node* parent, std::u16string_view localName) {
     return child != nullptr ? child->textContent() : std::u16string();
 }
 
-/// Текст первого `<v8:content>` внутри локализованного значения.
-std::u16string localized(const Node* node) {
+/// Текст форматированного значения (`<Title formatted="true">`) в том виде,
+/// в каком его показывает платформа: разметка (`<link …>`, `<fontsize …>`,
+/// `<b>`, `<i>`) снята, остаётся только текст.  Так выгрузка записывает
+/// заголовок надписи «Оплата:       <fontsize 6>  </>» и ссылку
+/// «<link ОтсканироватьОтгружаемуюПродукцию>Отсканировать алкогольную
+/// продукцию</>»: запись базы хранит только текст (ADR-0224).
+std::u16string formattedTextToPlain(std::u16string_view markup) {
+    std::u16string plain;
+    plain.reserve(markup.size());
+    for (std::size_t i = 0; i < markup.size(); ++i) {
+        if (markup[i] != u'<') {
+            plain += markup[i];
+            continue;
+        }
+        const std::size_t close = markup.find(u'>', i + 1);
+        if (close == std::u16string_view::npos) {
+            // Незакрытая угловая скобка — это текст, а не разметка.
+            plain.append(markup.substr(i));
+            break;
+        }
+        i = close;
+    }
+    return plain;
+}
+
+/// Текст первого `<v8:content>` внутри локализованного значения.  Строка
+/// выравнивается так же, как её читает двоичная запись: заголовок страницы
+/// «Отбор по организациям » в выгрузке приходит с хвостовым пробелом, а база
+/// его не хранит (ADR-0224).
+std::u16string localized(const Node* node, bool formatted = false) {
     if (node == nullptr) {
         return {};
+    }
+    if (node->attributeValue(u"formatted") == u"true") {
+        formatted = true;
     }
     for (const std::unique_ptr<Node>& child : node->children()) {
         if (child->kind() != xml::NodeKind::Element) {
             continue;
         }
         if (child->localName() == u"content") {
-            return child->textContent();
+            std::u16string text = child->textContent();
+            if (formatted) {
+                text = formattedTextToPlain(text);
+            }
+            return normalizeFormText(text);
         }
-        std::u16string nested = localized(child.get());
+        std::u16string nested = localized(child.get(), formatted);
         if (!nested.empty()) {
             return nested;
         }
@@ -263,29 +298,31 @@ GroupRepresentation representationOf(const Node* node) {
     return GroupRepresentation::Weak;
 }
 
-std::u16string standardCommandTitle(std::u16string_view command) {
-    // Вид команды — хвост пути после `StandardCommand.`; словарь подписей
-    // общий с двоичным разбором: подпись по виду команды нужна обоим
-    // (ADR-0217).
-    return v8::form::standardCommandTitle(standardCommandFromPath(command));
-}
-
 /// Подпись кнопки: собственный заголовок, затем словарь стандартных команд,
-/// затем последний сегмент имени команды (ОК, Отмена, …).
+/// затем имя элемента так, как его читает и двоичная запись.  Хвост пути
+/// команды подписью не становится: у неизвестной словарю стандартной команды
+/// платформа оставляет кнопке имя элемента
+/// («ФормаПоказатьМножественноеВыделение», а не `ShowMultipleSelection`), а у
+/// общей команды конфигурации синонима в форме нет вовсе (ADR-0224).
 std::u16string buttonTitle(const Node* node, const std::u16string& command) {
     std::u16string title = titleOf(node);
     if (!title.empty()) {
         return title;
     }
-    title = standardCommandTitle(command);
-    if (!title.empty()) {
-        return title;
+    // Вид команды — хвост пути после `StandardCommand.`; словарь подписей
+    // общий с двоичным разбором (ADR-0217).
+    const std::u16string kind = standardCommandFromPath(command);
+    if (!kind.empty()) {
+        title = v8::form::standardCommandTitle(kind);
+        return title.empty() ? humanTitleFromName(node->attributeValue(u"name")) : title;
     }
-    const std::size_t dot = command.find_last_of(u'.');
-    if (dot != std::u16string::npos && dot + 1 < command.size()) {
-        return command.substr(dot + 1);
+    constexpr std::u16string_view kFormCommand = u"Form.Command.";
+    if (command.compare(0, kFormCommand.size(), kFormCommand) == 0) {
+        // Команда формы: подпись даёт синоним команды из раздела `<Commands>`
+        // (его ставит проход ниже), а при пустом синониме — имя команды.
+        return {};
     }
-    return {};
+    return humanTitleFromName(node->attributeValue(u"name"));
 }
 
 void parseItems(const Node* container, std::vector<Item>* out);
@@ -932,8 +969,14 @@ void applySchemaInfo(Form* form) {
                     if (!v8::base::equalsIgnoreCase(schema.name, command)) {
                         continue;
                     }
-                    if (!schema.synonym.empty()) {
-                        item.title = schema.synonym;
+                    // Собственный заголовок кнопки синоним команды не
+                    // перебивает: «Заполнить по основаниям» в выгрузке стоит
+                    // тегом `<Title>`, хотя у команды синоним «По основаниям»;
+                    // запись базы хранит подпись кнопки (ADR-0224).
+                    if (item.title.empty()) {
+                        item.title = schema.synonym.empty()
+                                         ? humanTitleFromName(schema.name)
+                                         : schema.synonym;
                     }
                     // Сочетание клавиш у выгрузки записано у команды: меню
                     // «Еще» показывает его справа от подписи кнопки
@@ -949,22 +992,6 @@ void applySchemaInfo(Form* form) {
                         item.pictureTransparent = schema.pictureTransparent;
                     }
                     break;
-                }
-            }
-        }
-        if (item.type == ItemType::Group && (item.groupKind == 9 || item.groupKind == 6)) {
-            for (Item& child : item.children) {
-                if (child.type == ItemType::Button) {
-                    const std::u16string command = lastSegment(child.commandName);
-                    if (!command.empty()) {
-                        for (const Command& schema : form->commands) {
-                            if (v8::base::equalsIgnoreCase(schema.name, command) &&
-                                !schema.synonym.empty()) {
-                                child.title = schema.synonym;
-                                break;
-                            }
-                        }
-                    }
                 }
             }
         }

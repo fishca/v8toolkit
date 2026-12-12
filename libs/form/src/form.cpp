@@ -1754,6 +1754,31 @@ Item parseItem(const TextNode& node, bool column = false) {
         default:
             break;
         }
+        // Доступность и видимость кнопки — поля 7 и 26 записи.  Поле 7
+        // (`<Enabled>`), которое документация формата называла видимостью, —
+        // это доступность: у одиннадцати кнопок выгрузки с
+        // `<Enabled>false</Enabled>` оно 0, а у скрытой, но доступной кнопки
+        // «СписокДокументовЗакупкиЗакупкиСоздатьПДД» — 1.  Видимость хранит
+        // поле 26: замер 1228 форм `Documents` УТ 11.5.22 — 103 кнопки с
+        // `<Visible>false</Visible>` дали 0, видимые — 1 (ADR-0224).
+        const int enabled = integerChild(node, 7);
+        if (enabled == 0 || enabled == 1) {
+            item.enabled = enabled != 0;
+        }
+        const int visible = integerChild(node, 26);
+        if (visible == 0 || visible == 1) {
+            item.visible = visible != 0;
+        }
+    }
+
+    // Видимость декорации — поле 21: у скрытой надписи, картинки и разделителя
+    // оно 0, у видимых 1.  Замер 1228 форм `Documents` УТ 11.5.22: 146
+    // декораций с `<Visible>false</Visible>` — 0, 2556 без тега — 1 (ADR-0224).
+    if (isDecorationCode(item.typeCode) && nameIndex != kNoIndex) {
+        const int visible = integerChild(node, 21);
+        if (visible == 0 || visible == 1) {
+            item.visible = visible != 0;
+        }
     }
 
     // Вид поля (InputField, LabelField, CheckBoxField, PictureField, ...)
@@ -2736,21 +2761,6 @@ std::u16string standardCommandRepresentation(std::u16string_view standard) {
     return std::u16string();
 }
 
-/// Подпись по имени команды, если синонима нет: «Переместить вверх» из
-/// «ПереместитьВверх».  Так подписываются стандартные команды таблиц —
-/// у них записи в разделе команд формы нет.
-std::u16string humanTitleFromName(std::u16string_view name) {
-    std::u16string result;
-    result.reserve(name.size() + 8);
-    for (const char16_t ch : name) {
-        if (ch >= u'A' && ch <= u'Z' && !result.empty()) {
-            result += u' ';
-        }
-        result += ch;
-    }
-    return result;
-}
-
 /// Имя элемента без имени таблицы впереди: у кнопки панели таблицы имя
 /// склеено из имени таблицы и имени команды («ТаблицаДокументовЗакупки» +
 /// «Найти»).  Пусто — имя таблицей не начинается.
@@ -2865,17 +2875,14 @@ void applyCommandReferences(Form* form) {
                         }
                         if (item.title.empty()) {
                             const std::u16string caption = standardCommandTitle(kind);
-                            // Неизвестный словарю вид подписывается так же, как
-                            // его подписывает выгрузка: видом команды
-                            // («SetDeletionMark», «Reread»), а не именем
-                            // элемента с префиксом.
-                            if (!caption.empty()) {
-                                item.title = caption;
-                            } else if (!kind.empty()) {
-                                item.title = kind;
-                            } else {
-                                item.title = humanTitleFromName(item.name);
-                            }
+                            // Словарь подписей не знает вида — подписью
+                            // становится имя элемента (humanTitleFromName):
+                            // так же подписывает кнопку и разбор выгрузки,
+                            // у которой вид команды стоит в пути, но подписи
+                            // нет (ADR-0224).  Вид команды («SetDeletionMark»)
+                            // подписью не становится: это ключ, а не текст.
+                            item.title = caption.empty() ? humanTitleFromName(item.name)
+                                                         : caption;
                         }
                         if (item.buttonRepresentation.empty()) {
                             item.buttonRepresentation = standardCommandRepresentation(kind);
@@ -2889,6 +2896,22 @@ void applyCommandReferences(Form* form) {
 }
 
 } // namespace
+
+std::u16string normalizeFormText(const std::u16string& text) {
+    return normalizedText(text);
+}
+
+std::u16string humanTitleFromName(std::u16string_view name) {
+    std::u16string result;
+    result.reserve(name.size() + 8);
+    for (const char16_t ch : name) {
+        if (ch >= u'A' && ch <= u'Z' && !result.empty()) {
+            result += u' ';
+        }
+        result += ch;
+    }
+    return result;
+}
 
 std::u16string standardCommandFromPath(std::u16string_view commandName) {
     constexpr std::u16string_view kMarker = u"StandardCommand.";
@@ -2976,6 +2999,24 @@ std::u16string standardCommandTitle(std::u16string_view standard) {
     }
     if (standard == u"SortDesc") {
         return u"Сортировать по убыванию";
+    }
+    // Команды заголовка и панели формы: кнопки без `<Title>` в записи базы
+    // подписаны видом команды («ChangeHistory»), потому что словарь подписей
+    // не знал этих видов.  Подписи — платформенные (ADR-0224).
+    if (standard == u"ChangeHistory") {
+        return u"История изменений";
+    }
+    if (standard == u"SetDeletionMark") {
+        return u"Установить пометку удаления";
+    }
+    if (standard == u"Reread") {
+        return u"Перечитать";
+    }
+    if (standard == u"UndoPosting") {
+        return u"Отменить проведение";
+    }
+    if (standard == u"SelectAll") {
+        return u"Выделить все";
     }
     return {};
 }
