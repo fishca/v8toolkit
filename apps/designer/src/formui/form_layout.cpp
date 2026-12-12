@@ -62,6 +62,19 @@ bool growsVertically(const v8::form::Item& item) {
     return hasGrowingTable(item);
 }
 
+ScrollLayout scrollLayout(v8::form::ScrollPolicy policy) {
+    // Замер клиента 8.3.27 (ADR-0199): политика решает две вещи — растягивать
+    // ли элементы на свободную высоту и сжимать ли их, когда места не хватает.
+    // `auto` и `use` в окнах 800 и 420 px вели себя одинаково.
+    ScrollLayout layout;
+    if (policy == v8::form::ScrollPolicy::UseWithoutStretch) {
+        layout.stretchesVertical = false;
+    } else if (policy == v8::form::ScrollPolicy::UseIfNecessary) {
+        layout.compresses = true;
+    }
+    return layout;
+}
+
 bool showsPicture(const v8::form::Item& item) {
     return !item.picture.empty() && item.buttonRepresentation != u"Text";
 }

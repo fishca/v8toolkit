@@ -599,3 +599,27 @@ V8_TEST(form_style_form_font_is_platform_font_not_fallback) {
     const QString family = QFontInfo(v8::formui::style::font()).family();
     CHECK_EQ(family, QStringLiteral("Arial"));
 }
+
+V8_TEST(form_layout_scroll_policy_stretches_and_compresses) {
+    // Замер клиента 8.3.27 (ADR-0199): `auto` и `use` растягивают элементы на
+    // свободную высоту и показывают полосу, когда содержимое не помещается;
+    // `useIfNecessary` тоже растягивает, но при нехватке высоты сжимает
+    // содержимое; `useWithoutStretch` не распределяет свободную высоту.
+    const auto automatic = v8::formui::layout::scrollLayout(v8::form::ScrollPolicy::Auto);
+    CHECK(automatic.stretchesVertical);
+    CHECK(!automatic.compresses);
+
+    const auto use = v8::formui::layout::scrollLayout(v8::form::ScrollPolicy::Use);
+    CHECK(use.stretchesVertical);
+    CHECK(!use.compresses);
+
+    const auto ifNecessary =
+        v8::formui::layout::scrollLayout(v8::form::ScrollPolicy::UseIfNecessary);
+    CHECK(ifNecessary.stretchesVertical);
+    CHECK(ifNecessary.compresses);
+
+    const auto withoutStretch =
+        v8::formui::layout::scrollLayout(v8::form::ScrollPolicy::UseWithoutStretch);
+    CHECK(!withoutStretch.stretchesVertical);
+    CHECK(!withoutStretch.compresses);
+}

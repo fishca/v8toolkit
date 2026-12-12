@@ -2922,13 +2922,22 @@ void FormView::fillPreview() {
     contentWidth_ = savedContentWidth;
 
     previewContent_->setMinimumWidth(surfaceWidth);
-    previewContent_->setMinimumHeight(620);
 
     // `<VerticalScroll>` — свойство формы 1С: слова выгрузки 8.3.27 — `auto`,
     // `use`, `useIfNecessary`, `useWithoutStretch` (замер ADR-0197; позиция
-    // записи — блок из 24 полей в конце заголовка, ADR-0198).  Все они
-    // разрешают полосе появляться при необходимости; различие платформы — в
-    // растягивании элементов, которого раскладка превью пока не моделирует.
+    // записи — блок из 24 полей в конце заголовка, ADR-0198).  Как значения
+    // раскладывают форму, измерено в клиенте 8.3.27 (ADR-0199): `auto` и `use`
+    // растягивают элементы на свободную высоту и показывают полосу, когда
+    // содержимое не помещается; `useIfNecessary` тоже растягивает, но при
+    // нехватке высоты сжимает содержимое, а полосу показывает, только когда не
+    // помещается уже сжатое; `useWithoutStretch` свободную высоту не
+    // распределяет — элементы держат естественный размер.
+    const v8::formui::layout::ScrollLayout scroll =
+        v8::formui::layout::scrollLayout(form_.verticalScroll);
+    // Сжатие — это отсутствие «несжимаемой» минимальной высоты поверхности:
+    // `QScrollArea` ужимает содержимое до минимума раскладки, а полосу
+    // показывает, только если не помещается и он.
+    previewContent_->setMinimumHeight(scroll.compresses ? 0 : 620);
     previewArea_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
 
     if (previewLayout_->count() == 0) {
@@ -2938,14 +2947,15 @@ void FormView::fillPreview() {
     }
     // Если что-то растягивается по вертикали (таблица или поле с
     // VerticalStretch), добавочный stretch-фактор в конце отнял бы у него
-    // свободную высоту.
+    // свободную высоту.  При `useWithoutStretch` он нужен всегда: свободная
+    // высота остаётся внизу, как в клиенте.
     const bool anyGrows =
         std::any_of(form_.items.begin(), form_.items.end(),
                     [](const v8::form::Item& item) {
                         return item.visible &&
                                v8::formui::layout::growsVertically(item);
                     });
-    if (!anyGrows) {
+    if (!scroll.stretchesVertical || !anyGrows) {
         previewLayout_->addStretch(1);
     }
 }
