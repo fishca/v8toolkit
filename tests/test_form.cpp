@@ -1960,16 +1960,17 @@ V8_TEST(form_xml_group_orientation_modes) {
         return;
     }
     // Режим ориентации — то же значение, что в поле 27 узла расположения
-    // (ADR-0184): 0 — вертикальная, 1 — горизонтальная, 2 — всегда
-    // горизонтальная, 3 — горизонтальная «если помещается».  У группы без
-    // `<Group>` режим не задан, а ориентацию решает раскладка по содержимому.
+    // (ADR-0184, замер ADR-0232): 0 — вертикальная, 1 — горизонтальная,
+    // 2 — горизонтальная «если помещается», 3 — всегда горизонтальная.  У
+    // группы без `<Group>` режим не задан, а ориентацию решает раскладка по
+    // содержимому.
     CHECK_EQ(form.items[0].groupMode, 0);
     CHECK_EQ(form.items[0].orientation, 0);
     CHECK_EQ(form.items[1].groupMode, 1);
     CHECK_EQ(form.items[1].orientation, 1);
-    CHECK_EQ(form.items[2].groupMode, 2);
+    CHECK_EQ(form.items[2].groupMode, 3);
     CHECK_EQ(form.items[2].orientation, 1);
-    CHECK_EQ(form.items[3].groupMode, 3);
+    CHECK_EQ(form.items[3].groupMode, 2);
     CHECK_EQ(form.items[3].orientation, 1);
     CHECK_EQ(form.items[4].groupMode, -1);
     CHECK_EQ(form.items[4].orientation, -1);
@@ -2991,7 +2992,9 @@ V8_TEST(form_xml_writer_item_font) {
                                 std::istreambuf_iterator<char>());
         input.close();
         CHECK(saved.find("faceName=\"Courier New\"") != std::string::npos);
-        CHECK(saved.find("height=\"130\"") != std::string::npos);
+        // Кегль пишется в пунктах: `FontSpec` хранит десятые (130 — 13 pt),
+        // платформа выгружает `height="13"` (ADR-0232).
+        CHECK(saved.find("height=\"13\"") != std::string::npos);
         CHECK(saved.find("kind=\"Absolute\"") != std::string::npos);
         CHECK(saved.find("scale=\"100\"") != std::string::npos);
     }
@@ -3542,7 +3545,7 @@ V8_TEST(form_xml_parses_group_title_font_and_shortcut) {
             <CurrentRowUse>DontUse</CurrentRowUse>
         </UsualGroup>
         <UsualGroup name="Свой" id="2">
-            <TitleFont faceName="Courier New" height="130" bold="false" italic="true" underline="false" strikeout="false" kind="Absolute" scale="150"/>
+            <TitleFont faceName="Courier New" height="13" bold="false" italic="true" underline="false" strikeout="false" kind="Absolute" scale="150"/>
             <CurrentRowUse>Use</CurrentRowUse>
         </UsualGroup>
     </ChildItems>
@@ -3574,6 +3577,92 @@ V8_TEST(form_xml_parses_group_title_font_and_shortcut) {
     CHECK(absolute.titleFont.italic);
     CHECK(absolute.shortcut.empty());
     CHECK_EQ(absolute.currentRowUse, 0);
+}
+
+V8_TEST(form_xml_group_mode_matches_layout_record) {
+    // `<Group>` выгрузки — то же поле 27 узла расположения, что у двоичной
+    // записи (ADR-0184): 0 — вертикальная, 1 — горизонтальная,
+    // 2 — горизонтальная, если помещается, 3 — всегда горизонтальная.
+    // Пара 2 и 3 была перепутана, и `<Group>AlwaysHorizontal</Group>`
+    // раскладывалась «по содержимому»: у «Поиска документа по QR-коду» строка
+    // со ссылкой вставала в столбец из выгрузки и в строку из базы (ADR-0232).
+    // Страница тоже пишет `<Group>`: по умолчанию она вертикальна, но тег
+    // переключает её содержимое в строку.
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+    <ChildItems>
+        <UsualGroup name="ВсегдаГоризонтальная" id="1">
+            <Group>AlwaysHorizontal</Group>
+        </UsualGroup>
+        <UsualGroup name="КакПолучится" id="2"/>
+        <UsualGroup name="Вертикальная" id="3">
+            <Group>Vertical</Group>
+        </UsualGroup>
+        <Pages name="Страницы" id="4">
+            <ChildItems>
+                <Page name="СтраницаГоризонтальная" id="5">
+                    <Group>HorizontalIfPossible</Group>
+                </Page>
+                <Page name="СтраницаВертикальная" id="6"/>
+            </ChildItems>
+        </Pages>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 4u);
+    if (form.items.size() != 4u) {
+        return;
+    }
+    CHECK_EQ(form.items[0].groupMode, 3);
+    CHECK_EQ(form.items[0].orientation, 1);
+    // `<Group>` не пишется, когда группа оставлена «как получится»: решение
+    // принимает раскладка по содержимому.
+    CHECK_EQ(form.items[1].groupMode, -1);
+    CHECK_EQ(form.items[1].orientation, -1);
+    CHECK_EQ(form.items[2].groupMode, 0);
+    CHECK_EQ(form.items[2].orientation, 0);
+    const v8::form::Item& pages = form.items[3];
+    CHECK_EQ(pages.groupKind, 3);
+    CHECK_EQ(pages.children.size(), 2u);
+    if (pages.children.size() == 2u) {
+        CHECK_EQ(pages.children[0].groupMode, 2);
+        CHECK_EQ(pages.children[0].orientation, 1);
+        // Без тега страница остаётся вертикальной.
+        CHECK_EQ(pages.children[1].groupMode, -1);
+        CHECK_EQ(pages.children[1].orientation, 0);
+    }
+}
+
+V8_TEST(form_xml_font_height_is_in_points) {
+    // `height` выгрузки платформа пишет в пунктах, а `FontSpec` хранит десятые
+    // пункта: `<Font height="12">` — 120, дробное `height="9.8"` — 98.  Прежде
+    // значение читалось как десятые, и надпись со шрифтом 11 pt выводилась в
+    // 1.1 pt: «Отсканируйте QR-код…» ужималась до 20 px (ADR-0232).
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+    <ChildItems>
+        <UsualGroup name="Заголовок" id="1">
+            <TitleFont faceName="Arial" height="9.8" bold="true" italic="false" underline="false" strikeout="false" kind="Absolute"/>
+        </UsualGroup>
+        <InputField name="Поле" id="2">
+            <Font faceName="Arial" height="12" bold="true" italic="false"/>
+        </InputField>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 2u);
+    if (form.items.size() != 2u) {
+        return;
+    }
+    CHECK_EQ(form.items[0].titleFont.heightTenths, 98);
+    CHECK_EQ(form.items[1].font.heightTenths, 120);
+    CHECK(form.items[1].font.bold);
 }
 
 V8_TEST(form_xml_parses_attribute_value_kinds) {
@@ -4188,10 +4277,10 @@ V8_TEST(form_binary_group_title_font_shortcut_and_layout_extras) {
         return joinSlots(fields);
     };
     const std::vector<std::u16string> items = {
-        recordWith(1, u"ГруппаШрифт", u"{7,2,62,{-31},1500,700,1,1,1,1,100}", u"{0,83,8}",
+        recordWith(1, u"ГруппаШрифт", u"{7,2,62,{-31},150,700,1,1,1,1,100}", u"{0,83,8}",
                    layoutWith(u"{1,1,{\"ru\",\"ЧДЦ=2\"}}", u"1")),
         recordWith(2, u"ГруппаАбсолютный",
-                   u"{7,0,3,1200,0,0,0,700,0,0,0,0,0,0,0,0,\"Courier New\",1,100}",
+                   u"{7,0,3,120,0,0,0,700,0,0,0,0,0,0,0,0,\"Courier New\",1,100}",
                    u"{0,0,0}", layoutWith(u"{1,0}", u"2")),
         recordWith(3, u"ГруппаПоУмолчанию", u"{7,3,0,1,100}", u"{0,0,0}",
                    layoutWith(u"{1,0}", u"2")),
@@ -4221,7 +4310,7 @@ V8_TEST(form_binary_group_title_font_shortcut_and_layout_extras) {
     CHECK_EQ(styled.shortcut, u"Ctrl+S");
     CHECK_EQ(styled.format, u"ЧДЦ=2");
     CHECK_EQ(styled.currentRowUse, 1);
-    // Собственный шрифт: кегль в сотых пункта, семейство — 16-е поле.
+    // Собственный шрифт: кегль в десятых пункта, семейство — 16-е поле.
     const v8::form::Item& absolute = form.items[1];
     CHECK(absolute.hasTitleFont);
     CHECK(absolute.titleFont.styleRef.empty());
@@ -4256,7 +4345,7 @@ V8_TEST(form_binary_item_fonts) {
     };
     const std::u16string styleFont = u"{7,2,60,{-31},700,0,0,0,1,100}";
     const std::u16string absoluteFont =
-        u"{7,0,3,1300,0,0,0,400,0,0,0,0,0,0,0,0,\"Courier New\",1,100}";
+        u"{7,0,3,130,0,0,0,400,0,0,0,0,0,0,0,0,\"Courier New\",1,100}";
     std::vector<std::u16string> buttonFields(23, u"0");
     buttonFields[0] = u"31";
     buttonFields[1] = itemRef(2);
@@ -4291,7 +4380,7 @@ V8_TEST(form_binary_item_fonts) {
     CHECK_EQ(field.font.styleRef, u"style:NormalTextFont");
     CHECK(field.font.bold);
     CHECK(field.font.hasFlags);
-    // Кнопка: собственный шрифт, кегль в сотых пункта и семейство.
+    // Кнопка: собственный шрифт, кегль в десятых пункта и семейство.
     const v8::form::Item& button = form.items[1];
     CHECK(button.font.defined);
     CHECK(!button.font.styleItem);
@@ -4306,6 +4395,61 @@ V8_TEST(form_binary_item_fonts) {
     CHECK(decoration.font.bold);
 }
 
+V8_TEST(form_binary_style_item_font_reference_is_guid) {
+    // Шрифт-элемент стиля конфигурации: `{7,2,0,{0,<GUID>},1,100}` — номер
+    // сверху, а сам элемент стиля адресован GUID-ом (замер 8.3.27: так в
+    // пятнадцатом поле надписи «Отсканируйте QR-код на печатной форме
+    // документа» записан «Увеличенный полужирный шрифт БЭД»).  Имя элемента
+    // знает конфигурация, поэтому разбор оставляет ссылку GUID-ом, а
+    // раскрывают её `applyStyleNames` и `resolveStyleFonts` (ADR-0232).
+    const std::u16string guid = u"e47103bb-bdac-441a-8d0c-97d20066dcee";
+    std::vector<std::u16string> fields(16, u"0");
+    fields[0] = u"12";
+    fields[1] = itemRef(1);
+    fields[6] = u"НадписьШрифтБЭД";
+    fields[15] = u"{7,2,0,{0," + guid + u"},1,100}";
+    const std::vector<std::u16string> items = {joinSlots(fields)};
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 1u);
+    if (form.items.size() != 1u) {
+        return;
+    }
+    CHECK(form.items[0].font.defined);
+    CHECK(form.items[0].font.styleItem);
+    CHECK_EQ(form.items[0].font.styleRef, u"style-guid:" + guid);
+    CHECK_EQ(form.items[0].font.heightTenths, -1);
+
+    // Шрифт элемента стиля: 11 pt, полужирный.
+    v8::form::FontSpec spec;
+    spec.defined = true;
+    spec.styleItem = true;
+    spec.heightTenths = 110;
+    spec.bold = true;
+    spec.hasFlags = true;
+
+    // Таблица конфигурации хранит и GUID, и имя: ссылка раскрывается до
+    // `applyStyleNames` — так шрифт получает форма, открытая из базы.
+    v8::form::Form fromDatabase = form;
+    v8::form::resolveStyleFonts({{guid, spec}}, &fromDatabase);
+    CHECK(fromDatabase.items[0].font.styleRef.empty());
+    CHECK_EQ(fromDatabase.items[0].font.heightTenths, 110);
+    CHECK(fromDatabase.items[0].font.bold);
+
+    // После `applyStyleNames` в ссылке стоит имя — раскрытие по имени.
+    v8::form::applyStyleNames({{guid, u"УвеличенныйПолужирныйШрифтБЭД"}}, &form);
+    CHECK_EQ(form.items[0].font.styleRef, u"style:УвеличенныйПолужирныйШрифтБЭД");
+    v8::form::resolveStyleFonts({{u"УвеличенныйПолужирныйШрифтБЭД", spec}}, &form);
+    CHECK(form.items[0].font.styleRef.empty());
+    CHECK_EQ(form.items[0].font.heightTenths, 110);
+    CHECK(form.items[0].font.bold);
+}
+
 V8_TEST(form_binary_item_fonts_other_kinds) {
     // `<Font>` у остальных видов полей из замера 8.3.27 (ADR-0188).  Код узла
     // расположения вид поля не различает (у надписи и флажка общий код 11),
@@ -4313,7 +4457,7 @@ V8_TEST(form_binary_item_fonts_other_kinds) {
     // надпись `{11,…}` — десятое, поле-картинка `{10,…}` — двенадцатое,
     // календарь `{6,…}` — десятое.
     const std::u16string font =
-        u"{7,0,3,1300,0,0,0,400,0,0,0,0,0,0,0,0,\"Courier New\",1,100}";
+        u"{7,0,3,130,0,0,0,400,0,0,0,0,0,0,0,0,\"Courier New\",1,100}";
     auto layoutWithFont = [&font](std::u16string_view code, std::size_t size,
                                   std::size_t index) {
         std::vector<std::u16string> fields(size, u"0");
@@ -4534,7 +4678,7 @@ V8_TEST(form_xml_parses_font) {
             <Font ref="style:СодержаниеУслугиШрифт" kind="StyleItem"/>
         </InputField>
         <InputField name="Курс" id="2">
-            <Font faceName="Arial" height="120" bold="true" italic="false"/>
+            <Font faceName="Arial" height="12" bold="true" italic="false"/>
         </InputField>
         <InputField name="Обычное" id="3"/>
     </ChildItems>
@@ -4619,6 +4763,33 @@ V8_TEST(form_style_item_font_and_resolution) {
     CHECK(!form.items[0].font.bold);
     CHECK(form.items[0].font.styleRef.empty());
     CHECK_EQ(form.items[0].font.heightTenths, -1);
+}
+
+V8_TEST(form_style_item_font_height_is_in_points) {
+    // Элемент стиля «Увеличенный полужирный шрифт БЭД»: в выгрузке
+    // `height="11"` (пункты), в двоичной записи тот же шрифт — 110 десятых.
+    // Разбор выгрузки приводил 11 к десятым напрямую, и надпись рисовалась в
+    // 1.1 pt (ADR-0232).
+    const std::u16string fontXml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"
+                xmlns:v8ui="http://v8.1c.ru/8.1/data/ui"
+                xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <StyleItem uuid="e47103bb-bdac-441a-8d0c-97d20066dcee">
+        <Properties>
+            <Name>УвеличенныйПолужирныйШрифтБЭД</Name>
+            <Type>Font</Type>
+            <Value xsi:type="v8ui:Font" ref="style:LargeTextFont" height="11" bold="true"
+                   italic="false" underline="false" strikeout="false" kind="StyleItem"/>
+        </Properties>
+    </StyleItem>
+</MetaDataObject>)";
+    std::u16string name;
+    v8::form::FontSpec font;
+    CHECK(v8::form::parseStyleItemFontXml(fontXml, &name, &font));
+    CHECK_EQ(name, u"УвеличенныйПолужирныйШрифтБЭД");
+    CHECK_EQ(font.styleRef, u"style:LargeTextFont");
+    CHECK_EQ(font.heightTenths, 110);
+    CHECK(font.bold);
 }
 
 V8_TEST(form_binary_button_representation_default_and_location) {
@@ -4787,7 +4958,7 @@ V8_TEST(form_binary_page_pages_and_button_group_blocks) {
         fields[17] = number(mode);
         return joinSlots(fields);
     };
-    const std::u16string titleFont = u"{7,0,3,1200,0,0,0,700,0,0,0,0,0,0,0,0,\"Courier New\",1,100}";
+    const std::u16string titleFont = u"{7,0,3,120,0,0,0,700,0,0,0,0,0,0,0,0,\"Courier New\",1,100}";
     // Соберём страницу и группу страниц: у страницы собственный шрифт заголовка
     // (17) и сочетание клавиш (18).
     std::vector<std::u16string> page = {

@@ -4701,7 +4701,7 @@ TextNode integerNode(std::int64_t value) {
 /// 1 — семейство, 2 — кегль, 4 — жирность, 8 — курсив, 16 — подчёркивание,
 /// 32 — зачёркивание, 512 — масштаб; значения идут в порядке возрастания
 /// битов.  Собственный шрифт всегда занимает девятнадцать полей: кегль в
-/// сотых пункта (120 десятых → 1200), жирность 400 или 700, начертания 0/1,
+/// десятых пункта (120 — 12 pt), жирность 400 или 700, начертания 0/1,
 /// семейство — шестнадцатым полем; за ним пара `1, масштаб`.
 bool formFontNode(const FormFontSpec& spec, TextNode* out, std::u16string* error) {
     if (spec.scale < 10 || spec.scale > 1000) {
@@ -4764,7 +4764,7 @@ bool formFontNode(const FormFontSpec& spec, TextNode* out, std::u16string* error
             node.children.push_back(TextNode{TextNode::Kind::String, spec.faceName, {}});
         }
         if ((flags & 2) != 0) {
-            node.children.push_back(integerNode(spec.heightTenths * 10));
+            node.children.push_back(integerNode(spec.heightTenths));
         }
         if ((flags & 4) != 0) {
             node.children.push_back(integerNode(spec.bold ? 700 : 400));
@@ -4785,7 +4785,7 @@ bool formFontNode(const FormFontSpec& spec, TextNode* out, std::u16string* error
     }
     node.children.push_back(integerNode(0));
     node.children.push_back(integerNode(flags));
-    node.children.push_back(integerNode(spec.heightTenths * 10));
+    node.children.push_back(integerNode(spec.heightTenths));
     node.children.push_back(integerNode(0));
     node.children.push_back(integerNode(0));
     node.children.push_back(integerNode(0));

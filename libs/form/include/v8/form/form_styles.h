@@ -8,7 +8,8 @@
 
 namespace v8::metadata::cf {
 struct Configuration;
-}
+class Reader;
+} // namespace v8::metadata::cf
 
 namespace v8::form {
 
@@ -24,7 +25,10 @@ std::vector<std::pair<std::u16string, std::u16string>> styleNamesFromConfigurati
 
 /// Заменяет в форме и её элементах ссылки `style-guid:<GUID>` на
 /// `style:<имя>` по таблице `names`.  Неизвестный GUID остаётся как есть:
-/// цвет тогда не рисуется, но сам токен виден в инспекторе.
+/// цвет тогда не рисуется, но сам токен виден в инспекторе.  Ссылка на шрифт
+/// (`<Font ref="style:…">` в выгрузке и `style-guid:<GUID>` в записи формы)
+/// переводится тем же именем: имя и GUID — две записи одного элемента стиля
+/// (ADR-0232).
 void applyStyleNames(const std::vector<std::pair<std::u16string, std::u16string>>& names,
                      Form* form);
 
@@ -49,6 +53,21 @@ std::u16string standardPictureName(int number);
 /// пустое.
 bool parseStyleItemFontXml(std::u16string_view xml, std::u16string* name,
                            FontSpec* font);
+
+/// Шрифты элементов стиля конфигурации: имя и GUID → `FontSpec`.
+///
+/// Двоичная форма ссылается на элемент стиля GUID-ом, а сам элемент лежит в
+/// той же конфигурации текстом `{1,{3,1,{…,{7,2,…},0},…}}` — запись шрифта
+/// внутри читается тем же правилом, что и `<Font>` элемента формы.  Без этого
+/// раскладка формы из базы рисовала надписи темой, а из выгрузки — настоящим
+/// шрифтом: у «Поиска документа по QR-коду» надпись занимала 249 px против
+/// 20 и уводила кнопку на 289 вместо 60 (ADR-0232).
+///
+/// Ключи записаны и именем, и GUID-ом, поэтому `resolveStyleFonts` работает
+/// до и после `applyStyleNames`.
+std::vector<std::pair<std::u16string, FontSpec>> styleFontsFromConfiguration(
+    const v8::metadata::cf::Configuration& configuration,
+    const v8::metadata::cf::Reader& reader);
 
 /// Подставляет шрифты элементов стиля в элементы формы: `style:Имя`
 /// раскрывается по цепочке ссылок до собственных атрибутов (семейство,

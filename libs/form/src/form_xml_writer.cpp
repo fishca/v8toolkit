@@ -28,6 +28,22 @@ std::u16string numberText(int value) {
     return std::u16string(text.begin(), text.end());
 }
 
+/// Кегль шрифта для атрибута `height`: `FontSpec` хранит десятые пункта, а
+/// платформа пишет пункты и допускает дробное (`9.8`).  Запись «130» вместо
+/// «13» втрое увеличивала шрифт при перечитывании (ADR-0232).
+std::u16string fontHeightText(int tenths) {
+    if (tenths <= 0) {
+        return numberText(tenths);
+    }
+    std::u16string text = numberText(tenths / 10);
+    const int frac = tenths % 10;
+    if (frac != 0) {
+        text += u'.';
+        text += static_cast<char16_t>(u'0' + frac);
+    }
+    return text;
+}
+
 /// Служебные контейнеры, внутри которых лежат реквизиты, команды и события, а
 /// не элементы интерфейса.  Их `id`/`name` не должны перехватывать выбор.
 bool isServiceContainer(const std::u16string& local) {
@@ -990,7 +1006,7 @@ bool saveFormItemProperties(const std::filesystem::path& path,
                 font.setAttribute(u"faceName", edit.titleFont.faceName);
             }
             if (edit.titleFont.heightTenths > 0) {
-                font.setAttribute(u"height", numberText(edit.titleFont.heightTenths));
+                font.setAttribute(u"height", fontHeightText(edit.titleFont.heightTenths));
             }
             if (edit.titleFont.hasFlags || !styleItem) {
                 font.setAttribute(u"bold", edit.titleFont.bold ? u"true" : u"false");
@@ -1026,7 +1042,7 @@ bool saveFormItemProperties(const std::filesystem::path& path,
                 font.setAttribute(u"faceName", edit.font.faceName);
             }
             if (edit.font.heightTenths > 0) {
-                font.setAttribute(u"height", numberText(edit.font.heightTenths));
+                font.setAttribute(u"height", fontHeightText(edit.font.heightTenths));
             }
             if (edit.font.hasFlags || !styleItem) {
                 font.setAttribute(u"bold", edit.font.bold ? u"true" : u"false");

@@ -79,7 +79,9 @@ function Read-Model([string]$path) {
 $modelCompareProps = @('kind', 'type', 'groupKind', 'fieldKind', 'visible', 'showTitle',
                        'titleLocation', 'representation', 'formKind', 'multiLine',
                        'textEdit', 'width', 'height', 'maxWidth', 'autoMaxWidth',
-                       'caption', 'synonym', 'dataPath')
+                       'horizontal',
+                       'fontStyle', 'fontHeight', 'fontBold', 'titleFontStyle',
+                       'titleFontHeight', 'caption', 'synonym', 'dataPath')
 $modelPropTotals = @{}
 $results = New-Object System.Collections.ArrayList
 $index = 0
@@ -95,13 +97,48 @@ foreach ($form in $forms) {
 
     # Снимок вместе с таблицей: без `--form-preview-screenshot` прогон не
     # пишет ничего, и «нет файла» означало бы «форма не открылась».
-    & $Designer --open-form-xml $form.File --form-page $Page --form-preview-width $Width `
-        --form-preview-dump $xmlTsv --form-preview-screenshot $xmlPng `
-        --form-model-dump $xmlModel --theme 1c --appearance light 2>&1 | Out-Null
-    & $Designer $Base --open-form $form.Object $form.Form --form-page $Page `
-        --form-preview-width $Width --form-preview-dump $dbTsv `
-        --form-preview-screenshot $dbPng --form-model-dump $dbModel `
-        --theme 1c --appearance light 2>&1 | Out-Null
+    #
+    # Запуск повторяется: на 160 формах одиночный сбой (упавший процесс)
+    # иначе выглядит как «формы нет в базе» и портит итог замера.  Вывод
+    # последней попытки при провале пишется в `<форма>-fail.log` — по нему
+    # видно, конструктор упал или не нашёл форму.
+    #
+    # `Start-Process -Wait` обязателен: конструктор — GUI-приложение, и при
+    # запуске через `&` PowerShell возвращает управление, не дожидаясь
+    # процесса.  Тогда проверка файла видит его отсутствие, повтор поднимает
+    # второй экземпляр, и два конструктора идут внахлёст: часть таблиц терялась
+    # (прогон давал «both-missing: 40» на 160 формах).
+    $run = {
+        param([string[]]$DesignerArgs, [string]$Output, [string]$FailLog)
+        for ($attempt = 0; $attempt -lt 3; $attempt++) {
+            $process = Start-Process -FilePath $Designer -ArgumentList $DesignerArgs `
+                -NoNewWindow -Wait -PassThru `
+                -RedirectStandardOutput "$Output.out" -RedirectStandardError "$Output.err"
+            if (Test-Path -LiteralPath $Output) {
+                Remove-Item -LiteralPath "$Output.out", "$Output.err" -ErrorAction SilentlyContinue
+                return
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        $text = "exit=$($process.ExitCode)`n"
+        foreach ($suffix in @('.out', '.err')) {
+            if (Test-Path -LiteralPath "$Output$suffix") {
+                $text += "--- $suffix`n" + (Get-Content -LiteralPath "$Output$suffix" -Raw)
+            }
+        }
+        $text | Set-Content -LiteralPath $FailLog -Encoding UTF8
+        Remove-Item -LiteralPath "$Output.out", "$Output.err" -ErrorAction SilentlyContinue
+    }
+    $xmlArgs = @('--open-form-xml', $form.File, '--form-page', "$Page",
+                 '--form-preview-width', "$Width", '--form-preview-dump', $xmlTsv,
+                 '--form-preview-screenshot', $xmlPng, '--form-model-dump', $xmlModel,
+                 '--theme', '1c', '--appearance', 'light')
+    & $run $xmlArgs $xmlTsv (Join-Path $Tsv "$safe-xml-fail.log")
+    $dbArgs = @($Base, '--open-form', $form.Object, $form.Form, '--form-page', "$Page",
+                '--form-preview-width', "$Width", '--form-preview-dump', $dbTsv,
+                '--form-preview-screenshot', $dbPng, '--form-model-dump', $dbModel,
+                '--theme', '1c', '--appearance', 'light')
+    & $run $dbArgs $dbTsv (Join-Path $Tsv "$safe-db-fail.log")
 
     $status = 'both-missing'
     $diff = 0

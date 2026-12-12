@@ -7,6 +7,7 @@
 
 #include "v8/form/form.h"
 
+#include "form_fonts.h"
 #include "form_platform_columns.h"
 
 #include "v8/form/form_styles.h"
@@ -816,109 +817,11 @@ std::u16string shortcutText(const TextNode& record) {
 }
 
 /// Шрифт из записи `{7, режим, …}` — общий для заголовка группы (поле 17,
-/// ADR-0186) и `<Font>` элемента (ADR-0187).  Режим 3 — шрифт не задан; 2 —
-/// ссылка на элемент стиля (номер раскрывается таблицей
-/// `standardFontStyleName`) с уточнением начертаний; 0 — собственный шрифт:
-/// кегль в сотых пункта, жирность, начертания и семейство шестнадцатым полем.
+/// ADR-0186) и `<Font>` элемента (ADR-0187).  Разбор записи живёт в
+/// `form_fonts.cpp`: тем же правилом читается шрифт элемента стиля
+/// конфигурации, и оба разбора формы должны видеть один кегль (ADR-0232).
 bool readFontRecord(const TextNode& record, FontSpec* out) {
-    if (!record.isList() || record.children.size() < 2) {
-        return false;
-    }
-    const TextNode* modeNode = record.child(1);
-    if (modeNode == nullptr || !modeNode->isInteger()) {
-        return false;
-    }
-    const int mode = toInt(modeNode->toInteger());
-    if (mode == 3) {
-        return false;
-    }
-    const auto value = [&record](std::size_t index) -> const TextNode* {
-        return record.child(index);
-    };
-    FontSpec& font = *out;
-    font = FontSpec();
-    font.defined = true;
-    font.styleItem = mode == 2;
-    int flags = 0;
-    std::size_t index = 2;
-    if (const TextNode* flagsNode = value(index);
-        flagsNode != nullptr && flagsNode->isInteger()) {
-        flags = toInt(flagsNode->toInteger());
-    }
-    ++index;
-    if (mode == 2) {
-        if (const TextNode* code = value(index); code != nullptr && code->isList()) {
-            if (const TextNode* first = code->child(0);
-                first != nullptr && first->isInteger()) {
-                const int number = toInt(first->toInteger());
-                const std::u16string name = v8::metadata::standardFontStyleName(number);
-                if (!name.empty()) {
-                    font.styleRef = u"style:" + name;
-                }
-            }
-        }
-        ++index;
-    }
-    const auto takeString = [&]() -> std::u16string {
-        const TextNode* node = value(index++);
-        return node != nullptr && node->isString() ? node->scalar() : std::u16string();
-    };
-    const auto takeInteger = [&]() -> int {
-        const TextNode* node = value(index++);
-        return node != nullptr && node->isInteger() ? toInt(node->toInteger()) : 0;
-    };
-    if (mode == 0) {
-        // Собственный шрифт пишет все поля подряд, независимо от битов.
-        if (const TextNode* height = value(3); height != nullptr && height->isInteger()) {
-            const int hundredths = toInt(height->toInteger());
-            if (hundredths > 0) {
-                font.heightTenths = hundredths / 10;
-            }
-        }
-        if (const TextNode* weightNode = value(7);
-            weightNode != nullptr && weightNode->isInteger()) {
-            font.bold = toInt(weightNode->toInteger()) >= 600;
-        }
-        if (const TextNode* italic = value(8); italic != nullptr && italic->isInteger()) {
-            font.italic = toInt(italic->toInteger()) != 0;
-        }
-        if (const TextNode* underline = value(9);
-            underline != nullptr && underline->isInteger()) {
-            font.underline = toInt(underline->toInteger()) != 0;
-        }
-        if (const TextNode* strikeout = value(10);
-            strikeout != nullptr && strikeout->isInteger()) {
-            font.strikeout = toInt(strikeout->toInteger()) != 0;
-        }
-        if (const TextNode* face = value(16); face != nullptr && face->isString()) {
-            font.faceName = face->scalar();
-        }
-        font.hasFlags = true;
-        return true;
-    }
-    if ((flags & 1) != 0) {
-        font.faceName = takeString();
-    }
-    if ((flags & 2) != 0) {
-        const int hundredths = takeInteger();
-        if (hundredths > 0) {
-            font.heightTenths = hundredths / 10;
-        }
-    }
-    if ((flags & 4) != 0) {
-        font.bold = takeInteger() >= 600;
-    }
-    if ((flags & 8) != 0) {
-        font.italic = takeInteger() != 0;
-    }
-    if ((flags & 16) != 0) {
-        font.underline = takeInteger() != 0;
-    }
-    if ((flags & 32) != 0) {
-        font.strikeout = takeInteger() != 0;
-    }
-    font.hasFlags = (flags & (4 | 8 | 16 | 32)) != 0;
-    return true;
+    return detail::parseFontRecord(record, out);
 }
 
 /// Шрифт заголовка группы: тот же `{7,…}`, что и `<Font>` элемента, но лежит

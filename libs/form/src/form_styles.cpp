@@ -2,6 +2,8 @@
 
 #include "v8/form/form.h"
 
+#include "form_fonts.h"
+
 #include "v8/base/string_utils.h"
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/cf_text.h"
@@ -114,6 +116,14 @@ void applyStyleNames(const std::vector<std::pair<std::u16string, std::u16string>
         for (Item& item : *items) {
             item.backColor = resolve(item.backColor);
             item.textColor = resolve(item.textColor);
+            // Шрифт двоичной формы ссылается на элемент стиля GUID-ом, как и
+            // цвета: имя нужно, чтобы `resolveStyleFonts` нашёл его шрифт.
+            if (item.font.styleRef.compare(0, 11, kStyleGuidPrefix) == 0) {
+                item.font.styleRef = resolve(item.font.styleRef);
+            }
+            if (item.titleFont.styleRef.compare(0, 11, kStyleGuidPrefix) == 0) {
+                item.titleFont.styleRef = resolve(item.titleFont.styleRef);
+            }
             self(self, &item.children);
         }
     };
@@ -215,18 +225,13 @@ bool parseStyleItemFontXml(std::u16string_view xml, std::u16string* name, FontSp
     font->styleRef = value->attributeValue(u"ref");
     font->styleItem = value->attributeValue(u"kind") == u"StyleItem";
     font->faceName = value->attributeValue(u"faceName");
+    // `height` элемента стиля платформа пишет в пунктах (`height="11"` у
+    // «Увеличенного полужирного шрифта БЭД»), а `FontSpec` хранит десятые
+    // пункта — как и двоичная запись, где тот же шрифт записан 110-ю (ADR-0232).
     const std::u16string height = value->attributeValue(u"height");
     if (!height.empty()) {
-        int tenths = 0;
-        bool digits = false;
-        for (const char16_t ch : height) {
-            if (ch < u'0' || ch > u'9') {
-                break;
-            }
-            tenths = tenths * 10 + static_cast<int>(ch - u'0');
-            digits = true;
-        }
-        if (digits && tenths > 0) {
+        const int tenths = detail::fontHeightTenths(height);
+        if (tenths > 0) {
             font->heightTenths = tenths;
         }
     }
@@ -266,6 +271,11 @@ void resolveStyleFonts(const std::vector<std::pair<std::u16string, FontSpec>>& f
         std::u16string_view name = spec.styleRef;
         if (name.compare(0, 6, kStylePrefix) == 0) {
             name = name.substr(6);
+        } else if (name.compare(0, 11, kStyleGuidPrefix) == 0) {
+            // Шрифт из двоичной формы ссылается на элемент стиля GUID-ом:
+            // `applyStyleNames` и раскладка ищут одну и ту же запись, поэтому
+            // префикс снимается так же, как у имени (ADR-0232).
+            name = name.substr(11);
         }
         const FontSpec* base = lookup(name);
         if (base == nullptr) {
@@ -297,6 +307,70 @@ void resolveStyleFonts(const std::vector<std::pair<std::u16string, FontSpec>>& f
         }
     };
     walk(walk, &form->items);
+}
+
+namespace {
+
+/// Запись шрифта в тексте элемента стиля: первая `{7,…}`, которая читается
+/// как шрифт.  Текст элемента — `{1,{3,1,{"#",<GUID>,"<вид>",<значение>},…}}`,
+/// и значение (`{7,2,62,{-32},110,700,…}`) лежит внутри.
+bool findFontRecord(const v8::metadata::cf::TextNode& node, int depth, FontSpec* font) {
+    if (depth > 8) {
+        return false;
+    }
+    if (node.isList()) {
+        const v8::metadata::cf::TextNode* marker = node.child(0);
+        if (marker != nullptr && marker->isInteger()) {
+            const std::int64_t code = marker->toInteger();
+            if (code == 7 && detail::parseFontRecord(node, font)) {
+                return true;
+            }
+        }
+    }
+    for (const v8::metadata::cf::TextNode& child : node.children) {
+        if (child.isList() && findFontRecord(child, depth + 1, font)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+std::vector<std::pair<std::u16string, FontSpec>> styleFontsFromConfiguration(
+    const v8::metadata::cf::Configuration& configuration,
+    const v8::metadata::cf::Reader& reader) {
+    std::vector<std::pair<std::u16string, FontSpec>> fonts;
+    for (const char16_t* categoryGuid : {kStylesGuid, kStyleItemsGuid}) {
+        const v8::metadata::cf::Category* category = configuration.category(categoryGuid);
+        if (category == nullptr) {
+            continue;
+        }
+        for (const v8::metadata::cf::Object& object : category->objects) {
+            if (object.name.empty()) {
+                continue;
+            }
+            std::u16string text;
+            if (!reader.readObjectText(object, &text) || text.empty()) {
+                continue;
+            }
+            v8::metadata::cf::TextNode root;
+            if (!v8::metadata::cf::parseText(text, root, nullptr)) {
+                continue;
+            }
+            FontSpec font;
+            if (!findFontRecord(root, 0, &font)) {
+                continue;
+            }
+            // Ключи — имя и GUID: `resolveStyleFonts` ищет запись до и после
+            // `applyStyleNames` (ADR-0232).
+            if (!object.guid.empty()) {
+                fonts.emplace_back(v8::metadata::cf::normalizeGuidText(object.guid), font);
+            }
+            fonts.emplace_back(object.name, font);
+        }
+    }
+    return fonts;
 }
 
 } // namespace v8::form

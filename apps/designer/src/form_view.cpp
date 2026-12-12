@@ -182,7 +182,9 @@ QFont itemFont(const v8::form::Item& item) {
         font.setFamily(toQString(item.font.faceName));
     }
     if (item.font.heightTenths > 0) {
-        // `height` платформа хранит в десятых пункта: 120 — 12 pt.
+        // `FontSpec` хранит кегль в десятых пункта (12 pt — 120): двоичная
+        // запись пишет его так же, а `<Font height="…">` выгрузки — в пунктах
+        // и переводится при разборе (ADR-0232).
         font.setPointSizeF(static_cast<qreal>(item.font.heightTenths) / 10.0);
     }
     if (item.font.hasFlags) {
@@ -935,6 +937,34 @@ QString FormView::formModelDump() const {
         /// «ширина 3 против ничего» не видно в модели (ADR-0231).
         int maxWidth = -1;
         int autoMaxWidth = -1;
+        /// Ориентация группы (`<Group>` в выгрузке, поле 1 записи
+        /// расположения) и её режим: по ним раскладка решает, стоит ли
+        /// содержимое в строку или в столбец.  В модели эти числа не
+        /// сравнивались, и «ГруппаСсылки» формы «Поиск документа по QR-коду»
+        /// собиралась в столбец из одной модели и в строку из другой.
+        int orientation = -1;
+        int groupMode = -1;
+        /// Решение раскладки: стоит ли содержимое группы в строку.  Сырые
+        /// `orientation`/`groupMode` два разбора пишут по-разному и при этом
+        /// раскладывают одинаково: выгрузка опускает `<Group>` со значением
+        /// «как получится» (`-1`), а двоичная запись хранит его явно
+        /// (`orientation = 1`, `groupMode = 2`).  Сравнивать нужно решение —
+        /// иначе модель шумит там, где раскладка совпадает (`-1/1` у
+        /// «ГруппыПреамбулы» авансового отчёта), и молчит там, где расходится
+        /// (`groupMode` 2 против 3 у «ГруппыСсылки» формы «Поиск документа по
+        /// QR-коду»).  -1 — элемент не группа.
+        int horizontal = -1;
+        /// Шрифт элемента (`<Font>`), как его видит отрисовка: ссылка на
+        /// элемент стиля, кегль в десятых пункта и жирность.  Двоичная форма
+        /// ссылается на стиль GUID-ом, выгрузка — именем, и без этого столбца
+        /// расхождение «шрифт темы против 11 pt» видно только в раскладке
+        /// (надпись «Отсканируйте QR-код…» занимала 249 px против 20,
+        /// ADR-0232).
+        QString fontStyle;
+        int fontHeight = -1;
+        int fontBold = -1;
+        QString titleFontStyle;
+        int titleFontHeight = -1;
         int children = 0;
         int service = 0;
         QString title;
@@ -972,8 +1002,24 @@ QString FormView::formModelDump() const {
             row.hStretch = item.hasHorizontalStretch ? (item.horizontalStretch ? 1 : 0) : -1;
             row.vStretch = item.hasVerticalStretch ? (item.verticalStretch ? 1 : 0) : -1;
             row.maxWidth = item.hasMaxWidth ? item.maxWidthUnits : -1;
+            row.orientation = item.orientation;
+            row.groupMode = item.groupMode;
+            // Решение сравнимо только у контейнеров: у группы кнопок и
+            // командной панели свой порядок вывода (кнопки приходят от
+            // источника команд, а не детьми), и правило раскладки к ним не
+            // относится.
+            const bool layoutGroup =
+                item.type == v8::form::ItemType::Group &&
+                (item.groupKind == 3 || item.groupKind == 4 || item.groupKind == 5);
+            row.horizontal =
+                layoutGroup ? (v8::formui::layout::isHorizontal(item) ? 1 : 0) : -1;
             row.autoMaxWidth =
                 item.hasAutoMaxWidth ? (item.autoMaxWidth ? 1 : 0) : -1;
+            row.fontStyle = toQString(item.font.styleRef);
+            row.fontHeight = item.font.heightTenths;
+            row.fontBold = item.font.hasFlags ? (item.font.bold ? 1 : 0) : -1;
+            row.titleFontStyle = toQString(item.titleFont.styleRef);
+            row.titleFontHeight = item.titleFont.heightTenths;
             row.children = int(item.children.size());
             row.service = isServiceItem(item) ? 1 : 0;
             row.title = toQString(item.title);
@@ -994,6 +1040,8 @@ QString FormView::formModelDump() const {
         "path\tname\tkind\ttype\tgroupKind\tfieldKind\tvisible\tshowTitle\t"
         "titleLocation\trepresentation\tvalueKind\tformKind\tmultiLine\ttextEdit\t"
         "width\theight\thStretch\tvStretch\tmaxWidth\tautoMaxWidth\t"
+        "orientation\tgroupMode\thorizontal\tfontStyle\tfontHeight\tfontBold\t"
+        "titleFontStyle\ttitleFontHeight\t"
         "children\tservice\ttitle\tsynonym\t"
         "caption\tdataPath\n");
     for (const Row& row : rows) {
@@ -1015,6 +1063,14 @@ QString FormView::formModelDump() const {
                 QString::number(row.vStretch) + QLatin1Char('\t') +
                 QString::number(row.maxWidth) + QLatin1Char('\t') +
                 QString::number(row.autoMaxWidth) + QLatin1Char('\t') +
+                QString::number(row.orientation) + QLatin1Char('\t') +
+                QString::number(row.groupMode) + QLatin1Char('\t') +
+                QString::number(row.horizontal) + QLatin1Char('\t') +
+                row.fontStyle + QLatin1Char('\t') +
+                QString::number(row.fontHeight) + QLatin1Char('\t') +
+                QString::number(row.fontBold) + QLatin1Char('\t') +
+                row.titleFontStyle + QLatin1Char('\t') +
+                QString::number(row.titleFontHeight) + QLatin1Char('\t') +
                 QString::number(row.children) + QLatin1Char('\t') +
                 QString::number(row.service) + QLatin1Char('\t') + row.title +
                 QLatin1Char('\t') + row.synonym + QLatin1Char('\t') + row.caption +

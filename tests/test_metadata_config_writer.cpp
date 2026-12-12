@@ -13383,6 +13383,10 @@ V8_TEST(metadata_update_page_and_pages_properties_in_place) {
     CHECK(pageRecord->children[17].isList());
     CHECK_EQ(pageRecord->children[17].children[0].toInteger(), 7);
     CHECK_EQ(pageRecord->children[17].children[1].toInteger(), 0);
+    // Кегль — третье поле записи, в десятых пункта (120 — 12 pt).  Писатель
+    // умножал значение на десять и записывал 1200 — такой шрифт при
+    // перечитывании вырастал в 120 pt (ADR-0232).
+    CHECK_EQ(pageRecord->children[17].children[3].toInteger(), 120);
     // Поле 18 — сочетание клавиш Ctrl+S = {0,83,8}.
     CHECK_EQ(pageRecord->children[18].children[1].toInteger(), 83);
     CHECK_EQ(pageRecord->children[18].children[2].toInteger(), 8);

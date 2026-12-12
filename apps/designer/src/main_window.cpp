@@ -10767,6 +10767,17 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
     // Картинки записаны GUID-ом («CommonPicture.2997e4da-…»): имя знает
     // конфигурация, и командная панель получает пиктограмму команды (ADR-0135).
     v8::form::applyPictureNames(pictureNames_, &form);
+    // Шрифт элемента стиля: двоичная форма ссылается на него GUID-ом, а сам
+    // элемент стиля лежит в конфигурации текстом.  Без раскрытия надпись
+    // рисовалась шрифтом темы, а из выгрузки — своим: у «Поиска документа по
+    // QR-коду» «Отсканируйте QR-код…» занимала 249 px против 20, и кнопка
+    // уезжала на 289 вместо 60 (ADR-0232).
+    if (cfReader_ != nullptr) {
+        v8::form::applyStyleNames(styleNames_, &form);
+        v8::form::resolveStyleFonts(
+            v8::form::styleFontsFromConfiguration(cfReader_->configuration(), *cfReader_),
+            &form);
+    }
 
     auto* view = new FormView(tabs_, objectInspector_, true);
     if (objectInfo != nullptr) {

@@ -1,5 +1,6 @@
 #include "v8/form/form.h"
 
+#include "form_fonts.h"
 #include "form_platform_columns.h"
 
 #include "v8/base/string_utils.h"
@@ -444,6 +445,33 @@ void readCommandBarAdditions(const Node* node, Item* item) {
     item->hasSearchControl = has(u"SearchControlAddition");
 }
 
+/// Ориентация группы из `<Group>` — то же значение, что в поле 27 узла
+/// расположения (ADR-0184, замер ADR-0232): 0 — вертикальная, 1 —
+/// горизонтальная, 2 — горизонтальная, если помещается (`<Group>` не
+/// пишется), 3 — всегда горизонтальная.  Пара 2 и 3 была перепутана, и группа
+/// `<Group>AlwaysHorizontal</Group>` раскладывалась «по содержимому»: у
+/// «Поиска документа по QR-коду» строка со ссылкой вставала в столбец из
+/// выгрузки и в строку из базы.  Тег пишут и обычные группы, и страницы.
+/// `false` — тега нет: значения остаются теми, что поставил вызывающий
+/// (у страницы — вертикальная).
+bool readGroupOrientation(const Node* node, Item* item) {
+    const std::u16string group = elementText(node, u"Group");
+    if (group.empty()) {
+        return false;
+    }
+    if (group == u"Vertical") {
+        item->groupMode = 0;
+    } else if (group == u"AlwaysHorizontal") {
+        item->groupMode = 3;
+    } else if (group == u"HorizontalIfPossible") {
+        item->groupMode = 2;
+    } else {
+        item->groupMode = 1;
+    }
+    item->orientation = item->groupMode == 0 ? 0 : 1;
+    return true;
+}
+
 Item parseItem(const Node* node) {
     const std::u16string local = node->localName();
     Item item;
@@ -552,16 +580,8 @@ Item parseItem(const Node* node) {
                                   font->hasAttribute(u"strikeout");
         const std::u16string height = font->attributeValue(u"height");
         if (!height.empty()) {
-            int tenths = 0;
-            bool digits = false;
-            for (const char16_t ch : height) {
-                if (ch < u'0' || ch > u'9') {
-                    break;
-                }
-                tenths = tenths * 10 + static_cast<int>(ch - u'0');
-                digits = true;
-            }
-            if (digits && tenths > 0) {
+            const int tenths = detail::fontHeightTenths(height);
+            if (tenths > 0) {
                 item.titleFont.heightTenths = tenths;
             }
         }
@@ -614,7 +634,9 @@ Item parseItem(const Node* node) {
     // Шрифт элемента: либо ссылка на элемент стиля (`ref="style:…"
     // kind="StyleItem"`), либо собственный шрифт с атрибутами.  Ссылка на
     // элемент стиля не несёт начертаний, поэтому их раскрывает
-    // `resolveStyleFonts` по выгрузке элементов стиля.
+    // `resolveStyleFonts` по выгрузке элементов стиля.  `height` платформа
+    // пишет в пунктах (бывает и `9.8`), а `FontSpec` хранит десятые пункта —
+    // так же, как двоичная запись (ADR-0232).
     if (const Node* font = elementChild(node, u"Font")) {
         item.font.defined = true;
         item.font.styleRef = font->attributeValue(u"ref");
@@ -629,16 +651,8 @@ Item parseItem(const Node* node) {
                              font->hasAttribute(u"strikeout");
         const std::u16string height = font->attributeValue(u"height");
         if (!height.empty()) {
-            int tenths = 0;
-            bool digits = false;
-            for (const char16_t ch : height) {
-                if (ch < u'0' || ch > u'9') {
-                    break;
-                }
-                tenths = tenths * 10 + static_cast<int>(ch - u'0');
-                digits = true;
-            }
-            if (digits && tenths > 0) {
+            const int tenths = detail::fontHeightTenths(height);
+            if (tenths > 0) {
                 item.font.heightTenths = tenths;
             }
         }
@@ -656,25 +670,9 @@ Item parseItem(const Node* node) {
         // получится»: так «ГруппаПреамбула» (только поля) встаёт в строку, а
         // «ГруппаИтогИЭДО» (вложенные группы) — в столбец.  Ориентацию
         // решает formui::layout::isHorizontal().
-        const std::u16string group = elementText(node, u"Group");
         item.groupMode = -1;
-        if (group.empty()) {
+        if (!readGroupOrientation(node, &item)) {
             item.orientation = -1;
-        } else {
-            // Режим ориентации — то же значение, что в поле 27 узла
-            // расположения (ADR-0184): 0 — вертикальная, 1 — горизонтальная,
-            // 2 — всегда горизонтальная, 3 — горизонтальная «если
-            // помещается».  В строку встаёт всё, кроме вертикальной.
-            if (group == u"Vertical") {
-                item.groupMode = 0;
-            } else if (group == u"AlwaysHorizontal") {
-                item.groupMode = 2;
-            } else if (group == u"HorizontalIfPossible") {
-                item.groupMode = 3;
-            } else {
-                item.groupMode = 1;
-            }
-            item.orientation = item.groupMode == 0 ? 0 : 1;
         }
         const std::u16string behavior = elementText(node, u"Behavior");
         item.behavior = behavior == u"Collapsible" ? GroupBehavior::Collapsible
@@ -696,7 +694,15 @@ Item parseItem(const Node* node) {
     if (local == u"Page") {
         item.type = ItemType::Group;
         item.groupKind = 4;
+        // Страница — вертикальный контейнер, но своё `<Group>` она тоже пишет
+        // (в корпусе 8.3.27 `<Group>HorizontalIfPossible</Group>` стоит у трёх
+        // страниц, например «ГруппаИндикаторНачалаИсправления» справочника
+        // «Виды контактной информации»).  Без чтения тега страница «Ожидание
+        // поиска документа» обработки «Поиск документа по QR-коду» оставалась
+        // вертикальной, а из базы приходила горизонтальной (orientation 0
+        // против 1, ADR-0232).
         item.orientation = 0;
+        readGroupOrientation(node, &item);
         parseChildItems(node, &item.children);
         return item;
     }
