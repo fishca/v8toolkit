@@ -197,7 +197,10 @@ v8::form::ObjectAttribute formAttributeFromEntry(const v8::metadata::cf::Entry& 
     attribute.synonym = entry.synonym;
     attribute.typeName = entry.typeText;
     attribute.kind = valueKindFromCfType(entry.typeText);
-    attribute.multiLine = entry.typeText == u"Строка";
+    // Строка неограниченной длины платформа всегда рисует многострочной;
+    // у строки с длиной «Многострочный» — свойство реквизита, и его читает
+    // разбор метаданных (см. `Entry::multiLine`).
+    attribute.multiLine = entry.multiLine || entry.typeText == u"Строка";
     for (const v8::metadata::cf::Entry& child : entry.children) {
         attribute.columns.push_back(formAttributeFromEntry(child));
     }

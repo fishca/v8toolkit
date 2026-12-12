@@ -282,31 +282,51 @@ DescriptorInfo descriptorFor(const TextNode& root) {
     return info;
 }
 
-// The fill check lives in the property record of an attribute (record kind
-// 27): its thirteenth field is 0 (do not check), 1 (error) or 2 (warning).
+// Property record of an attribute (record kind 27): `{27,{2,дескриптор,
+// {Pattern,{…}}},…}`.  Descriptor kinds 2 and 3 are an attribute and a
+// tabular-section attribute of an object, a dimension or a resource; the
+// remaining fields are the attribute's properties in the order the XML dump
+// reports them.
+bool isAttributePropertyRecord(const TextNode& node) {
+    if (!node.isList() || node.children.size() < 2) {
+        return false;
+    }
+    const TextNode& recordKind = node.children[0];
+    const TextNode& head = node.children[1];
+    if (!recordKind.isScalar() || recordKind.scalar() != u"27" || !head.isList() ||
+        head.children.size() < 2) {
+        return false;
+    }
+    const TextNode& headKind = head.children[0];
+    const TextNode& descriptor = head.children[1];
+    const bool descriptorKind = descriptor.isList() && descriptor.children.size() >= 3 &&
+                                descriptor.children[0].isScalar() &&
+                                (descriptor.children[0].scalar() == u"2" ||
+                                 descriptor.children[0].scalar() == u"3") &&
+                                descriptor.children[2].isString();
+    return headKind.isScalar() && headKind.scalar() == u"2" && descriptorKind;
+}
+
+/// Integer field of an attribute property record; false — the record has no
+/// such field or it is not a number.
+bool attributePropertyRecordField(const TextNode& node, std::size_t index, int* value) {
+    if (!isAttributePropertyRecord(node) || node.children.size() <= index) {
+        return false;
+    }
+    const TextNode& field = node.children[index];
+    if (!field.isInteger()) {
+        return false;
+    }
+    *value = static_cast<int>(field.toInteger());
+    return true;
+}
+
+// The fill check lives in the property record of an attribute: its thirteenth
+// field is 0 (do not check), 1 (error) or 2 (warning).
 int fillCheckingFromEntry(const TextNode& node) {
-    if (node.isList() && node.children.size() > 13) {
-        const TextNode& recordKind = node.children[0];
-        const TextNode& head = node.children[1];
-        if (recordKind.isScalar() && recordKind.scalar() == u"27" && head.isList() &&
-            head.children.size() >= 2) {
-            const TextNode& headKind = head.children[0];
-            const TextNode& descriptor = head.children[1];
-            const bool descriptorKind = descriptor.isList() && descriptor.children.size() >= 3 &&
-                                        descriptor.children[0].isScalar() &&
-                                        (descriptor.children[0].scalar() == u"2" ||
-                                         descriptor.children[0].scalar() == u"3") &&
-                                        descriptor.children[2].isString();
-            if (headKind.isScalar() && headKind.scalar() == u"2" && descriptorKind) {
-                const TextNode& value = node.children[13];
-                if (value.isInteger()) {
-                    const std::int64_t code = value.toInteger();
-                    if (code >= 0 && code <= 2) {
-                        return static_cast<int>(code);
-                    }
-                }
-            }
-        }
+    int code = 0;
+    if (attributePropertyRecordField(node, 13, &code) && code >= 0 && code <= 2) {
+        return code;
     }
     for (const TextNode& child : node.children) {
         const int found = fillCheckingFromEntry(child);
@@ -315,6 +335,24 @@ int fillCheckingFromEntry(const TextNode& node) {
         }
     }
     return -1;
+}
+
+// «Многострочный» is the eighth field of the same record.  The place is
+// verified against the 8.3.27 configuration dump of УТ 11.5:
+// `НазначениеАванса` (multi-line and extended edit), `ПереченьСопроводительных
+// Документов` (multi-line only) and `КоличествоДокументов` (neither) give
+// 1/1, 1/0 and 0/0 in the fields 8 and 18 (indexes 7 and 17).
+bool multiLineFromEntry(const TextNode& node) {
+    int code = 0;
+    if (attributePropertyRecordField(node, 7, &code)) {
+        return code == 1;
+    }
+    for (const TextNode& child : node.children) {
+        if (multiLineFromEntry(child)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool hasFillChecking(SectionKind kind) {
@@ -1408,11 +1446,13 @@ Entry Reader::entryFromItem(const TextNode& item, SectionKind kind) {
         entry.synonym = descriptor.synonym;
         entry.comment = descriptor.comment;
         entry.typeText = typeTextForItem(item);
-        // The fill check is read only from tables whose record layout has
-        // been verified against an XML dump: tabular sections, forms,
-        // templates and commands have a different record shape.
+        // The fill check and «Многострочный» are read only from tables whose
+        // record layout has been verified against an XML dump: tabular
+        // sections, forms, templates and commands have a different record
+        // shape.
         if (hasFillChecking(kind)) {
             entry.fillChecking = fillCheckingFromEntry(item);
+            entry.multiLine = multiLineFromEntry(item);
         }
         return entry;
     }

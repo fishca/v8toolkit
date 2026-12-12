@@ -97,6 +97,8 @@ constexpr char16_t kRowsGuid[] = u"66666666-6666-6666-6666-666666666666";
 constexpr char16_t kQuantityGuid[] = u"77777777-7777-7777-7777-777777777777";
 constexpr char16_t kFormGuid[] = u"88888888-8888-8888-8888-888888888888";
 constexpr char16_t kCommonModuleGuid[] = u"90909090-9090-4090-8090-909090909090";
+constexpr char16_t kMultiLineGuid[] = u"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+constexpr char16_t kPlainGuid[] = u"cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 /// Identity of the configuration object, which names the root module elements
 /// and differs from the `root` element GUID in real bases.
 constexpr char16_t kObjectGuid[] = u"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -113,6 +115,27 @@ std::u16string entryTable(std::u16string_view tableGuid, const std::u16string& i
 
 std::u16string referenceTable(std::u16string_view tableGuid, std::u16string_view guid) {
     return u"{" + std::u16string(tableGuid) + u",1,\"" + std::u16string(guid) + u"\"}";
+}
+
+/// Запись свойства реквизита так, как её пишет платформа (вид 27): после
+/// подсказки идут маска, «Многострочный» (восьмое поле), два маркера `{"U"}`,
+/// GUID, вид и «Проверка заполнения» (четырнадцатое), затем пределы, признак
+/// «Расширенное редактирование» (восемнадцатое) и формат значения.  Раскладка
+/// сверена с клиентом 8.3.27 на трёх реквизитах УТ 11.5 (ADR-0208).
+std::u16string attributePropertyRecord(std::u16string_view guid, std::u16string_view name,
+                                       int fillChecking, int multiLine, int extendedEdit,
+                                       std::u16string_view type) {
+    return u"{6,{27,{2,{3,{1,0," + std::u16string(guid) + u"},\"" + std::u16string(name) +
+           u"\",{1,\"ru\",\"" + std::u16string(name) +
+           u"\"},\"\",0,0,00000000-0000-0000-0000-000000000000,0},{\"Pattern\"," +
+           std::u16string(type) + u"}},0,{0},{1,\"ru\",\"подсказка\"},0,\"\"," +
+           std::u16string(1, static_cast<char16_t>(u'0' + multiLine)) + u",{\"U\"},{\"U\"},0," +
+           u"00000000-0000-0000-0000-000000000000,2," +
+           std::u16string(1, static_cast<char16_t>(u'0' + fillChecking)) +
+           u",{5006,0},{3,0,0},{0,0}," +
+           std::u16string(1, static_cast<char16_t>(u'0' + extendedEdit)) +
+           u",{0},{\"S\",\"\"},0,0,0},0,1,1,0,"
+           u"{1,00000000-0000-0000-0000-000000000000}}";
 }
 
 struct SyntheticConfiguration {
@@ -141,6 +164,14 @@ SyntheticConfiguration buildConfiguration() {
         kCatalogGuid + u"\",\"" + kWarehouseGuid + u"\"},{" +
         u"061d872a-5787-460e-95ac-ed74ea3a3e84,1,\"" + kDocumentGuid + u"\"}}";
 
+    // Табличная часть у документа: два реквизита, различающихся только
+    // «Многострочным» — по ним и проверяется разбор записи свойства.
+    const std::u16string document =
+        u"{" + descriptor(kDocumentGuid, u"Продажа", u"Продажа") + u"," +
+        u"{45e46cbc-3e24-4165-8b7b-cc98a6f80211,2," +
+        attributePropertyRecord(kMultiLineGuid, u"Назначение", 0, 1, 1, u"{\"S\",100,1}") + u"," +
+        attributePropertyRecord(kPlainGuid, u"Количество", 1, 0, 0, u"{\"S\",5,1}") + u"}}";
+
     SyntheticConfiguration result;
     result.elements = {
         {u"root", textBytes(u"{2," + std::u16string(kRootGuid) + u",}"), true, 0},
@@ -148,7 +179,7 @@ SyntheticConfiguration buildConfiguration() {
         {kRootGuid, textBytes(config), true, 0},
         {kCatalogGuid, textBytes(catalog), true, 0},
         {kWarehouseGuid, textBytes(descriptor(kWarehouseGuid, u"Склады", u"Склады")), true, 0},
-        {kDocumentGuid, textBytes(descriptor(kDocumentGuid, u"Продажа", u"Продажа")), true, 0},
+        {kDocumentGuid, textBytes(document), true, 0},
         {kFormGuid, textBytes(descriptor(kFormGuid, u"ФормаТовара", u"Форма товара")), true, 0},
     };
     return result;
@@ -566,6 +597,49 @@ V8_TEST(cf_reader_builds_metadata_from_container) {
         CHECK_EQ(forms->entries[0].name, u"ФормаТовара");
         CHECK_EQ(forms->entries[0].typeTitle, u"Форма");
     }
+}
+
+V8_TEST(cf_reader_reads_attribute_multi_line_and_fill_check) {
+    const SyntheticConfiguration synthetic = buildConfiguration();
+    const auto reader = openSynthetic(".cf", synthetic.elements);
+    CHECK(reader != nullptr);
+    if (reader == nullptr) {
+        return;
+    }
+
+    v8::metadata::cf::Configuration& configuration = reader->configuration();
+    v8::metadata::cf::Object* document = nullptr;
+    for (v8::metadata::cf::Category& category : configuration.categories) {
+        for (v8::metadata::cf::Object& object : category.objects) {
+            if (object.name == u"Продажа") {
+                document = &object;
+            }
+        }
+    }
+    CHECK(document != nullptr);
+    if (document == nullptr) {
+        return;
+    }
+    CHECK(reader->loadSections(*document));
+    const v8::metadata::cf::Section* attributes =
+        document->section(v8::metadata::cf::SectionKind::Attributes);
+    CHECK(attributes != nullptr);
+    if (attributes == nullptr) {
+        return;
+    }
+    CHECK_EQ(attributes->entries.size(), std::size_t{2});
+    if (attributes->entries.size() != 2) {
+        return;
+    }
+    // Запись свойства несёт «Многострочный» и «Проверку заполнения» на разных
+    // местах: без второго поля формы УТ расходятся по высоте (у «Назначения
+    // аванса» клиент рисует две строки, ADR-0208).
+    CHECK_EQ(attributes->entries[0].name, u"Назначение");
+    CHECK(attributes->entries[0].multiLine);
+    CHECK_EQ(attributes->entries[0].fillChecking, 0);
+    CHECK_EQ(attributes->entries[1].name, u"Количество");
+    CHECK(!attributes->entries[1].multiLine);
+    CHECK_EQ(attributes->entries[1].fillChecking, 1);
 }
 
 V8_TEST(cf_reader_reads_form_payload_by_reference) {

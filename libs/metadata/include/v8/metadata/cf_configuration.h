@@ -39,6 +39,12 @@ struct Entry {
     /// Fill check from the property record: 0 - do not check, 1 - error,
     /// 2 - warning, -1 - not set (not an attribute or unknown record).
     int fillChecking = -1;
+    /// «Многострочный» of a string attribute: the eighth field of the property
+    /// record (0 - no, 1 - yes).  The platform renders such a field as a text
+    /// area even when it is not unlimited, so the form preview needs the flag:
+    /// `Documents.АвансовыйОтчет.НазначениеАванса` is `Строка(100)` and still
+    /// two lines tall in the client.
+    bool multiLine = false;
     std::vector<Entry> children;
 
     std::u16string displayName() const;
