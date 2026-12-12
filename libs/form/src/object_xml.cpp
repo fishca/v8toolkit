@@ -409,6 +409,18 @@ void applyItem(const ObjectInfo& info, Item* item, std::u16string_view listRoot)
             }
             if (attribute != nullptr) {
                 applyToItem(*attribute, item);
+            } else if (!column.empty() &&
+                       v8::base::equalsIgnoreCase(column, u"LineNumber")) {
+                // Стандартная колонка номера строки табличной части: в
+                // описании объекта её нет, а платформа подписывает колонку
+                // «Номер строки».  Путь выгрузки `Объект.<ТЧ>.LineNumber`
+                // приходит сразу именем, поэтому правило нужно обоим разборам:
+                // у базы подпись ставилась по коду `-2`, а выгрузка оставалась
+                // с именем элемента (`ТоварыНомерСтроки`, ADR-0222).
+                item->standardColumn = -2;
+                if (item->synonym.empty()) {
+                    item->synonym = u"Номер строки";
+                }
             } else if (!column.empty() && column.starts_with(u'-')) {
                 // Стандартный реквизит табличной части: в описании объекта
                 // его нет, но 1С подписывает колонку его синонимом.  Метрика
@@ -438,6 +450,14 @@ void applyItem(const ObjectInfo& info, Item* item, std::u16string_view listRoot)
                     item->valueKind = ValueKind::Date;
                 } else if (v8::base::equalsIgnoreCase(name, u"Number") ||
                            v8::base::equalsIgnoreCase(name, u"Номер")) {
+                    // Стандартный номер документа платформа подписывает
+                    // «Номер».  Двоичный путь приходит кодом `-2` (как «Код» у
+                    // справочника), и синоним ставился там; у выгрузки путь
+                    // сразу `Объект.Number`, поэтому правило переезжает сюда —
+                    // иначе синоним был только у одного разбора (ADR-0222).
+                    if (document && item->synonym.empty()) {
+                        item->synonym = u"Номер";
+                    }
                     item->valueKind = ValueKind::String;
                 } else if (document &&
                            (v8::base::equalsIgnoreCase(name, u"Code") ||

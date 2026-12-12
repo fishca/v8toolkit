@@ -5808,3 +5808,53 @@ V8_TEST(form_binary_group_kinds_match_dump_model) {
     CHECK_EQ(form.items[3].groupKind, 5);
     CHECK_EQ(v8::form::itemKindTitle(form.items[3]), u"Обычная группа");
 }
+
+V8_TEST(object_info_standard_attribute_synonyms) {
+    // Подписи стандартных реквизитов: у документа номер подписан «Номер», у
+    // колонки номера строки табличной части — «Номер строки».  В описании
+    // объекта этих реквизитов нет, а пути приходят по-разному: из базы — кодом
+    // `-2`, из выгрузки — именем `Number`/`LineNumber`.  Правило в
+    // `applyItem` теперь одно для обоих разборов: до него у базы синоним был,
+    // а у выгрузки оставалось имя элемента (23 строки модели на 40 формах
+    // `Documents` УТ 11.5.22, ADR-0222).
+    v8::form::Form form;
+    v8::form::Item number;
+    number.type = v8::form::ItemType::Field;
+    number.dataPath = u"Объект.Number";
+    v8::form::Item rowNumber;
+    rowNumber.type = v8::form::ItemType::Field;
+    rowNumber.dataPath = u"Объект.Товары.LineNumber";
+    rowNumber.name = u"ТоварыНомерСтроки";
+    v8::form::Item date;
+    date.type = v8::form::ItemType::Field;
+    date.dataPath = u"Объект.Date";
+    form.items = {number, rowNumber, date};
+
+    v8::form::ObjectInfo info;
+    info.kind = u"Document";
+    info.name = u"АктВыполненныхРабот";
+    v8::form::ObjectAttribute goods;
+    goods.name = u"Товары";
+    info.tabularSections = {goods};
+    v8::form::applyObjectInfo(info, &form);
+
+    CHECK_EQ(form.items[0].synonym, u"Номер");
+    CHECK(form.items[0].valueKind == v8::form::ValueKind::String);
+    CHECK_EQ(form.items[1].synonym, u"Номер строки");
+    CHECK_EQ(form.items[1].standardColumn, -2);
+    // Дата синонима не получает: платформа подписывает её заголовком поля.
+    CHECK(form.items[2].synonym.empty());
+    CHECK(form.items[2].valueKind == v8::form::ValueKind::Date);
+
+    // Справочник: код — «Код», номером он не подписывается.
+    v8::form::Form catalog;
+    v8::form::Item code;
+    code.type = v8::form::ItemType::Field;
+    code.dataPath = u"Объект.Code";
+    catalog.items = {code};
+    v8::form::ObjectInfo catalogInfo;
+    catalogInfo.kind = u"Catalog";
+    catalogInfo.name = u"Номенклатура";
+    v8::form::applyObjectInfo(catalogInfo, &catalog);
+    CHECK(catalog.items[0].synonym.empty());
+}
