@@ -8109,7 +8109,8 @@ bool MainWindow::addFormFieldByName(const QString& objectName, const QString& fo
 
 bool MainWindow::updateFormItemInDatabase(const QString& catalogName,
                                          const QString& formName,
-                                         const v8::form::Item& item, QString* error) {
+                                         const v8::form::Item& item, bool eventsChanged,
+                                         QString* error) {
     if (error != nullptr) {
         error->clear();
     }
@@ -8238,9 +8239,11 @@ bool MainWindow::updateFormItemInDatabase(const QString& catalogName,
     }
     // Обработчики событий элемента (ADR-0195): набор заменяется целиком, как и
     // в панели Конфигуратора — снятое событие исчезает из записи.  Неизмеренное
-    // событие не пишется: писатель отклонил бы правку целиком (ADR-0191).
+    // событие не пишется: писатель отклонил бы правку целиком (ADR-0191), а
+    // неизменённый набор не трогаем — сохранение свойств не переписывает записи
+    // событий.
     const std::u16string eventTag = v8::form::itemEventTag(item);
-    if (!eventTag.empty() && v8::form::itemEventsMeasured(item)) {
+    if (eventsChanged && !eventTag.empty() && v8::form::itemEventsMeasured(item)) {
         draft.events.clear = true;
         draft.events.set = item.events;
         draft.createHandlers = true;
@@ -10474,8 +10477,9 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
                 return moveFormItemInDatabase(ownerName, formName, item, offset, error);
             });
         view->setSaveItemHandler([this, ownerName, formName](const v8::form::Item& item,
+                                                            bool eventsChanged,
                                                             QString* error) {
-            return updateFormItemInDatabase(ownerName, formName, item, error);
+            return updateFormItemInDatabase(ownerName, formName, item, eventsChanged, error);
         });
     }
     view->setForm(form, title, elementName);

@@ -185,8 +185,11 @@ public:
 
     /// Сохранение изменённых свойств выбранного элемента в бинарную форму
     /// базы.  Обработчик вызывается кнопкой инспектора; он получает копию
-    /// элемента, чтобы MainWindow мог сформировать update-запрос.
-    void setSaveItemHandler(std::function<bool(const v8::form::Item&, QString*)> handler);
+    /// элемента, чтобы MainWindow мог сформировать update-запрос, и признак
+    /// «набор обработчиков изменён»: без него сохранение заголовка
+    /// перезаписывало бы и записи событий (ADR-0195).
+    void setSaveItemHandler(
+        std::function<bool(const v8::form::Item&, bool eventsChanged, QString*)> handler);
 
     /// Общий инспектор, живущий в док-окне MainWindow: обновить его по
     /// текущему выбранному элементу, применить свойство или сохранить.
@@ -215,6 +218,9 @@ private:
     QVector<ObjectInspectorEvent> inspectorEvents(const v8::form::Item& item) const;
     void applyInspectorProperty(const QString& key, const QVariant& value);
     void applyEventHandler(const QString& name, const QString& handler);
+    /// Изменились ли обработчики событий выбранного элемента по сравнению с
+    /// прочитанной формой: набор пишется только тогда (ADR-0195).
+    bool selectedEventsChanged() const;
     void refreshTreeItem(const v8::form::Item& item);
     void revertInspector();
     bool saveInspectorToXml();
@@ -356,7 +362,7 @@ private:
     std::function<void(const NewPage&)> addPageHandler_;
     std::function<bool(const QString&, QString*)> removeItemHandler_;
     std::function<bool(const QString&, int, QString*)> moveItemHandler_;
-    std::function<bool(const v8::form::Item&, QString*)> saveItemHandler_;
+    std::function<bool(const v8::form::Item&, bool eventsChanged, QString*)> saveItemHandler_;
     QScrollArea* previewArea_ = nullptr;
     QWidget* previewContent_ = nullptr;
     QVBoxLayout* previewLayout_ = nullptr;

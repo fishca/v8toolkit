@@ -454,6 +454,21 @@ protected:
     }
 };
 
+/// Ищет элемент прочитанной формы по имени — так сохранение узнаёт, менялся ли
+/// набор обработчиков событий выбранного элемента (ADR-0195).
+const v8::form::Item* findSavedItem(const std::vector<v8::form::Item>& items,
+                                    std::u16string_view name) {
+    for (const v8::form::Item& item : items) {
+        if (v8::base::equalsIgnoreCase(item.name, name)) {
+            return &item;
+        }
+        if (const v8::form::Item* nested = findSavedItem(item.children, name)) {
+            return nested;
+        }
+    }
+    return nullptr;
+}
+
 } // namespace
 
 FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool externalPanels)
@@ -1588,9 +1603,11 @@ bool FormView::saveInspectorToXml() {
 
     // Обработчики событий: набор заменяется целиком, чтобы модель и запись не
     // расходились (снятое в панели событие исчезает из `<Events>`).  Набор с
-    // неизмеренным событием не пишется вовсе — писатель отклонил бы правку.
+    // неизмеренным событием не пишется вовсе — писатель отклонил бы правку, —
+    // и неизменённый набор тоже: сохранение заголовка не трогает события.
     const std::u16string eventTag = v8::form::itemEventTag(item);
-    if (!eventTag.empty() && v8::form::itemEventsMeasured(item)) {
+    if (!eventTag.empty() && v8::form::itemEventsMeasured(item) &&
+        selectedEventsChanged()) {
         edit.updateEvents = true;
         edit.clearEvents = true;
         edit.events = item.events;
@@ -1635,11 +1652,15 @@ bool FormView::saveSelectedFormItem() {
             return false;
         }
         const v8::form::Item item = *selectedItem_;
+        const bool eventsChanged = selectedEventsChanged();
         QString error;
-        if (!saveItemHandler_(item, &error)) {
+        if (!saveItemHandler_(item, eventsChanged, &error)) {
             QMessageBox::warning(this, QStringLiteral("Сохранение формы"), error);
             return false;
         }
+        // Сохранённое состояние становится «прочитанным»: повторное нажатие
+        // «Сохранить» без правок не переписывает записи событий (ADR-0195).
+        savedForm_ = form_;
         if (objectInspector_ != nullptr) {
             objectInspector_->setDirty(false);
         }
@@ -1649,6 +1670,30 @@ bool FormView::saveSelectedFormItem() {
         return true;
     }
     return saveInspectorToXml();
+}
+
+bool FormView::selectedEventsChanged() const {
+    if (selectedItem_ == nullptr) {
+        return false;
+    }
+    const v8::form::Item* saved = findSavedItem(savedForm_.items, selectedItem_->name);
+    // Элемента в прочитанной форме нет (его только что создали): набор считается
+    // изменённым, иначе обработчик не записался бы вовсе.
+    if (saved == nullptr) {
+        return true;
+    }
+    const std::vector<v8::form::EventBinding>& before = saved->events;
+    const std::vector<v8::form::EventBinding>& after = selectedItem_->events;
+    if (before.size() != after.size()) {
+        return true;
+    }
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        if (!v8::base::equalsIgnoreCase(before[i].name, after[i].name) ||
+            before[i].handler != after[i].handler) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void FormView::revertInspector() {
@@ -1735,7 +1780,8 @@ void FormView::setMoveItemHandler(
     moveItemHandler_ = std::move(handler);
 }
 
-void FormView::setSaveItemHandler(std::function<bool(const v8::form::Item&, QString*)> handler) {
+void FormView::setSaveItemHandler(
+    std::function<bool(const v8::form::Item&, bool, QString*)> handler) {
     saveItemHandler_ = std::move(handler);
     if (selectedItem_ != nullptr) {
         updateInspector(selectedItem_);

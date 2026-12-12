@@ -598,9 +598,12 @@ private:
     void addFieldToFormInDatabase(const QString& objectName, const QString& formName,
                                   const QString& suggestedGroup = QString());
     /// Сохраняет свойства элемента формы, изменённые Object Inspector, в
-    /// бинарный payload.  Возвращает false и текст ошибки для диалога.
+    /// бинарный payload.  `eventsChanged` включает запись набора обработчиков:
+    /// сохранение одних свойств не перезаписывает записи событий (ADR-0195).
+    /// Возвращает false и текст ошибки для диалога.
     bool updateFormItemInDatabase(const QString& objectName, const QString& formName,
-                                  const v8::form::Item& item, QString* error);
+                                  const v8::form::Item& item, bool eventsChanged,
+                                  QString* error);
     void removeFieldFromFormInDatabase(const QString& objectName, const QString& formName);
     void moveFieldInFormInDatabase(const QString& objectName, const QString& formName,
                                    bool up);
