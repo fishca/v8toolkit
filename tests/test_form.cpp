@@ -342,6 +342,47 @@ std::u16string attributeEntryWithType(int id, std::u16string_view name,
         + std::u16string(type) + u",{0,0}}";
 }
 
+/// Значение настройки-номера: `{"N",3}`.
+std::u16string numberValue(int value) {
+    return u"{\"N\"," + number(value) + u"}";
+}
+
+/// Значение настройки-строки: `{"S","Number"}`.
+std::u16string stringValue(std::u16string_view text) {
+    return u"{\"S\"," + quoted(text) + u"}";
+}
+
+/// Блок настроек реквизита-динамического списка:
+/// `{0,<число пар>,<ключ>,<значение>×N}` — он же `<Settings
+/// xsi:type="DynamicList">` выгрузки.
+std::u16string settingsBlock(
+    const std::vector<std::pair<std::u16string, std::u16string>>& pairs) {
+    std::u16string result = u"{0," + number(static_cast<int>(pairs.size()));
+    for (const auto& pair : pairs) {
+        result += u"," + quoted(std::u16string_view(pair.first)) + u"," + pair.second;
+    }
+    result += u'}';
+    return result;
+}
+
+/// Реквизит-динамический список: тип — ссылка на встроенный тип платформы,
+/// настройки — четырнадцатое поле записи, а в них — таблица полей списка
+/// (`FieldsMapItemId<N>`/`FieldsMapItemName<N>`), по которой разбор строит
+/// имена колонок (ADR-0220).
+std::u16string dynamicListAttributeEntry(
+    int id, std::u16string_view name, std::u16string_view title,
+    const std::vector<std::pair<std::u16string, std::u16string>>& settings) {
+    std::vector<std::u16string> fields(15, u"0");
+    fields[0] = u"9";
+    fields[1] = u"{" + number(id) + u"}";
+    fields[3] = quoted(name);
+    fields[4] = localized(title);
+    fields[5] = u"{\"Pattern\",{\"#\",65abad24-838b-4987-8b35-ed9e2bd4d9c8}}";
+    fields[6] = u"{0,0}";
+    fields[14] = settingsBlock(settings);
+    return joinSlots(fields);
+}
+
 std::u16string commandEntry(int id, std::u16string_view name,
                             std::u16string_view title) {
     return u"{9,{" + number(id) + u"," + kItemGuid + u"}," + quoted(name) + u","
@@ -5582,4 +5623,138 @@ V8_TEST(form_binary_path_markers_additional_columns_totals_and_current_data) {
     CHECK_EQ(form.items[0].children[2].dataPath, u"Объект.Товары.Номенклатура.Code");
     CHECK_EQ(form.items[2].dataPath, u"Items.Товары.CurrentData.Комментарий");
     CHECK_EQ(form.items[3].dataPath, u"Items.ТаблицаУслуг.CurrentData.СуммаСНДС");
+}
+
+V8_TEST(form_binary_dynamic_list_field_names) {
+    // Поле динамического списка адресуется номером (`{2,{1},{53}}`), а имя
+    // поля лежит в таблице настроек реквизита: `FieldsMapItemId<N>` →
+    // `FieldsMapItemName<N>`.  Без неё путь колонки собирался из имени
+    // элемента, и модель расходилась с выгрузкой: «ИтогоИзрасходовано»
+    // вместо «СуммаИзрасходовано», «Номер» вместо «Number», «Дата» вместо
+    // «Date», «Ссылка» вместо «Ref» — 58 строк на 40 формах `Documents`
+    // УТ 11.5.22 (ADR-0220).
+    const std::vector<std::pair<std::u16string, std::u16string>> settings = {
+        {u"QueryText", stringValue(u"")},
+        {u"MainTable", u"{\"#\",fc01b5df-97fe-449b-83d4-218a090e681e,"
+                       u"9de71b46-e9bf-4b0b-8f3c-4abcd6a385dd}"},
+        {u"FieldsMapItemId0", numberValue(3)},
+        {u"FieldsMapItemName0", stringValue(u"Number")},
+        {u"FieldsMapItemSecondaryName0", stringValue(u"Номер")},
+        // У платформы второй комплект ключей написан с опечаткой; значения
+        // у него те же.
+        {u"FiledsMapItemId0", numberValue(3)},
+        {u"FiledsMapItemName0", stringValue(u"Number")},
+        {u"FieldsMapItemId1", numberValue(53)},
+        {u"FieldsMapItemName1", stringValue(u"СуммаИзрасходовано")},
+        {u"FieldsMapItemId2", numberValue(400)},
+        {u"FieldsMapItemName2",
+         stringValue(u"СпособОтраженияРасхожденийПредставление")},
+        {u"FieldsMapItemId3", numberValue(558)},
+        {u"FieldsMapItemName3", stringValue(u"СпособОтраженияРасхождений")},
+    };
+    const std::vector<std::u16string> attributes = {
+        dynamicListAttributeEntry(1, u"Список", u"Список", settings),
+    };
+    const std::vector<std::u16string> items = {
+        tableItemWithPath(
+            1, u"Список", u"{1,{1}}",
+            {// Стандартное поле списка: имя элемента — «Номер», поле — «Number».
+             fieldItem(2, u"Номер", 2, u"Номер", 1, true, {}, u"{2,{1},{3}}"),
+             // Имя элемента — имя отображения, поле списка — другое.
+             fieldItem(3, u"ИтогоИзрасходовано", 2, u"", 1, true, {},
+                       u"{2,{1},{53}}"),
+             // Имя элемента совпадает с другой колонкой списка: путь берётся
+             // по номеру поля, а не по имени.
+             fieldItem(4, u"СпособОтраженияРасхожденийПредставление", 2, u"", 1,
+                       true, {}, u"{2,{1},{558}}"),
+             // Номера нет в таблице — имя элемента остаётся, как до ADR-0220.
+             fieldItem(5, u"НеизвестноеПоле", 2, u"", 1, true, {},
+                       u"{2,{1},{999}}")}),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, attributes),
+                    listSection(0, {}));
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.attributes.size(), std::size_t{1});
+    if (form.attributes.size() != 1u || form.items.size() != 1u ||
+        form.items[0].children.size() != 4u) {
+        return;
+    }
+    // Таблица полей прочитана из настроек: номер поля, затем имя.
+    CHECK_EQ(form.attributes[0].columns.size(), std::size_t{4});
+    if (form.attributes[0].columns.size() == 4u) {
+        CHECK_EQ(form.attributes[0].columns[0].id, 3);
+        CHECK_EQ(form.attributes[0].columns[0].name, u"Number");
+        CHECK_EQ(form.attributes[0].columns[1].id, 53);
+        CHECK_EQ(form.attributes[0].columns[1].name, u"СуммаИзрасходовано");
+        CHECK_EQ(form.attributes[0].columns[3].id, 558);
+        CHECK_EQ(form.attributes[0].columns[3].name, u"СпособОтраженияРасхождений");
+    }
+    CHECK_EQ(form.items[0].children[0].dataPath, u"Список.Number");
+    CHECK_EQ(form.items[0].children[1].dataPath, u"Список.СуммаИзрасходовано");
+    CHECK_EQ(form.items[0].children[2].dataPath, u"Список.СпособОтраженияРасхождений");
+    CHECK_EQ(form.items[0].children[3].dataPath, u"Список.НеизвестноеПоле");
+
+    // Подпись колонки, как и у выгрузки, берётся из реквизита объекта по
+    // имени поля списка: «СуммаИзрасходовано» → «Израсходовано», а у
+    // стандартного «Number» реквизита в списке нет — подписи нет.
+    v8::form::ObjectInfo info;
+    info.kind = u"Document";
+    info.name = u"АвансовыйОтчет";
+    v8::form::ObjectAttribute spent;
+    spent.name = u"СуммаИзрасходовано";
+    spent.synonym = u"Израсходовано";
+    spent.kind = v8::form::ValueKind::Number;
+    info.attributes.push_back(spent);
+    v8::form::applyObjectInfo(info, &form);
+    CHECK(form.items[0].children[0].synonym.empty());
+    CHECK_EQ(form.items[0].children[1].synonym, u"Израсходовано");
+    CHECK(form.items[0].children[1].valueKind == v8::form::ValueKind::Number);
+}
+
+
+V8_TEST(form_binary_standard_period_field_paths) {
+    // Поле стандартного периода (`v8:StandardPeriod`) адресует часть периода
+    // номером: `{2,{2},{1}}` — `StartDate`, `{2,{2},{2}}` — `EndDate`,
+    // `{2,{2},{0}}` — `Variant`.  Записи колонок у такого реквизита нет —
+    // состав полей задаёт платформа, поэтому разбор формы ставит их сам, а
+    // путь получается как у выгрузки: `Период.StartDate` вместо `Период`
+    // (три строки модели на 40 формах `Documents` УТ 11.5.22, ADR-0220).
+    const std::vector<std::u16string> attributes = {
+        attributeEntryWithType(2, u"Период", u"Период",
+                               u"{\"Pattern\",{\"#\",2fdc88ec-7c9b-43cd-8ba5-873f043bdd88}}"),
+    };
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"ПериодДатаНачала", 2, u"с", 1, true, {}, u"{2,{2},{1}}"),
+        fieldItem(2, u"ПериодДатаОкончания", 2, u"по", 1, true, {}, u"{2,{2},{2}}"),
+        fieldItem(3, u"ПериодВариант", 2, u"Период", 1, true, {}, u"{2,{2},{0}}"),
+        // Поле самого реквизита: пути колонки нет, подпись — синоним.
+        fieldItem(4, u"ПериодЗаголовок", 1, u"", 1, true, {}, u"{1,{2}}"),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, attributes),
+                    listSection(0, {}));
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.attributes.size(), std::size_t{1});
+    if (form.attributes.size() != 1u || form.items.size() != 4u) {
+        return;
+    }
+    CHECK_EQ(form.attributes[0].typeHint, u"v8:StandardPeriod");
+    CHECK_EQ(form.attributes[0].columns.size(), std::size_t{3});
+    CHECK_EQ(form.items[0].dataPath, u"Период.StartDate");
+    CHECK_EQ(form.items[1].dataPath, u"Период.EndDate");
+    CHECK_EQ(form.items[2].dataPath, u"Период.Variant");
+    CHECK_EQ(form.items[3].dataPath, u"Период");
+    // Поле части периода подписи реквизита не берёт — у него своя подпись.
+    CHECK(form.items[0].synonym.empty());
+    CHECK(form.items[1].synonym.empty());
+    CHECK_EQ(form.items[3].synonym, u"Период");
 }

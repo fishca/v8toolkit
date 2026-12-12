@@ -1514,6 +1514,16 @@ void parsePathIds(const TextNode& node, Item* item) {
 constexpr std::u16string_view kDynamicListTypeGuid =
     u"65abad24-838b-4987-8b35-ed9e2bd4d9c8";
 
+/// GUID встроенного типа «Стандартный период» (`v8:StandardPeriod` выгрузки):
+/// реквизит формы с таким типом записан ссылкой
+/// `{"Pattern",{"#",2fdc88ec-7c9b-43cd-8ba5-873f043bdd88}}`, а его поля —
+/// номерами стандартных реквизитов периода.  Замер трёх форм УТ 11.5.22
+/// (подбор документов оснований «Акта о расхождениях после перемещения»,
+/// рабочее место таможенной декларации, выбор документов установки цен) —
+/// число и GUID одинаковы (ADR-0220).
+constexpr std::u16string_view kStandardPeriodTypeGuid =
+    u"2fdc88ec-7c9b-43cd-8ba5-873f043bdd88";
+
 /// Вид значения по записи типа двоичной формы: `{"Pattern",{"N",10,4}}` —
 /// число, `{"S"}` — строка, `{"B"}` — булево, `{"D"}` — дата, `{"#",guid}` —
 /// ссылка или определяемый тип (без описания метаданных их не отличить).
@@ -2266,8 +2276,8 @@ const Attribute* findFormColumnByName(const Attribute& table, std::u16string_vie
     return nullptr;
 }
 
-void applyFormAttribute(const Attribute& attribute, Item* item) {
-    if (item->synonym.empty() && !attribute.synonym.empty()) {
+void applyFormAttribute(const Attribute& attribute, Item* item, bool withSynonym = true) {
+    if (withSynonym && item->synonym.empty() && !attribute.synonym.empty()) {
         item->synonym = attribute.synonym;
     }
     if (item->valueKind == ValueKind::Unknown) {
@@ -2290,7 +2300,12 @@ void applyFormTableColumns(Item& table, const Attribute& attribute, bool dynamic
         for (Item& child : *items) {
             if (child.type == ItemType::Field || child.type == ItemType::Column) {
                 const Attribute* column = findFormColumn(attribute, child.columnId);
-                if (column == nullptr) {
+                // У динамического списка поле ищется только по номеру: имя
+                // элемента совпадает с именем другой колонки списка
+                // («СпособОтраженияРасхожденийПредставление» при поле
+                // «СпособОтраженияРасхождений»), и поиск по имени подставил бы
+                // подпись чужого поля (ADR-0220).
+                if (column == nullptr && !dynamicList) {
                     column = findFormColumnByName(attribute, table.name, child.name);
                 }
                 if (column != nullptr) {
@@ -2336,10 +2351,22 @@ void applyFormAttributesToItems(const Form& form, std::vector<Item>* items, bool
         }
         if (!insideTable) {
             if (const Attribute* attribute = findFormAttribute(form, item.attributeId)) {
-                if (item.dataPath.empty()) {
-                    item.dataPath = attribute->name;
+                // Поле колонки реквизита-таблицы (например, часть стандартного
+                // периода) адресовано номером колонки: путь у выгрузки —
+                // `<реквизит>.<колонка>`, а не имя реквизита.  Подписи у
+                // такого поля выгрузка тоже не даёт — подпись стоит в самом
+                // элементе, поэтому синоним реквизита не переносится
+                // (ADR-0220).
+                const Attribute* column = findFormColumn(*attribute, item.columnId);
+                if (column == nullptr || column->name.empty()) {
+                    column = nullptr;
                 }
-                applyFormAttribute(*attribute, &item);
+                if (item.dataPath.empty()) {
+                    item.dataPath = column == nullptr
+                                        ? attribute->name
+                                        : attribute->name + u"." + column->name;
+                }
+                applyFormAttribute(*attribute, &item, column == nullptr);
             }
         }
         applyFormAttributesToItems(form, &item.children, insideTable);
@@ -2397,9 +2424,18 @@ void linkDynamicListColumns(const Form& form, std::vector<Item>* items) {
                         // Номер колонки есть только у пути вида `{2,{n},{m}}`:
                         // элемент без пути («Перерасход») остаётся без DataPath,
                         // и в шапку списка он не попадает — как у платформы.
+                        // Имя поля берётся из таблицы полей списка (номера
+                        // полей читает `readDynamicListFields`): имя элемента —
+                        // имя отображения и с полем списка не совпадает
+                        // («ИтогоИзрасходовано» при поле
+                        // «СуммаИзрасходовано», ADR-0220).
                         if ((node.type == ItemType::Field || node.type == ItemType::Column) &&
                             node.dataPath.empty() && !node.name.empty() && node.columnId >= 0) {
-                            node.dataPath = list->name + u"." + fieldOf(node);
+                            const Attribute* column = findFormColumn(*list, node.columnId);
+                            node.dataPath = list->name + u"." +
+                                            (column != nullptr && !column->name.empty()
+                                                 ? column->name
+                                                 : fieldOf(node));
                         }
                         fill(&node.children);
                     }
@@ -2919,6 +2955,156 @@ std::u16string standardCommandTitle(std::u16string_view standard) {
     return {};
 }
 
+// --------------------------- поля динамического списка ----
+
+/// Вид поля в таблице полей динамического списка по имени ключа настроек:
+/// `"FieldsMapItemId<N>"` — номер поля, `"FieldsMapItemName<N>"` — его имя,
+/// `"FieldsMapItemSecondaryName<N>"` — представление стандартного поля
+/// («Дата», «Номер», «Ссылка»).  У платформы есть и второй комплект ключей с
+/// опечаткой — `"FiledsMapItemId<N>"`, `"FiledsMapItemName<N>"`; содержимое у
+/// обоих одинаковое.  Возвращает номер N или -1, если ключ не из этой таблицы.
+int dynamicListFieldKey(std::u16string_view key, std::u16string_view* kind) {
+    constexpr std::u16string_view prefixes[] = {u"FieldsMapItem", u"FiledsMapItem"};
+    std::u16string_view rest;
+    for (const std::u16string_view prefix : prefixes) {
+        if (key.starts_with(prefix)) {
+            rest = key.substr(prefix.size());
+            break;
+        }
+    }
+    if (rest.empty()) {
+        return -1;
+    }
+    constexpr std::u16string_view kinds[] = {u"SecondaryName", u"Id", u"Name"};
+    for (const std::u16string_view candidate : kinds) {
+        if (rest.starts_with(candidate)) {
+            *kind = candidate;
+            rest = rest.substr(candidate.size());
+            break;
+        }
+    }
+    if (rest.empty()) {
+        return -1;
+    }
+    int index = 0;
+    for (const char16_t ch : rest) {
+        if (ch < u'0' || ch > u'9') {
+            return -1;
+        }
+        index = index * 10 + static_cast<int>(ch - u'0');
+        if (index > 4096) {
+            return -1;
+        }
+    }
+    return index;
+}
+
+/// Номер из записи значения настроек: `{"N",3}` — 3, иначе -1.
+int numberRecordValue(const TextNode* value) {
+    if (value == nullptr || !value->isList() || value->children.size() < 2) {
+        return -1;
+    }
+    const TextNode* number = value->child(1);
+    if (number == nullptr || !number->isInteger()) {
+        return -1;
+    }
+    return toInt(number->toInteger());
+}
+
+/// Строка из записи значения настроек: `{"S","Number"}` — «Number».
+std::u16string stringRecordValue(const TextNode* value) {
+    if (value == nullptr || !value->isList() || value->children.size() < 2) {
+        return {};
+    }
+    const TextNode* text = value->child(1);
+    if (text == nullptr || !text->isString()) {
+        return {};
+    }
+    return text->scalar();
+}
+
+/// Поля динамического списка.  Запись реквизита со списком хранит настройки
+/// (`<Settings xsi:type="DynamicList">` в выгрузке) блоком `{0,<число
+/// пар>,<ключ>,<значение>×N}`, а в нём — таблицу полей списка:
+/// `"FieldsMapItemId<N>"` → `{"N",<номер>}` и `"FieldsMapItemName<N>"` →
+/// `{"S","<имя>"}`.  Элемент формы адресует поле номером (`{2,{1},{53}}`), и
+/// без этой таблицы путь колонки собирался из имени элемента:
+/// `Список.ИтогоИзрасходовано` вместо `Список.СуммаИзрасходовано`, а у поля
+/// «СпособОтраженияРасхожденийПредставление» (имя элемента совпадает с другой
+/// колонкой списка) путь вёл на чужое поле.  Номер поля списка — не номер
+/// колонки метаданных: у стандартных полей он читается из таблицы, поэтому
+/// имя берётся здесь, а не из метаданных объекта (ADR-0220).
+void readDynamicListFields(const TextNode& entry, Attribute* attribute) {
+    if (attribute == nullptr) {
+        return;
+    }
+    // Первые два поля блока настроек — служебные, во втором лежит число пар
+    // «ключ, значение».
+    const TextNode* settings = entry.child(14);
+    if (settings == nullptr || !settings->isList() || settings->children.size() < 4) {
+        return;
+    }
+    const int pairs = integerChild(*settings, 1);
+    if (pairs <= 0 || pairs > 4096 ||
+        settings->children.size() < 2 + static_cast<std::size_t>(pairs) * 2) {
+        return;
+    }
+    struct Field {
+        int id = -1;
+        std::u16string name;
+    };
+    std::map<int, Field> fields;
+    for (int index = 0; index < pairs; ++index) {
+        const TextNode* key = settings->child(2 + static_cast<std::size_t>(index) * 2);
+        const TextNode* value = settings->child(3 + static_cast<std::size_t>(index) * 2);
+        if (key == nullptr || !key->isString()) {
+            continue;
+        }
+        std::u16string_view kind;
+        const int number = dynamicListFieldKey(key->scalar(), &kind);
+        if (number < 0) {
+            continue;
+        }
+        Field& field = fields[number];
+        if (kind == u"Id") {
+            field.id = numberRecordValue(value);
+        } else if (kind == u"Name" && field.name.empty()) {
+            field.name = stringRecordValue(value);
+        }
+    }
+    for (const auto& [number, field] : fields) {
+        static_cast<void>(number);
+        if (field.id < 0 || field.name.empty()) {
+            continue;
+        }
+        Attribute column;
+        column.id = field.id;
+        column.name = field.name;
+        attribute->columns.push_back(std::move(column));
+    }
+}
+
+/// Поля стандартного периода.  Реквизит формы такого типа не хранит колонок —
+/// их состав задаёт платформа, — а поле адресует часть периода номером:
+/// `ПериодДатаНачала` → `{2,{2},{1}}`, `ПериодДатаОкончания` → `{2,{2},{2}}`,
+/// `ПериодВариант` → `{2,{2},{0}}`.  Выгрузка пишет путь
+/// `Период.StartDate`, `Период.EndDate`, `Период.Variant`.  Номера измерены
+/// по форме «Подбора документов оснований» УТ 11.5.22; реквизит без полей
+/// остаётся без колонок (ADR-0220).
+void fillStandardPeriodColumns(Attribute* attribute) {
+    if (attribute == nullptr) {
+        return;
+    }
+    attribute->typeHint = u"v8:StandardPeriod";
+    constexpr std::u16string_view names[] = {u"Variant", u"StartDate", u"EndDate"};
+    for (int id = 0; id < static_cast<int>(std::size(names)); ++id) {
+        Attribute column;
+        column.id = id;
+        column.name = names[id];
+        attribute->columns.push_back(std::move(column));
+    }
+}
+
 bool looksLikeForm(std::span<const std::uint8_t> payload) {
     const std::optional<std::u16string> decoded = metadata::cf::decodeText(payload);
     if (!decoded.has_value()) {
@@ -3060,7 +3246,6 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
         collectItemNames(form->items, &names);
         resolveCommandSourceItems(&form->items, names);
     }
-
     // Реквизиты формы: первые два элемента раздела — служебные, записи идут
     // с третьего.  Заголовок реквизита лежит четвёртым элементом записи
     // (["1","0"] — без заголовка, ["1","1",["ru","…"]] — с ним).
@@ -3086,6 +3271,15 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
                 // раскладка отличает список от таблицы значений (ADR-0203).
                 if (attribute.typeGuid == kDynamicListTypeGuid) {
                     attribute.typeHint = u"cfg:DynamicList";
+                    // Поля списка перечислены в блоке настроек реквизита:
+                    // элемент формы адресует их номером, а имя знает только
+                    // эта таблица (ADR-0220).
+                    readDynamicListFields(*entry, &attribute);
+                }
+                if (attribute.typeGuid == kStandardPeriodTypeGuid) {
+                    // Стандартный период: состав полей задаёт платформа, в
+                    // записи реквизита их нет (ADR-0220).
+                    fillStandardPeriodColumns(&attribute);
                 }
                 // Колонки реквизита-таблицы значений: счётчик — тринадцатое
                 // поле записи, сами колонки идут следом.  Подписи колонок 1С
