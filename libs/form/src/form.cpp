@@ -1032,6 +1032,22 @@ void readPicture(const TextNode& node, Item* item, int depth = 0) {
     }
 }
 
+/// Картинка на фиксированном месте узла-поля.  У колонки таблицы две записи
+/// картинки: 29-е поле — пиктограмма шапки (`<HeaderPicture>`), 30-е — картинка
+/// самой колонки (`<Picture>`).  Сверено с выгрузкой колонки
+/// `ОплатаПоставщикамЭтоНекорректныйКонтрагент` формы «АвансовыйОтчет»: там
+/// 29-е поле несёт `CommonPicture.СостояниеПроверкиКонтрагента` из
+/// `<HeaderPicture>`, а 30-е пусто — тега `<Picture>` у колонки нет (ADR-0215).
+/// `readPicture` берёт первую запись и приняла бы шапку за картинку элемента,
+/// поэтому роли раздаются по местам записи, а не по порядку.
+std::u16string pictureField(const TextNode& node, std::size_t index) {
+    const TextNode* record = node.child(index);
+    if (record == nullptr || !isPictureRecord(*record)) {
+        return {};
+    }
+    return pictureFromRecord(*record);
+}
+
 // ------------------------------------------------------------- геометрия ----
 
 // Размеры и оформление поля лежат в записи макета: ширина и высота — второе
@@ -1475,7 +1491,7 @@ std::u16string typePatternGuid(const TextNode* type) {
     return guid->normalizedGuid();
 }
 
-Item parseItem(const TextNode& node) {
+Item parseItem(const TextNode& node, bool column = false) {
     Item item;
     item.typeCode = integerChild(node, 0);
 
@@ -2008,6 +2024,13 @@ Item parseItem(const TextNode& node) {
     // своём месте у каждого вида (у подменю — в узле вместе с представлением),
     // поэтому ищется по форме записи, а не по номеру поля.
     readPicture(node, &item);
+    // У колонки таблицы первая запись картинки — шапка, а не картинка элемента:
+    // `readPicture` нашла её по форме записи, поэтому роли раздаются по местам
+    // (29 — шапка, 30 — картинка колонки, ADR-0215).
+    if (column) {
+        item.headerPicture = pictureField(node, 29);
+        item.picture = pictureField(node, 30);
+    }
 
     // Обработчики событий: наборы `{n,(GUID,"процедура")×n,1,0,…}` лежат и в
     // узле элемента, и в узле расположения (у поля ввода — `OnChange` в узле,
@@ -2017,7 +2040,9 @@ Item parseItem(const TextNode& node) {
 
     for (const TextNode& child : node.children) {
         if (isItemNode(child)) {
-            item.children.push_back(parseItem(child));
+            // Дети таблицы — её колонки: у них две записи картинки (шапка и
+            // картинка колонки), см. `column` выше (ADR-0215).
+            item.children.push_back(parseItem(child, isTableCode(item.typeCode)));
         }
     }
 
@@ -2869,6 +2894,23 @@ std::u16string groupKindTitle(int groupKind) {
     default:
         return u"Группа";
     }
+}
+
+std::u16string itemKindTitle(const Item& item) {
+    if (item.type == ItemType::Group) {
+        return groupKindTitle(item.groupKind);
+    }
+    if (item.type == ItemType::Field) {
+        return fieldKindTitle(item.fieldKind);
+    }
+    // Подменю двоичной формы — группа вида 1, выгрузки — `<Popup>`, который
+    // разбирается в `Button` с `popup`.  Платформа называет такой элемент
+    // «Подменю», поэтому дерево, панель свойств и таблица раскладки не зависят
+    // от источника формы (ADR-0215).
+    if (item.type == ItemType::Button && item.popup) {
+        return u"Подменю";
+    }
+    return itemTypeTitle(item.type);
 }
 
 std::u16string itemEventTag(const Item& item) {

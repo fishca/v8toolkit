@@ -1547,13 +1547,7 @@ const v8::metadata::cf::Entry* findCompositionEntry(const v8::metadata::cf::Obje
 }
 
 std::u16string formItemKindTitle(const v8::form::Item& item) {
-    if (item.type == v8::form::ItemType::Group) {
-        return v8::form::groupKindTitle(item.groupKind);
-    }
-    if (item.type == v8::form::ItemType::Field) {
-        return v8::form::fieldKindTitle(item.fieldKind);
-    }
-    return v8::form::itemTypeTitle(item.type);
+    return v8::form::itemKindTitle(item);
 }
 
 std::uint64_t countFormItems(const std::vector<v8::form::Item>& items) {

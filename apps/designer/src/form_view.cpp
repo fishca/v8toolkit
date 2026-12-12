@@ -321,13 +321,7 @@ bool wantsOpenButton(const v8::form::Item& item, v8::form::ValueKind kind) {
 }
 
 QString itemKindLabel(const v8::form::Item& item) {
-    if (item.type == v8::form::ItemType::Group) {
-        return toQString(v8::form::groupKindTitle(item.groupKind));
-    }
-    if (item.type == v8::form::ItemType::Field) {
-        return toQString(v8::form::fieldKindTitle(item.fieldKind));
-    }
-    return toQString(v8::form::itemTypeTitle(item.type));
+    return toQString(v8::form::itemKindTitle(item));
 }
 
 /// Положение группы в родителе словами платформенной выгрузки — для правки
@@ -957,11 +951,12 @@ void FormView::addTreeItem(QTreeWidgetItem* parent, const v8::form::Item& item) 
         if (isServiceItem(child)) {
             continue;
         }
-        // Команды выпадающего меню в дереве 1С не раскрываются отдельными
-        // строками: сама «Еще» уже показывает, что внутри есть команды.
-        if (item.popup) {
-            continue;
-        }
+        // Дети подменю — такие же элементы формы, как у любой группы: в
+        // выгрузке это `<ButtonGroup>` внутри `<Popup>`, в двоичной записи —
+        // группа вида 1 с теми же детьми.  Дерево показывает их в обоих
+        // разборах: команды выпадающего меню платформа достраивает сама и в
+        // описании формы их нет, а группы — есть, и спрятать их значило бы
+        // сделать дерево зависимым от источника формы (ADR-0215).
         addTreeItem(node, child);
     }
 }
@@ -4112,13 +4107,16 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                         paintIcon(submenu);
                     }
                     // Поля подписи 1С берёт по виду кнопки: подпись со
-                    // стрелкой — по 12 px на сторону («Создать на основании»
-                    // в окне 8.3.27 шире: advance 134 и 170 px) плюс
-                    // пиктограмма 16 и зазор 4, если она есть.  У клиента
+                    // стрелкой — по 11 px на сторону, как у «Еще» в окне 8.3.27
+                    // (61 px при подписи 27 и 12 px под стрелку, ADR-0164),
+                    // плюс пиктограмма 16 и зазор 4, если она есть.  У клиента
                     // 8.3.27 «ЭДО» (advance 29) занимает 77 px, «Печать»
                     // (43) — 91, то есть advance + 2·8 + 16 + 4 + 12
-                    // (ADR-0164).
-                    submenu->setPadding(hasIcon ? 8 : 12);
+                    // (ADR-0164).  Подпись без пиктограммы («Заполнить в
+                    // строках» в панели «Прочих расходов») в выгрузке — кнопка
+                    // с `popup` и теми же 11 px, поэтому группа вида 1 и
+                    // `Popup` дают одну ширину (ADR-0215).
+                    submenu->setPadding(hasIcon ? 8 : 11);
                 }
                 // Пункт меню: платформа перечисляет подменю вместе с
                 // остальными командами панели.  Группы заполнения («Заполнение»,

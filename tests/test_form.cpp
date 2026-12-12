@@ -99,6 +99,37 @@ std::u16string fieldItem(int id, std::u16string_view name, int fieldKind,
     return joinSlots(fields);
 }
 
+/// Запись картинки элемента `{4, режим, значение, "", -1, -1, прозрачность,
+/// 0, ""}`: режим 0 — картинки нет, режим 1 — общая картинка `{0, GUID}`.
+std::u16string pictureSlot(std::u16string_view guid) {
+    if (guid.empty()) {
+        return u"{4,0,{0},\"\",-1,-1,1,0,\"\"}";
+    }
+    return u"{4,1,{0," + std::u16string(guid) + u"},\"\",-1,-1,0,0,\"\"}";
+}
+
+/// Колонка-картинка таблицы двоичной формы: вид поля (5-е поле) — 4
+/// (`PictureField`), пиктограмма шапки и картинка колонки стоят на 29-м и 30-м
+/// полях записи, путь к данным — на 11-м (ADR-0215).
+std::u16string columnPictureItem(int id, std::u16string_view name,
+                                 std::u16string_view dataPath,
+                                 std::u16string_view headerPicture,
+                                 std::u16string_view picture) {
+    std::vector<std::u16string> fields(59, u"0");
+    fields[0] = u"37";
+    fields[1] = itemRef(id);
+    fields[5] = u"4";
+    fields[6] = std::u16string(name);
+    fields[7] = u"0";
+    fields[9] = localized(u"");
+    fields[11] = std::u16string(dataPath);
+    fields[23] = u"3";
+    fields[29] = pictureSlot(headerPicture);
+    fields[30] = pictureSlot(picture);
+    fields[43] = u"1";
+    return joinSlots(fields);
+}
+
 /// Запись макета поля `{36,…}`: формат значения (1), ширина (2), высота (3),
 /// растяжение (4, 5), многострочность (8), цвета текста и фона (37, 38).
 /// Как и в настоящей форме, второй элемент — список формата, поэтому размеры
@@ -867,6 +898,25 @@ V8_TEST(form_titles) {
     CHECK_EQ(v8::form::groupKindTitle(3), u"Страницы");
     CHECK_EQ(v8::form::groupKindTitle(1), u"Подменю");
     CHECK_EQ(v8::form::groupKindTitle(0), u"Группа");
+
+    // Вид элемента для дерева и таблицы раскладки: подменю называется
+    // «Подменю» независимо от разбора — группа вида 1 двоичной формы и
+    // `<Popup>` выгрузки дают одно название (ADR-0215).
+    v8::form::Item popupButton;
+    popupButton.type = ItemType::Button;
+    popupButton.popup = true;
+    CHECK_EQ(v8::form::itemKindTitle(popupButton), u"Подменю");
+    v8::form::Item button;
+    button.type = ItemType::Button;
+    CHECK_EQ(v8::form::itemKindTitle(button), u"Кнопка");
+    v8::form::Item submenuGroup;
+    submenuGroup.type = ItemType::Group;
+    submenuGroup.groupKind = 1;
+    CHECK_EQ(v8::form::itemKindTitle(submenuGroup), u"Подменю");
+    v8::form::Item inputField;
+    inputField.type = ItemType::Field;
+    inputField.fieldKind = FieldKind::Input;
+    CHECK_EQ(v8::form::itemKindTitle(inputField), u"Поле ввода");
 }
 
 V8_TEST(form_xml_parses_titles_data_paths_and_tables) {
@@ -877,6 +927,9 @@ V8_TEST(form_xml_parses_titles_data_paths_and_tables) {
             <Button name="Записать" id="1">
                 <CommandName>Form.StandardCommand.Write</CommandName>
             </Button>
+            <Popup name="ПодменюПечать" id="7">
+                <Title><v8:item><v8:lang>ru</v8:lang><v8:content>Печать</v8:content></v8:item></Title>
+            </Popup>
         </ChildItems>
     </AutoCommandBar>
     <ChildItems>
@@ -916,8 +969,14 @@ V8_TEST(form_xml_parses_titles_data_paths_and_tables) {
     CHECK_EQ(form.items.size(), 4u);
     CHECK(form.items[0].type == v8::form::ItemType::AutoCommandBar);
     CHECK_EQ(form.items[0].groupKind, 9);
-    CHECK_EQ(form.items[0].children.size(), 1u);
+    CHECK_EQ(form.items[0].children.size(), 2u);
     CHECK_EQ(form.items[0].children[0].title, u"Записать");
+    // Подменю выгрузки — кнопка с `popup`, но платформа и дерево называют её
+    // «Подменю», как и группу вида 1 двоичной формы (ADR-0215).
+    CHECK(form.items[0].children[1].type == v8::form::ItemType::Button);
+    CHECK(form.items[0].children[1].popup);
+    CHECK_EQ(form.items[0].children[1].title, u"Печать");
+    CHECK_EQ(v8::form::itemKindTitle(form.items[0].children[1]), u"Подменю");
     CHECK_EQ(form.items[1].title, u"Привет");
     CHECK(form.items[2].orientation == 1);
     CHECK(form.items[2].children[0].multiLine);
@@ -1275,6 +1334,46 @@ V8_TEST(form_xml_parses_column_header_picture) {
     CHECK_EQ(table.children[0].headerPicture, u"CommonPicture.СостояниеПроверкиКонтрагента");
     // У обычной колонки картинки в шапке нет: она подписана текстом.
     CHECK(table.children[1].headerPicture.empty());
+}
+
+V8_TEST(form_binary_column_header_picture_from_record) {
+    // Двоичная форма хранит у колонки две записи картинки: 29-е поле — шапка
+    // (`<HeaderPicture>`), 30-е — картинка самой колонки (`<Picture>`).
+    // `readPicture` брала первую запись по форме, и у «Оплаты поставщикам»
+    // шапка колонки-значка оставалась пустой (ADR-0157, ADR-0215).
+    const std::vector<std::u16string> items = {
+        tableItemWithPath(
+            1, u"ОплатаПоставщикам", u"{1,{16}}",
+            {columnPictureItem(2, u"ЭтоНекорректныйКонтрагент", u"{2,{16},{1}}",
+                               u"279424ec-3f55-4518-ae89-9a83fa605dbb", {}),
+             columnPictureItem(3, u"Поставщик", u"{2,{16},{2}}", {},
+                               u"fba4d196-f561-4c8a-8b55-f1b01723c64e")}),
+    };
+    const std::vector<std::u16string> attributes = {
+        valueTableAttributeEntry(16, u"ОплатаПоставщикам", u"Оплата поставщикам",
+                                 {valueTableColumn(1, u"ЭтоНекорректныйКонтрагент",
+                                                   u"ЭтоНекорректныйКонтрагент"),
+                                  valueTableColumn(2, u"Поставщик", u"Поставщик")}),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, attributes),
+                    listSection(0, {}));
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK_EQ(form.items.size(), 1u);
+    if (form.items.size() != 1u || form.items[0].children.size() != 2u) {
+        return;
+    }
+    const v8::form::Item& header = form.items[0].children[0];
+    const v8::form::Item& plain = form.items[0].children[1];
+    CHECK_EQ(header.headerPicture,
+             u"CommonPicture.279424ec-3f55-4518-ae89-9a83fa605dbb");
+    CHECK(header.picture.empty());
+    CHECK(plain.headerPicture.empty());
+    CHECK_EQ(plain.picture,
+             u"CommonPicture.fba4d196-f561-4c8a-8b55-f1b01723c64e");
 }
 
 
