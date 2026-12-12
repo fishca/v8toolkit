@@ -538,6 +538,12 @@ int fieldLimitsBlockStart(FieldKind kind, std::u16string_view code) {
     case FieldKind::Label:
     case FieldKind::CheckBox:
         return code == u"11" ? 15 : -1;
+    case FieldKind::Picture:
+        // Поле-картинка: `<AutoMaxWidth>`false, `<MaxWidth>10</MaxWidth>`,
+        // `<AutoMaxHeight>false</AutoMaxHeight>`, `<MaxHeight>5</MaxHeight>`
+        // заполнения «Подключение водителя» обработки «Взаимодействие МПЭПД»
+        // стоят в записи `{10,…}` на местах 17…21 — 0, 10, 0, 0, 5.
+        return code == u"10" ? 17 : -1;
     case FieldKind::HTMLDocument:
         return code == u"3" ? 6 : -1;
     case FieldKind::FormattedDocument:
@@ -591,6 +597,27 @@ void readStretchFlag(int code, bool* value, bool* present) {
     }
     *value = code == 1;
     *present = true;
+}
+
+/// Пределы ширины элемента: `<AutoMaxWidth>` и `<MaxWidth>` парой, как их
+/// пишет платформа.  Единица у `AutoMaxWidth` — значение по умолчанию (тег не
+/// пишется), ноль — `<AutoMaxWidth>false</AutoMaxWidth>`; `MaxWidth` тогда и
+/// есть ширина элемента.  Блок стоит на своём месте для каждого вида: у кнопки
+/// — через двадцать девять полей после имени, у декорации — через двадцать
+/// одно (замер 8.3.27: «Подписка» формы «Новости» даёт 0 и 25 при
+/// `<AutoMaxWidth>false</AutoMaxWidth><MaxWidth>25</MaxWidth>`, надпись
+/// «Отсканируйте QR-код…» обработки «Поиск документа по QR-коду» — 0 и 53,
+/// кнопки и декорации без этих тегов — 1 и 0).
+void readWidthLimits(const TextNode& node, std::size_t index, Item* item) {
+    if (integerChild(node, index) == 0) {
+        item->hasAutoMaxWidth = true;
+        item->autoMaxWidth = false;
+    }
+    const int maxWidth = integerChild(node, index + 1);
+    if (maxWidth > 0) {
+        item->hasMaxWidth = true;
+        item->maxWidthUnits = maxWidth;
+    }
 }
 
 // ---------------------------------------------------------------- цвета ----
@@ -1067,8 +1094,16 @@ void readFieldGeometry(const TextNode& node, Item* item) {
     }
     const TextNode* second = layout->child(1);
     const std::size_t base = second != nullptr && second->isList() ? 2 : 1;
-    int width = slotInteger(*layout, base);
-    int height = slotInteger(*layout, base + 1);
+    // У флажка первое поле записи `{11,…}` — не ширина, а `<ThreeState>`:
+    // в форме «Настройка доступности» справочника «Варианты анализа целевых
+    // показателей» у колонки «Доступность по подразделениям» с
+    // `<ThreeState>true</ThreeState>` стоит 1, у соседних флажков без тега — 0,
+    // и `<Width>` нет ни у одной.  Объявленной ширины у флажков в корпусе
+    // 2400 форм не встретилось, поэтому размеры у них не читаются вовсе
+    // (ADR-0231).
+    const bool sizesInLayout = item->fieldKind != FieldKind::CheckBox;
+    int width = sizesInLayout ? slotInteger(*layout, base) : -1;
+    int height = sizesInLayout ? slotInteger(*layout, base + 1) : -1;
     // У редких видов запись хранит действующие размеры, а не заданные:
     // графсхема, табличный и текстовый документ, диаграмма — 50×10, ползунок
     // и индикатор — высоту 1.  Платформа эти умолчания в Form.xml не пишет.
@@ -1281,8 +1316,10 @@ void readDecorationGeometry(const TextNode& node, std::size_t nameIndex, Item* i
 // вложенные записи (контекстное меню, расширенная подсказка) его не сдвигают.
 // Смещения с конца: у группы — 3 и 2, у декорации — 4 и 3, у поля — 6 и 5,
 // у поля с кодом 35 — третье с конца (вертикального в корпусе не встретилось).
+// У кнопки «хвост» занят подсказкой и служебными полями, поэтому её пара
+// читается от имени (см. ниже).
 // 0 — Left/Top, 1 — Center, 2 — Right/Bottom, 3 — Auto (тег не пишется).
-void readElementAlignment(const TextNode& node, Item* item) {
+void readElementAlignment(const TextNode& node, std::size_t nameIndex, Item* item) {
     int horizontalFromEnd = -1;
     int verticalFromEnd = -1;
     if (isGroupCode(item->typeCode)) {
@@ -1296,6 +1333,23 @@ void readElementAlignment(const TextNode& node, Item* item) {
     } else if (item->typeCode == 37) {
         horizontalFromEnd = 6;
         verticalFromEnd = 5;
+    } else if (isButtonCode(item->typeCode) && nameIndex != kNoIndex) {
+        // У кнопки оба поля стоят не в «хвосте», а на фиксированных местах:
+        // горизонтальное — через тридцать шесть полей после имени,
+        // вертикальное — через тридцать семь.  Сверено с выгрузкой: кнопки
+        // «Подписка», «Настроить учётные записи…» и «Настроить отправку SMS»
+        // с `<GroupHorizontalAlign>Right</GroupHorizontalAlign>` дают 2, все
+        // остальные кнопки — 3 (Auto, тег не пишется).
+        const int horizontal = integerChild(node, nameIndex + 36);
+        const int vertical = integerChild(node, nameIndex + 37);
+        if (horizontal >= 0 && horizontal <= 2) {
+            item->groupHorizontalAlign = horizontal;
+        }
+        if (vertical >= 0 && vertical <= 2) {
+            item->groupVerticalAlign = vertical;
+            item->verticalAlign = vertical;
+        }
+        return;
     } else {
         return;
     }
@@ -2002,6 +2056,17 @@ Item parseItem(const TextNode& node, bool column = false) {
         if (visible == 0 || visible == 1) {
             item.visible = visible != 0;
         }
+        // Ширина кнопки — одиннадцатое поле после имени: `<Width>20</Width>`
+        // «Подписки» формы «Новости» и `<Width>3</Width>` «Разбить строку»
+        // формы документа дают 16-е поле записи (имя — пятое).  Пределы ширины
+        // стоят через двадцать девять полей; без них кнопка с выключенной
+        // автомаксимальной шириной оставалась в модели без размера и
+        // расходилась с выгрузкой.
+        const int width = integerChild(node, nameIndex + 11);
+        if (width > 0) {
+            item.widthUnits = width;
+        }
+        readWidthLimits(node, nameIndex + 29, &item);
         // Параметр выполнения команды («Путь к данным» в выгрузке) — поле 4
         // записи кнопки, `.9`: у кнопки общей команды там лежит путь, а не
         // имя команды (`{2,{1},{-5}}` — `Объект.Ref`), у кнопки формы записи
@@ -2376,6 +2441,11 @@ Item parseItem(const TextNode& node, bool column = false) {
         if (integerChild(node, nameIndex + 5) == 1) {
             item.hyperlink = true;
         }
+        // Пределы ширины надписи и картинки — через двадцать одно поле после
+        // имени.  Без них надпись «Отсканируйте QR-код на печатной форме
+        // документа» с `<AutoMaxWidth>false</AutoMaxWidth><MaxWidth>53</MaxWidth>`
+        // выходила за границы, а картинка рядом — нет.
+        readWidthLimits(node, nameIndex + 21, &item);
     }
 
     // Класс элемента: один и тот же тег Form.xml платформа писала разными
@@ -2409,7 +2479,7 @@ Item parseItem(const TextNode& node, bool column = false) {
 
     // Положение элемента в родителе (GroupHorizontalAlign/GroupVerticalAlign)
     // читается с конца записи, поэтому делается после всех свойств.
-    readElementAlignment(node, &item);
+    readElementAlignment(node, nameIndex, &item);
 
     // Картинка элемента — пиктограмма команды или значок поля: запись стоит на
     // своём месте у каждого вида (у подменю — в узле вместе с представлением),

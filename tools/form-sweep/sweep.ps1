@@ -78,7 +78,8 @@ function Read-Model([string]$path) {
 
 $modelCompareProps = @('kind', 'type', 'groupKind', 'fieldKind', 'visible', 'showTitle',
                        'titleLocation', 'representation', 'formKind', 'multiLine',
-                       'textEdit', 'width', 'height', 'caption', 'synonym', 'dataPath')
+                       'textEdit', 'width', 'height', 'maxWidth', 'autoMaxWidth',
+                       'caption', 'synonym', 'dataPath')
 $modelPropTotals = @{}
 $results = New-Object System.Collections.ArrayList
 $index = 0

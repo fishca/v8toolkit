@@ -928,6 +928,13 @@ QString FormView::formModelDump() const {
         int height = -1;
         int hStretch = -1;
         int vStretch = -1;
+        /// Пределы ширины: `<MaxWidth>` (-1 — тега нет) и `<AutoMaxWidth>`
+        /// (-1 — тега нет, 0 — false, 1 — true).  У кнопки и декорации с
+        /// выключенной автомаксимальной шириной `MaxWidth` — единственный
+        /// заданный размер, поэтому без этих столбцов расхождение разборов
+        /// «ширина 3 против ничего» не видно в модели (ADR-0231).
+        int maxWidth = -1;
+        int autoMaxWidth = -1;
         int children = 0;
         int service = 0;
         QString title;
@@ -964,6 +971,9 @@ QString FormView::formModelDump() const {
             row.height = item.heightUnits;
             row.hStretch = item.hasHorizontalStretch ? (item.horizontalStretch ? 1 : 0) : -1;
             row.vStretch = item.hasVerticalStretch ? (item.verticalStretch ? 1 : 0) : -1;
+            row.maxWidth = item.hasMaxWidth ? item.maxWidthUnits : -1;
+            row.autoMaxWidth =
+                item.hasAutoMaxWidth ? (item.autoMaxWidth ? 1 : 0) : -1;
             row.children = int(item.children.size());
             row.service = isServiceItem(item) ? 1 : 0;
             row.title = toQString(item.title);
@@ -983,7 +993,7 @@ QString FormView::formModelDump() const {
     QString text = QStringLiteral(
         "path\tname\tkind\ttype\tgroupKind\tfieldKind\tvisible\tshowTitle\t"
         "titleLocation\trepresentation\tvalueKind\tformKind\tmultiLine\ttextEdit\t"
-        "width\theight\thStretch\tvStretch\t"
+        "width\theight\thStretch\tvStretch\tmaxWidth\tautoMaxWidth\t"
         "children\tservice\ttitle\tsynonym\t"
         "caption\tdataPath\n");
     for (const Row& row : rows) {
@@ -1003,6 +1013,8 @@ QString FormView::formModelDump() const {
                 QString::number(row.height) + QLatin1Char('\t') +
                 QString::number(row.hStretch) + QLatin1Char('\t') +
                 QString::number(row.vStretch) + QLatin1Char('\t') +
+                QString::number(row.maxWidth) + QLatin1Char('\t') +
+                QString::number(row.autoMaxWidth) + QLatin1Char('\t') +
                 QString::number(row.children) + QLatin1Char('\t') +
                 QString::number(row.service) + QLatin1Char('\t') + row.title +
                 QLatin1Char('\t') + row.synonym + QLatin1Char('\t') + row.caption +

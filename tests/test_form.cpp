@@ -3260,6 +3260,154 @@ V8_TEST(form_xml_parses_max_width) {
     CHECK(autoWidth.autoMaxWidth);
 }
 
+// Кнопка: объявленная ширина — одиннадцатое поле после имени, пределы ширины —
+// блок из двух полей через двадцать девять.  Сверено с выгрузкой (ADR-0231):
+// «Подписка» формы «Новости» — `<Width>20</Width>` и `<MaxWidth>25</MaxWidth>`
+// при выключенной автомаксимальной ширине; у «Записать» ширины нет.
+V8_TEST(form_binary_button_declared_width_and_limits) {
+    std::vector<std::u16string> fields(52, u"0");
+    fields[0] = u"31";
+    fields[1] = itemRef(143);
+    fields[5] = u"КомандаПодписка";
+    fields[6] = localized(u"");
+    fields[7] = u"1";
+    fields[8] = u"{3," + std::u16string(kItemGuid) + u"}";
+    fields[10] = u"3";
+    fields[16] = u"20";
+    fields[34] = u"0";
+    fields[35] = u"25";
+    const std::u16string sizedButton = joinSlots(fields);
+
+    std::vector<std::u16string> plainFields = fields;
+    plainFields[5] = u"ФормаЗаписать";
+    plainFields[8] = u"{13," + std::u16string(kItemGuid) + u"}";
+    plainFields[16] = u"0";
+    plainFields[34] = u"1";
+    plainFields[35] = u"0";
+    const std::u16string plainButton = joinSlots(plainFields);
+
+    const std::vector<std::u16string> items = {
+        groupItem(1, u"ГруппаКоманд", 9, u"", {sizedButton, plainButton}),
+    };
+    const std::u16string text = formPayload(4, formHeader(u"", true, 1, items), u"",
+                                            listSection(4, {}), listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 1u);
+    if (form.items.size() != 1u || form.items[0].children.size() != 2u) {
+        return;
+    }
+    const v8::form::Item& sized = form.items[0].children[0];
+    CHECK_EQ(sized.widthUnits, 20);
+    CHECK(sized.hasMaxWidth);
+    CHECK_EQ(sized.maxWidthUnits, 25);
+    CHECK(sized.hasAutoMaxWidth);
+    CHECK(!sized.autoMaxWidth);
+
+    const v8::form::Item& plain = form.items[0].children[1];
+    CHECK_EQ(plain.widthUnits, -1);
+    CHECK(!plain.hasMaxWidth);
+    CHECK(!plain.hasAutoMaxWidth);
+}
+
+// Надпись-декорация: пределы ширины — через двадцать одно поле после имени.
+// «Отсканируйте QR-код на печатной форме документа» обработки «Бизнес-сеть»
+// записан `{12,…}` с 0 и 53 при `<AutoMaxWidth>false</AutoMaxWidth>` и
+// `<MaxWidth>53</MaxWidth>` (ADR-0231).
+V8_TEST(form_binary_decoration_width_limits) {
+    std::vector<std::u16string> fields(36, u"0");
+    fields[0] = u"12";
+    fields[1] = itemRef(24);
+    fields[5] = u"0";
+    fields[6] = u"ДекорацияПодсказкаСканирования";
+    fields[7] = localized(u"Отсканируйте QR-код");
+    fields[8] = localized(u"");
+    fields[21] = u"1";
+    fields[27] = u"0";
+    fields[28] = u"53";
+    fields[32] = u"3";
+    fields[33] = u"3";
+    const std::u16string decoration = joinSlots(fields);
+    const std::u16string text = formPayload(4, formHeader(u"", true, 1, {decoration}), u"",
+                                            listSection(4, {}), listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 1u);
+    if (form.items.size() != 1u) {
+        return;
+    }
+    const v8::form::Item& label = form.items[0];
+    CHECK_EQ(label.widthUnits, -1);
+    CHECK(label.hasMaxWidth);
+    CHECK_EQ(label.maxWidthUnits, 53);
+    CHECK(label.hasAutoMaxWidth);
+    CHECK(!label.autoMaxWidth);
+}
+
+// У флажка первое поле записи `{11,…}` — `<ThreeState>`, а не ширина: в форме
+// «Настройка доступности» справочника «Варианты анализа целевых показателей» у
+// колонки с `<ThreeState>true</ThreeState>` стоит 1, у соседних флажков без
+// тега — 0, и `<Width>` нет ни у одной.  У надписи то же поле — ширина
+// («Ссылка» формы списка «Валют» записана `{11,3,…}` при `<Width>3</Width>`).
+V8_TEST(form_binary_checkbox_first_layout_slot_is_three_state) {
+    const std::u16string checkboxLayout =
+        u"{11,1,{3,4,{0}},{3,4,{0}},0,{1,0},{3,4,{0}},{7,3,0,1,100},0,0,0,2,0}";
+    const std::u16string labelLayout =
+        u"{11,3,{3,4,{0}},{3,4,{0}},0,{1,0},{3,4,{0}},{7,3,0,1,100},0,0,0,2,0}";
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"ДоступностьПоПодразделению", 3, u"", 1, true, {}, u"", {checkboxLayout}),
+        fieldItem(2, u"Ссылка", 1, u"", 1, true, {}, u"", {labelLayout}),
+    };
+    const std::u16string text = formPayload(4, formHeader(u"", true, 1, items), u"",
+                                            listSection(4, {}), listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 2u);
+    if (form.items.size() != 2u) {
+        return;
+    }
+    CHECK_EQ(form.items[0].widthUnits, -1);
+    CHECK(form.items[0].fieldKind == v8::form::FieldKind::CheckBox);
+    CHECK_EQ(form.items[1].widthUnits, 3);
+    CHECK(form.items[1].fieldKind == v8::form::FieldKind::Label);
+}
+
+// Поле-картинка: `{10, <ширина>, <высота>, …}` хранит и пределы размера —
+// `<AutoMaxWidth>false</AutoMaxWidth>` и `<MaxWidth>10</MaxWidth>` у поля
+// «Фото» обработки «Взаимодействие МПЭПД» дают 0 и 10 на 17-м и 18-м полях
+// записи (ADR-0231).
+V8_TEST(form_binary_picture_field_size_limits) {
+    const std::u16string layout =
+        u"{10,8,4,0,0,{4,0,{0},\"\",-1,-1,1,0,\"\"},2,0,1,{1,0},{1,0},{3,4,{0}},"
+        u"{7,3,0,1,100},{0},0,0,{1,0},0,10,0,0,5}";
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"Фото", 4, u"", 0, true, {}, u"АдресФото", {layout}),
+    };
+    const std::u16string text = formPayload(4, formHeader(u"", true, 1, items), u"",
+                                            listSection(4, {}), listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 1u);
+    if (form.items.size() != 1u) {
+        return;
+    }
+    const v8::form::Item& picture = form.items[0];
+    CHECK_EQ(picture.widthUnits, 8);
+    CHECK_EQ(picture.heightUnits, 4);
+    CHECK(picture.hasMaxWidth);
+    CHECK_EQ(picture.maxWidthUnits, 10);
+    CHECK(picture.hasAutoMaxWidth);
+    CHECK(!picture.autoMaxWidth);
+}
+
 V8_TEST(form_xml_parses_choice_list_values) {
     // Форма платформы: подпись варианта лежит в xr:Value/Presentation, а у
     // самого xr:Item стоит пустой xr:Presentation.
