@@ -8421,8 +8421,9 @@ bool MainWindow::updateFormSettingsInDatabase(const QString& objectName,
 
     v8::metadata::FormWriteResult result;
     if (headerChanged) {
-        // Заголовок (поле 10), автозаголовок (9), командная панель (17) и
-        // вертикальная прокрутка (55) — замер ADR-0197.
+        // Заголовок (поле 10), автозаголовок (9) и командная панель (17) —
+        // замер ADR-0197; вертикальная прокрутка — два поля блока из 24 полей
+        // в конце заголовка (ADR-0198).
         v8::metadata::FormHeaderUpdate header;
         header.catalog = objectName.toStdU16String();
         header.form = formName.toStdU16String();

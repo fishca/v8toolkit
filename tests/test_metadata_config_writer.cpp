@@ -13399,8 +13399,8 @@ V8_TEST(metadata_form_header_in_place) {
         update.autoTitle = false;
         update.updateCommandBarLocation = true;
         update.commandBarLocation = 3;
-        // Панель всегда шлёт и прокрутку; у этой формы поле 55 отсутствует, а
-        // значение «авто» писать нечего — правка проходит (ADR-0197).
+        // Панель всегда шлёт и прокрутку; здесь она «авто» — у этой формы
+        // поля блока уже нулевые, и правка проходит (ADR-0197, ADR-0198).
         update.updateVerticalScroll = true;
         update.verticalScroll = 0;
         v8::metadata::FormWriteResult result;
@@ -13426,12 +13426,55 @@ V8_TEST(metadata_form_header_in_place) {
         CHECK(stagedForm.verticalScroll == v8::form::ScrollPolicy::Auto);
     }
     {
-        // Вертикальная прокрутка — поле 55.  У пустой формы, созданной нашим
-        // шаблоном, заголовок короче (52 поля): значение «авто» писать нечего
-        // (отсутствующее поле и так означает «авто»), а ненулевое значение
-        // писатель отклоняет, а не дописывает недостающие поля угаданными.
-        // У форм, записанных платформой, полей 56…66, и правка проходит (замер
-        // ADR-0197).
+        // Вертикальная прокрутка лежит в блоке из 24 полей в конце заголовка,
+        // за 19 и за 9 полей до конца (замер ADR-0198).  У формы, созданной
+        // нашим шаблоном, 52 поля: прокрутка — поля 33 и 43, оба пишутся, как
+        // у платформы; длина записи не меняется.  Прежний писатель искал поле
+        // 55 и отклонял правку такой формы (ADR-0197).
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormHeaderUpdate scroll;
+        scroll.catalog = u"Справочник1";
+        scroll.form = u"Цель";
+        scroll.updateVerticalScroll = true;
+        scroll.verticalScroll = 3;
+        v8::metadata::FormWriteResult result;
+        CHECK(v8::metadata::updateFormHeader(*editor, scroll, &result, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database == nullptr) {
+            return;
+        }
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        v8::form::Form stagedForm;
+        CHECK(parseStagedForm(rows, form.uuid, &stagedForm, &error));
+        CHECK(stagedForm.verticalScroll == v8::form::ScrollPolicy::UseWithoutStretch);
+        v8::metadata::cf::TextNode root;
+        CHECK(parseStagedFormText(rows, form.uuid, &root, &error));
+        const v8::metadata::cf::TextNode* header = root.child(1);
+        CHECK(header != nullptr);
+        if (header != nullptr) {
+            CHECK_EQ(header->children.size(), std::size_t{52});
+            CHECK(header->children[52 - 19].isInteger());
+            CHECK_EQ(header->children[52 - 19].toInteger(), std::int64_t{3});
+            CHECK(header->children[52 - 9].isInteger());
+            CHECK_EQ(header->children[52 - 9].toInteger(), std::int64_t{3});
+        }
+    }
+    {
+        // Прокрутка «авто» возвращает оба поля блока к нулю.  База из
+        // предыдущего блока уже закрыта: писатель открывает файл эксклюзивно.
         const std::unique_ptr<v8::storage::DatabaseEditor> editor =
             v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
         CHECK(editor != nullptr);
@@ -13443,21 +13486,24 @@ V8_TEST(metadata_form_header_in_place) {
         autoScroll.form = u"Цель";
         autoScroll.updateVerticalScroll = true;
         autoScroll.verticalScroll = 0;
-        v8::metadata::FormWriteResult result;
-        CHECK(v8::metadata::updateFormHeader(*editor, autoScroll, &result, &error));
-        editor->discard();
-
-        const std::unique_ptr<v8::storage::DatabaseEditor> scrollEditor =
-            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
-        CHECK(scrollEditor != nullptr);
-        if (scrollEditor == nullptr) {
+        v8::metadata::FormWriteResult autoResult;
+        CHECK(v8::metadata::updateFormHeader(*editor, autoScroll, &autoResult, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database == nullptr) {
             return;
         }
-        autoScroll.verticalScroll = 3;
-        error.clear();
-        CHECK(!v8::metadata::updateFormHeader(*scrollEditor, autoScroll, &result, &error));
-        CHECK(error.find(u"короче измеренной") != std::u16string::npos);
-        scrollEditor->discard();
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        v8::form::Form stagedForm;
+        CHECK(parseStagedForm(rows, form.uuid, &stagedForm, &error));
+        CHECK(stagedForm.verticalScroll == v8::form::ScrollPolicy::Auto);
     }
     {
         // Значения по умолчанию: заголовок снимается, автозаголовок и

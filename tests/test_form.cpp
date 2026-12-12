@@ -311,14 +311,22 @@ std::u16string formHeader(std::u16string_view title, bool autoTitle,
     fields[9] = autoTitle ? u"1" : u"0";
     fields[10] = localized(title);
     fields[17] = number(commandBarLocation);
-    // Прокрутка — поле 55 заголовка (замер ADR-0197).  Поле пишется только
-    // когда оно не по умолчанию, как и у платформы: остальные поля добираются
-    // нулями, а элементы формы идут следом.
-    if (verticalScroll != 0) {
-        fields.resize(56, u"0");
-        fields[55] = number(verticalScroll);
-    }
     fields.insert(fields.end(), items.begin(), items.end());
+    // Блок из 24 полей в конце заголовка (замер ADR-0198): код прокрутки стоит
+    // в нём дважды — за 19 и за 9 полей до конца, остальные поля повторяют
+    // умолчания платформы.  У формы длиной 64 поля это поля 45 и 55, поэтому
+    // прежняя запись «поле 55» совпадала с замером только такой длины.
+    std::vector<std::u16string> trailer(24, u"0");
+    trailer[3] = u"1";
+    trailer[5] = number(verticalScroll);
+    trailer[11] = u"3";
+    trailer[12] = u"3";
+    trailer[15] = number(verticalScroll);
+    trailer[16] = u"100";
+    trailer[17] = u"1";
+    trailer[18] = u"1";
+    trailer[23] = u"1";
+    fields.insert(fields.end(), trailer.begin(), trailer.end());
     return joinSlots(fields);
 }
 
@@ -4148,9 +4156,11 @@ V8_TEST(form_xml_writes_form_events) {
 
 
 
-/// Прокрутка формы в двоичной записи — поле 55 заголовка (замер ADR-0197):
-/// 0 auto, 1 use, 2 useIfNecessary, 3 useWithoutStretch; отсутствие поля —
-/// «авто», как у формы без явного значения.
+/// Прокрутка формы в двоичной записи — два поля блока из 24 полей в конце
+/// заголовка, за 19 и за 9 полей до конца (замер ADR-0198): 0 auto, 1 use,
+/// 2 useIfNecessary, 3 useWithoutStretch.  Читается второе; отсутствие поля —
+/// «авто».  У формы длиной 64 поля это поля 45 и 55, поэтому прежнее «поле 55»
+/// совпадало с замером только такой длины.
 V8_TEST(form_parses_vertical_scroll_field) {
     const std::vector<std::u16string> items = {
         fieldItem(1, u"ПолеВвода", 2, u"Значение", 1, true),
@@ -4176,6 +4186,34 @@ V8_TEST(form_parses_vertical_scroll_field) {
              u"useWithoutStretch");
     CHECK_EQ(v8::form::scrollPolicyCode(v8::form::ScrollPolicy::UseIfNecessary), 2);
     CHECK(v8::form::scrollPolicyFromCode(1) == v8::form::ScrollPolicy::Use);
+
+    // Заголовок из 56 полей: прокрутка — поле 47 (за 9 до конца), а поле 55 —
+    // последнее поле блока, у платформы всегда 1.  Прежний разбор читал его и
+    // показывал «Использовать» у формы с прокруткой «авто» (форма
+    // «КорректировкаПриобретения.ФормаСписка» УТ 11.5.22).
+    std::vector<std::u16string> fields(22, u"0");
+    fields[0] = u"50";
+    fields[9] = u"1";
+    fields[10] = localized(u"");
+    fields[17] = u"1";
+    fields.push_back(fieldItem(1, u"ПолеВвода", 2, u"Значение", 1, true));
+    // Девять полей между элементом и блоком прокрутки — просто заполнитель:
+    // разбор читает блок с конца заголовка.
+    fields.resize(32, u"0");
+    std::vector<std::u16string> trailer(24, u"0");
+    trailer[3] = u"1";
+    trailer[11] = u"3";
+    trailer[12] = u"3";
+    trailer[15] = u"2";
+    trailer[16] = u"100";
+    trailer[17] = u"1";
+    trailer[18] = u"1";
+    trailer[23] = u"1";
+    fields.insert(fields.end(), trailer.begin(), trailer.end());
+    const std::u16string payload =
+        formPayload(4, joinSlots(fields), u"", listSection(4, {}), listSection(0, {}));
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(form.verticalScroll == v8::form::ScrollPolicy::UseIfNecessary);
 }
 
 /// Свойства заголовка управляемой формы в выгрузке (замер ADR-0197):

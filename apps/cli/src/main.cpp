@@ -13328,8 +13328,9 @@ int runFormSetForm(const std::vector<std::string>& args,
 
 /// «v8tool form set-header-db»: свойства заголовка формы прямо в базе —
 /// заголовок (поле 10), автозаголовок (9), положение командной панели (17) и
-/// вертикальная прокрутка (55); номера полей и значения сняты с платформы
-/// 8.3.27 (ADR-0197).
+/// вертикальная прокрутка (блок из 24 полей в конце заголовка, поля 5 и 15
+/// блока); номера полей и значения сняты с платформы 8.3.27
+/// (ADR-0197, ADR-0198).
 int runFormSetHeaderDb(const std::vector<std::string>& args,
                        const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 6 || paths.size() < 6) {

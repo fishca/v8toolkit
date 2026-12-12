@@ -7175,16 +7175,27 @@ bool updateFormHeader(DatabaseEditor& editor, const FormHeaderUpdate& draft,
         setError(error, u"В форме «" + formWanted + u"» нет заголовка");
         return false;
     }
-    // Номер поля заголовка — замер ADR-0197; если запись короче нужного поля,
-    // правка отклоняется, а не дописывается угаданными полями.  Исключение —
-    // прокрутка со значением по умолчанию (`auto`): отсутствующее поле и так
-    // означает «авто», поэтому писать нечего.
-    const bool scrollFieldPresent = header->children.size() > 55;
-    if (draft.updateVerticalScroll && !scrollFieldPresent && draft.verticalScroll != 0) {
-        setError(error, u"Заголовок формы «" + formWanted + u"» короче измеренной "
-                        u"записи: полей " +
-                            numberText(static_cast<std::uint64_t>(header->children.size())) +
-                        u", нужно 56");
+    // Прокрутка формы не лежит в фиксированном поле: заголовок заканчивается
+    // блоком из 24 полей, и код прокрутки стоит в нём дважды — за 19 и за 9
+    // полей до конца (замер ADR-0198 на 24 формах УТ 11.5.22 длиной 52…76 и
+    // на сериализации платформой формы из одной `<VerticalScroll>`).
+    // Платформа пишет оба поля; если блок короче, правка отклоняется, а не
+    // дописывается угаданными полями.  «Авто» (0) у заголовка без блока писать
+    // нечего: отсутствие поля и так означает «авто».
+    const std::size_t headerFields = header->children.size();
+    const TextNode* formatMarker = root.child(0);
+    const bool measuredFormat =
+        formatMarker != nullptr && formatMarker->isInteger() &&
+        formatMarker->toInteger() == 4;
+    const bool scrollFieldsPresent =
+        measuredFormat && headerFields > 23 &&
+        header->children[headerFields - 19].isInteger() &&
+        header->children[headerFields - 9].isInteger();
+    if (draft.updateVerticalScroll && !scrollFieldsPresent && draft.verticalScroll != 0) {
+        setError(error, u"В заголовке формы «" + formWanted +
+                            u"» нет полей прокрутки: полей " +
+                            numberText(static_cast<std::uint64_t>(headerFields)) +
+                            u", нужно хотя бы 24");
         return false;
     }
     std::size_t required = 0;
@@ -7196,9 +7207,6 @@ bool updateFormHeader(DatabaseEditor& editor, const FormHeaderUpdate& draft,
     }
     if (draft.updateCommandBarLocation) {
         required = std::max<std::size_t>(required, 18);
-    }
-    if (draft.updateVerticalScroll && scrollFieldPresent) {
-        required = std::max<std::size_t>(required, 56);
     }
     if (header->children.size() < required) {
         setError(error, u"Заголовок формы «" + formWanted + u"» короче измеренной "
@@ -7221,10 +7229,11 @@ bool updateFormHeader(DatabaseEditor& editor, const FormHeaderUpdate& draft,
     if (draft.updateCommandBarLocation) {
         setIntegerChild(*header, 17, draft.commandBarLocation);
     }
-    // Вертикальная прокрутка — пятьдесят пятое поле, 0…3 (замер ADR-0197);
-    // отсутствующее поле означает «авто» и не дописывается.
-    if (draft.updateVerticalScroll && scrollFieldPresent) {
-        setIntegerChild(*header, 55, draft.verticalScroll);
+    // Вертикальная прокрутка — два поля блока из 24 полей в конце заголовка,
+    // 0…3 (замер ADR-0198); оба пишутся, как у платформы.
+    if (draft.updateVerticalScroll && scrollFieldsPresent) {
+        setIntegerChild(*header, headerFields - 19, draft.verticalScroll);
+        setIntegerChild(*header, headerFields - 9, draft.verticalScroll);
     }
     return writeFormPayload(editor, stagedRows, rows, payloadIndex, root, formUuid,
                             result, error);

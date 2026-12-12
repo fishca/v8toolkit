@@ -2925,7 +2925,8 @@ void FormView::fillPreview() {
     previewContent_->setMinimumHeight(620);
 
     // `<VerticalScroll>` — свойство формы 1С: слова выгрузки 8.3.27 — `auto`,
-    // `use`, `useIfNecessary`, `useWithoutStretch` (замер ADR-0197).  Все они
+    // `use`, `useIfNecessary`, `useWithoutStretch` (замер ADR-0197; позиция
+    // записи — блок из 24 полей в конце заголовка, ADR-0198).  Все они
     // разрешают полосе появляться при необходимости; различие платформы — в
     // растягивании элементов, которого раскладка превью пока не моделирует.
     previewArea_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);

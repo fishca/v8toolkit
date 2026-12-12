@@ -2356,13 +2356,21 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
     // от вида формы, — поэтому ищется по форме записи (замер ADR-0191).
     v8::metadata::readFormEvents(*header, &form->events);
 
-    // Вертикальная прокрутка формы: поле 55 заголовка — 0 auto, 1 use,
-    // 2 useIfNecessary, 3 useWithoutStretch (замер ADR-0197).  Заголовок у
-    // выгруженных форм короче 56 полей не встречался, но отсутствие поля
-    // означает «авто» — так и читается.
-    if (const TextNode* scroll = header->child(55)) {
-        if (scroll->isInteger()) {
-            form->verticalScroll = scrollPolicyFromCode(toInt(scroll->toInteger()));
+    // Вертикальная прокрутка формы — 0 auto, 1 use, 2 useIfNecessary,
+    // 3 useWithoutStretch.  Позиция не фиксированная: заголовок заканчивается
+    // блоком из 24 полей, и код прокрутки стоит в нём дважды — за 19 и за 9
+    // полей до конца (замер ADR-0198: 24 формы УТ 11.5.22 длиной 52…76, форма
+    // из одной `<VerticalScroll>` в сериализации платформы и шаблон пустой
+    // формы).  У формы длиной 64 поля это 45 и 55 — прежнее «поле 55» было
+    // верно только для такой длины.  Читается второе поле: заданное значение
+    // платформа пишет в оба.  Нет поля или оно не число — «авто».  У форм
+    // версии 3 (старая платформа) блок не измерен, поэтому прокрутка у них —
+    // «авто»; поля 9, 10 и 17 у обеих версий на одних местах.
+    if (form->formatVersion >= 4 && header->children.size() > 9) {
+        if (const TextNode* scroll = header->child(header->children.size() - 9)) {
+            if (scroll->isInteger()) {
+                form->verticalScroll = scrollPolicyFromCode(toInt(scroll->toInteger()));
+            }
         }
     }
 
