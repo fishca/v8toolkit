@@ -3980,11 +3980,19 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                 return;
             }
             // Стандартная команда «Справка» на панели не выводится: у
-            // платформы её место занимает кнопка «?» справа, а запись
-            // `ФормаСправка` лишь объявляет команду Help.  Без этого в панели
-            // стояла кнопка с техническим именем «ФормаСправка».  `hasHelp`
-            // не ставим: «?» панель добавляет сама, как у клиента.
+            // платформы её место занимает кнопка «?» справа, а запись лишь
+            // объявляет команду Help.  Имя кнопки зависит от панели: у самой
+            // формы это `ФормаСправка`, у панели таблицы списка —
+            // `СписокСправка`; без правила в панели стояла текстовая кнопка с
+            // техническим именем (ADR-0204, ADR-0207).  `hasHelp` не ставим:
+            // «?» панель добавляет сама, как у клиента.
+            const auto endsWithHelp = [](const std::u16string& text) {
+                constexpr std::u16string_view suffix = u"Справка";
+                return text.size() >= suffix.size() &&
+                       text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+            };
             if (child.title == u"ФормаСправка" || child.name == u"ФормаСправка" ||
+                child.title == u"Справка" || endsWithHelp(child.name) ||
                 child.commandName.find(u"StandardCommand.Help") != std::u16string::npos) {
                 return;
             }
