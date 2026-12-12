@@ -243,6 +243,9 @@ TitleLocation titleLocationOf(const Node* node) {
 
 GroupRepresentation representationOf(const Node* node) {
     const std::u16string value = elementText(node, u"Representation");
+    if (value == u"None") {
+        return GroupRepresentation::None;
+    }
     if (value == u"Strong" || value == u"StrongSeparation") {
         return GroupRepresentation::Strong;
     }
@@ -252,7 +255,12 @@ GroupRepresentation representationOf(const Node* node) {
     if (value == u"Normal" || value == u"NormalSeparation") {
         return GroupRepresentation::Normal;
     }
-    return GroupRepresentation::None;
+    // Тега нет — вид по умолчанию, «слабое» (Weak).  Выгрузка пишет
+    // `<Representation>None</Representation>` и у обычных групп: замер 40 форм
+    // `Documents` УТ 11.5.22 — 624 группы с явным `None` (в двоичной записи 0),
+    // 14 без тега (в записи 2 — «слабое») и 10 с `Normal` (в записи 3); ни одна
+    // группа без тега не пришла с кодом 0 (ADR-0223).
+    return GroupRepresentation::Weak;
 }
 
 std::u16string standardCommandTitle(std::u16string_view command) {

@@ -5858,3 +5858,41 @@ V8_TEST(object_info_standard_attribute_synonyms) {
     v8::form::applyObjectInfo(catalogInfo, &catalog);
     CHECK(catalog.items[0].synonym.empty());
 }
+
+V8_TEST(form_xml_group_representation_default_is_weak) {
+    // Вид группы в выгрузке: тега `<Representation>` нет — «слабое» (Weak),
+    // явный `<Representation>None</Representation>` — «нет», `Normal` —
+    // «обычное».  Замер 40 форм `Documents` УТ 11.5.22: 624 группы с явным
+    // `None` пришли из записи с кодом 0, 14 без тега — с кодом 2, 10 с
+    // `Normal` — с кодом 3; группы без тега ни разу не пришли с кодом 0, значит
+    // умолчание платформы — «слабое», и прежнее «нет» давало 14 строк модели
+    // (ADR-0223).
+    const std::u16string formXml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform"
+      xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <ChildItems>
+        <UsualGroup name="ГруппаПоУмолчанию" id="1"/>
+        <UsualGroup name="ГруппаБезРамки" id="2">
+            <Representation>None</Representation>
+        </UsualGroup>
+        <UsualGroup name="ГруппаОбычная" id="3">
+            <Representation>Normal</Representation>
+        </UsualGroup>
+        <UsualGroup name="ГруппаСильная" id="4">
+            <Representation>Strong</Representation>
+        </UsualGroup>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(formXml, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{4});
+    if (form.items.size() != 4u) {
+        return;
+    }
+    CHECK(form.items[0].representation == v8::form::GroupRepresentation::Weak);
+    CHECK(form.items[1].representation == v8::form::GroupRepresentation::None);
+    CHECK(form.items[2].representation == v8::form::GroupRepresentation::Normal);
+    CHECK(form.items[3].representation == v8::form::GroupRepresentation::Strong);
+}
