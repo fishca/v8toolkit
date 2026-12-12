@@ -218,6 +218,93 @@ V8_TEST(form_layout_row_squeeze_gives_excess_to_last_column) {
     CHECK_EQ(tight[1], 80);
 }
 
+V8_TEST(form_layout_row_separator_follows_1c_conditions) {
+    using namespace v8::formui::layout;
+    // Замер клиента 8.3.27: в окне 981 px колонки шапки формы документа ужаты
+    // (379 и 333 px при ширинах по содержимому 379 и 431), и между ними стоит
+    // пунктир на 383 от левого края ряда — 4 px после правого края левой
+    // колонки.  В окне 1400 px колонки занимают свою ширину и линии нет
+    // (ADR-0205).
+    const std::vector<int> separatorAt383{383};
+    const std::vector<int> separatorsAt304And610{304, 610};
+    CHECK(rowSeparators({379, 333}, {379, 431}, {3, 3}, {true, true}, kColumnGap, 718) ==
+          separatorAt383);
+    CHECK(rowSeparators({379, 431}, {379, 431}, {3, 3}, {true, true}, kColumnGap, 900).empty());
+
+    // Высота не меньше двух строк: поле и однострочная группа линию не дают.
+    CHECK(rowSeparators({379, 333}, {379, 431}, {1, 3}, {true, true}, kColumnGap, 718).empty());
+    CHECK(rowSeparators({379, 333}, {379, 431}, {2, 2}, {true, true}, kColumnGap, 718) ==
+          separatorAt383);
+
+    // Не растягивающийся элемент разделять нечем.
+    CHECK(rowSeparators({379, 333}, {379, 431}, {3, 3}, {false, true}, kColumnGap, 718).empty());
+
+    // В ряду из трёх ужатых колонок линий две — каждая между соседями.
+    CHECK(rowSeparators({300, 300, 300}, {400, 400, 400}, {3, 3, 3}, {true, true, true},
+                        kColumnGap, 700) == separatorsAt304And610);
+
+    // Зазор уже 4 px: разделитель некуда поставить.
+    CHECK(rowSeparators({379, 333}, {379, 431}, {3, 3}, {true, true}, 2, 718).empty());
+}
+
+V8_TEST(form_layout_stretches_in_row_is_platform_auto) {
+    using namespace v8::formui::layout;
+    // Колонки шапки формы документа не имеют `<HorizontalStretch>` вовсе, а
+    // клиент растягивает их на всю ширину страницы: «Авто» у группы значит
+    // «растягиваться».
+    v8::form::Item group = item(v8::form::ItemType::Group);
+    CHECK(stretchesInRow(group));
+    group.hasHorizontalStretch = true;
+    group.horizontalStretch = false;
+    CHECK(!stretchesInRow(group));
+    group.horizontalStretch = true;
+    group.widthUnits = 20;
+    CHECK(stretchesInRow(group));
+
+    // У поля «Авто» — по содержимому, растяжение только по тегу.
+    const v8::form::Item field = item(v8::form::ItemType::Field);
+    CHECK(!stretchesInRow(field));
+
+    // Группа колонок таблицы — не обычная группа: её ширину задаёт таблица.
+    v8::form::Item columnGroup = item(v8::form::ItemType::Group);
+    columnGroup.groupKind = 2;
+    CHECK(!stretchesInRow(columnGroup));
+}
+
+V8_TEST(form_layout_item_row_count) {
+    using namespace v8::formui::layout;
+    v8::form::Item field = item(v8::form::ItemType::Field);
+    CHECK_EQ(itemRowCount(field), 1);
+    CHECK_EQ(itemRowCount(item(v8::form::ItemType::Table)), 2);
+    CHECK_EQ(itemRowCount(item(v8::form::ItemType::Decoration)), 1);
+
+    // Вертикальная группа складывает строки детей, горизонтальная берёт
+    // максимум, вложенность считается рекурсивно.
+    v8::form::Item vertical = item(v8::form::ItemType::Group);
+    vertical.orientation = 0;
+    vertical.children = {field, field, field};
+    CHECK_EQ(itemRowCount(vertical), 3);
+
+    v8::form::Item horizontal = item(v8::form::ItemType::Group);
+    horizontal.orientation = 1;
+    horizontal.groupMode = 2;
+    horizontal.children = {field, field, field};
+    CHECK_EQ(itemRowCount(horizontal), 1);
+
+    v8::form::Item mixed = item(v8::form::ItemType::Group);
+    mixed.orientation = 0;
+    mixed.children = {horizontal, vertical};
+    CHECK_EQ(itemRowCount(mixed), 4);
+
+    // Скрытые дети места не занимают.
+    v8::form::Item hiddenField = field;
+    hiddenField.visible = false;
+    v8::form::Item oneVisible = item(v8::form::ItemType::Group);
+    oneVisible.orientation = 0;
+    oneVisible.children = {hiddenField, field};
+    CHECK_EQ(itemRowCount(oneVisible), 1);
+}
+
 V8_TEST(form_layout_page_geometry_matches_client) {
     // Ширина содержимого страницы — 718 px: у клиента 8.3.27 лист формы
     // 224…960, поля страницы 232…950 (ADR-0154).  Зазор между колонками-

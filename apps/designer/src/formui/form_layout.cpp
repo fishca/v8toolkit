@@ -131,6 +131,90 @@ int verticalWeight(const v8::form::Item& item) {
     return item.heightUnits > 0 ? std::clamp(item.heightUnits, 1, 200) : 1;
 }
 
+bool stretchesInRow(const v8::form::Item& item) {
+    if (item.hasHorizontalStretch) {
+        return item.horizontalStretch;
+    }
+    // «Авто» у обычной группы — растягиваться: колонки шапки формы документа
+    // тега не имеют (`<Group>Vertical</Group>` и больше ничего), а клиент
+    // растягивает их на всю ширину страницы.
+    return item.type == v8::form::ItemType::Group && item.groupKind != 2;
+}
+
+int itemRowCount(const v8::form::Item& item) {
+    if (item.type == v8::form::ItemType::Table) {
+        return 2;
+    }
+    if (item.type != v8::form::ItemType::Group) {
+        return 1;
+    }
+    // Группа страниц (`<Pages>`) и полоса контекста занимают больше строки.
+    if (item.groupKind == 3 || item.groupKind == 8 || item.groupKind == 9) {
+        return 2;
+    }
+    const bool horizontal = isHorizontal(item);
+    int rows = 0;
+    for (const v8::form::Item& child : item.children) {
+        if (!child.visible) {
+            continue;
+        }
+        const int childRows = itemRowCount(child);
+        rows = horizontal ? std::max(rows, childRows) : rows + childRows;
+    }
+    return rows;
+}
+
+std::vector<int> rowSeparators(const std::vector<int>& widths,
+                               const std::vector<int>& preferred,
+                               const std::vector<int>& rows,
+                               const std::vector<bool>& stretch, int spacing,
+                               int available) {
+    std::vector<int> result;
+    if (widths.size() < 2 || preferred.size() != widths.size() ||
+        rows.size() != widths.size() || stretch.size() != widths.size()) {
+        return result;
+    }
+    // Линия рисуется в зазоре ряда: у платформы он 6 px, меньше 4 px некуда
+    // поставить разделитель.
+    if (spacing < 4) {
+        return result;
+    }
+    // Ряд, который помещается в контейнер целиком, раскладка не сжимает:
+    // колонки стоят по своей ширине, делить и растягивать нечего.  Условие
+    // «ширина меньше максимальной» из справки у группы с «Авто»
+    // (неограниченной максимальной шириной) выполняется ровно тогда, когда
+    // ряд пришлось ужать.
+    int needed = int(widths.size() - 1) * spacing;
+    for (const int value : preferred) {
+        needed += value;
+    }
+    bool squeezed = false;
+    if (available > 0) {
+        squeezed = needed > available;
+    } else {
+        // Ширина контейнера неизвестна (ряд внутри группы без растяжения):
+        // сжимала ли раскладка колонки, видно по выделенным ширинам.
+        for (std::size_t index = 0; index < widths.size(); ++index) {
+            if (widths[index] < preferred[index]) {
+                squeezed = true;
+                break;
+            }
+        }
+    }
+    if (!squeezed) {
+        return result;
+    }
+    int leftEdge = 0;
+    for (std::size_t index = 0; index < widths.size(); ++index) {
+        if (index > 0 && stretch[index - 1] && stretch[index] && rows[index - 1] >= 2 &&
+            rows[index] >= 2) {
+            result.push_back(leftEdge - spacing + kSeparatorOffset);
+        }
+        leftEdge += widths[index] + spacing;
+    }
+    return result;
+}
+
 bool dropsDownList(const v8::form::Item& item, v8::form::ValueKind kind) {
     if (item.listChoiceMode) {
         return true;

@@ -401,24 +401,24 @@ int descendantCount(const v8::form::Item& item) {
     return count;
 }
 
-/// Ряд формы с вертикальным пунктиром между колонками-группами.  Клиент
-/// 8.3.27 рисует линию штрихами 4/2 px на границе левой и правой колонок
-/// шапки (x = 615 при листе 224…960, то есть 383 px от левого края содержимого
-/// и 4 px после правого края левой колонки) цветом #DCDCDC, а не цветом рамки
-/// поля.  В `Form.xml` такого элемента нет — линию рисует раскладка
-/// (ADR-0154, ADR-0161).
+/// Ряд формы с вертикальными пунктирами между элементами.  Клиент 8.3.27
+/// рисует линию штрихами 4/2 px в зазоре между соседними растягиваемыми
+/// элементами (x = 615 при листе 224…960, то есть 4 px после правого края
+/// левой колонки) цветом #DCDCDC, а не цветом рамки поля.  В `Form.xml`
+/// такого элемента нет — разделители строит раскладка по правилам справки
+/// ИТС, их может быть несколько в одном ряду (ADR-0154, ADR-0161, ADR-0205).
 class FormRow final : public QWidget {
 public:
     explicit FormRow(QWidget* parent) : QWidget(parent) {}
 
-    void setColumnSeparator(int x) {
-        separatorX_ = x;
+    void setColumnSeparators(std::vector<int> positions) {
+        separators_ = std::move(positions);
         update();
     }
 
 protected:
     void paintEvent(QPaintEvent*) override {
-        if (separatorX_ < 0) {
+        if (separators_.empty()) {
             return;
         }
         QPainter painter(this);
@@ -426,11 +426,13 @@ protected:
         pen.setStyle(Qt::CustomDashLine);
         pen.setDashPattern({4.0, 2.0});
         painter.setPen(pen);
-        painter.drawLine(separatorX_, 0, separatorX_, height() - 1);
+        for (const int x : separators_) {
+            painter.drawLine(x, 0, x, height() - 1);
+        }
     }
 
 private:
-    int separatorX_ = -1;
+    std::vector<int> separators_;
 };
 
 /// Рамка вокруг выбранного в дереве элемента.  Отдельный прозрачный виджет
@@ -3492,18 +3494,28 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
         for (const v8::form::Item* child : children) {
             minimums.push_back(minimumItemWidth(*child, savedRowCaption));
         }
+        // Разделители строит раскладка: условия справки ИТС «Разделители
+        // элементов» — оба элемента растягиваются, высота каждого не меньше
+        // двух строк, ширина каждого больше минимальной и меньше максимальной.
+        // Замер 8.3.27 (ADR-0205): у формы документа линия есть в окне 981 px,
+        // где колонки шапки ужаты до 379 и 333 px, и её нет в окне 1400 px, где
+        // они стоят по своей максимальной ширине.
+        const std::vector<int> preferredWidths = widths;
         squeezeRow(widths, minimums, contentWidth_, spacing);
-        // Пунктир на границе колонок-групп: у клиента 8.3.27 он стоит только
-        // между столбцами (левая колонка шапки — столбец, правая — тоже), а у
-        // ряда из полей и у подвала с горизонтальной группой его нет.
-        const bool columnSeparator =
-            children.size() > 1 &&
-            std::all_of(children.begin(), children.end(), [](const v8::form::Item* child) {
-                return child->type == v8::form::ItemType::Group &&
-                       !v8::formui::layout::isHorizontal(*child);
-            });
-        if (columnSeparator) {
-            row->setColumnSeparator(widths[0] + 4);
+        {
+            std::vector<int> rows;
+            std::vector<bool> stretch;
+            rows.reserve(children.size());
+            stretch.reserve(children.size());
+            for (const v8::form::Item* child : children) {
+                rows.push_back(v8::formui::layout::itemRowCount(*child));
+                stretch.push_back(v8::formui::layout::stretchesInRow(*child));
+            }
+            std::vector<int> separators = v8::formui::layout::rowSeparators(
+                widths, preferredWidths, rows, stretch, spacing, contentWidth_);
+            if (!separators.empty()) {
+                row->setColumnSeparators(std::move(separators));
+            }
         }
 
         firstField = true;
