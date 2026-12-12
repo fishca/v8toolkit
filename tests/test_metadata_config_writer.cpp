@@ -13354,3 +13354,165 @@ V8_TEST(metadata_form_command_source_requires_button_group) {
         CHECK(editor->save(&error));
     }
 }
+
+/// Свойства заголовка формы в двоичной записи (`form set-header-db`, замер
+/// ADR-0197): заголовок — поле 10, автозаголовок — 9, командная панель — 17,
+/// вертикальная прокрутка — 55.  Пишутся в CONFIGSAVE и читаются обратно тем
+/// же разборщиком формы, что у `cf form`.
+V8_TEST(metadata_form_header_in_place) {
+    TempFile file("form-header");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        // Собственный заголовок, выключенный автозаголовок и командная
+        // панель снизу — поля 10, 9 и 17.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormHeaderUpdate update;
+        update.catalog = u"Справочник1";
+        update.form = u"Цель";
+        update.updateTitle = true;
+        update.title = u"Заголовок формы";
+        update.updateAutoTitle = true;
+        update.autoTitle = false;
+        update.updateCommandBarLocation = true;
+        update.commandBarLocation = 3;
+        // Панель всегда шлёт и прокрутку; у этой формы поле 55 отсутствует, а
+        // значение «авто» писать нечего — правка проходит (ADR-0197).
+        update.updateVerticalScroll = true;
+        update.verticalScroll = 0;
+        v8::metadata::FormWriteResult result;
+        CHECK(v8::metadata::updateFormHeader(*editor, update, &result, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database == nullptr) {
+            return;
+        }
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        v8::form::Form stagedForm;
+        CHECK(parseStagedForm(rows, form.uuid, &stagedForm, &error));
+        CHECK_EQ(stagedForm.title, u"Заголовок формы");
+        CHECK(!stagedForm.autoTitle);
+        CHECK_EQ(stagedForm.commandBarLocation, 3);
+        CHECK(stagedForm.verticalScroll == v8::form::ScrollPolicy::Auto);
+    }
+    {
+        // Вертикальная прокрутка — поле 55.  У пустой формы, созданной нашим
+        // шаблоном, заголовок короче (52 поля): значение «авто» писать нечего
+        // (отсутствующее поле и так означает «авто»), а ненулевое значение
+        // писатель отклоняет, а не дописывает недостающие поля угаданными.
+        // У форм, записанных платформой, полей 56…66, и правка проходит (замер
+        // ADR-0197).
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormHeaderUpdate autoScroll;
+        autoScroll.catalog = u"Справочник1";
+        autoScroll.form = u"Цель";
+        autoScroll.updateVerticalScroll = true;
+        autoScroll.verticalScroll = 0;
+        v8::metadata::FormWriteResult result;
+        CHECK(v8::metadata::updateFormHeader(*editor, autoScroll, &result, &error));
+        editor->discard();
+
+        const std::unique_ptr<v8::storage::DatabaseEditor> scrollEditor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(scrollEditor != nullptr);
+        if (scrollEditor == nullptr) {
+            return;
+        }
+        autoScroll.verticalScroll = 3;
+        error.clear();
+        CHECK(!v8::metadata::updateFormHeader(*scrollEditor, autoScroll, &result, &error));
+        CHECK(error.find(u"короче измеренной") != std::u16string::npos);
+        scrollEditor->discard();
+    }
+    {
+        // Значения по умолчанию: заголовок снимается, автозаголовок и
+        // командная панель возвращаются к платформенным.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormHeaderUpdate update;
+        update.catalog = u"Справочник1";
+        update.form = u"Цель";
+        update.updateTitle = true;
+        update.updateAutoTitle = true;
+        update.autoTitle = true;
+        update.updateCommandBarLocation = true;
+        update.commandBarLocation = 1;
+        update.updateVerticalScroll = true;
+        update.verticalScroll = 0;
+        v8::metadata::FormWriteResult result;
+        CHECK(v8::metadata::updateFormHeader(*editor, update, &result, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        if (database == nullptr) {
+            return;
+        }
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        v8::form::Form stagedForm;
+        CHECK(parseStagedForm(rows, form.uuid, &stagedForm, &error));
+        CHECK(stagedForm.title.empty());
+        CHECK(stagedForm.autoTitle);
+        CHECK_EQ(stagedForm.commandBarLocation, 1);
+    }
+    {
+        // Без свойств правка отклоняется, а не пишет пустую запись.
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormHeaderUpdate update;
+        update.catalog = u"Справочник1";
+        update.form = u"Цель";
+        v8::metadata::FormWriteResult result;
+        error.clear();
+        CHECK(!v8::metadata::updateFormHeader(*editor, update, &result, &error));
+        CHECK(error.find(u"Не указаны свойства заголовка") != std::u16string::npos);
+        editor->discard();
+    }
+}

@@ -32,6 +32,7 @@ class QTreeWidget;
 class QTreeWidgetItem;
 
 namespace v8::form {
+struct Form;
 struct Item;
 struct ObjectInfo;
 }
@@ -98,6 +99,16 @@ public:
     /// `--form-save`): smoke-проверка записи событий из конструктора (ADR-0195).
     bool setOpenFormEvent(const QString& item, const QString& event,
                           const QString& handler, bool save);
+    /// Правит свойство заголовка открытой формы тем же путём, что ввод в
+    /// панели свойств, и с `save` пишет форму (`--form-header` +
+    /// `--form-save`): smoke-проверка правки заголовка из конструктора
+    /// (ADR-0197).  Поля: «Заголовок», «Автозаголовок», «Командная панель»
+    /// (нет/авто/сверху/снизу), «Прокрутка» (авто/использовать/при
+    /// необходимости/без растягивания).
+    bool setOpenFormHeader(const QString& field, const QString& value, bool save);
+    /// Сохраняет открытую форму тем же путём, что кнопка «Сохранить» панели:
+    /// пишет изменённые свойства заголовка и события (ADR-0197).
+    bool saveOpenForm();
     /// Переключает страницу формы в открытой вкладке (`--form-page`): у форм
     /// из `.1CD` страницы тоже есть, а снимки вкладок нужны для сверки с 1С.
     bool selectOpenFormPage(int index);
@@ -604,13 +615,14 @@ private:
     bool updateFormItemInDatabase(const QString& objectName, const QString& formName,
                                   const v8::form::Item& item, bool eventsChanged,
                                   QString* error);
-    /// Сохранение событий самой формы из панели свойств (ADR-0196): набор
-    /// заменяется целиком, заготовки процедур дописываются в модуль формы.
-    /// Общая запись — staged-конфигурация, применение без платформы и
-    /// перечитывание открытой вкладки.
-    bool updateFormEventsInDatabase(const QString& objectName, const QString& formName,
-                                    const std::vector<v8::metadata::FormEventBinding>& events,
-                                    QString* error);
+    /// Сохранение свойств заголовка формы и/или событий самой формы из панели
+    /// свойств (ADR-0197): обе записи лежат в заголовке двоичной формы, поэтому
+    /// пишутся одной стадией и одним применением конфигурации.  События
+    /// заменяются целиком, заготовки процедур дописываются в модуль формы
+    /// (ADR-0196).
+    bool updateFormSettingsInDatabase(const QString& objectName, const QString& formName,
+                                      const v8::form::Form& form, bool headerChanged,
+                                      bool eventsChanged, QString* error);
     void removeFieldFromFormInDatabase(const QString& objectName, const QString& formName);
     void moveFieldInFormInDatabase(const QString& objectName, const QString& formName,
                                    bool up);

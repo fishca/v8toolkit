@@ -1870,6 +1870,37 @@ bool updateFormEvents(v8::storage::DatabaseEditor& editor,
                       std::u16string* error);
 
 
+/// Правка свойств заголовка формы в двоичной записи (`form set-header-db`):
+/// заголовок (десятое поле заголовка, локализованная строка), автозаголовок
+/// (девятое поле, 0/1), положение командной панели (семнадцатое, 0 — нет,
+/// 1 — авто, 2 — сверху, 3 — снизу) и вертикальная прокрутка (пятьдесят пятое,
+/// 0 — авто, 1 — использовать, 2 — при необходимости, 3 — без растягивания) —
+/// замер ADR-0197 на платформе 8.3.27.  Заголовок короче нужного поля
+/// отклоняется: у выгруженных форм он длиннее пятидесяти пяти полей, а
+/// дописывать недостающие поля догадкой нельзя.  Исключение — прокрутка со
+/// значением «авто»: отсутствующее поле 55 и так означает «авто», поэтому
+/// такая правка ничего не пишет (так правятся формы, созданные шаблоном
+/// `addEmptyForm` с заголовком из 52 полей).
+struct FormHeaderUpdate {
+    std::u16string catalog;
+    std::u16string form;
+    bool updateTitle = false;
+    /// Пустая строка снимает собственный заголовок — платформа пишет `{1,0}`.
+    std::u16string title;
+    bool updateAutoTitle = false;
+    bool autoTitle = true;
+    bool updateCommandBarLocation = false;
+    int commandBarLocation = 1;
+    bool updateVerticalScroll = false;
+    /// Номера значений — как у `v8::form::scrollPolicyCode`.
+    int verticalScroll = 0;
+};
+
+bool updateFormHeader(v8::storage::DatabaseEditor& editor,
+                      const FormHeaderUpdate& draft, FormWriteResult* result,
+                      std::u16string* error);
+
+
 /// Модуль формы в двоичной записи: текст лежит третьим элементом корня, после
 /// заголовка, и совпадает с `Ext/Form/Module.bsl` XML-выгрузки символ в символ
 /// (BOM в файле выгрузки — не часть текста; строки — CRLF, замер ADR-0193).

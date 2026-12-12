@@ -451,7 +451,7 @@ void writeLocalizedTag(Node& item, const std::u16string& tag,
     Node* existing = item.childLocal(tag);
     if (value.empty()) {
         if (existing != nullptr) {
-            item.removeChild(existing);
+            removeIfPresent(item, tag);
         }
         return;
     }
@@ -512,6 +512,26 @@ Node* findAnchor(Node& item, std::initializer_list<std::u16string_view> names) {
         }
     }
     return nullptr;
+}
+
+/// Последний из присутствующих детей с указанными именами.  По нему видно,
+/// куда поставить новый тег заголовка формы: порядок тегов в выгрузке
+/// платформы фиксирован (замер ADR-0197), а не все они в файле есть.
+Node* lastOf(Node& item, std::initializer_list<std::u16string_view> names) {
+    Node* found = nullptr;
+    std::size_t foundIndex = 0;
+    for (const std::u16string_view name : names) {
+        Node* node = item.childLocal(name);
+        if (node == nullptr) {
+            continue;
+        }
+        const std::size_t index = childIndex(item, node);
+        if (found == nullptr || index > foundIndex) {
+            found = node;
+            foundIndex = index;
+        }
+    }
+    return found;
 }
 
 /// Слова платформенной выгрузки для свойств обычной группы — замер 8.3.27
@@ -1077,12 +1097,122 @@ bool saveFormItemProperties(const std::filesystem::path& path,
     return saveDocument(path, document, out);
 }
 
-bool saveFormEvents(const std::filesystem::path& path,
-                    const std::vector<EventBinding>& events,
-                    const std::vector<std::u16string>& removeEvents,
-                    bool clearEvents,
-                    FormSaveResult* result,
-                    bool createHandlers) {
+namespace {
+
+/// Шаг отступа строки: белое поле после последнего перевода строки.  У
+/// платформенной выгрузки это табуляция, у проекта EDT — пробелы.
+std::u16string indentUnitOf(const std::u16string& lineIndent) {
+    const std::size_t pos = lineIndent.find_last_of(u'\n');
+    return pos == std::u16string::npos ? std::u16string() : lineIndent.substr(pos + 1);
+}
+
+/// Текстовый узел-отступ.  CR из CRLF-файла выкидывается: свежий узел
+/// сериализуется с экранированием, и `&#13;` испортил бы выгрузку (так же
+/// поступает `writeEvents`, ADR-0191).
+std::unique_ptr<Node> indentText(const std::u16string& value) {
+    if (value.empty()) {
+        return nullptr;
+    }
+    std::u16string text = value;
+    text.erase(std::remove(text.begin(), text.end(), u'\r'), text.end());
+    auto node = std::make_unique<Node>(NodeKind::Text);
+    node->setValue(std::move(text));
+    return node;
+}
+
+/// Отступ строки нового тега заголовка: у соседа после `anchor`, иначе —
+/// первого пробельного узла корня (пусто у формы, записанной в одну строку).
+std::u16string headerLineIndent(Node& root, Node* anchor) {
+    if (anchor != nullptr) {
+        const std::size_t index = childIndex(root, anchor);
+        if (index + 1 < root.children().size() &&
+            isWhitespaceText(root.children()[index + 1].get())) {
+            return root.children()[index + 1]->value();
+        }
+    }
+    for (const auto& child : root.children()) {
+        if (isWhitespaceText(child.get())) {
+            return child->value();
+        }
+        if (child->isElement()) {
+            break;
+        }
+    }
+    return {};
+}
+
+/// Вставляет тег заголовка после `anchor` (пусто — перед первым элементом),
+/// заводя перевод строки за тегом: выгрузка остаётся построчной.
+Node& insertHeaderTag(Node& root, const std::u16string& tag, Node* anchor,
+                      const std::u16string& lineIndent) {
+    std::size_t at = anchor != nullptr ? childIndex(root, anchor) + 1 : 0;
+    if (at < root.children().size() && isWhitespaceText(root.children()[at].get())) {
+        ++at;
+    }
+    Node& element = root.insertElement(at, tag);
+    if (auto indent = indentText(lineIndent)) {
+        root.insertChild(at + 1, std::move(indent));
+    }
+    return element;
+}
+
+/// `<Title>` заголовка формы: локализованное значение в структуре платформы
+/// (`<Title><v8:item><v8:lang>ru</v8:lang><v8:content>…`), с отступами
+/// соседних строк.
+void fillLocalizedHeaderTag(Node& element, std::u16string_view value,
+                            const std::u16string& lineIndent) {
+    const std::u16string unit = indentUnitOf(lineIndent);
+    const std::u16string inner = lineIndent + unit;
+    const std::u16string innerContent = inner + unit;
+    if (auto indent = indentText(inner)) {
+        element.appendChild(std::move(indent));
+    }
+    Node& item = element.appendElement(u"v8:item");
+    if (auto indent = indentText(innerContent)) {
+        item.appendChild(std::move(indent));
+    }
+    Node& lang = item.appendElement(u"v8:lang");
+    lang.appendText(u"ru");
+    if (auto indent = indentText(innerContent)) {
+        item.appendChild(std::move(indent));
+    }
+    Node& content = item.appendElement(u"v8:content");
+    content.appendText(std::u16string(value));
+    if (auto indent = indentText(inner)) {
+        item.appendChild(std::move(indent));
+    }
+    // Закрывающий тег стоит на строке с отступом самого заголовка.
+    if (auto indent = indentText(lineIndent)) {
+        element.appendChild(std::move(indent));
+    }
+}
+
+/// Тег заголовка с текстовым значением: существующий правится на месте,
+/// отсутствующий вставляется за `anchor`, пустое значение снимает тег — так
+/// платформа обходится со значениями по умолчанию (замер ADR-0197).
+void writeHeaderValue(Node& root, const std::u16string& tag,
+                      const std::u16string& value, Node* anchor) {
+    if (value.empty()) {
+        removeIfPresent(root, tag);
+        return;
+    }
+    if (Node* existing = root.childLocal(tag)) {
+        existing->setTextContent(value);
+        return;
+    }
+    Node& element = insertHeaderTag(root, tag, anchor, headerLineIndent(root, anchor));
+    element.appendText(value);
+}
+
+}  // namespace
+
+bool saveFormSettings(const std::filesystem::path& path,
+                      const FormHeaderEdit& header,
+                      const std::vector<EventBinding>& events,
+                      const std::vector<std::u16string>& removeEvents,
+                      bool clearEvents,
+                      FormSaveResult* result,
+                      bool createHandlers) {
     FormSaveResult local;
     FormSaveResult* out = result != nullptr ? result : &local;
     *out = FormSaveResult();
@@ -1096,13 +1226,78 @@ bool saveFormEvents(const std::filesystem::path& path,
         out->error = "в файле нет корневого элемента Form";
         return false;
     }
-    if (createHandlers && !writeFormHandlers(path, u"Form", events, out)) {
+
+    const bool writeEventSet = clearEvents || !events.empty() || !removeEvents.empty();
+    if (writeEventSet && createHandlers &&
+        !writeFormHandlers(path, u"Form", events, out)) {
         return false;
     }
+
+    // Порядок тегов заголовка в выгрузке платформы: Title, Width,
+    // WindowOpeningMode, AutoTitle, CommandBarLocation, VerticalScroll
+    // (замер ADR-0197), поэтому каждый новый тег встаёт за последним
+    // присутствующим из предыдущих.
+    if (header.updateTitle) {
+        Node* titleNode = root->childLocal(u"Title");
+        if (header.title.empty()) {
+            removeIfPresent(*root, u"Title");
+        } else if (titleNode == nullptr) {
+            const std::u16string lineIndent = headerLineIndent(*root, nullptr);
+            titleNode = &insertHeaderTag(*root, u"Title", nullptr, lineIndent);
+            fillLocalizedHeaderTag(*titleNode, header.title, lineIndent);
+        } else {
+            writeLocalizedTag(*root, u"Title", header.title, nullptr);
+        }
+    }
+    if (header.updateAutoTitle) {
+        // Автозаголовок идёт после WindowOpeningMode, поэтому якорь — самый
+        // поздний из уже стоящих тегов этой группы, а не только Title.
+        writeHeaderValue(*root, u"AutoTitle",
+                         header.autoTitle ? std::u16string() : u"false",
+                         lastOf(*root, {u"Title", u"Width", u"WindowOpeningMode"}));
+    }
+    if (header.updateCommandBarLocation) {
+        // Для «Авто» платформа тег не пишет — его снимает пустое значение.
+        writeHeaderValue(*root, u"CommandBarLocation",
+                         commandBarLocationWord(header.commandBarLocation),
+                         lastOf(*root, {u"Title", u"Width", u"WindowOpeningMode",
+                                        u"AutoTitle"}));
+    }
+    if (header.updateVerticalScroll) {
+        // Тег отсутствует для `auto` — как в выгрузке платформы (замер
+        // ADR-0197); остальные значения пишутся словом выгрузки.
+        const std::u16string word = header.verticalScroll == ScrollPolicy::Auto
+                                        ? std::u16string()
+                                        : scrollPolicyWord(header.verticalScroll);
+        writeHeaderValue(*root, u"VerticalScroll", word,
+                         lastOf(*root, {u"Title", u"Width", u"WindowOpeningMode",
+                                        u"AutoTitle", u"CommandBarLocation"}));
+    }
+
     // Блок событий формы стоит между `<AutoCommandBar>` и `<ChildItems>`;
     // `writeEvents` ставит его перед `<ChildItems>` — то же место (ADR-0191).
-    writeEvents(*root, events, removeEvents, clearEvents);
+    if (writeEventSet) {
+        writeEvents(*root, events, removeEvents, clearEvents);
+    }
+
     return saveDocument(path, document, out);
+}
+
+bool saveFormHeaderProperties(const std::filesystem::path& path,
+                              const FormHeaderEdit& edit,
+                              FormSaveResult* result) {
+    return saveFormSettings(path, edit, {}, {}, false, result, false);
+}
+
+bool saveFormEvents(const std::filesystem::path& path,
+                    const std::vector<EventBinding>& events,
+                    const std::vector<std::u16string>& removeEvents,
+                    bool clearEvents,
+                    FormSaveResult* result,
+                    bool createHandlers) {
+    FormHeaderEdit header;
+    return saveFormSettings(path, header, events, removeEvents, clearEvents, result,
+                            createHandlers);
 }
 
 bool addInputField(const std::filesystem::path& path,

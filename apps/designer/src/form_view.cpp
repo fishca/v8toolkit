@@ -1370,7 +1370,7 @@ QVector<ObjectInspectorEvent> FormView::inspectorFormEvents() const {
     QVector<ObjectInspectorEvent> events;
     const bool xmlSource =
         elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
-    const bool writable = xmlSource || saveFormEventsHandler_ != nullptr;
+    const bool writable = xmlSource || saveFormSettingsHandler_ != nullptr;
     // Назначенные обработчики идут в порядке записи формы, свободные — в
     // порядке таблицы замеров (ADR-0196).
     for (const v8::form::EventBinding& binding : v8::form::formEventsForPanel(form_)) {
@@ -1406,39 +1406,90 @@ void FormView::updateFormInspector() {
         property.textValue = value;
         properties.push_back(std::move(property));
     };
+    const auto textProperty = [&properties](const QString& key, const QString& label,
+                                            const QString& category,
+                                            const QString& value,
+                                            const QString& description,
+                                            bool enabled) {
+        ObjectInspectorProperty property;
+        property.key = key;
+        property.label = label;
+        property.category = category;
+        property.description = description;
+        property.kind = ObjectInspectorProperty::Kind::Text;
+        property.textValue = value;
+        property.enabled = enabled;
+        properties.push_back(std::move(property));
+    };
+    const auto boolProperty = [&properties](const QString& key, const QString& label,
+                                            const QString& category, bool value,
+                                            const QString& description,
+                                            bool enabled) {
+        ObjectInspectorProperty property;
+        property.key = key;
+        property.label = label;
+        property.category = category;
+        property.description = description;
+        property.kind = ObjectInspectorProperty::Kind::Boolean;
+        property.boolValue = value;
+        property.enabled = enabled;
+        properties.push_back(std::move(property));
+    };
+    const auto choiceProperty = [&properties](const QString& key, const QString& label,
+                                              const QString& category, int value,
+                                              const QStringList& labels,
+                                              const QVector<int>& values,
+                                              const QString& description,
+                                              bool enabled) {
+        ObjectInspectorProperty property;
+        property.key = key;
+        property.label = label;
+        property.category = category;
+        property.description = description;
+        property.kind = ObjectInspectorProperty::Kind::Choice;
+        property.intValue = value;
+        property.choiceLabels = labels;
+        property.choiceValues = values;
+        property.enabled = enabled;
+        properties.push_back(std::move(property));
+    };
     const QString categoryMain = QStringLiteral("Основные");
     const QString categoryBehavior = QStringLiteral("Поведение");
+    // Правка свойств заголовка возможна и в выгрузке, и в базе: у выгрузки
+    // пишется `Form.xml`, у двоичной формы — стадия через обработчик оболочки
+    // (замер ADR-0197).
+    const bool headerEditable = xmlSource || saveFormSettingsHandler_ != nullptr;
 
-    QString formTitle = toQString(form_.title);
-    if (formTitle.isEmpty()) {
-        formTitle = form_.autoTitle ? QStringLiteral("(автозаголовок)") : QStringLiteral("(пусто)");
-    }
-    readOnlyProperty(QStringLiteral("formTitle"), QStringLiteral("Заголовок"), categoryMain,
-                     formTitle,
-                     QStringLiteral("Собственный заголовок формы; при автозаголовке "
-                                    "платформа берёт синоним формы."));
-    readOnlyProperty(QStringLiteral("formAutoTitle"), QStringLiteral("Автозаголовок"),
-                     categoryMain, form_.autoTitle ? QStringLiteral("Да") : QStringLiteral("Нет"),
-                     QStringLiteral("Признак «Автозаголовок» заголовка формы."));
-    // Положение командной панели — семнадцатое поле заголовка (замер ADR-0191).
-    const QString commandBar =
-        form_.commandBarLocation == 0   ? QStringLiteral("Нет")
-        : form_.commandBarLocation == 2 ? QStringLiteral("Сверху")
-        : form_.commandBarLocation == 3 ? QStringLiteral("Снизу")
-                                        : QStringLiteral("Авто");
-    readOnlyProperty(QStringLiteral("formCommandBar"), QStringLiteral("Командная панель"),
-                     categoryBehavior, commandBar,
-                     QStringLiteral("Положение командной панели формы: Нет, Авто, "
-                                    "Сверху или Снизу."));
-    const QString scroll =
-        form_.verticalScroll == v8::form::ScrollPolicy::Auto ? QStringLiteral("Авто")
-        : form_.verticalScroll == v8::form::ScrollPolicy::AlwaysShow
-            ? QStringLiteral("Всегда")
-        : form_.verticalScroll == v8::form::ScrollPolicy::Never ? QStringLiteral("Никогда")
-                                                                : QStringLiteral("При необходимости");
-    readOnlyProperty(QStringLiteral("formVerticalScroll"),
-                     QStringLiteral("Вертикальная прокрутка"), categoryBehavior, scroll,
-                     QStringLiteral("Прокрутка формы по вертикали."));
+    textProperty(QStringLiteral("formTitle"), QStringLiteral("Заголовок"), categoryMain,
+                 toQString(form_.title),
+                 QStringLiteral("Собственный заголовок формы; пусто — платформа берёт "
+                                "синоним формы."),
+                 headerEditable);
+    boolProperty(QStringLiteral("formAutoTitle"), QStringLiteral("Автозаголовок"),
+                 categoryMain, form_.autoTitle,
+                 QStringLiteral("Заголовок по умолчанию: синоним формы, а не собственный "
+                                "заголовок."),
+                 headerEditable);
+    // Положение командной панели — семнадцатое поле заголовка (замер ADR-0191);
+    // «Авто» тег не пишет и в выгрузке, и в двоичной форме (замер ADR-0197).
+    choiceProperty(QStringLiteral("formCommandBar"), QStringLiteral("Командная панель"),
+                   categoryBehavior, form_.commandBarLocation,
+                   {QStringLiteral("Нет"), QStringLiteral("Авто"), QStringLiteral("Сверху"),
+                    QStringLiteral("Снизу")},
+                   {0, 1, 2, 3},
+                   QStringLiteral("Положение командной панели формы: Нет, Авто, "
+                                  "Сверху или Снизу."),
+                   headerEditable);
+    choiceProperty(QStringLiteral("formVerticalScroll"),
+                   QStringLiteral("Вертикальная прокрутка"), categoryBehavior,
+                   v8::form::scrollPolicyCode(form_.verticalScroll),
+                   {QStringLiteral("Авто"), QStringLiteral("Использовать"),
+                    QStringLiteral("При необходимости"),
+                    QStringLiteral("Без растягивания")},
+                   {0, 1, 2, 3},
+                   QStringLiteral("Прокрутка формы по вертикали; слова выгрузки — "
+                                  "auto, use, useIfNecessary, useWithoutStretch."),
+                   headerEditable);
     const bool hasModule = !v8::metadata::normalizeFormModule(form_.moduleText).empty();
     readOnlyProperty(QStringLiteral("formModule"), QStringLiteral("Модуль"), categoryMain,
                      hasModule ? QStringLiteral("есть") : QStringLiteral("пуст"),
@@ -1457,7 +1508,7 @@ void FormView::updateFormInspector() {
                                 inspectorFormEvents());
     objectInspector_->setSaveText(xmlSource ? QStringLiteral("Сохранить XML")
                                            : QStringLiteral("Сохранить в базу"));
-    objectInspector_->setSaveEnabled(xmlSource || saveFormEventsHandler_ != nullptr);
+    objectInspector_->setSaveEnabled(xmlSource || saveFormSettingsHandler_ != nullptr);
     objectInspector_->setDirty(false);
     if (leftTabs_ != nullptr && leftTabs_->count() > 1) {
         leftTabs_->setTabText(1, QStringLiteral("Свойства: Форма"));
@@ -1533,6 +1584,10 @@ void FormView::refreshTreeItem(const v8::form::Item& item) {
 }
 
 void FormView::applyInspectorProperty(const QString& key, const QVariant& value) {
+    if (formSelected_) {
+        applyFormInspectorProperty(key, value);
+        return;
+    }
     if (selectedItem_ == nullptr) {
         return;
     }
@@ -1631,6 +1686,46 @@ void FormView::applyInspectorProperty(const QString& key, const QVariant& value)
     if (it != widgets_.constEnd()) {
         highlightWidget(it.value());
     }
+}
+
+void FormView::applyFormInspectorProperty(const QString& key, const QVariant& value) {
+    bool changed = true;
+    if (key == QStringLiteral("formTitle")) {
+        form_.title = value.toString().toStdU16String();
+    } else if (key == QStringLiteral("formAutoTitle")) {
+        form_.autoTitle = value.toBool();
+    } else if (key == QStringLiteral("formCommandBar")) {
+        const int location = value.toInt();
+        form_.commandBarLocation = location >= 0 && location <= 3 ? location : 1;
+    } else if (key == QStringLiteral("formVerticalScroll")) {
+        form_.verticalScroll = v8::form::scrollPolicyFromCode(value.toInt());
+    } else {
+        changed = false;
+    }
+    if (!changed) {
+        return;
+    }
+    if (objectInspector_ != nullptr) {
+        objectInspector_->setDirty(true);
+    }
+    // Строка «Форма» в дереве показывает собственный заголовок формы, а
+    // превью — политику прокрутки: правка видна сразу, до сохранения.
+    if (tree_ != nullptr) {
+        if (QTreeWidgetItem* root = tree_->topLevelItem(0)) {
+            root->setText(0, form_.title.empty() ? QStringLiteral("Форма")
+                                                 : toQString(form_.title));
+        }
+    }
+    fillPreview();
+    if (hint_ != nullptr) {
+        hint_->setText(QStringLiteral("Изменён заголовок формы"));
+    }
+}
+
+bool FormView::formHeaderChanged() const {
+    return form_.title != savedForm_.title || form_.autoTitle != savedForm_.autoTitle ||
+           form_.commandBarLocation != savedForm_.commandBarLocation ||
+           form_.verticalScroll != savedForm_.verticalScroll;
 }
 
 bool FormView::saveInspectorToXml() {
@@ -1792,9 +1887,9 @@ bool FormView::saveInspectorToXml() {
 
 bool FormView::saveSelectedFormItem() {
     if (formSelected_) {
-        // Строка «Форма»: сохранение пишет только события самой формы —
-        // правящихся свойств у неё пока нет (ADR-0196).
-        return saveFormEventsToSource();
+        // Строка «Форма»: сохранение пишет свойства заголовка и события
+        // самой формы — только то, что изменилось (ADR-0197).
+        return saveFormSettingsToSource();
     }
     const bool xmlSource =
         elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
@@ -1825,25 +1920,42 @@ bool FormView::saveSelectedFormItem() {
     return saveInspectorToXml();
 }
 
-bool FormView::saveFormEventsToSource() {
+bool FormView::saveFormSettingsToSource() {
     const bool xmlSource =
         elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
-    if (!selectedEventsChanged()) {
-        // Набор тот же, что прочитан: запись не нужна, и модуль формы не
-        // меняется — повторное сохранение ничего не пишет (ADR-0195).
+    // Что изменилось: заголовок и набор событий пишутся независимо, и
+    // неизменённое не переписывается (ADR-0195, ADR-0197).
+    const bool headerChanged = formHeaderChanged();
+    const bool eventsChanged = selectedEventsChanged();
+    if (!headerChanged && !eventsChanged) {
         if (hint_ != nullptr) {
-            hint_->setText(QStringLiteral("События формы не изменились — записывать нечего"));
+            hint_->setText(
+                QStringLiteral("Свойства формы не изменились — записывать нечего"));
         }
         return true;
     }
     // Набор с неизмеренным событием писатель отклонил бы целиком (ADR-0191),
     // поэтому проверка стоит до записи.
-    if (!v8::form::formEventsMeasured(form_)) {
+    if (eventsChanged && !v8::form::formEventsMeasured(form_)) {
         QMessageBox::warning(this, QStringLiteral("События формы"),
                              QStringLiteral("В наборе формы есть событие без измеренного "
                                             "GUID-а — запись отменена."));
         return false;
     }
+
+    v8::form::FormHeaderEdit header;
+    if (headerChanged) {
+        header.updateTitle = true;
+        header.title = form_.title;
+        header.updateAutoTitle = true;
+        header.autoTitle = form_.autoTitle;
+        header.updateCommandBarLocation = true;
+        header.commandBarLocation = form_.commandBarLocation;
+        header.updateVerticalScroll = true;
+        header.verticalScroll = form_.verticalScroll;
+    }
+    const std::vector<v8::form::EventBinding> noEvents;
+
     if (xmlSource) {
 #if defined(_WIN32)
         const std::filesystem::path path(elementName_.toStdWString());
@@ -1851,10 +1963,14 @@ bool FormView::saveFormEventsToSource() {
         const std::filesystem::path path = std::filesystem::u8path(elementName_.toStdString());
 #endif
         v8::form::FormSaveResult result;
-        if (!v8::form::saveFormEvents(path, form_.events, {}, true, &result)) {
+        // Один проход по Form.xml: заголовок и события пишутся одной резервной
+        // копией, остальной XML не меняется (ADR-0197).
+        if (!v8::form::saveFormSettings(path, header,
+                                        eventsChanged ? form_.events : noEvents, {},
+                                        eventsChanged, &result, eventsChanged)) {
             QMessageBox::warning(
                 this, QStringLiteral("Сохранение XML"),
-                QStringLiteral("Не удалось записать события формы в Form.xml:\n%1")
+                QStringLiteral("Не удалось записать свойства формы в Form.xml:\n%1")
                     .arg(QString::fromStdString(result.error)));
             return false;
         }
@@ -1862,13 +1978,20 @@ bool FormView::saveFormEventsToSource() {
                                    ? QString()
                                    : QFileInfo(QString::fromStdString(result.backup)).fileName();
         // Перечитывание возвращает выделение на строку формы: панель
-        // показывает записанный набор, а не модель до правки.
+        // показывает записанные значения, а не модель до правки.
         reloadFromXml();
         selectForm();
         if (objectInspector_ != nullptr) {
             objectInspector_->setDirty(false);
         }
-        QString note = QStringLiteral("События формы сохранены в Form.xml");
+        QString note;
+        if (headerChanged && eventsChanged) {
+            note = QStringLiteral("Заголовок и события формы сохранены в Form.xml");
+        } else if (headerChanged) {
+            note = QStringLiteral("Заголовок формы сохранён в Form.xml");
+        } else {
+            note = QStringLiteral("События формы сохранены в Form.xml");
+        }
         if (!backup.isEmpty()) {
             note += QStringLiteral(" · резервная копия ") + backup;
         }
@@ -1879,24 +2002,31 @@ bool FormView::saveFormEventsToSource() {
         hint_->setText(note);
         return true;
     }
-    if (saveFormEventsHandler_ == nullptr) {
+
+    if (saveFormSettingsHandler_ == nullptr) {
         QMessageBox::warning(this, QStringLiteral("Сохранение формы"),
-                             QStringLiteral("Для этой формы сохранение событий "
+                             QStringLiteral("Для этой формы сохранение свойств "
                                             "не настроено."));
         return false;
     }
     QString error;
-    if (!saveFormEventsHandler_(form_.events, &error)) {
+    if (!saveFormSettingsHandler_(form_, headerChanged, eventsChanged, &error)) {
         QMessageBox::warning(this, QStringLiteral("Сохранение формы"), error);
         return false;
     }
     // Обработчик оболочки перечитывает вкладку и снова выбирает строку формы,
-    // поэтому записанный набор уже прочитан и второй раз не пишется.
+    // поэтому записанное уже прочитано и второй раз не пишется (ADR-0196).
     if (objectInspector_ != nullptr) {
         objectInspector_->setDirty(false);
     }
     if (hint_ != nullptr) {
-        hint_->setText(QStringLiteral("События формы сохранены в базу"));
+        if (headerChanged && eventsChanged) {
+            hint_->setText(QStringLiteral("Заголовок и события формы сохранены в базу"));
+        } else if (headerChanged) {
+            hint_->setText(QStringLiteral("Заголовок формы сохранён в базу"));
+        } else {
+            hint_->setText(QStringLiteral("События формы сохранены в базу"));
+        }
     }
     return true;
 }
@@ -2052,9 +2182,10 @@ void FormView::setSaveItemHandler(
     }
 }
 
-void FormView::setSaveFormEventsHandler(
-    std::function<bool(const std::vector<v8::form::EventBinding>&, QString*)> handler) {
-    saveFormEventsHandler_ = std::move(handler);
+void FormView::setSaveFormSettingsHandler(
+    std::function<bool(const v8::form::Form& form, bool headerChanged,
+                       bool eventsChanged, QString*)> handler) {
+    saveFormSettingsHandler_ = std::move(handler);
     if (formSelected_) {
         updateFormInspector();
     }
@@ -2793,21 +2924,11 @@ void FormView::fillPreview() {
     previewContent_->setMinimumWidth(surfaceWidth);
     previewContent_->setMinimumHeight(620);
 
-    // `<VerticalScroll>` — свойство формы 1С.  У групп своей прокрутки в
-    // формате нет; группу с явной высотой прокручивает QScrollArea, которую
-    // строит buildGroupWidget.
-    switch (form_.verticalScroll) {
-    case v8::form::ScrollPolicy::AlwaysShow:
-        previewArea_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
-        break;
-    case v8::form::ScrollPolicy::Never:
-        previewArea_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        break;
-    case v8::form::ScrollPolicy::Auto:
-    case v8::form::ScrollPolicy::UseIfNecessary:
-        previewArea_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
-        break;
-    }
+    // `<VerticalScroll>` — свойство формы 1С: слова выгрузки 8.3.27 — `auto`,
+    // `use`, `useIfNecessary`, `useWithoutStretch` (замер ADR-0197).  Все они
+    // разрешают полосе появляться при необходимости; различие платформы — в
+    // растягивании элементов, которого раскладка превью пока не моделирует.
+    previewArea_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
 
     if (previewLayout_->count() == 0) {
         previewLayout_->addWidget(v8::shell::label(

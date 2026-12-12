@@ -303,13 +303,21 @@ std::u16string listSection(int headerCode, const std::vector<std::u16string>& en
 
 std::u16string formHeader(std::u16string_view title, bool autoTitle,
                           int commandBarLocation,
-                          const std::vector<std::u16string>& items) {
+                          const std::vector<std::u16string>& items,
+                          int verticalScroll = 0) {
     std::vector<std::u16string> fields(22, u"0");
     fields[0] = u"50";
     fields[8] = kFormGuid;
     fields[9] = autoTitle ? u"1" : u"0";
     fields[10] = localized(title);
     fields[17] = number(commandBarLocation);
+    // Прокрутка — поле 55 заголовка (замер ADR-0197).  Поле пишется только
+    // когда оно не по умолчанию, как и у платформы: остальные поля добираются
+    // нулями, а элементы формы идут следом.
+    if (verticalScroll != 0) {
+        fields.resize(56, u"0");
+        fields[55] = number(verticalScroll);
+    }
     fields.insert(fields.end(), items.begin(), items.end());
     return joinSlots(fields);
 }
@@ -876,7 +884,7 @@ V8_TEST(form_xml_parses_table_command_bar_and_search_additions) {
 V8_TEST(form_xml_parses_stretch_grid_and_scroll) {
     const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
 <Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">
-    <VerticalScroll>AlwaysShow</VerticalScroll>
+    <VerticalScroll>useWithoutStretch</VerticalScroll>
     <AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
     <ChildItems>
         <UsualGroup name="Колонки" id="3">
@@ -903,7 +911,7 @@ V8_TEST(form_xml_parses_stretch_grid_and_scroll) {
     std::u16string error;
     CHECK(v8::form::parseFormXml(xml, &form, &error));
     CHECK(error.empty());
-    CHECK(form.verticalScroll == v8::form::ScrollPolicy::AlwaysShow);
+    CHECK(form.verticalScroll == v8::form::ScrollPolicy::UseWithoutStretch);
     CHECK_EQ(form.items.size(), 4u);
     if (form.items.size() != 4u) {
         return;
@@ -936,12 +944,12 @@ V8_TEST(form_xml_parses_stretch_grid_and_scroll) {
     CHECK(!autoField.hasVerticalStretch);
 
     // Без `<VerticalScroll>` форма получает платформенное значение по
-    // умолчанию — прокрутку по необходимости.
+    // умолчанию — `auto` (замер ADR-0197).
     CHECK(v8::form::parseFormXml(
         u"<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"><ChildItems>"
         u"<InputField name=\"Поле\" id=\"1\"/></ChildItems></Form>",
         &form, &error));
-    CHECK(form.verticalScroll == v8::form::ScrollPolicy::UseIfNecessary);
+    CHECK(form.verticalScroll == v8::form::ScrollPolicy::Auto);
 }
 
 
@@ -4138,4 +4146,238 @@ V8_TEST(form_xml_writes_form_events) {
 
 
 
+
+
+/// Прокрутка формы в двоичной записи — поле 55 заголовка (замер ADR-0197):
+/// 0 auto, 1 use, 2 useIfNecessary, 3 useWithoutStretch; отсутствие поля —
+/// «авто», как у формы без явного значения.
+V8_TEST(form_parses_vertical_scroll_field) {
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"ПолеВвода", 2, u"Значение", 1, true),
+    };
+    const auto parseScroll = [&items](int code, v8::form::Form* form, std::u16string* error) {
+        const std::u16string payload =
+            formPayload(4, formHeader(u"", true, 1, items, code), u"", listSection(4, {}),
+                        listSection(0, {}));
+        return v8::form::parseForm(utf8Bytes(payload), form, error);
+    };
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(parseScroll(0, &form, &error));
+    CHECK(form.verticalScroll == v8::form::ScrollPolicy::Auto);
+    CHECK(parseScroll(3, &form, &error));
+    CHECK(form.verticalScroll == v8::form::ScrollPolicy::UseWithoutStretch);
+    CHECK(parseScroll(1, &form, &error));
+    CHECK(form.verticalScroll == v8::form::ScrollPolicy::Use);
+    CHECK(parseScroll(2, &form, &error));
+    CHECK(form.verticalScroll == v8::form::ScrollPolicy::UseIfNecessary);
+    // Слова выгрузки и номера поля — одно и то же перечисление.
+    CHECK_EQ(v8::form::scrollPolicyWord(v8::form::ScrollPolicy::UseWithoutStretch),
+             u"useWithoutStretch");
+    CHECK_EQ(v8::form::scrollPolicyCode(v8::form::ScrollPolicy::UseIfNecessary), 2);
+    CHECK(v8::form::scrollPolicyFromCode(1) == v8::form::ScrollPolicy::Use);
+}
+
+/// Свойства заголовка управляемой формы в выгрузке (замер ADR-0197):
+/// заголовок, автозаголовок, командная панель и вертикальная прокрутка.
+V8_TEST(form_xml_reads_header_properties) {
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <Title>
+        <v8:item>
+            <v8:lang>ru</v8:lang>
+            <v8:content>Выбор должности</v8:content>
+        </v8:item>
+    </Title>
+    <WindowOpeningMode>LockOwnerWindow</WindowOpeningMode>
+    <AutoTitle>false</AutoTitle>
+    <CommandBarLocation>Bottom</CommandBarLocation>
+    <VerticalScroll>useWithoutStretch</VerticalScroll>
+    <AutoCommandBar name="ФормаКоманднаяПанель" id="-1"/>
+    <ChildItems>
+        <InputField name="Поле" id="1"/>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.title, u"Выбор должности");
+    CHECK(!form.autoTitle);
+    CHECK_EQ(form.commandBarLocation, 3);
+    CHECK(form.verticalScroll == v8::form::ScrollPolicy::UseWithoutStretch);
+
+    // Умолчания платформы: автозаголовок включён, командная панель «Авто»,
+    // прокрутка «Авто» — тегов в выгрузке нет.
+    CHECK(v8::form::parseFormXml(
+        u"<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"><ChildItems>"
+        u"<InputField name=\"Поле\" id=\"1\"/></ChildItems></Form>",
+        &form, &error));
+    CHECK(form.autoTitle);
+    CHECK_EQ(form.commandBarLocation, 1);
+    CHECK(form.verticalScroll == v8::form::ScrollPolicy::Auto);
+}
+
+/// Запись свойств заголовка в Form.xml: теги встают в порядке платформы
+/// (Title, Width, WindowOpeningMode, AutoTitle, CommandBarLocation,
+/// VerticalScroll), а значение по умолчанию тега не пишет — так же поступает
+/// платформа (замер ADR-0197).
+V8_TEST(form_xml_writes_header_properties) {
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "v8_form_writer_header_test";
+    std::error_code cleanupError;
+    std::filesystem::remove_all(directory, cleanupError);
+    std::filesystem::create_directories(directory);
+    const std::filesystem::path path = directory / "Form.xml";
+    const std::string xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"\n"
+        "      xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+        "  <WindowOpeningMode>LockOwnerWindow</WindowOpeningMode>\n"
+        "  <AutoCommandBar name=\"ФормаКоманднаяПанель\" id=\"-1\"/>\n"
+        "  <ChildItems>\n"
+        "    <InputField name=\"Поле\" id=\"1\"/>\n"
+        "  </ChildItems>\n"
+        "</Form>\n";
+    const auto write = [&xml, &path] {
+        std::ofstream out(path, std::ios::binary);
+        out.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    };
+    const auto readBack = [&path] {
+        std::ifstream input(path, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(input)),
+                           std::istreambuf_iterator<char>());
+    };
+    write();
+
+    v8::form::FormHeaderEdit edit;
+    edit.updateTitle = true;
+    edit.title = u"Выбор должности";
+    edit.updateAutoTitle = true;
+    edit.autoTitle = false;
+    edit.updateCommandBarLocation = true;
+    edit.commandBarLocation = 3;
+    edit.updateVerticalScroll = true;
+    edit.verticalScroll = v8::form::ScrollPolicy::UseWithoutStretch;
+    v8::form::FormSaveResult result;
+    CHECK(v8::form::saveFormHeaderProperties(path, edit, &result));
+    CHECK(result.ok);
+
+    std::string saved = readBack();
+    CHECK(saved.find("<Title>") != std::string::npos);
+    CHECK(saved.find("<v8:content>Выбор должности</v8:content>") != std::string::npos);
+    CHECK(saved.find("<AutoTitle>false</AutoTitle>") != std::string::npos);
+    CHECK(saved.find("<CommandBarLocation>Bottom</CommandBarLocation>") != std::string::npos);
+    CHECK(saved.find("<VerticalScroll>useWithoutStretch</VerticalScroll>") !=
+          std::string::npos);
+    // Порядок тегов — как у платформы: заголовок первым, затем
+    // WindowOpeningMode, AutoTitle, CommandBarLocation, VerticalScroll.
+    const std::size_t titleAt = saved.find("<Title>");
+    const std::size_t windowAt = saved.find("<WindowOpeningMode>");
+    const std::size_t autoTitleAt = saved.find("<AutoTitle>");
+    const std::size_t commandBarAt = saved.find("<CommandBarLocation>");
+    const std::size_t scrollAt = saved.find("<VerticalScroll>");
+    CHECK(titleAt < windowAt);
+    CHECK(windowAt < autoTitleAt);
+    CHECK(autoTitleAt < commandBarAt);
+    CHECK(commandBarAt < scrollAt);
+    // Остальной XML не менялся.
+    CHECK(saved.find("<AutoCommandBar name=\"ФормаКоманднаяПанель\" id=\"-1\"/>") !=
+          std::string::npos);
+    CHECK(saved.find("<InputField name=\"Поле\" id=\"1\"/>") != std::string::npos);
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(v8::base::fromUtf8(saved), &form, &error));
+    CHECK_EQ(form.title, u"Выбор должности");
+    CHECK(!form.autoTitle);
+    CHECK_EQ(form.commandBarLocation, 3);
+    CHECK(form.verticalScroll == v8::form::ScrollPolicy::UseWithoutStretch);
+
+    // Значения по умолчанию тегов не пишут: платформа их снимает.
+    v8::form::FormHeaderEdit defaults;
+    defaults.updateTitle = true;
+    defaults.updateAutoTitle = true;
+    defaults.autoTitle = true;
+    defaults.updateCommandBarLocation = true;
+    defaults.commandBarLocation = 1;
+    defaults.updateVerticalScroll = true;
+    defaults.verticalScroll = v8::form::ScrollPolicy::Auto;
+    CHECK(v8::form::saveFormHeaderProperties(path, defaults, &result));
+    saved = readBack();
+    CHECK(saved.find("<Title>") == std::string::npos);
+    CHECK(saved.find("<AutoTitle>") == std::string::npos);
+    CHECK(saved.find("<CommandBarLocation>") == std::string::npos);
+    CHECK(saved.find("<VerticalScroll>") == std::string::npos);
+    // Снятие тега не оставляет пустой строки и не трогает соседей.
+    CHECK(saved.find("\n\n") == std::string::npos);
+    CHECK(saved.find("<WindowOpeningMode>LockOwnerWindow</WindowOpeningMode>") !=
+          std::string::npos);
+
+    std::filesystem::remove_all(directory);
+}
+
+/// Заголовок и события формы пишутся одним проходом: одна резервная копия и
+/// одна запись Form.xml (ADR-0197), а заготовка процедуры появляется в модуле
+/// формы — так же, как у записи только событий (ADR-0193).
+V8_TEST(form_xml_writes_header_and_events_together) {
+    const std::filesystem::path directory =
+        std::filesystem::temp_directory_path() / "v8_form_writer_header_events_test";
+    std::error_code cleanupError;
+    std::filesystem::remove_all(directory, cleanupError);
+    std::filesystem::create_directories(directory);
+    const std::filesystem::path path = directory / "Form.xml";
+    const std::string xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"\n"
+        "      xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+        "  <AutoCommandBar name=\"ФормаКоманднаяПанель\" id=\"-1\"/>\n"
+        "  <ChildItems>\n"
+        "    <InputField name=\"Поле\" id=\"1\"/>\n"
+        "  </ChildItems>\n"
+        "</Form>\n";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    }
+
+    v8::form::FormHeaderEdit header;
+    header.updateTitle = true;
+    header.title = u"Тестовая форма";
+    header.updateCommandBarLocation = true;
+    header.commandBarLocation = 2;
+    v8::form::FormSaveResult result;
+    CHECK(v8::form::saveFormSettings(path, header, {{u"OnOpen", u"ПриОткрытии"}}, {},
+                                     false, &result));
+    CHECK_EQ(result.handlersCreated.size(), 1u);
+
+    std::ifstream input(path, std::ios::binary);
+    const std::string saved((std::istreambuf_iterator<char>(input)),
+                            std::istreambuf_iterator<char>());
+    input.close();
+    CHECK(saved.find("<Title>") != std::string::npos);
+    CHECK(saved.find("<CommandBarLocation>Top</CommandBarLocation>") != std::string::npos);
+    CHECK(saved.find("<Events>") != std::string::npos);
+    CHECK(saved.find("<Event name=\"OnOpen\">ПриОткрытии</Event>") != std::string::npos);
+    // Один проход — одна резервная копия: второй `.bak-…` не появился.
+    std::size_t backups = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+        if (entry.path().filename().string().find("Form.xml.bak-") == 0) {
+            ++backups;
+        }
+    }
+    CHECK_EQ(backups, std::size_t{1});
+    // Заготовка процедуры дописана в модуль формы; поток закрывается до
+    // уборки каталога — Windows не даёт удалить открытый файл.
+    {
+        std::ifstream module(directory / "Form" / "Module.bsl", std::ios::binary);
+        CHECK(static_cast<bool>(module));
+        const std::string moduleText((std::istreambuf_iterator<char>(module)),
+                                     std::istreambuf_iterator<char>());
+        CHECK(moduleText.find("Процедура ПриОткрытии") != std::string::npos);
+    }
+
+    std::error_code removeError;
+    std::filesystem::remove_all(directory, removeError);
+}
 

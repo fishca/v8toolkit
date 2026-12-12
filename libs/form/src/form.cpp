@@ -2356,6 +2356,16 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
     // от вида формы, — поэтому ищется по форме записи (замер ADR-0191).
     v8::metadata::readFormEvents(*header, &form->events);
 
+    // Вертикальная прокрутка формы: поле 55 заголовка — 0 auto, 1 use,
+    // 2 useIfNecessary, 3 useWithoutStretch (замер ADR-0197).  Заголовок у
+    // выгруженных форм короче 56 полей не встречался, но отсутствие поля
+    // означает «авто» — так и читается.
+    if (const TextNode* scroll = header->child(55)) {
+        if (scroll->isInteger()) {
+            form->verticalScroll = scrollPolicyFromCode(toInt(scroll->toInteger()));
+        }
+    }
+
     // Элементы формы — прямые дочерние элементы заголовка формы.
     for (const TextNode& child : header->children) {
         if (isItemNode(child)) {
@@ -2501,6 +2511,131 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
         return fail(u"Форма не содержит элементов.");
     }
     return true;
+}
+
+std::u16string scrollPolicyWord(ScrollPolicy value) {
+    switch (value) {
+    case ScrollPolicy::Use:
+        return u"use";
+    case ScrollPolicy::UseIfNecessary:
+        return u"useIfNecessary";
+    case ScrollPolicy::UseWithoutStretch:
+        return u"useWithoutStretch";
+    default:
+        return u"auto";
+    }
+}
+
+int scrollPolicyCode(ScrollPolicy value) {
+    switch (value) {
+    case ScrollPolicy::Use:
+        return 1;
+    case ScrollPolicy::UseIfNecessary:
+        return 2;
+    case ScrollPolicy::UseWithoutStretch:
+        return 3;
+    default:
+        return 0;
+    }
+}
+
+ScrollPolicy scrollPolicyFromCode(int code) {
+    switch (code) {
+    case 1:
+        return ScrollPolicy::Use;
+    case 2:
+        return ScrollPolicy::UseIfNecessary;
+    case 3:
+        return ScrollPolicy::UseWithoutStretch;
+    default:
+        return ScrollPolicy::Auto;
+    }
+}
+
+bool scrollPolicyFromWord(std::u16string_view word, ScrollPolicy* value) {
+    if (value == nullptr) {
+        return false;
+    }
+    if (word == u"auto") {
+        *value = ScrollPolicy::Auto;
+        return true;
+    }
+    if (word == u"use") {
+        *value = ScrollPolicy::Use;
+        return true;
+    }
+    if (word == u"useIfNecessary") {
+        *value = ScrollPolicy::UseIfNecessary;
+        return true;
+    }
+    if (word == u"useWithoutStretch") {
+        *value = ScrollPolicy::UseWithoutStretch;
+        return true;
+    }
+    return false;
+}
+
+std::u16string scrollPolicyTitle(ScrollPolicy value) {
+    switch (value) {
+    case ScrollPolicy::Use:
+        return u"Использовать";
+    case ScrollPolicy::UseIfNecessary:
+        return u"При необходимости";
+    case ScrollPolicy::UseWithoutStretch:
+        return u"Без растягивания";
+    default:
+        return u"Авто";
+    }
+}
+
+std::u16string commandBarLocationWord(int code) {
+    switch (code) {
+    case 0:
+        return u"None";
+    case 2:
+        return u"Top";
+    case 3:
+        return u"Bottom";
+    default:
+        // «Авто» платформа не пишет: тег снимается.
+        return {};
+    }
+}
+
+bool commandBarLocationFromWord(std::u16string_view word, int* code) {
+    if (code == nullptr) {
+        return false;
+    }
+    if (word == u"None") {
+        *code = 0;
+        return true;
+    }
+    if (word == u"Auto") {
+        *code = 1;
+        return true;
+    }
+    if (word == u"Top") {
+        *code = 2;
+        return true;
+    }
+    if (word == u"Bottom") {
+        *code = 3;
+        return true;
+    }
+    return false;
+}
+
+std::u16string commandBarLocationTitle(int code) {
+    switch (code) {
+    case 0:
+        return u"Нет";
+    case 2:
+        return u"Сверху";
+    case 3:
+        return u"Снизу";
+    default:
+        return u"Авто";
+    }
 }
 
 std::u16string itemTypeTitle(ItemType type) {

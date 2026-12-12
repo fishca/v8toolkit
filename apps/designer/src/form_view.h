@@ -200,11 +200,13 @@ public:
     void setSaveItemHandler(
         std::function<bool(const v8::form::Item&, bool eventsChanged, QString*)> handler);
 
-    /// Сохранение событий самой формы в двоичную форму базы.  Обработчик
-    /// получает полный набор обработчиков: он записывается целиком (clear+set),
-    /// и доля «что изменилось» вычисляется до вызова (ADR-0196).
-    void setSaveFormEventsHandler(
-        std::function<bool(const std::vector<v8::form::EventBinding>&, QString*)> handler);
+    /// Сохранение изменённых свойств заголовка формы и/или событий формы в
+    /// двоичную форму базы.  Обработчик получает копию формы и признаки «что
+    /// изменилось»: правка заголовка и набор событий пишутся одной стадией и
+    /// одним применением конфигурации (ADR-0197).
+    void setSaveFormSettingsHandler(
+        std::function<bool(const v8::form::Form& form, bool headerChanged,
+                           bool eventsChanged, QString*)> handler);
 
     /// Общий инспектор, живущий в док-окне MainWindow: обновить его по
     /// текущему выбранному элементу, применить свойство или сохранить.
@@ -238,13 +240,19 @@ private:
     /// (ADR-0196).
     QVector<ObjectInspectorEvent> inspectorFormEvents() const;
     void applyInspectorProperty(const QString& key, const QVariant& value);
+    /// Правка свойства заголовка формы: заголовок, автозаголовок, положение
+    /// командной панели и вертикальная прокрутка (ADR-0197).
+    void applyFormInspectorProperty(const QString& key, const QVariant& value);
     void applyEventHandler(const QString& name, const QString& handler);
     /// Изменились ли обработчики событий выбранного элемента по сравнению с
     /// прочитанной формой: набор пишется только тогда (ADR-0195).
     bool selectedEventsChanged() const;
-    /// Запись событий формы в источник: `Form.xml` выгрузки или двоичную форму
-    /// базы через обработчик оболочки (ADR-0196).
-    bool saveFormEventsToSource();
+    /// Изменились ли свойства заголовка формы по сравнению с прочитанной:
+    /// неизменённый заголовок не переписывается (ADR-0197).
+    bool formHeaderChanged() const;
+    /// Запись свойств заголовка формы и событий в источник: `Form.xml` выгрузки
+    /// или двоичную форму базы через обработчик оболочки (ADR-0197).
+    bool saveFormSettingsToSource();
     void refreshTreeItem(const v8::form::Item& item);
     void revertInspector();
     bool saveInspectorToXml();
@@ -390,8 +398,9 @@ private:
     std::function<bool(const QString&, QString*)> removeItemHandler_;
     std::function<bool(const QString&, int, QString*)> moveItemHandler_;
     std::function<bool(const v8::form::Item&, bool eventsChanged, QString*)> saveItemHandler_;
-    std::function<bool(const std::vector<v8::form::EventBinding>&, QString*)>
-        saveFormEventsHandler_;
+    std::function<bool(const v8::form::Form& form, bool headerChanged,
+                       bool eventsChanged, QString*)>
+        saveFormSettingsHandler_;
     QScrollArea* previewArea_ = nullptr;
     QWidget* previewContent_ = nullptr;
     QVBoxLayout* previewLayout_ = nullptr;

@@ -436,14 +436,35 @@ struct ObjectInfo {
     std::vector<ObjectAttribute> tabularSections;
 };
 
-/// Вертикальная прокрутка формы (`<VerticalScroll>`).  Значения повторяют
-/// перечисление платформы: useIfNecessary, Auto, AlwaysShow, Never.
+/// Вертикальная прокрутка формы (`<VerticalScroll>`).  Значения и их номера
+/// сняты с платформы 8.3.27 (замер ADR-0197): выгрузка пишет `auto`, `use`,
+/// `useIfNecessary`, `useWithoutStretch`, поле 55 заголовка двоичной формы —
+/// 0, 1, 2, 3 в том же порядке.  Тег отсутствует, когда значение `auto`.
 enum class ScrollPolicy {
-    UseIfNecessary,
     Auto,
-    AlwaysShow,
-    Never,
+    Use,
+    UseIfNecessary,
+    UseWithoutStretch,
 };
+
+/// Слово выгрузки для значения `VerticalScroll` (замер ADR-0197).
+std::u16string scrollPolicyWord(ScrollPolicy value);
+/// Номер значения в поле 55 заголовка двоичной формы (замер ADR-0197).
+int scrollPolicyCode(ScrollPolicy value);
+/// Значение по номеру поля 55; неизвестный номер — `Auto`.
+ScrollPolicy scrollPolicyFromCode(int code);
+/// Разбор слова выгрузки; неизвестное слово — ложь.
+bool scrollPolicyFromWord(std::u16string_view word, ScrollPolicy* value);
+/// Русское название значения для панели и CLI.
+std::u16string scrollPolicyTitle(ScrollPolicy value);
+
+/// Слово выгрузки для `<CommandBarLocation>`: `None`, `Top`, `Bottom`;
+/// «Авто» (1) платформа не пишет — тег отсутствует (замер ADR-0197).
+std::u16string commandBarLocationWord(int code);
+/// Разбор слова выгрузки; неизвестное слово — ложь.
+bool commandBarLocationFromWord(std::u16string_view word, int* code);
+/// Русское название положения командной панели: нет, авто, сверху, снизу.
+std::u16string commandBarLocationTitle(int code);
 
 /// Parsed managed form.
 struct Form {
@@ -455,10 +476,11 @@ struct Form {
     /// AutoTitle flag: 1 — the platform uses the default title.
     bool autoTitle = true;
     std::u16string moduleText;
-    /// 0 None, 1 Auto, 2 Top, 3 Bottom.
+    /// 0 None, 1 Auto, 2 Top, 3 Bottom; семнадцатое поле заголовка (ADR-0191).
     int commandBarLocation = 1;
-    /// `<VerticalScroll>` формы; отсутствие тега — useIfNecessary.
-    ScrollPolicy verticalScroll = ScrollPolicy::UseIfNecessary;
+    /// `<VerticalScroll>` формы и поле 55 заголовка; отсутствие значения —
+    /// `auto` (замер ADR-0197).
+    ScrollPolicy verticalScroll = ScrollPolicy::Auto;
     /// Обработчики событий самой формы (`<Events>` рядом с `<AutoCommandBar>`):
     /// `OnCreateAtServer`, `BeforeWrite`, `OnOpen` и остальные — по одному на
     /// событие (замер ADR-0191).

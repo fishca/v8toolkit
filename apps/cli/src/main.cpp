@@ -428,10 +428,12 @@ void printUsage() {
               u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events]");
     printLine(u"  v8tool form add-button <Form.xml> <id-родителя> <имя> "
               u"[--title текст] [--command команда] [--default]");
-    printLine(u"  v8tool form set-form <Form.xml> [--event Имя=Процедура] "
-              u"[--remove-event Имя] [--clear-events]");
-    printLine(u"                                                события самой формы "
-              u"в XML-выгрузке");
+    printLine(u"  v8tool form set-form <Form.xml> [--title текст] "
+              u"[--auto-title true|false] [--command-bar none|auto|top|bottom] "
+              u"[--vertical-scroll auto|use|use-if-necessary|use-without-stretch] "
+              u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events]");
+    printLine(u"                                                свойства заголовка и "
+              u"события самой формы в XML-выгрузке");
     printLine(u"  v8tool form create <выгрузка> <справочник> <имя> [--synonym текст]");
     printLine(u"  v8tool form create-db <база> <справочник> <имя> [--synonym текст] [--from форма] [--apply]");
     printLine(u"                                                без выгрузки и Конфигуратора: "
@@ -461,6 +463,13 @@ void printUsage() {
               u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events] "
               u"[--no-handlers] [--apply]");
     printLine(u"                                                события самой формы "
+              u"в CONFIGSAVE");
+    printLine(u"  v8tool form set-header-db <база> <справочник> <форма> "
+              u"[--title текст] [--auto-title true|false] "
+              u"[--command-bar none|auto|top|bottom] "
+              u"[--vertical-scroll auto|use|use-if-necessary|use-without-stretch] "
+              u"[--apply]");
+    printLine(u"                                                заголовок формы "
               u"в CONFIGSAVE");
     printLine(u"  v8tool form module-db <база> <владелец> <форма> [--out <файл>]");
     printLine(u"                                                модуль формы из базы "
@@ -1875,6 +1884,18 @@ int runCfForm(const std::filesystem::path& path, const std::string& objectQuery,
     printLine(u"Версия:     " + u16Number(static_cast<std::uint64_t>(form.formatVersion)));
     if (!form.title.empty()) {
         printLine(u"Заголовок:  " + form.title);
+    }
+    // Свойства заголовка, которые пишет панель (замер ADR-0197): показываются,
+    // когда отличаются от умолчаний платформы.
+    if (!form.autoTitle) {
+        printLine(u"Автозаголовок: нет");
+    }
+    if (form.commandBarLocation != 1) {
+        printLine(u"Командная панель: " +
+                  v8::form::commandBarLocationTitle(form.commandBarLocation));
+    }
+    if (form.verticalScroll != v8::form::ScrollPolicy::Auto) {
+        printLine(u"Прокрутка:  " + v8::form::scrollPolicyTitle(form.verticalScroll));
     }
     printLine(u"Элементов:  " +
               u16Number(countFormItems(form.items)));
@@ -13134,22 +13155,37 @@ int runFormSet(const std::vector<std::string>& args,
     return 0;
 }
 
-/// «v8tool form set-form»: обработчики событий самой формы в XML-выгрузке
-/// (`<Events>` рядом с `<AutoCommandBar>`).  Двоичную форму правит
-/// `form set-events-db`; здесь тот же набор обработчиков, но в тексте выгрузки.
+/// «v8tool form set-form»: свойства заголовка и обработчики событий самой
+/// формы в XML-выгрузке.  Заголовок (`<Title>`, `<AutoTitle>`,
+/// `<CommandBarLocation>`, `<VerticalScroll>`) встаёт в порядке платформы,
+/// события — блоком `<Events>` рядом с `<AutoCommandBar>` (замер ADR-0197).
 int runFormSetForm(const std::vector<std::string>& args,
                    const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 4 || paths.size() < 4) {
-        printError(u"Использование: v8tool form set-form <Form.xml> "
+        printError(u"Использование: v8tool form set-form <Form.xml> [--title текст] "
+                   u"[--auto-title true|false] [--command-bar none|auto|top|bottom] "
+                   u"[--vertical-scroll auto|use|use-if-necessary|use-without-stretch] "
                    u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events] "
                    u"[--no-handlers]");
         return 2;
     }
+    v8::form::FormHeaderEdit header;
     std::vector<v8::form::EventBinding> events;
     std::vector<std::u16string> removeEvents;
     bool clearEvents = false;
     bool changed = false;
     bool createHandlers = true;
+    const auto parseSwitch = [](const std::string& value, bool* out) {
+        if (value == "true" || value == "1") {
+            *out = true;
+            return true;
+        }
+        if (value == "false" || value == "0") {
+            *out = false;
+            return true;
+        }
+        return false;
+    };
     for (std::size_t i = 4; i < args.size(); ++i) {
         const std::string& option = args[i];
         if (option == "--clear-events") {
@@ -13191,22 +13227,93 @@ int runFormSetForm(const std::vector<std::string>& args,
             changed = true;
             continue;
         }
+        if (option == "--title") {
+            header.updateTitle = true;
+            header.title = v8::base::fromUtf8(value);
+            changed = true;
+            continue;
+        }
+        if (option == "--auto-title") {
+            bool flag = true;
+            if (!parseSwitch(value, &flag)) {
+                printError(u"Для --auto-title ожидается true или false");
+                return 2;
+            }
+            header.updateAutoTitle = true;
+            header.autoTitle = flag;
+            changed = true;
+            continue;
+        }
+        if (option == "--command-bar") {
+            int code = 1;
+            if (value == "none") {
+                code = 0;
+            } else if (value == "auto") {
+                code = 1;
+            } else if (value == "top") {
+                code = 2;
+            } else if (value == "bottom") {
+                code = 3;
+            } else {
+                printError(u"Для --command-bar ожидается none, auto, top или bottom");
+                return 2;
+            }
+            header.updateCommandBarLocation = true;
+            header.commandBarLocation = code;
+            changed = true;
+            continue;
+        }
+        if (option == "--vertical-scroll") {
+            v8::form::ScrollPolicy policy = v8::form::ScrollPolicy::Auto;
+            if (value == "auto") {
+                policy = v8::form::ScrollPolicy::Auto;
+            } else if (value == "use") {
+                policy = v8::form::ScrollPolicy::Use;
+            } else if (value == "use-if-necessary") {
+                policy = v8::form::ScrollPolicy::UseIfNecessary;
+            } else if (value == "use-without-stretch") {
+                policy = v8::form::ScrollPolicy::UseWithoutStretch;
+            } else {
+                printError(u"Для --vertical-scroll ожидается auto, use, "
+                           u"use-if-necessary или use-without-stretch");
+                return 2;
+            }
+            header.updateVerticalScroll = true;
+            header.verticalScroll = policy;
+            changed = true;
+            continue;
+        }
         printError(u"Неизвестный параметр: " + v8::base::fromUtf8(option));
         return 2;
     }
     if (!changed) {
-        printError(u"Не указаны изменения событий формы: нужен --event, "
-                   u"--remove-event или --clear-events");
+        printError(u"Не указаны изменения формы: нужен --title, --auto-title, "
+                   u"--command-bar, --vertical-scroll, --event, --remove-event "
+                   u"или --clear-events");
         return 2;
     }
     v8::form::FormSaveResult formResult;
-    if (!v8::form::saveFormEvents(paths[3], events, removeEvents, clearEvents,
-                                  &formResult, createHandlers)) {
+    if (!v8::form::saveFormSettings(paths[3], header, events, removeEvents, clearEvents,
+                                    &formResult, createHandlers)) {
         printError(u"Не удалось сохранить Form.xml: " +
                    v8::base::fromUtf8(formResult.error));
         return 1;
     }
     printField(u"Сохранено:", paths[3].u16string());
+    if (header.updateTitle) {
+        printField(u"Заголовок:", header.title.empty() ? std::u16string(u"(снят)")
+                                                       : header.title);
+    }
+    if (header.updateAutoTitle) {
+        printField(u"Автозаголовок:", header.autoTitle ? u"да" : u"нет");
+    }
+    if (header.updateCommandBarLocation) {
+        printField(u"Командная панель:",
+                   v8::form::commandBarLocationTitle(header.commandBarLocation));
+    }
+    if (header.updateVerticalScroll) {
+        printField(u"Прокрутка:", v8::form::scrollPolicyTitle(header.verticalScroll));
+    }
     if (!formResult.backup.empty()) {
         printField(u"Резервная копия:", v8::base::fromUtf8(formResult.backup));
     }
@@ -13216,6 +13323,159 @@ int runFormSetForm(const std::vector<std::string>& args,
     for (const std::string& handler : formResult.handlersCreated) {
         printField(u"Создан обработчик:", v8::base::fromUtf8(handler));
     }
+    return 0;
+}
+
+/// «v8tool form set-header-db»: свойства заголовка формы прямо в базе —
+/// заголовок (поле 10), автозаголовок (9), положение командной панели (17) и
+/// вертикальная прокрутка (55); номера полей и значения сняты с платформы
+/// 8.3.27 (ADR-0197).
+int runFormSetHeaderDb(const std::vector<std::string>& args,
+                       const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 6 || paths.size() < 6) {
+        printError(u"Использование: v8tool form set-header-db <база> <справочник> "
+                   u"<форма> [--title текст] [--auto-title true|false] "
+                   u"[--command-bar none|auto|top|bottom] "
+                   u"[--vertical-scroll auto|use|use-if-necessary|use-without-stretch] "
+                   u"[--apply]");
+        return 2;
+    }
+    v8::metadata::FormHeaderUpdate draft;
+    draft.catalog = v8::base::fromUtf8(args[4]);
+    draft.form = v8::base::fromUtf8(args[5]);
+    bool apply = false;
+    bool changed = false;
+    const auto parseSwitch = [](const std::string& value, bool* out) {
+        if (value == "true" || value == "1") {
+            *out = true;
+            return true;
+        }
+        if (value == "false" || value == "0") {
+            *out = false;
+            return true;
+        }
+        return false;
+    };
+    for (std::size_t i = 6; i < args.size(); ++i) {
+        const std::string& option = args[i];
+        if (option == "--apply") {
+            apply = true;
+            continue;
+        }
+        if (i + 1 >= args.size()) {
+            printError(u"Не хватает значения для " + v8::base::fromUtf8(option));
+            return 2;
+        }
+        const std::string value = args[++i];
+        if (option == "--title") {
+            draft.updateTitle = true;
+            draft.title = v8::base::fromUtf8(value);
+            changed = true;
+            continue;
+        }
+        if (option == "--auto-title") {
+            bool flag = true;
+            if (!parseSwitch(value, &flag)) {
+                printError(u"Для --auto-title ожидается true или false");
+                return 2;
+            }
+            draft.updateAutoTitle = true;
+            draft.autoTitle = flag;
+            changed = true;
+            continue;
+        }
+        if (option == "--command-bar") {
+            int code = 1;
+            if (value == "none") {
+                code = 0;
+            } else if (value == "auto") {
+                code = 1;
+            } else if (value == "top") {
+                code = 2;
+            } else if (value == "bottom") {
+                code = 3;
+            } else {
+                printError(u"Для --command-bar ожидается none, auto, top или bottom");
+                return 2;
+            }
+            draft.updateCommandBarLocation = true;
+            draft.commandBarLocation = code;
+            changed = true;
+            continue;
+        }
+        if (option == "--vertical-scroll") {
+            int code = 0;
+            if (value == "auto") {
+                code = 0;
+            } else if (value == "use") {
+                code = 1;
+            } else if (value == "use-if-necessary") {
+                code = 2;
+            } else if (value == "use-without-stretch") {
+                code = 3;
+            } else {
+                printError(u"Для --vertical-scroll ожидается auto, use, "
+                           u"use-if-necessary или use-without-stretch");
+                return 2;
+            }
+            draft.updateVerticalScroll = true;
+            draft.verticalScroll = code;
+            changed = true;
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(option));
+        return 2;
+    }
+    if (!changed) {
+        printError(u"Не указаны изменения заголовка формы: нужен --title, "
+                   u"--auto-title, --command-bar или --vertical-scroll");
+        return 2;
+    }
+    v8::storage::WriteOptions options;
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(paths[3], options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::updateFormHeader(*editor, draft, &result, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    if (apply) {
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
+            printError(u"Заголовок записан в CONFIGSAVE, но применить не удалось: " + error);
+            editor->discard();
+            return 1;
+        }
+        printField(u"Применено файлов:",
+                   u16Number(static_cast<std::uint32_t>(applied.filesApplied)));
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printField(u"UUID формы:", result.uuid);
+    if (draft.updateTitle) {
+        printField(u"Заголовок:", draft.title.empty() ? std::u16string(u"(снят)")
+                                                      : draft.title);
+    }
+    if (draft.updateAutoTitle) {
+        printField(u"Автозаголовок:", draft.autoTitle ? u"да" : u"нет");
+    }
+    if (draft.updateCommandBarLocation) {
+        printField(u"Командная панель:",
+                   v8::form::commandBarLocationTitle(draft.commandBarLocation));
+    }
+    if (draft.updateVerticalScroll) {
+        printField(u"Прокрутка:", v8::form::scrollPolicyTitle(
+                                      v8::form::scrollPolicyFromCode(draft.verticalScroll)));
+    }
+    printField(u"Состояние:", apply ? u"применена в CONFIG" : u"ожидает применения (CONFIGSAVE)");
     return 0;
 }
 
@@ -13288,6 +13548,9 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
         }
         if (args.size() >= 3 && args[2] == "set-events-db") {
             return runFormSetEventsDb(args, paths);
+        }
+        if (args.size() >= 3 && args[2] == "set-header-db") {
+            return runFormSetHeaderDb(args, paths);
         }
         if (args.size() >= 3 && args[2] == "module-db") {
             return runFormModuleDb(args, paths);

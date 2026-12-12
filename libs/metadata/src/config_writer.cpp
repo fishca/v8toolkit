@@ -7128,6 +7128,108 @@ bool updateFormEvents(DatabaseEditor& editor, const FormEventsUpdate& draft,
                             result, error);
 }
 
+bool updateFormHeader(DatabaseEditor& editor, const FormHeaderUpdate& draft,
+                      FormWriteResult* result, std::u16string* error) {
+    if (result != nullptr) {
+        *result = FormWriteResult{};
+    }
+    const std::u16string owner = v8::base::trim(draft.catalog);
+    const std::u16string formWanted = v8::base::trim(draft.form);
+    if (formWanted.empty()) {
+        setError(error, u"Не задано имя формы");
+        return false;
+    }
+    if (!draft.updateTitle && !draft.updateAutoTitle &&
+        !draft.updateCommandBarLocation && !draft.updateVerticalScroll) {
+        setError(error, u"Не указаны свойства заголовка формы: нужны --title, "
+                        u"--auto-title, --command-bar или --vertical-scroll");
+        return false;
+    }
+    if (draft.updateCommandBarLocation &&
+        (draft.commandBarLocation < 0 || draft.commandBarLocation > 3)) {
+        setError(error, u"Положение командной панели: ожидалось 0…3 "
+                        u"(нет, авто, сверху, снизу)");
+        return false;
+    }
+    if (draft.updateVerticalScroll &&
+        (draft.verticalScroll < 0 || draft.verticalScroll > 3)) {
+        setError(error, u"Вертикальная прокрутка: ожидалось 0…3 (авто, "
+                        u"использовать, при необходимости, без растягивания)");
+        return false;
+    }
+
+    std::vector<FileRow> stagedRows;
+    std::vector<FileRow> rows;
+    std::size_t payloadIndex = 0;
+    std::u16string formUuid;
+    TextNode root;
+    std::u16string ownerText;
+    FormOwnerKind ownerKind = FormOwnerKind::None;
+    if (!readFormPayloadForWrite(editor, owner, formWanted, &stagedRows, &rows,
+                                 &payloadIndex, &formUuid, &root, error, &ownerText,
+                                 &ownerKind)) {
+        return false;
+    }
+    TextNode* header = root.child(1);
+    if (header == nullptr || !header->isList()) {
+        setError(error, u"В форме «" + formWanted + u"» нет заголовка");
+        return false;
+    }
+    // Номер поля заголовка — замер ADR-0197; если запись короче нужного поля,
+    // правка отклоняется, а не дописывается угаданными полями.  Исключение —
+    // прокрутка со значением по умолчанию (`auto`): отсутствующее поле и так
+    // означает «авто», поэтому писать нечего.
+    const bool scrollFieldPresent = header->children.size() > 55;
+    if (draft.updateVerticalScroll && !scrollFieldPresent && draft.verticalScroll != 0) {
+        setError(error, u"Заголовок формы «" + formWanted + u"» короче измеренной "
+                        u"записи: полей " +
+                            numberText(static_cast<std::uint64_t>(header->children.size())) +
+                        u", нужно 56");
+        return false;
+    }
+    std::size_t required = 0;
+    if (draft.updateTitle) {
+        required = std::max<std::size_t>(required, 11);
+    }
+    if (draft.updateAutoTitle) {
+        required = std::max<std::size_t>(required, 10);
+    }
+    if (draft.updateCommandBarLocation) {
+        required = std::max<std::size_t>(required, 18);
+    }
+    if (draft.updateVerticalScroll && scrollFieldPresent) {
+        required = std::max<std::size_t>(required, 56);
+    }
+    if (header->children.size() < required) {
+        setError(error, u"Заголовок формы «" + formWanted + u"» короче измеренной "
+                        u"записи: полей " +
+                            numberText(static_cast<std::uint64_t>(header->children.size())) +
+                        u", нужно " +
+                            numberText(static_cast<std::uint64_t>(required)));
+        return false;
+    }
+    // Заголовок — десятое поле: локализованная строка `{1,1,{"ru",…}}`,
+    // снятый заголовок — `{1,0}` (замер ADR-0197).
+    if (draft.updateTitle) {
+        setLocalizedText(*header, 10, draft.title);
+    }
+    // Автозаголовок — девятое поле, 0/1.
+    if (draft.updateAutoTitle) {
+        setIntegerChild(*header, 9, draft.autoTitle ? 1 : 0);
+    }
+    // Положение командной панели — семнадцатое поле, 0…3 (замер ADR-0191).
+    if (draft.updateCommandBarLocation) {
+        setIntegerChild(*header, 17, draft.commandBarLocation);
+    }
+    // Вертикальная прокрутка — пятьдесят пятое поле, 0…3 (замер ADR-0197);
+    // отсутствующее поле означает «авто» и не дописывается.
+    if (draft.updateVerticalScroll && scrollFieldPresent) {
+        setIntegerChild(*header, 55, draft.verticalScroll);
+    }
+    return writeFormPayload(editor, stagedRows, rows, payloadIndex, root, formUuid,
+                            result, error);
+}
+
 bool readFormModule(const std::filesystem::path& databasePath, std::u16string_view owner,
                     std::u16string_view form, FormModuleInfo* info, std::u16string* error) {
     if (info != nullptr) {

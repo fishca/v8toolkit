@@ -7343,6 +7343,73 @@ bool MainWindow::setOpenFormEvent(const QString& item, const QString& event,
     return !save || view->saveExternalInspector();
 }
 
+bool MainWindow::setOpenFormHeader(const QString& field, const QString& value, bool save) {
+    if (tabs_ == nullptr) {
+        return false;
+    }
+    auto* view = dynamic_cast<FormView*>(tabs_->currentWidget());
+    if (view == nullptr) {
+        return false;
+    }
+    view->selectForm();
+    // Поля называются как в панели свойств; значение вводится тем же путём,
+    // что ввод в панели, поэтому smoke-проверка идёт через код пользователя
+    // (ADR-0197).
+    const QString key = field.trimmed();
+    const QString lowered = key.toLower();
+    if (lowered == QStringLiteral("заголовок") || lowered == QStringLiteral("title")) {
+        view->applyExternalInspectorProperty(QStringLiteral("formTitle"), value);
+    } else if (lowered == QStringLiteral("автозаголовок") ||
+               lowered == QStringLiteral("autotitle")) {
+        const QString flag = value.trimmed().toLower();
+        view->applyExternalInspectorProperty(
+            QStringLiteral("formAutoTitle"),
+            flag == QStringLiteral("да") || flag == QStringLiteral("true") ||
+                flag == QStringLiteral("1") || flag == QStringLiteral("yes"));
+    } else if (lowered == QStringLiteral("командная панель") ||
+               lowered == QStringLiteral("команднаяпанель") ||
+               lowered == QStringLiteral("commandbar")) {
+        const QString word = value.trimmed().toLower();
+        int code = 1;
+        if (word == QStringLiteral("нет") || word == QStringLiteral("none")) {
+            code = 0;
+        } else if (word == QStringLiteral("авто") || word == QStringLiteral("auto")) {
+            code = 1;
+        } else if (word == QStringLiteral("сверху") || word == QStringLiteral("top")) {
+            code = 2;
+        } else if (word == QStringLiteral("снизу") || word == QStringLiteral("bottom")) {
+            code = 3;
+        } else {
+            return false;
+        }
+        view->applyExternalInspectorProperty(QStringLiteral("formCommandBar"), code);
+    } else if (lowered == QStringLiteral("прокрутка") ||
+               lowered == QStringLiteral("вертикальная прокрутка") ||
+               lowered == QStringLiteral("verticalscroll")) {
+        const QString word = value.trimmed().toLower();
+        int code = -1;
+        if (word == QStringLiteral("авто") || word == QStringLiteral("auto")) {
+            code = 0;
+        } else if (word == QStringLiteral("использовать") ||
+                   word == QStringLiteral("use")) {
+            code = 1;
+        } else if (word == QStringLiteral("при необходимости") ||
+                   word == QStringLiteral("useifnecessary")) {
+            code = 2;
+        } else if (word == QStringLiteral("без растягивания") ||
+                   word == QStringLiteral("usewithoutstretch")) {
+            code = 3;
+        }
+        if (code < 0) {
+            return false;
+        }
+        view->applyExternalInspectorProperty(QStringLiteral("formVerticalScroll"), code);
+    } else {
+        return false;
+    }
+    return !save || view->saveSelectedFormItem();
+}
+
 bool MainWindow::selectOpenFormPage(int index) {
     if (tabs_ == nullptr || index < 0) {
         return false;
@@ -7353,6 +7420,19 @@ bool MainWindow::selectOpenFormPage(int index) {
     }
     view->selectFormPage(index);
     return true;
+}
+
+bool MainWindow::saveOpenForm() {
+    if (tabs_ == nullptr) {
+        return false;
+    }
+    auto* view = dynamic_cast<FormView*>(tabs_->currentWidget());
+    if (view == nullptr) {
+        return false;
+    }
+    // То же действие, что кнопка «Сохранить» панели свойств: пишет только
+    // изменённое — заголовок и/или события формы (ADR-0197).
+    return view->saveSelectedFormItem();
 }
 
 bool MainWindow::setOpenFormStructureFilter(const QString& text) {
@@ -8298,9 +8378,11 @@ bool MainWindow::updateFormItemInDatabase(const QString& catalogName,
     return true;
 }
 
-bool MainWindow::updateFormEventsInDatabase(
-    const QString& objectName, const QString& formName,
-    const std::vector<v8::form::EventBinding>& events, QString* error) {
+bool MainWindow::updateFormSettingsInDatabase(const QString& objectName,
+                                              const QString& formName,
+                                              const v8::form::Form& form,
+                                              bool headerChanged, bool eventsChanged,
+                                              QString* error) {
     if (error != nullptr) {
         error->clear();
     }
@@ -8337,23 +8419,50 @@ bool MainWindow::updateFormEventsInDatabase(
         return false;
     }
 
-    // События самой формы (ADR-0196): набор заменяется целиком, как в панели
-    // событий; `createHandlers` дописывает в модуль формы заготовки процедур —
-    // так делает Конфигуратор при выборе события (ADR-0193).
-    v8::metadata::FormEventsUpdate draft;
-    draft.catalog = objectName.toStdU16String();
-    draft.form = formName.toStdU16String();
-    draft.events.clear = true;
-    draft.events.set = events;
-    draft.createHandlers = true;
     v8::metadata::FormWriteResult result;
-    if (!v8::metadata::updateFormEvents(*editor, draft, &result, &failure)) {
-        editor->discard();
-        reloadConfigurationSilently();
-        if (error != nullptr) {
-            *error = toQString(failure);
+    if (headerChanged) {
+        // Заголовок (поле 10), автозаголовок (9), командная панель (17) и
+        // вертикальная прокрутка (55) — замер ADR-0197.
+        v8::metadata::FormHeaderUpdate header;
+        header.catalog = objectName.toStdU16String();
+        header.form = formName.toStdU16String();
+        header.updateTitle = true;
+        header.title = form.title;
+        header.updateAutoTitle = true;
+        header.autoTitle = form.autoTitle;
+        header.updateCommandBarLocation = true;
+        header.commandBarLocation = form.commandBarLocation;
+        header.updateVerticalScroll = true;
+        header.verticalScroll = v8::form::scrollPolicyCode(form.verticalScroll);
+        if (!v8::metadata::updateFormHeader(*editor, header, &result, &failure)) {
+            editor->discard();
+            reloadConfigurationSilently();
+            if (error != nullptr) {
+                *error = toQString(failure);
+            }
+            return false;
         }
-        return false;
+    }
+    if (eventsChanged) {
+        // События самой формы (ADR-0196): набор заменяется целиком, как в
+        // панели событий; `createHandlers` дописывает в модуль формы заготовки
+        // процедур — так делает Конфигуратор (ADR-0193).  Запись идёт в ту же
+        // стадию, поэтому применяется вместе с заголовком, одним проходом
+        // (ADR-0197).
+        v8::metadata::FormEventsUpdate events;
+        events.catalog = objectName.toStdU16String();
+        events.form = formName.toStdU16String();
+        events.events.clear = true;
+        events.events.set = form.events;
+        events.createHandlers = true;
+        if (!v8::metadata::updateFormEvents(*editor, events, &result, &failure)) {
+            editor->discard();
+            reloadConfigurationSilently();
+            if (error != nullptr) {
+                *error = toQString(failure);
+            }
+            return false;
+        }
     }
     v8::metadata::ApplyResult applied;
     if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
@@ -8370,7 +8479,12 @@ bool MainWindow::updateFormEventsInDatabase(
     // Вкладка перечитывается: `refreshOpenFormView` оставляет выделение на
     // строке формы, если оно там было.
     refreshOpenFormView(result.uuid, formName, QString());
-    appendOutput(QStringLiteral("События формы «%1» сохранены").arg(formName));
+    if (headerChanged) {
+        appendOutput(QStringLiteral("Заголовок формы «%1» сохранён").arg(formName));
+    }
+    if (eventsChanged) {
+        appendOutput(QStringLiteral("События формы «%1» сохранены").arg(formName));
+    }
     if (!result.handlersCreated.empty()) {
         appendOutput(QStringLiteral("Заготовки процедур: %1")
                          .arg(static_cast<int>(result.handlersCreated.size())));
@@ -10586,12 +10700,13 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
                                                             QString* error) {
             return updateFormItemInDatabase(ownerName, formName, item, eventsChanged, error);
         });
-        // События самой формы: та же запись в двоичную форму, что у элемента,
-        // но набор лежит в заголовке формы (ADR-0196).
-        view->setSaveFormEventsHandler(
-            [this, ownerName, formName](const std::vector<v8::form::EventBinding>& events,
-                                        QString* error) {
-                return updateFormEventsInDatabase(ownerName, formName, events, error);
+        // Заголовок формы и её события: обе правки лежат в заголовке двоичной
+        // формы, пишутся одной стадией и одним применением (ADR-0197).
+        view->setSaveFormSettingsHandler(
+            [this, ownerName, formName](const v8::form::Form& form, bool headerChanged,
+                                        bool eventsChanged, QString* error) {
+                return updateFormSettingsInDatabase(ownerName, formName, form, headerChanged,
+                                                    eventsChanged, error);
             });
     }
     view->setForm(form, title, elementName);

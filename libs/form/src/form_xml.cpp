@@ -973,18 +973,30 @@ bool parseFormXml(std::u16string_view xmlText, Form* form, std::u16string* error
         return false;
     }
     form->title = titleOf(root);
+    // Заголовок окна: `<AutoTitle>false</AutoTitle>`.  Платформа пишет тег
+    // только для выключенного автозаголовка (замер ADR-0197).
+    form->autoTitle = boolOf(root, u"AutoTitle", true);
+    // Положение командной панели: `None`, `Top`, `Bottom`; для «Авто» тега нет.
+    const std::u16string commandBar = elementText(root, u"CommandBarLocation");
+    if (!commandBar.empty()) {
+        int location = 1;
+        if (commandBarLocationFromWord(commandBar, &location)) {
+            form->commandBarLocation = location;
+        }
+    }
     // События самой формы стоят отдельным `<Events>` рядом с `<AutoCommandBar>`.
     parseEvents(root, &form->events);
 
     // `<VerticalScroll>` — свойство самой формы; у групп и страниц своей
-    // прокрутки в формате нет (см. docs/internal/1c-form-and-mxl.md).
+    // прокрутки в формате нет (см. docs/internal/1c-form-and-mxl.md).  Слова
+    // выгрузки 8.3.27 — `auto`, `use`, `useIfNecessary`, `useWithoutStretch`;
+    // тег отсутствует для `auto` (замер ADR-0197).
     const std::u16string scroll = elementText(root, u"VerticalScroll");
-    if (scroll == u"Auto") {
-        form->verticalScroll = ScrollPolicy::Auto;
-    } else if (scroll == u"AlwaysShow") {
-        form->verticalScroll = ScrollPolicy::AlwaysShow;
-    } else if (scroll == u"Never") {
-        form->verticalScroll = ScrollPolicy::Never;
+    if (!scroll.empty()) {
+        ScrollPolicy policy = ScrollPolicy::Auto;
+        if (scrollPolicyFromWord(scroll, &policy)) {
+            form->verticalScroll = policy;
+        }
     }
 
     // Порядок важен: AutoCommandBar в XML стоит до ChildItems, и в превью он

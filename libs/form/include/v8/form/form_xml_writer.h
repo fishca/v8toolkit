@@ -185,6 +185,43 @@ struct FormSaveResult {
     std::vector<std::string> handlersCreated;
 };
 
+/// Правка свойств заголовка формы в XML-выгрузке (замер ADR-0197): заголовок,
+/// автозаголовок, положение командной панели и вертикальная прокрутка.  Теги
+/// встают в порядке платформы: `<Title>`, `<AutoTitle>`, `<CommandBarLocation>`
+/// и `<VerticalScroll>` — после `<Width>`/`<WindowOpeningMode>` и до
+/// `<CommandSet>`/`<UseForFoldersAndItems>`; значение «по умолчанию»
+/// (`AutoTitle=true`, `CommandBarLocation=Auto`, `VerticalScroll=auto`, пустой
+/// заголовок) тег не пишет — платформа его тоже снимает.
+struct FormHeaderEdit {
+    bool updateTitle = false;
+    std::u16string title;
+    bool updateAutoTitle = false;
+    bool autoTitle = true;
+    /// 0 — None, 1 — Auto, 2 — Top, 3 — Bottom (поле 17 заголовка).
+    bool updateCommandBarLocation = false;
+    int commandBarLocation = 1;
+    /// Значение `<VerticalScroll>`; тег отсутствует для `Auto` (поле 55).
+    bool updateVerticalScroll = false;
+    ScrollPolicy verticalScroll = ScrollPolicy::Auto;
+};
+
+/// Записывает свойства заголовка формы в `Form.xml`.  Остальной XML
+/// сохраняется байт в байт; перед записью создаётся резервная копия.
+bool saveFormHeaderProperties(const std::filesystem::path& path,
+                              const FormHeaderEdit& edit,
+                              FormSaveResult* result = nullptr);
+
+/// Свойства заголовка и события самой формы одним проходом по документу: одна
+/// резервная копия, остальной XML не меняется (ADR-0197).  Так пишет кнопка
+/// «Сохранить» панели, когда изменились и заголовок, и набор обработчиков.
+bool saveFormSettings(const std::filesystem::path& path,
+                      const FormHeaderEdit& header,
+                      const std::vector<EventBinding>& events,
+                      const std::vector<std::u16string>& removeEvents,
+                      bool clearEvents,
+                      FormSaveResult* result = nullptr,
+                      bool createHandlers = true);
+
 /// Записывает `Title`, `Visible`, `Width`, `Height` выбранного элемента в
 /// `Form.xml`.  Перед записью создаётся копия `Form.xml.bak-YYYYmmdd-HHMMSS`.
 bool saveFormItemProperties(const std::filesystem::path& path,

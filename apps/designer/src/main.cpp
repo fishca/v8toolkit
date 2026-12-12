@@ -231,6 +231,7 @@ int main(int argc, char** argv) {
             argument == QStringLiteral("--designer-filter") ||
             argument == QStringLiteral("--inspector-tab") ||
             argument == QStringLiteral("--form-event") ||
+            argument == QStringLiteral("--form-header") ||
             argument == QStringLiteral("--form-filter")) {
             ++i;
             continue;
@@ -1052,6 +1053,36 @@ int main(int argc, char** argv) {
         } else {
             catalogFailed = true;
         }
+    }
+
+    // `--form-header <поле>=<значение>` правит свойство заголовка формы тем же
+    // путём, что ввод в панели свойств; с `--form-save` значения пишутся в
+    // форму — smoke-проверка правки заголовка (ADR-0197).  Ключ можно повторять:
+    // за один прогон правится несколько свойств, а сохранение одно.
+    const QString formHeaderKey = QStringLiteral("--form-header");
+    bool formHeaderFailed = false;
+    bool formHeaderAny = false;
+    for (int formHeaderIndex = arguments.indexOf(formHeaderKey); formHeaderIndex >= 0;
+         formHeaderIndex = arguments.indexOf(formHeaderKey, formHeaderIndex + 2)) {
+        if (formHeaderIndex + 1 >= arguments.size()) {
+            formHeaderFailed = true;
+            break;
+        }
+        const QString spec = arguments.at(formHeaderIndex + 1);
+        const int separator = spec.indexOf(QLatin1Char('='));
+        if (separator <= 0 ||
+            !window.setOpenFormHeader(spec.left(separator), spec.mid(separator + 1), false)) {
+            formHeaderFailed = true;
+            continue;
+        }
+        formHeaderAny = true;
+    }
+    if (formHeaderFailed) {
+        catalogFailed = true;
+    }
+    if (formHeaderAny && arguments.contains(QStringLiteral("--form-save")) &&
+        !window.saveOpenForm()) {
+        catalogFailed = true;
     }
 
     // `--inspector-tab <Свойства|События>` выбирает вкладку инспектора после
