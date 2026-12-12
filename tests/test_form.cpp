@@ -3669,6 +3669,53 @@ V8_TEST(form_item_event_tag_from_model) {
     CHECK(!v8::form::itemEventsMeasured(button));
 }
 
+V8_TEST(form_events_for_panel) {
+    // Панель свойств для строки «Форма» показывает назначенные обработчики,
+    // затем свободные измеренные события формы (ADR-0196).
+    v8::form::Form form;
+    form.events = {{u"OnCreateAtServer", u"ПриСозданииНаСервере"}};
+    const std::vector<v8::form::EventBinding> rows = v8::form::formEventsForPanel(form);
+    // Назначенное событие есть в таблице замеров, поэтому в списке ровно 32
+    // строки: оно стоит первым и среди свободных не повторяется.
+    CHECK_EQ(rows.size(), 32u);
+    if (!rows.empty()) {
+        CHECK_EQ(rows[0].name, u"OnCreateAtServer");
+        CHECK_EQ(rows[0].handler, u"ПриСозданииНаСервере");
+    }
+    std::size_t onOpen = 0;
+    for (const v8::form::EventBinding& row : rows) {
+        if (row.name == u"OnOpen") {
+            ++onOpen;
+        }
+    }
+    CHECK_EQ(onOpen, 1u);
+    // Всё, что показывает панель, должно записываться: у каждого измеренного
+    // события формы GUID есть, иначе строка была бы обманчивой (ADR-0191).
+    for (const std::u16string& name : v8::metadata::formEventNamesForTag(u"Form")) {
+        CHECK(!v8::metadata::formEventGuid(u"Form", name, false).empty());
+    }
+    // Свободные строки приходят с пустым обработчиком: панель рисует по нему
+    // «(не назначен)».
+    for (std::size_t i = 1; i < rows.size(); ++i) {
+        CHECK(rows[i].handler.empty());
+    }
+    // Событие вне таблицы замеров тоже видно (обработчик не теряется), но набор
+    // с ним не записать — сохранение проверяет это заранее.
+    form.events.push_back({u"СвоёСобытие", u"СвояПроцедура"});
+    const std::vector<v8::form::EventBinding> withUnknown =
+        v8::form::formEventsForPanel(form);
+    CHECK_EQ(withUnknown.size(), 33u);
+    CHECK_EQ(withUnknown[1].name, u"СвоёСобытие");
+    CHECK_EQ(withUnknown[1].handler, u"СвояПроцедура");
+    CHECK(!v8::form::formEventsMeasured(form));
+    form.events.pop_back();
+    CHECK(v8::form::formEventsMeasured(form));
+    // Пустой набор формы: панель показывает все 32 свободных события.
+    v8::form::Form empty;
+    CHECK_EQ(v8::form::formEventsForPanel(empty).size(), 32u);
+    CHECK(v8::form::formEventsMeasured(empty));
+}
+
 V8_TEST(form_events_record_shape) {
     // Запись набора узнаётся по форме: `{n,(GUID,"процедура")×n,1,0,…}`.
     v8::metadata::cf::TextNode root;

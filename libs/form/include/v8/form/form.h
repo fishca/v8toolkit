@@ -514,4 +514,15 @@ std::u16string itemEventTag(const Item& item);
 /// панель свойств и сохранение проверяют это заранее (ADR-0195).
 bool itemEventsMeasured(const Item& item);
 
+/// Строки вкладки «События» для самой формы: назначенные обработчики в порядке
+/// записи, затем свободные измеренные события формы.  Назначенное событие
+/// среди свободных не повторяется, поэтому в списке ровно
+/// `form.events.size() + (32 - назначенных из таблицы)` строк (ADR-0196).
+std::vector<EventBinding> formEventsForPanel(const Form& form);
+
+/// Все ли обработчики событий самой формы записываются: у каждого события
+/// измерен GUID.  Как `itemEventsMeasured`, но для набора формы: писатель
+/// отклоняет набор с неизмеренным событием целиком (ADR-0191, ADR-0196).
+bool formEventsMeasured(const Form& form);
+
 } // namespace v8::form

@@ -2668,4 +2668,32 @@ bool itemEventsMeasured(const Item& item) {
     return true;
 }
 
+std::vector<EventBinding> formEventsForPanel(const Form& form) {
+    // Назначенные обработчики — в порядке записи формы: платформа дописывает
+    // новое событие последним, и панель показывает тот же порядок (ADR-0195).
+    std::vector<EventBinding> rows = form.events;
+    for (const std::u16string& name : v8::metadata::formEventNamesForTag(u"Form")) {
+        bool assigned = false;
+        for (const EventBinding& binding : form.events) {
+            if (v8::base::equalsIgnoreCase(binding.name, name)) {
+                assigned = true;
+                break;
+            }
+        }
+        if (!assigned) {
+            rows.push_back(EventBinding{name, std::u16string()});
+        }
+    }
+    return rows;
+}
+
+bool formEventsMeasured(const Form& form) {
+    for (const EventBinding& binding : form.events) {
+        if (v8::metadata::formEventGuid(u"Form", binding.name, false).empty()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace v8::form

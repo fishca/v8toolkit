@@ -7312,7 +7312,16 @@ bool MainWindow::selectOpenFormItem(const QString& name) {
         return false;
     }
     auto* view = dynamic_cast<FormView*>(tabs_->currentWidget());
-    return view != nullptr && view->selectFormItem(name);
+    if (view == nullptr) {
+        return false;
+    }
+    // «Форма» — строка дерева структуры, а не имя элемента: панель показывает
+    // свойства и события самой формы (ADR-0196).
+    if (name.compare(QStringLiteral("Форма"), Qt::CaseInsensitive) == 0) {
+        view->selectForm();
+        return true;
+    }
+    return view->selectFormItem(name);
 }
 
 bool MainWindow::setOpenFormEvent(const QString& item, const QString& event,
@@ -7321,7 +7330,12 @@ bool MainWindow::setOpenFormEvent(const QString& item, const QString& event,
         return false;
     }
     auto* view = dynamic_cast<FormView*>(tabs_->currentWidget());
-    if (view == nullptr || !view->selectFormItem(item)) {
+    if (view == nullptr) {
+        return false;
+    }
+    if (item.compare(QStringLiteral("Форма"), Qt::CaseInsensitive) == 0) {
+        view->selectForm();
+    } else if (!view->selectFormItem(item)) {
         return false;
     }
     // Тот же сигнал, что приходит из вкладки «События» панели свойств.
@@ -7996,8 +8010,13 @@ void MainWindow::refreshOpenFormView(const std::u16string& formUuid, const QStri
     if (!v8::form::parseForm(updatedPayload, &updated, &readError)) {
         return;
     }
+    // Строка «Форма» — тоже выбор: после сохранения событий формы панель
+    // должна остаться на форме, а не сброситься на пустое выделение (ADR-0196).
+    const bool formSelected = openView->isFormSelected();
     openView->setForm(updated, formName, formKey);
-    if (!selectName.isEmpty()) {
+    if (formSelected) {
+        openView->selectForm();
+    } else if (!selectName.isEmpty()) {
         openView->selectFormItem(selectName);
     }
 }
@@ -8276,6 +8295,86 @@ bool MainWindow::updateFormItemInDatabase(const QString& catalogName,
     refreshOpenFormView(result.uuid, formName, toQString(item.name));
     appendOutput(QStringLiteral("Свойства элемента «%1» сохранены в форму «%2»")
                      .arg(toQString(item.name), formName));
+    return true;
+}
+
+bool MainWindow::updateFormEventsInDatabase(
+    const QString& objectName, const QString& formName,
+    const std::vector<v8::form::EventBinding>& events, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("База не открыта.");
+        }
+        return false;
+    }
+    if (formName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Имя формы пустое — сохранять нечего.");
+        }
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось определить файл базы.");
+        }
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+
+    // События самой формы (ADR-0196): набор заменяется целиком, как в панели
+    // событий; `createHandlers` дописывает в модуль формы заготовки процедур —
+    // так делает Конфигуратор при выборе события (ADR-0193).
+    v8::metadata::FormEventsUpdate draft;
+    draft.catalog = objectName.toStdU16String();
+    draft.form = formName.toStdU16String();
+    draft.events.clear = true;
+    draft.events.set = events;
+    draft.createHandlers = true;
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::updateFormEvents(*editor, draft, &result, &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось применить изменение:\n%1").arg(toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    // Вкладка перечитывается: `refreshOpenFormView` оставляет выделение на
+    // строке формы, если оно там было.
+    refreshOpenFormView(result.uuid, formName, QString());
+    appendOutput(QStringLiteral("События формы «%1» сохранены").arg(formName));
+    if (!result.handlersCreated.empty()) {
+        appendOutput(QStringLiteral("Заготовки процедур: %1")
+                         .arg(static_cast<int>(result.handlersCreated.size())));
+    }
     return true;
 }
 
@@ -10314,7 +10413,13 @@ bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
     updateDocumentPanels();
     view->selectFormPage(pageIndex);
     if (!itemName.isEmpty()) {
-        view->selectFormItem(itemName);
+        // «Форма» — строка дерева структуры, а не элемент выгрузки: панель
+        // показывает свойства и события самой формы (ADR-0196).
+        if (itemName.compare(QStringLiteral("Форма"), Qt::CaseInsensitive) == 0) {
+            view->selectForm();
+        } else {
+            view->selectFormItem(itemName);
+        }
     }
     if (!titleEdit.isEmpty()) {
         const int separator = titleEdit.indexOf(QLatin1Char('='));
@@ -10481,6 +10586,13 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
                                                             QString* error) {
             return updateFormItemInDatabase(ownerName, formName, item, eventsChanged, error);
         });
+        // События самой формы: та же запись в двоичную форму, что у элемента,
+        // но набор лежит в заголовке формы (ADR-0196).
+        view->setSaveFormEventsHandler(
+            [this, ownerName, formName](const std::vector<v8::form::EventBinding>& events,
+                                        QString* error) {
+                return updateFormEventsInDatabase(ownerName, formName, events, error);
+            });
     }
     view->setForm(form, title, elementName);
     view->setSelectionHandler([this] { updateDocumentPanels(); });

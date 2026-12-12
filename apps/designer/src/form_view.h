@@ -51,9 +51,10 @@ public:
 
     /// Выбран ли элемент (в дереве или кликом по макету).  По этому признаку
     /// оболочка показывает правый док свойств: без выделения он только
-    /// отнимал бы ширину у формы (ADR-0167).
+    /// отнимал бы ширину у формы (ADR-0167).  Строка «Форма» — тоже выбор:
+    /// панель показывает свойства и события самой формы (ADR-0196).
     bool hasSelectedItem() const {
-        return selectedItem_ != nullptr;
+        return selectedItem_ != nullptr || formSelected_;
     }
     /// Уведомление о выборе элемента: MainWindow открывает по нему инспектор.
     void setSelectionHandler(std::function<void()> handler) {
@@ -110,6 +111,14 @@ public:
 
     /// Выбирает элемент формы по имени (для снимков и проверок без мыши).
     bool selectFormItem(const QString& name);
+
+    /// Выбирает строку «Форма» в дереве элементов: панель свойств показывает
+    /// саму форму — заголовок, положение командной панели, события формы
+    /// (ADR-0196).  В Конфигураторе эта строка тоже выбирается.
+    void selectForm();
+    bool isFormSelected() const {
+        return formSelected_;
+    }
 
     /// Меняет заголовок элемента в модели формы (без записи в XML).
     bool setFormItemTitle(const QString& name, const QString& title);
@@ -191,6 +200,12 @@ public:
     void setSaveItemHandler(
         std::function<bool(const v8::form::Item&, bool eventsChanged, QString*)> handler);
 
+    /// Сохранение событий самой формы в двоичную форму базы.  Обработчик
+    /// получает полный набор обработчиков: он записывается целиком (clear+set),
+    /// и доля «что изменилось» вычисляется до вызова (ADR-0196).
+    void setSaveFormEventsHandler(
+        std::function<bool(const std::vector<v8::form::EventBinding>&, QString*)> handler);
+
     /// Общий инспектор, живущий в док-окне MainWindow: обновить его по
     /// текущему выбранному элементу, применить свойство или сохранить.
     void refreshInspector();
@@ -213,14 +228,23 @@ private:
     void registerWidget(const v8::form::Item& item, QWidget* widget);
     void selectItem(const v8::form::Item* item);
     void updateInspector(const v8::form::Item* item);
+    /// Панель свойств для строки «Форма»: свойства заголовка и события формы
+    /// (ADR-0196).
+    void updateFormInspector();
     /// Список событий элемента для вкладки «События»: назначенные обработчики
     /// и измеренные события вида, которым обработчик ещё не задан (ADR-0195).
     QVector<ObjectInspectorEvent> inspectorEvents(const v8::form::Item& item) const;
+    /// То же для самой формы: 32 измеренных события и назначенные обработчики
+    /// (ADR-0196).
+    QVector<ObjectInspectorEvent> inspectorFormEvents() const;
     void applyInspectorProperty(const QString& key, const QVariant& value);
     void applyEventHandler(const QString& name, const QString& handler);
     /// Изменились ли обработчики событий выбранного элемента по сравнению с
     /// прочитанной формой: набор пишется только тогда (ADR-0195).
     bool selectedEventsChanged() const;
+    /// Запись событий формы в источник: `Form.xml` выгрузки или двоичную форму
+    /// базы через обработчик оболочки (ADR-0196).
+    bool saveFormEventsToSource();
     void refreshTreeItem(const v8::form::Item& item);
     void revertInspector();
     bool saveInspectorToXml();
@@ -345,6 +369,9 @@ private:
     QHash<quintptr, QWidget*> widgets_;
     QHash<quintptr, QTreeWidgetItem*> treeNodes_;
     v8::form::Item* selectedItem_ = nullptr;
+    /// Выбрана строка «Форма»: у неё нет `Item`, панель показывает заголовок
+    /// и события самой формы (ADR-0196).
+    bool formSelected_ = false;
     QLabel* inspectorName_ = nullptr;
     QLabel* inspectorKind_ = nullptr;
     QLineEdit* titleEdit_ = nullptr;
@@ -363,6 +390,8 @@ private:
     std::function<bool(const QString&, QString*)> removeItemHandler_;
     std::function<bool(const QString&, int, QString*)> moveItemHandler_;
     std::function<bool(const v8::form::Item&, bool eventsChanged, QString*)> saveItemHandler_;
+    std::function<bool(const std::vector<v8::form::EventBinding>&, QString*)>
+        saveFormEventsHandler_;
     QScrollArea* previewArea_ = nullptr;
     QWidget* previewContent_ = nullptr;
     QVBoxLayout* previewLayout_ = nullptr;

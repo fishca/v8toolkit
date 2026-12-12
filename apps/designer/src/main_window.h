@@ -604,6 +604,13 @@ private:
     bool updateFormItemInDatabase(const QString& objectName, const QString& formName,
                                   const v8::form::Item& item, bool eventsChanged,
                                   QString* error);
+    /// Сохранение событий самой формы из панели свойств (ADR-0196): набор
+    /// заменяется целиком, заготовки процедур дописываются в модуль формы.
+    /// Общая запись — staged-конфигурация, применение без платформы и
+    /// перечитывание открытой вкладки.
+    bool updateFormEventsInDatabase(const QString& objectName, const QString& formName,
+                                    const std::vector<v8::metadata::FormEventBinding>& events,
+                                    QString* error);
     void removeFieldFromFormInDatabase(const QString& objectName, const QString& formName);
     void moveFieldInFormInDatabase(const QString& objectName, const QString& formName,
                                    bool up);

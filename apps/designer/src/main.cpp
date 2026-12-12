@@ -1035,6 +1035,7 @@ int main(int argc, char** argv) {
     // `--form-event <элемент>=<Событие>:<Процедура>` ставит обработчик события
     // тем же путём, что ввод в панели свойств; с `--form-save` набор пишется в
     // форму — smoke-проверка записи событий из конструктора (ADR-0195).
+    // `<элемент>` = `Форма` — события самой формы, а не элемента (ADR-0196).
     const int formEventIndex = arguments.indexOf(QStringLiteral("--form-event"));
     if (formEventIndex >= 0 && formEventIndex + 1 < arguments.size()) {
         const QString spec = arguments.at(formEventIndex + 1);

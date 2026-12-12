@@ -28,6 +28,7 @@
 #include <QScrollBar>
 #include <QSpinBox>
 #include <QDateEdit>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFont>
@@ -595,6 +596,9 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
         const auto pointer = node->data(0, Qt::UserRole).value<qulonglong>();
         if (pointer != 0) {
             selectItem(reinterpret_cast<const v8::form::Item*>(pointer));
+        } else if (node == tree_->topLevelItem(0)) {
+            // Строка «Форма» — не элемент: панель показывает саму форму.
+            selectForm();
         }
     });
     if (sharedInspector == nullptr) {
@@ -693,11 +697,24 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
     // Определяемый тип (`{"#",guid}`) раскрывается в имя типа: денежные суммы
     // становятся числами и показывают «0», как в 1С.
     v8::form::applyAttributeTypeNames(typeNameResolver_, &next);
+    // У XML-выгрузки модуль формы лежит рядом (`Ext/Form/Module.bsl`), а сам
+    // `Form.xml` его не содержит: без чтения файла вкладка «Модуль» была бы
+    // пустой, а панель свойств утверждала бы «модуль пуст» (ADR-0196).
+    if (next.moduleText.empty() &&
+        elementName.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive)) {
+        QFile moduleFile(QFileInfo(elementName).dir().filePath(
+            QStringLiteral("Form/Module.bsl")));
+        if (moduleFile.open(QIODevice::ReadOnly)) {
+            next.moduleText = v8::metadata::normalizeFormModule(
+                QString::fromUtf8(moduleFile.readAll()).toStdU16String());
+        }
+    }
     form_ = next;
     savedForm_ = next;
     title_ = title;
     elementName_ = elementName;
     selectedItem_ = nullptr;
+    formSelected_ = false;
 
     const bool xmlSource =
         elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
@@ -882,13 +899,12 @@ void FormView::fillTree() {
     tree_->clear();
     treeNodes_.clear();
     // В Конфигураторе дерево начинается строкой «Форма», а панель и поля —
-    // её дети.  Синтетический корень не привязан к Item: выбор формы
-    // сбрасывает выделение, как и в 1С.
+    // её дети.  Синтетический корень не привязан к Item, но выбирается: панель
+    // свойств показывает по нему свойства и события самой формы (ADR-0196).
     auto* root = new QTreeWidgetItem(tree_);
     root->setText(0, form_.title.empty() ? QStringLiteral("Форма")
                                           : toQString(form_.title));
     root->setText(1, QStringLiteral("Форма"));
-    root->setFlags(root->flags() & ~Qt::ItemIsSelectable);
     for (const v8::form::Item& item : form_.items) {
         // Командную панель Конфигуратор показывает в дереве (в отличие от
         // контекстного меню и служебных подсказок), поэтому она здесь
@@ -965,6 +981,7 @@ void FormView::selectItem(const v8::form::Item* item) {
         return;
     }
     selectedItem_ = const_cast<v8::form::Item*>(item);
+    formSelected_ = false;
     const quintptr key = reinterpret_cast<quintptr>(item);
     QTreeWidgetItem* node = treeNodes_.value(key, nullptr);
     if (node != nullptr && tree_->currentItem() != node) {
@@ -984,6 +1001,27 @@ void FormView::selectItem(const v8::form::Item* item) {
     } else {
         clearHighlight();
     }
+    if (selectionHandler_) {
+        selectionHandler_();
+    }
+}
+
+void FormView::selectForm() {
+    selectedItem_ = nullptr;
+    formSelected_ = true;
+    QTreeWidgetItem* root = tree_->topLevelItem(0);
+    if (root != nullptr && tree_->currentItem() != root) {
+        const QSignalBlocker blocker(tree_);
+        tree_->setCurrentItem(root);
+    }
+    if (root != nullptr && structureFilter_ != nullptr &&
+        !structureFilter_->text().trimmed().isEmpty() && root->isHidden()) {
+        // Форму выбрали программно, а фильтр прячет её строку: дерево без
+        // выделения расходилось бы с панелью.
+        structureFilter_->clear();
+    }
+    clearHighlight();
+    updateFormInspector();
     if (selectionHandler_) {
         selectionHandler_();
     }
@@ -1328,30 +1366,140 @@ QVector<ObjectInspectorEvent> FormView::inspectorEvents(const v8::form::Item& it
     return events;
 }
 
+QVector<ObjectInspectorEvent> FormView::inspectorFormEvents() const {
+    QVector<ObjectInspectorEvent> events;
+    const bool xmlSource =
+        elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
+    const bool writable = xmlSource || saveFormEventsHandler_ != nullptr;
+    // Назначенные обработчики идут в порядке записи формы, свободные — в
+    // порядке таблицы замеров (ADR-0196).
+    for (const v8::form::EventBinding& binding : v8::form::formEventsForPanel(form_)) {
+        ObjectInspectorEvent event;
+        event.name = toQString(binding.name);
+        event.handler = toQString(binding.handler);
+        // Свободное событие взято из таблицы замеров, поэтому записывается
+        // всегда; назначенное — только если его GUID измерен (ADR-0191).
+        event.editable =
+            writable && !v8::metadata::formEventGuid(u"Form", binding.name, false).empty();
+        events.push_back(event);
+    }
+    return events;
+}
+
+void FormView::updateFormInspector() {
+    if (objectInspector_ == nullptr) {
+        return;
+    }
+    const bool xmlSource =
+        elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
+    QVector<ObjectInspectorProperty> properties;
+    const auto readOnlyProperty = [&properties](const QString& key, const QString& label,
+                                                const QString& category,
+                                                const QString& value,
+                                                const QString& description) {
+        ObjectInspectorProperty property;
+        property.key = key;
+        property.label = label;
+        property.category = category;
+        property.description = description;
+        property.kind = ObjectInspectorProperty::Kind::ReadOnly;
+        property.textValue = value;
+        properties.push_back(std::move(property));
+    };
+    const QString categoryMain = QStringLiteral("Основные");
+    const QString categoryBehavior = QStringLiteral("Поведение");
+
+    QString formTitle = toQString(form_.title);
+    if (formTitle.isEmpty()) {
+        formTitle = form_.autoTitle ? QStringLiteral("(автозаголовок)") : QStringLiteral("(пусто)");
+    }
+    readOnlyProperty(QStringLiteral("formTitle"), QStringLiteral("Заголовок"), categoryMain,
+                     formTitle,
+                     QStringLiteral("Собственный заголовок формы; при автозаголовке "
+                                    "платформа берёт синоним формы."));
+    readOnlyProperty(QStringLiteral("formAutoTitle"), QStringLiteral("Автозаголовок"),
+                     categoryMain, form_.autoTitle ? QStringLiteral("Да") : QStringLiteral("Нет"),
+                     QStringLiteral("Признак «Автозаголовок» заголовка формы."));
+    // Положение командной панели — семнадцатое поле заголовка (замер ADR-0191).
+    const QString commandBar =
+        form_.commandBarLocation == 0   ? QStringLiteral("Нет")
+        : form_.commandBarLocation == 2 ? QStringLiteral("Сверху")
+        : form_.commandBarLocation == 3 ? QStringLiteral("Снизу")
+                                        : QStringLiteral("Авто");
+    readOnlyProperty(QStringLiteral("formCommandBar"), QStringLiteral("Командная панель"),
+                     categoryBehavior, commandBar,
+                     QStringLiteral("Положение командной панели формы: Нет, Авто, "
+                                    "Сверху или Снизу."));
+    const QString scroll =
+        form_.verticalScroll == v8::form::ScrollPolicy::Auto ? QStringLiteral("Авто")
+        : form_.verticalScroll == v8::form::ScrollPolicy::AlwaysShow
+            ? QStringLiteral("Всегда")
+        : form_.verticalScroll == v8::form::ScrollPolicy::Never ? QStringLiteral("Никогда")
+                                                                : QStringLiteral("При необходимости");
+    readOnlyProperty(QStringLiteral("formVerticalScroll"),
+                     QStringLiteral("Вертикальная прокрутка"), categoryBehavior, scroll,
+                     QStringLiteral("Прокрутка формы по вертикали."));
+    const bool hasModule = !v8::metadata::normalizeFormModule(form_.moduleText).empty();
+    readOnlyProperty(QStringLiteral("formModule"), QStringLiteral("Модуль"), categoryMain,
+                     hasModule ? QStringLiteral("есть") : QStringLiteral("пуст"),
+                     QStringLiteral("Модуль формы: текст лежит во вкладке «Модуль»."));
+    readOnlyProperty(QStringLiteral("formVersion"), QStringLiteral("Версия формы"), categoryMain,
+                     QString::number(form_.formatVersion),
+                     QStringLiteral("Версия сериализации формы: 3 — старые платформы, "
+                                    "4 — 8.3."));
+    readOnlyProperty(QStringLiteral("formEventCount"), QStringLiteral("Назначено событий"),
+                     categoryMain,
+                     QString::number(static_cast<int>(form_.events.size())),
+                     QStringLiteral("Обработчиков в записи `<Events>` формы."));
+
+    objectInspector_->setObject(title_.isEmpty() ? QStringLiteral("Форма") : title_,
+                                QStringLiteral("Форма"), properties,
+                                inspectorFormEvents());
+    objectInspector_->setSaveText(xmlSource ? QStringLiteral("Сохранить XML")
+                                           : QStringLiteral("Сохранить в базу"));
+    objectInspector_->setSaveEnabled(xmlSource || saveFormEventsHandler_ != nullptr);
+    objectInspector_->setDirty(false);
+    if (leftTabs_ != nullptr && leftTabs_->count() > 1) {
+        leftTabs_->setTabText(1, QStringLiteral("Свойства: Форма"));
+        leftTabs_->setTabEnabled(1, true);
+    }
+    if (hint_ != nullptr) {
+        hint_->setText(QStringLiteral("Форма: назначено событий %1 · вкладка «События» "
+                                      "ставит и снимает обработчики")
+                           .arg(static_cast<int>(form_.events.size())));
+    }
+}
+
 void FormView::applyEventHandler(const QString& name, const QString& handler) {
-    if (selectedItem_ == nullptr || name.isEmpty()) {
+    std::vector<v8::form::EventBinding>* events = nullptr;
+    if (selectedItem_ != nullptr) {
+        events = &selectedItem_->events;
+    } else if (formSelected_) {
+        // События самой формы: запись `<Events>` рядом с `<AutoCommandBar>`.
+        events = &form_.events;
+    }
+    if (events == nullptr || name.isEmpty()) {
         return;
     }
     const std::u16string eventName = name.toStdU16String();
     const std::u16string text = handler.trimmed().toStdU16String();
-    std::vector<v8::form::EventBinding>& events = selectedItem_->events;
     const auto it = std::find_if(
-        events.begin(), events.end(), [&eventName](const v8::form::EventBinding& binding) {
+        events->begin(), events->end(), [&eventName](const v8::form::EventBinding& binding) {
             return v8::base::equalsIgnoreCase(binding.name, eventName);
         });
     if (text.empty()) {
-        if (it == events.end()) {
+        if (it == events->end()) {
             return;
         }
-        events.erase(it);
-    } else if (it != events.end()) {
+        events->erase(it);
+    } else if (it != events->end()) {
         if (it->handler == text) {
             return;
         }
         it->handler = text;
     } else {
         // Новое событие — в конец: так же пишет сама платформа.
-        events.push_back(v8::form::EventBinding{eventName, text});
+        events->push_back(v8::form::EventBinding{eventName, text});
     }
     if (objectInspector_ != nullptr) {
         objectInspector_->setDirty(true);
@@ -1643,6 +1791,11 @@ bool FormView::saveInspectorToXml() {
 }
 
 bool FormView::saveSelectedFormItem() {
+    if (formSelected_) {
+        // Строка «Форма»: сохранение пишет только события самой формы —
+        // правящихся свойств у неё пока нет (ADR-0196).
+        return saveFormEventsToSource();
+    }
     const bool xmlSource =
         elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
     if (!xmlSource) {
@@ -1672,7 +1825,101 @@ bool FormView::saveSelectedFormItem() {
     return saveInspectorToXml();
 }
 
+bool FormView::saveFormEventsToSource() {
+    const bool xmlSource =
+        elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
+    if (!selectedEventsChanged()) {
+        // Набор тот же, что прочитан: запись не нужна, и модуль формы не
+        // меняется — повторное сохранение ничего не пишет (ADR-0195).
+        if (hint_ != nullptr) {
+            hint_->setText(QStringLiteral("События формы не изменились — записывать нечего"));
+        }
+        return true;
+    }
+    // Набор с неизмеренным событием писатель отклонил бы целиком (ADR-0191),
+    // поэтому проверка стоит до записи.
+    if (!v8::form::formEventsMeasured(form_)) {
+        QMessageBox::warning(this, QStringLiteral("События формы"),
+                             QStringLiteral("В наборе формы есть событие без измеренного "
+                                            "GUID-а — запись отменена."));
+        return false;
+    }
+    if (xmlSource) {
+#if defined(_WIN32)
+        const std::filesystem::path path(elementName_.toStdWString());
+#else
+        const std::filesystem::path path = std::filesystem::u8path(elementName_.toStdString());
+#endif
+        v8::form::FormSaveResult result;
+        if (!v8::form::saveFormEvents(path, form_.events, {}, true, &result)) {
+            QMessageBox::warning(
+                this, QStringLiteral("Сохранение XML"),
+                QStringLiteral("Не удалось записать события формы в Form.xml:\n%1")
+                    .arg(QString::fromStdString(result.error)));
+            return false;
+        }
+        const QString backup = result.backup.empty()
+                                   ? QString()
+                                   : QFileInfo(QString::fromStdString(result.backup)).fileName();
+        // Перечитывание возвращает выделение на строку формы: панель
+        // показывает записанный набор, а не модель до правки.
+        reloadFromXml();
+        selectForm();
+        if (objectInspector_ != nullptr) {
+            objectInspector_->setDirty(false);
+        }
+        QString note = QStringLiteral("События формы сохранены в Form.xml");
+        if (!backup.isEmpty()) {
+            note += QStringLiteral(" · резервная копия ") + backup;
+        }
+        if (!result.handlersCreated.empty()) {
+            note += QStringLiteral(" · заготовок процедур: ") +
+                    QString::number(static_cast<int>(result.handlersCreated.size()));
+        }
+        hint_->setText(note);
+        return true;
+    }
+    if (saveFormEventsHandler_ == nullptr) {
+        QMessageBox::warning(this, QStringLiteral("Сохранение формы"),
+                             QStringLiteral("Для этой формы сохранение событий "
+                                            "не настроено."));
+        return false;
+    }
+    QString error;
+    if (!saveFormEventsHandler_(form_.events, &error)) {
+        QMessageBox::warning(this, QStringLiteral("Сохранение формы"), error);
+        return false;
+    }
+    // Обработчик оболочки перечитывает вкладку и снова выбирает строку формы,
+    // поэтому записанный набор уже прочитан и второй раз не пишется.
+    if (objectInspector_ != nullptr) {
+        objectInspector_->setDirty(false);
+    }
+    if (hint_ != nullptr) {
+        hint_->setText(QStringLiteral("События формы сохранены в базу"));
+    }
+    return true;
+}
+
 bool FormView::selectedEventsChanged() const {
+    const auto differs = [](const std::vector<v8::form::EventBinding>& before,
+                            const std::vector<v8::form::EventBinding>& after) {
+        if (before.size() != after.size()) {
+            return true;
+        }
+        for (std::size_t i = 0; i < before.size(); ++i) {
+            if (!v8::base::equalsIgnoreCase(before[i].name, after[i].name) ||
+                before[i].handler != after[i].handler) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (formSelected_) {
+        // События самой формы сравниваются с прочитанной формой так же, как
+        // события элемента: неизменённый набор не переписывается (ADR-0196).
+        return differs(savedForm_.events, form_.events);
+    }
     if (selectedItem_ == nullptr) {
         return false;
     }
@@ -1687,23 +1934,33 @@ bool FormView::selectedEventsChanged() const {
     if (saved == nullptr) {
         return true;
     }
-    const std::vector<v8::form::EventBinding>& before = saved->events;
-    const std::vector<v8::form::EventBinding>& after = selectedItem_->events;
-    if (before.size() != after.size()) {
-        return true;
-    }
-    for (std::size_t i = 0; i < before.size(); ++i) {
-        if (!v8::base::equalsIgnoreCase(before[i].name, after[i].name) ||
-            before[i].handler != after[i].handler) {
-            return true;
-        }
-    }
-    return false;
+    return differs(saved->events, selectedItem_->events);
 }
 
 void FormView::revertInspector() {
+    const bool xmlSource =
+        elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
+    if (formSelected_) {
+        // Отмена для строки «Форма»: выгрузка перечитывается с диска, а у
+        // двоичной формы в памяти восстанавливается прочитанный набор (ADR-0196).
+        if (xmlSource) {
+            reloadFromXml();
+        } else {
+            form_ = savedForm_;
+            fillTree();
+            fillPreview();
+            fillAttributes();
+            fillCommands();
+            fillModule();
+        }
+        selectForm();
+        if (objectInspector_ != nullptr) {
+            objectInspector_->setDirty(false);
+        }
+        return;
+    }
     const QString name = selectedItem_ != nullptr ? toQString(selectedItem_->name) : QString();
-    if (elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive)) {
+    if (xmlSource) {
         reloadFromXml(name);
         return;
     }
@@ -1790,11 +2047,23 @@ void FormView::setSaveItemHandler(
     saveItemHandler_ = std::move(handler);
     if (selectedItem_ != nullptr) {
         updateInspector(selectedItem_);
+    } else if (formSelected_) {
+        updateFormInspector();
+    }
+}
+
+void FormView::setSaveFormEventsHandler(
+    std::function<bool(const std::vector<v8::form::EventBinding>&, QString*)> handler) {
+    saveFormEventsHandler_ = std::move(handler);
+    if (formSelected_) {
+        updateFormInspector();
     }
 }
 
 void FormView::refreshInspector() {
-    if (selectedItem_ != nullptr) {
+    if (formSelected_) {
+        updateFormInspector();
+    } else if (selectedItem_ != nullptr) {
         updateInspector(selectedItem_);
     } else if (objectInspector_ != nullptr) {
         objectInspector_->clearObject();
