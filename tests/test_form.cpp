@@ -2999,6 +2999,35 @@ V8_TEST(form_xml_writer_item_font) {
         CHECK(saved.find("scale=\"100\"") != std::string::npos);
     }
 
+    // Платформенный шрифт с начертаниями: `<Font ref="sys:DefaultGUIFont"
+    // bold="true" … kind="WindowsFont"/>` — вид `WindowsFont`, а не
+    // `StyleItem`, и все четыре начертания пишутся всегда (ADR-0233).
+    v8::form::FormItemEdit platform = edit;
+    platform.font = v8::form::FontSpec();
+    platform.font.defined = true;
+    platform.font.styleRef = u"sys:DefaultGUIFont";
+    platform.font.bold = true;
+    platform.font.hasFlags = true;
+    v8::form::FormSaveResult platformResult;
+    CHECK(v8::form::saveFormItemProperties(path, platform, &platformResult));
+    CHECK(platformResult.ok);
+    {
+        std::ifstream input(path, std::ios::binary);
+        const std::string saved((std::istreambuf_iterator<char>(input)),
+                                std::istreambuf_iterator<char>());
+        input.close();
+        CHECK(saved.find("<Font ref=\"sys:DefaultGUIFont\" bold=\"true\"") !=
+              std::string::npos);
+        CHECK(saved.find("kind=\"WindowsFont\"") != std::string::npos);
+        CHECK(saved.find("kind=\"StyleItem\"") == std::string::npos);
+        // У платформенного шрифта масштаба нет: `<Font ref=… kind="WindowsFont"/>`.
+        const std::size_t fontPos = saved.find("<Font ref=\"sys:DefaultGUIFont\"");
+        const std::size_t fontEnd = saved.find("/>", fontPos);
+        CHECK(fontPos != std::string::npos);
+        CHECK(fontEnd != std::string::npos);
+        CHECK(saved.substr(fontPos, fontEnd - fontPos).find("scale=") == std::string::npos);
+    }
+
     // Остальные виды полей (ADR-0188): у флажка тег `<Font>` стоит после
     // `CheckBoxType`, у поля-картинки, календаря и надписи — после `DataPath`,
     // во всех случаях до `ContextMenu` — так их пишет платформа 8.3.27.
@@ -4276,6 +4305,23 @@ V8_TEST(form_binary_group_title_font_shortcut_and_layout_extras) {
         fields[21] = u"0";
         return joinSlots(fields);
     };
+    // Подменю (`<Popup>`, вид группы 1) тоже носит `<TitleFont>` в
+    // семнадцатом поле: «Оформить» формы «АктИнвентаризацииСАТУРН» даёт
+    // `{7,2,60,{-31},400,0,1,0,1,100}` — подчёркивание вместо жирности
+    // (ADR-0233).  Прежний разбор читал шрифт заголовка только у видов 4–6 и
+    // терял ссылку на стиль.
+    auto popupRecord = [](int id, std::u16string_view name, const std::u16string& font) {
+        std::vector<std::u16string> fields(22, u"0");
+        fields[0] = u"22";
+        fields[1] = itemRef(id);
+        fields[5] = u"1";
+        fields[6] = std::u16string(name);
+        fields[7] = localized(u"Оформить");
+        fields[8] = localized(u"");
+        fields[17] = font;
+        fields[21] = u"0";
+        return joinSlots(fields);
+    };
     const std::vector<std::u16string> items = {
         recordWith(1, u"ГруппаШрифт", u"{7,2,62,{-31},150,700,1,1,1,1,100}", u"{0,83,8}",
                    layoutWith(u"{1,1,{\"ru\",\"ЧДЦ=2\"}}", u"1")),
@@ -4284,6 +4330,8 @@ V8_TEST(form_binary_group_title_font_shortcut_and_layout_extras) {
                    u"{0,0,0}", layoutWith(u"{1,0}", u"2")),
         recordWith(3, u"ГруппаПоУмолчанию", u"{7,3,0,1,100}", u"{0,0,0}",
                    layoutWith(u"{1,0}", u"2")),
+        popupRecord(4, u"КомандыЗаполненияОснованияНовыеДокументы",
+                    u"{7,2,60,{-31},400,0,1,0,1,100}"),
     };
     const std::u16string text =
         formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
@@ -4292,8 +4340,8 @@ V8_TEST(form_binary_group_title_font_shortcut_and_layout_extras) {
     std::u16string error;
     CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
     CHECK(error.empty());
-    CHECK_EQ(form.items.size(), 3u);
-    if (form.items.size() != 3u) {
+    CHECK_EQ(form.items.size(), 4u);
+    if (form.items.size() != 4u) {
         return;
     }
     // Ссылка на элемент стиля: номер -31 раскрывается именем, начертания
@@ -4325,6 +4373,13 @@ V8_TEST(form_binary_group_title_font_shortcut_and_layout_extras) {
     CHECK(!plain.hasTitleFont);
     CHECK(plain.shortcut.empty());
     CHECK_EQ(plain.currentRowUse, 2);
+    // Подменю: шрифт заголовка прочитан, ссылка на стиль и подчёркивание видны.
+    const v8::form::Item& popup = form.items[3];
+    CHECK(popup.hasTitleFont);
+    CHECK_EQ(popup.titleFont.styleRef, u"style:NormalTextFont");
+    CHECK(popup.titleFont.styleItem);
+    CHECK(popup.titleFont.underline);
+    CHECK(!popup.titleFont.bold);
 }
 
 V8_TEST(form_binary_item_fonts) {
@@ -4899,6 +4954,175 @@ V8_TEST(form_binary_label_hyperlink_from_layout) {
     CHECK_EQ(v8::form::fieldKindTitle(form.items[0].fieldKind), u"Надпись");
     CHECK(form.items[0].hyperlink);
     CHECK(!form.items[1].hyperlink);
+}
+
+V8_TEST(form_binary_decoration_hyperlink_from_events_record) {
+    // `<Hyperlink>true</Hyperlink>` декорации — второй элемент записи `{5,…}`
+    // в двенадцатом поле после имени (ADR-0233): у «Состояние ЭДО» и
+    // «Отгрузка клиенту запрещена» там 1, у обычных надписей — 0.  Прежний
+    // разбор брал пятое поле, а это высота: надпись с `<Height>1</Height>` без
+    // ссылки («Отступ реквизиты банка») рисовалась синей ссылкой.
+    const auto decoration = [](int id, std::u16string_view name, int height,
+                               std::u16string_view events) {
+        std::vector<std::u16string> fields(36, u"0");
+        fields[0] = u"12";
+        fields[1] = itemRef(id);
+        fields[6] = std::u16string(name);
+        fields[7] = localized(u"Надпись");
+        fields[8] = localized(u"");
+        fields[9] = u"1";
+        fields[11] = number(height);
+        fields[18] = std::u16string(events);
+        fields[21] = u"1";
+        return joinSlots(fields);
+    };
+    const std::u16string links = u"{5,1,0,3,0,{0,1,0},{3,4,{0}},{3,4,{0}},{7,3,0,1,100}}";
+    const std::u16string plain = u"{5,0,0,3,0,{0,1,0},{3,4,{0}},{3,4,{0}},{7,3,0,1,100}}";
+    const std::vector<std::u16string> items = {
+        decoration(1, u"СсылкаСВысотой", 1, links),
+        decoration(2, u"ОбычнаяСВысотой", 1, plain),
+        decoration(3, u"ОбычнаяБезВысоты", 0, plain),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{3});
+    if (form.items.size() != 3) {
+        return;
+    }
+    CHECK(form.items[0].hyperlink);
+    CHECK_EQ(form.items[0].heightUnits, 1);
+    CHECK(!form.items[1].hyperlink);
+    CHECK_EQ(form.items[1].heightUnits, 1);
+    CHECK(!form.items[2].hyperlink);
+}
+
+V8_TEST(form_binary_platform_font_with_flags) {
+    // Шрифт платформы с начертаниями: `{7,1,60,{-3},700,0,0,0,1,100}` —
+    // выгрузка пишет `<Font ref="sys:DefaultGUIFont" bold="true" …
+    // kind="WindowsFont"/>` (надпись «Надпись расхождения» формы
+    // «АктОРасхожденияхПослеОтгрузки»).  В режиме 1 ссылка стоит там же, где
+    // в режиме 2, поэтому начертания читаются с того же места: прежде разбор
+    // пропускал режим и жирность из базы терялась (ADR-0233).
+    std::vector<std::u16string> fields(36, u"0");
+    fields[0] = u"12";
+    fields[1] = itemRef(1);
+    fields[6] = u"НадписьРасхождения";
+    fields[7] = localized(u"Надпись расхождения");
+    fields[8] = localized(u"");
+    fields[9] = u"1";
+    fields[15] = u"{7,1,60,{-3},700,0,0,0,1,100}";
+    fields[18] = u"{5,0,0,3,0,{0,1,0},{3,4,{0}},{3,4,{0}},{7,3,0,1,100}}";
+    fields[21] = u"1";
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, {joinSlots(fields)}), u"",
+                    listSection(4, {}), listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{1});
+    if (form.items.empty()) {
+        return;
+    }
+    const v8::form::Item& label = form.items[0];
+    CHECK(label.font.defined);
+    CHECK_EQ(label.font.styleRef, u"sys:DefaultGUIFont");
+    CHECK(!label.font.styleItem);
+    CHECK(label.font.hasFlags);
+    CHECK(label.font.bold);
+    CHECK(!label.font.italic);
+}
+
+V8_TEST(form_binary_field_title_font_platform) {
+    // `<TitleFont ref="sys:DefaultGUIFont" height="9" bold="true"/>` поля ввода
+    // «Сумма оплаты» формы «Оплата бонусными баллами»: тридцать второе поле
+    // записи — `{7,1,62,{0},90,700,0,0,0,1,100}` (ADR-0233).  Там же лежит
+    // ссылка режима 1 без кода `-3`, поэтому вид `sys:` определяется режимом,
+    // а не номером в списке.
+    std::vector<std::u16string> fields(44, u"0");
+    fields[0] = u"37";
+    fields[1] = itemRef(1);
+    fields[5] = u"2";
+    fields[6] = u"СуммаОплаты";
+    fields[7] = u"3";
+    fields[9] = localized(u"Сумма оплаты");
+    fields[32] = u"{7,1,62,{0},90,700,0,0,0,1,100}";
+    std::vector<std::u16string> layout(66, u"0");
+    layout[0] = u"36";
+    layout[1] = u"{3,0}";
+    layout[40] = u"{7,1,62,{0},200,700,0,0,0,1,100}";
+    // Запись узла расположения — ребёнок элемента, как в двоичной форме.
+    fields.push_back(joinSlots(layout));
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, {joinSlots(fields)}), u"",
+                    listSection(4, {}), listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{1});
+    if (form.items.empty()) {
+        return;
+    }
+    const v8::form::Item& field = form.items[0];
+    CHECK(field.hasTitleFont);
+    CHECK_EQ(field.titleFont.styleRef, u"sys:DefaultGUIFont");
+    CHECK_EQ(field.titleFont.heightTenths, 90);
+    CHECK(field.titleFont.bold);
+    CHECK(field.font.defined);
+    CHECK_EQ(field.font.styleRef, u"sys:DefaultGUIFont");
+    CHECK_EQ(field.font.heightTenths, 200);
+}
+
+V8_TEST(form_binary_group_title_data_path) {
+    // `<TitleDataPath>` группы — пятое поле узла расположения `{29,…}`:
+    // `{1,{59}}`, где 59 — номер реквизита формы.  Заголовок свёрнутой группы
+    // «СтраницаБанк» формы «Банковские счета контрагентов» берётся из
+    // реквизита «ЗаголовокСтраницаБанк»: без чтения этого поля группа
+    // подписывалась именем, и раскладка расходилась на 65 px (ADR-0233).
+    const auto layoutWithTitle = [](std::u16string_view titlePath) {
+        std::vector<std::u16string> fields(29, u"0");
+        fields[0] = u"29";
+        fields[1] = u"0";
+        fields[5] = std::u16string(titlePath);
+        return joinSlots(fields);
+    };
+    const auto pageLayoutWithTitle = [](std::u16string_view titlePath) {
+        std::vector<std::u16string> fields(18, u"0");
+        fields[0] = u"18";
+        fields[4] = std::u16string(titlePath);
+        fields[6] = u"1";
+        return joinSlots(fields);
+    };
+    const std::vector<std::u16string> items = {
+        groupItem(1, u"СтраницаБанк", 5, u"", {}, layoutWithTitle(u"{1,{59}}")),
+        groupItem(2, u"БезПути", 5, u"", {}, layoutWithTitle(u"{0}")),
+        groupItem(3, u"СтраницаЗакупки", 4, u"", {}, pageLayoutWithTitle(u"{1,{60}}")),
+    };
+    const std::vector<std::u16string> attributes = {
+        attributeEntry(59, u"ЗаголовокСтраницаБанк", u"Заголовок страница банк"),
+        attributeEntry(60, u"ЧислоДокументовЗакупки", u"Число документов закупки"),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, attributes),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{3});
+    if (form.items.size() != 3) {
+        return;
+    }
+    CHECK_EQ(form.items[0].titleDataPath, u"ЗаголовокСтраницаБанк");
+    CHECK(form.items[1].titleDataPath.empty());
+    // У страницы путь заголовка — четвёртое поле блока {18,…}, а не пятое.
+    CHECK_EQ(form.items[2].titleDataPath, u"ЧислоДокументовЗакупки");
 }
 
 V8_TEST(form_binary_page_pages_and_button_group_blocks) {

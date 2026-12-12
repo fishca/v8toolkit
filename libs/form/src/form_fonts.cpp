@@ -72,6 +72,17 @@ bool parseFontRecord(const TextNode& record, FontSpec* font) {
             }
         }
         ++index;
+    } else if (mode == 1) {
+        // Шрифт платформы с начертаниями: `{7,1,60,{-3},700,0,0,0,1,100}` у
+        // надписи «Надпись расхождения» и `{7,1,62,{0},200,700,…}` у
+        // `<Font ref="sys:DefaultGUIFont" height="20"/>` поля «Сумма оплаты» —
+        // выгрузка в обоих случаях пишет `ref="sys:DefaultGUIFont"
+        // kind="WindowsFont"`.  В корпусе 4849 форм других `sys:`-шрифтов нет,
+        // поэтому вид ссылки фиксирован, а список `{…}` (там `-3` или `0`)
+        // разбору не нужен: начертания читаются с того же места, что у режима 2
+        // (ADR-0233).
+        spec.styleRef = u"sys:DefaultGUIFont";
+        ++index;
     }
     const auto takeString = [&]() -> std::u16string {
         const TextNode* node = value(index++);

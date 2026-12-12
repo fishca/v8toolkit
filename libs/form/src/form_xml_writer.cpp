@@ -44,6 +44,13 @@ std::u16string fontHeightText(int tenths) {
     return text;
 }
 
+/// Ссылка на платформенный шрифт интерфейса: `<Font ref="sys:DefaultGUIFont"
+/// kind="WindowsFont"/>`.  В корпусе 4849 форм выгрузки других `sys:`-шрифтов
+/// нет; такой шрифт пишется видом `WindowsFont`, а не `StyleItem` (ADR-0233).
+bool isPlatformFontRef(const std::u16string& reference) {
+    return reference.starts_with(u"sys:");
+}
+
 /// Служебные контейнеры, внутри которых лежат реквизиты, команды и события, а
 /// не элементы интерфейса.  Их `id`/`name` не должны перехватывать выбор.
 bool isServiceContainer(const std::u16string& local) {
@@ -1000,6 +1007,11 @@ bool saveFormItemProperties(const std::filesystem::path& path,
             Node& font = insertElementAfter(*item, u"TitleFont",
                                             findAnchor(*item, {u"Title", u"DataPath"}));
             const bool styleItem = !edit.titleFont.styleRef.empty();
+            // Ссылка на платформенный шрифт (`sys:DefaultGUIFont`) пишется
+            // видом `WindowsFont` с начертаниями, элемент стиля — `StyleItem`
+            // без них: так платформа отличает шрифт интерфейса от элемента
+            // стиля конфигурации (ADR-0233).
+            const bool windowsFont = isPlatformFontRef(edit.titleFont.styleRef);
             if (styleItem) {
                 font.setAttribute(u"ref", edit.titleFont.styleRef);
             } else {
@@ -1008,13 +1020,15 @@ bool saveFormItemProperties(const std::filesystem::path& path,
             if (edit.titleFont.heightTenths > 0) {
                 font.setAttribute(u"height", fontHeightText(edit.titleFont.heightTenths));
             }
-            if (edit.titleFont.hasFlags || !styleItem) {
+            if (edit.titleFont.hasFlags || !styleItem || windowsFont) {
                 font.setAttribute(u"bold", edit.titleFont.bold ? u"true" : u"false");
                 font.setAttribute(u"italic", edit.titleFont.italic ? u"true" : u"false");
                 font.setAttribute(u"underline", edit.titleFont.underline ? u"true" : u"false");
                 font.setAttribute(u"strikeout", edit.titleFont.strikeout ? u"true" : u"false");
             }
-            font.setAttribute(u"kind", styleItem ? u"StyleItem" : u"Absolute");
+            font.setAttribute(u"kind", windowsFont ? u"WindowsFont"
+                                   : styleItem ? u"StyleItem"
+                                               : u"Absolute");
             if (edit.titleFontScale != 100) {
                 font.setAttribute(u"scale", numberText(edit.titleFontScale));
             }
@@ -1036,6 +1050,7 @@ bool saveFormItemProperties(const std::filesystem::path& path,
                 findAnchor(*item, {u"CheckBoxType", u"ExtendedEditMultipleValues", u"EditMode",
                                    u"CommandName", u"Type", u"DataPath"}));
             const bool styleItem = !edit.font.styleRef.empty();
+            const bool windowsFont = isPlatformFontRef(edit.font.styleRef);
             if (styleItem) {
                 font.setAttribute(u"ref", edit.font.styleRef);
             } else {
@@ -1044,13 +1059,18 @@ bool saveFormItemProperties(const std::filesystem::path& path,
             if (edit.font.heightTenths > 0) {
                 font.setAttribute(u"height", fontHeightText(edit.font.heightTenths));
             }
-            if (edit.font.hasFlags || !styleItem) {
+            if (edit.font.hasFlags || !styleItem || windowsFont) {
                 font.setAttribute(u"bold", edit.font.bold ? u"true" : u"false");
                 font.setAttribute(u"italic", edit.font.italic ? u"true" : u"false");
                 font.setAttribute(u"underline", edit.font.underline ? u"true" : u"false");
                 font.setAttribute(u"strikeout", edit.font.strikeout ? u"true" : u"false");
             }
-            font.setAttribute(u"kind", styleItem ? u"StyleItem" : u"Absolute");
+            // Платформенный шрифт (`sys:DefaultGUIFont`) платформа пишет
+            // видом `WindowsFont` с начертаниями, элемент стиля — `StyleItem`
+            // без них (ADR-0233).
+            font.setAttribute(u"kind", windowsFont ? u"WindowsFont"
+                                   : styleItem ? u"StyleItem"
+                                               : u"Absolute");
             if (!styleItem) {
                 // У собственного шрифта платформа пишет и масштаб (100 — умолчание).
                 font.setAttribute(u"scale", numberText(edit.fontScale));

@@ -283,12 +283,16 @@ void applyNestedReferencePath(const ObjectInfo& info, Item* item,
 /// `root` — корень главного реквизита вместе с точкой: `Объект.` у документа,
 /// справочника и обработки, `Отчет.` у отчёта (ADR-0228).
 void applyObjectPathNames(const ObjectInfo& info, Item* item,
-                          std::u16string_view root) {
-    if (!item->dataPath.starts_with(root)) {
+                          std::u16string_view root,
+                          std::u16string* target = nullptr) {
+    // `target` — путь, отличный от DataPath: тем же правилом раскрывается
+    // `<TitleDataPath>` (ADR-0233).
+    std::u16string& pathText = target != nullptr ? *target : item->dataPath;
+    if (!pathText.starts_with(root)) {
         return;
     }
     const std::u16string_view rest =
-        std::u16string_view(item->dataPath).substr(root.size());
+        std::u16string_view(pathText).substr(root.size());
     std::vector<std::u16string_view> segments;
     std::size_t start = 0;
     for (;;) {
@@ -313,29 +317,29 @@ void applyObjectPathNames(const ObjectInfo& info, Item* item,
         // реквизиты документа «Number» и «Date»; номера -2 и -3 встречаются
         // в записи пути там, где вид значения ещё не разобран.
         if (key == u"-2") {
-            item->dataPath = std::u16string(root) + (document ? u"Number" : u"Code");
+            pathText = std::u16string(root) + (document ? u"Number" : u"Code");
             return;
         }
         if (key == u"-3") {
-            item->dataPath = std::u16string(root) + (document ? u"Date" : u"Description");
+            pathText = std::u16string(root) + (document ? u"Date" : u"Description");
             return;
         }
         if (document && (v8::base::equalsIgnoreCase(key, u"Code") ||
                          v8::base::equalsIgnoreCase(key, u"Код"))) {
-            item->dataPath = std::u16string(root) + u"Number";
+            pathText = std::u16string(root) + u"Number";
             return;
         }
         if (document && (v8::base::equalsIgnoreCase(key, u"Description") ||
                          v8::base::equalsIgnoreCase(key, u"Наименование"))) {
-            item->dataPath = std::u16string(root) + u"Date";
+            pathText = std::u16string(root) + u"Date";
             return;
         }
         if (const ObjectAttribute* attribute = findAttribute(info.attributes, key)) {
-            item->dataPath = std::u16string(root) + attribute->name;
+            pathText = std::u16string(root) + attribute->name;
             return;
         }
         if (const ObjectAttribute* section = findAttribute(info.tabularSections, key)) {
-            item->dataPath = std::u16string(root) + section->name;
+            pathText = std::u16string(root) + section->name;
             return;
         }
         // Колонка табличной части без UUID самой таблицы (двоичная запись
@@ -355,7 +359,7 @@ void applyObjectPathNames(const ObjectInfo& info, Item* item,
             section = &table;
         }
         if (column != nullptr) {
-            item->dataPath = std::u16string(root) + section->name + u"." + column->name;
+            pathText = std::u16string(root) + section->name + u"." + column->name;
         }
         return;
     }
@@ -412,7 +416,7 @@ void applyObjectPathNames(const ObjectInfo& info, Item* item,
         }
         path += u"." + nested;
     }
-    item->dataPath = std::move(path);
+    pathText = std::move(path);
 }
 
 /// Поле, привязанное к текущей строке таблицы: выгрузка пишет
@@ -566,6 +570,21 @@ void applyItem(const ObjectInfo& info, Item* item, std::u16string_view listRoot)
                 }
             }
             applyObjectPathNames(info, item, prefix);
+        }
+    }
+    // Путь заголовка (`<TitleDataPath>`): двоичная запись адресует те же
+    // реквизиты и табличные части, что и DataPath, — `Объект.<guid ТЧ>.RowsCount`
+    // против `Объект.<ТЧ>.RowsCount` в выгрузке (заголовки страниц «Расходы»,
+    // «Оплата поставщикам», «Конвертация валюты» авансового отчёта, ADR-0233).
+    if (!item->titleDataPath.empty()) {
+        const std::size_t firstDot = item->titleDataPath.find(u'.');
+        if (firstDot != std::u16string::npos) {
+            const std::u16string root = item->titleDataPath.substr(0, firstDot);
+            const std::u16string main = mainAttributeName(info.kind);
+            if (v8::base::equalsIgnoreCase(root, u"Объект") ||
+                v8::base::equalsIgnoreCase(root, main)) {
+                applyObjectPathNames(info, item, root + u".", &item->titleDataPath);
+            }
         }
     }
 }

@@ -1123,6 +1123,18 @@ std::size_t fieldFontSlot(FieldKind kind, std::u16string_view code) {
 /// шрифт не читается и элемент наследует шрифт родителя.
 void readItemFont(const TextNode& node, Item* item) {
     if (isFieldCode(item->typeCode)) {
+        // Шрифт заголовка поля (`<TitleFont>`) лежит в тридцать втором поле
+        // записи: у «Суммы оплаты» и «Суммы оплаты в баллах» формы «Оплата
+        // бонусными баллами» `<TitleFont ref="sys:DefaultGUIFont" height="9"
+        // bold="true"/>` даёт `{7,1,62,{0},90,700,…}` (ADR-0233).  У группы
+        // шрифт заголовка стоит в одиннадцатом поле после имени, поэтому общее
+        // правило не подходит; запись проверяется по первому полю `7`.
+        if (const TextNode* titleFont = node.child(32);
+            titleFont != nullptr && titleFont->isList() && !titleFont->children.empty() &&
+            titleFont->child(0)->isInteger() &&
+            toInt(titleFont->child(0)->toInteger()) == 7) {
+            readTitleFont(*titleFont, item);
+        }
         std::u16string code;
         const TextNode* layout = findFieldLayoutRecord(node, item->fieldKind, &code);
         if (layout == nullptr) {
@@ -1310,6 +1322,11 @@ constexpr std::u16string_view kAdditionalColumnMark = u"#";
 /// подстановки имени в `applyObjectInfo`.
 constexpr std::u16string_view kTotalSegmentMark = u"@";
 
+/// Код «число строк табличной части» в двоичном пути: выгрузка пишет его
+/// `RowsCount` (`<TitleDataPath>Объект.ПрочиеРасходы.RowsCount</TitleDataPath>`
+/// — страница «Расходы» авансового отчёта, замер 8.3.27, ADR-0233).
+constexpr int kRowsCountCode = 100000000;
+
 /// Имя одного отрезка двоичного пути: `{0,guid}` — реквизит объекта по UUID,
 /// `{1,0,guid}` — вложенный реквизит, `{-2}` — стандартный реквизит (номер
 /// строки табличной части), `{12}` — номер реквизита формы.  Пустая строка —
@@ -1337,8 +1354,23 @@ std::u16string pathSegmentName(const TextNode& record) {
     if (first == u"1" && record.children.size() > 2 && record.children[2].isGuid()) {
         return record.children[2].scalar();
     }
+    // `{2,0,guid}` — табличная часть объекта: так её адресует `<TitleDataPath>`
+    // страницы (`{3,{1},{2,0,guid ТЧ},{100000000}}` — `Объект.Расходы.RowsCount`
+    // авансового отчёта).  Имя подставляет `applyObjectInfo` по GUID, как у
+    // DataPath (ADR-0233).
+    if (first == u"2" && record.children.size() == 3 && record.children[2].isGuid() &&
+        record.children[1].isInteger() && toInt(record.children[1].toInteger()) == 0) {
+        return record.children[2].scalar();
+    }
     if (first.starts_with(u'-') && record.children.size() == 1) {
         return first;
+    }
+    // `{100000000}` — число строк табличной части: выгрузка пишет это поле
+    // `RowsCount` (`<TitleDataPath>Объект.ПрочиеРасходы.RowsCount</TitleDataPath>`
+    // — страница «Расходы» авансового отчёта, ADR-0233).
+    if (record.children.size() == 1 && record.children[0].isInteger() &&
+        toInt(record.children[0].toInteger()) == kRowsCountCode) {
+        return u"RowsCount";
     }
     // `{номер}` — колонка реквизита-таблицы значений: имя колонки знает
     // реквизит формы (`Items.<таблица>.CurrentData.#<номер>`), поэтому отрезок
@@ -1632,6 +1664,40 @@ int pathRecordId(const TextNode* record) {
         return -1;
     }
     return toInt(value->toInteger());
+}
+
+/// `<TitleDataPath>` в узле расположения: `{1,{<номер>}}` — заголовок берётся
+/// из реквизита формы с этим номером.  Место зависит от вида контейнера: у
+/// обычной группы это пятое поле блока `{29,…}` («СтраницаБанк» формы
+/// «Банковские счета контрагентов» → реквизит «ЗаголовокСтраницаБанк»), у
+/// страницы — четвёртое поле блока `{18,…}` (страница «Закупки» авансового
+/// отчёта → «ЧислоДокументовЗакупки»).  Номер раскрывается именем в
+/// `resolveFormAttributeRoots` (ADR-0233).
+void readTitleDataPath(const TextNode& layout, std::size_t index, Item* item) {
+    const TextNode* titlePath = layout.child(index);
+    if (titlePath == nullptr || !titlePath->isList() || titlePath->children.empty()) {
+        return;
+    }
+    // `{1,{<номер>}}` — реквизит формы: путь собирается маркером и получает имя
+    // в `resolveFormAttributeRoots`.  Любая другая запись — путь по объекту
+    // (`{3,{1},{2,0,guid ТЧ},{100000000}}` = `Объект.<ТЧ>.RowsCount`): его
+    // собирает `binaryDataPath`, как у DataPath поля.
+    const TextNode* kind = titlePath->child(0);
+    if (kind != nullptr && kind->isInteger() && toInt(kind->toInteger()) == 1) {
+        if (titlePath->children.size() < 2) {
+            return;
+        }
+        const int number = pathRecordId(titlePath->child(1));
+        if (number > 0) {
+            item->titleDataPath = std::u16string(kFormAttributeRootMark) +
+                                  integerText(number);
+        }
+        return;
+    }
+    const std::u16string path = binaryDataPath(*titlePath);
+    if (!path.empty()) {
+        item->titleDataPath = path;
+    }
 }
 
 /// Номер из ссылки на объект формы: `{12, GUID}` — команда формы (кнопка
@@ -2117,12 +2183,19 @@ Item parseItem(const TextNode& node, bool column = false) {
             }
             // Формат и текущая строка — шестое и двадцать пятое поля узла
             // расположения (замер 8.3.27, ADR-0186).  Путь заголовка (пятое
-            // поле) хранится кодом реквизита и текстом не раскрывается: это
-            // требует описания объекта, которого у разбора записи нет.
+            // поле) хранится кодом реквизита формы и раскрывается именем
+            // отдельным проходом (`resolveFormAttributeRoots`).
             if (const TextNode* format = layout->child(6);
                 format != nullptr && format->isList()) {
                 item.format = localizedText(*format);
             }
+            // `<TitleDataPath>` — пятое поле узла расположения: `{1,{59}}`,
+            // где 59 — номер реквизита формы.  Заголовок свёрнутой группы
+            // «СтраницаБанк» формы «Банковские счета контрагентов» берётся из
+            // реквизита «ЗаголовокСтраницаБанк», и без чтения этого поля
+            // группа подписывалась именем («СтраницаБанк» вместо «Заголовок
+            // страница банк» — раскладка расходилась на 65 px, ADR-0233).
+            readTitleDataPath(*layout, 5, &item);
             const int currentRowUse = layoutInteger(*layout, 25);
             if (currentRowUse >= 0 && currentRowUse <= 2) {
                 item.currentRowUse = currentRowUse;
@@ -2138,13 +2211,23 @@ Item parseItem(const TextNode& node, bool column = false) {
             // `{7,3,0,1,100}` — «шрифт не задан», `{0,код,модификаторы}` —
             // сочетание клавиш, поэтому читаются у всех трёх видов.
             if (item.groupKind == 4 || item.groupKind == 5 || item.groupKind == 6) {
-                if (const TextNode* font = node.child(nameIndex + 11); font != nullptr) {
-                    readTitleFont(*font, &item);
-                }
                 if (const TextNode* shortcut = node.child(nameIndex + 12);
                     shortcut != nullptr) {
                     item.shortcut = shortcutText(*shortcut);
                 }
+            }
+            // Шрифт заголовка стоит в том же одиннадцатом поле после имени и
+            // у подменю (`<Popup>`, вид 1): «Оформить»/«Выбрать» формы
+            // «АктИнвентаризацииСАТУРН» дают `[17]={7,2,60,{-31},400,…}`
+            // (`<TitleFont ref="style:NormalTextFont" … underline="true"/>`),
+            // а разбор читал его только у видов 4–6 и терял ссылку на стиль
+            // (ADR-0233).  Запись проверяется по первому полю `7`: у других
+            // видов в этом поле может лежать не шрифт.
+            if (const TextNode* font = node.child(nameIndex + 11);
+                font != nullptr && font->isList() && !font->children.empty() &&
+                font->child(0)->isInteger() &&
+                toInt(font->child(0)->toInteger()) == 7) {
+                readTitleFont(*font, &item);
             }
         }
         if (nameIndex != kNoIndex) {
@@ -2234,6 +2317,9 @@ Item parseItem(const TextNode& node, bool column = false) {
                 }
             }
             item.backColor = colorAt(*block, 9);
+            // `<TitleDataPath>` страницы — четвёртое поле блока `{18,…}`:
+            // `{1,{29}}` у страницы «Закупки» авансового отчёта (ADR-0233).
+            readTitleDataPath(*block, 4, &item);
             // Первое поле пары — 0 у вертикальной страницы и 1 у
             // горизонтальной; оно точнее, потому что не зависит от
             // уточняющего вида ориентации.
@@ -2339,10 +2425,16 @@ Item parseItem(const TextNode& node, bool column = false) {
         if (nameIndex > 2) {
             item.pictureDecoration = integerChild(node, nameIndex - 1) == 1;
         }
-        // Гиперссылка декорации (`<Hyperlink>true</Hyperlink>`): у «Отгрузки
-        // клиенту запрещена» стоит 1, у соседней картинки — 0.
-        if (integerChild(node, nameIndex + 5) == 1) {
-            item.hyperlink = true;
+        // Гиперссылка декорации (`<Hyperlink>true</Hyperlink>`) — второй
+        // элемент записи `{5,…}` в двенадцатом поле после имени: у ссылки
+        // «Состояние ЭДО» и «Отгрузка клиенту запрещена» там 1, у обычных
+        // надписей («Надпись расхождения», «Отступ реквизиты банка») — 0.
+        // Прежний разбор брал пятое поле — это высота: надпись с
+        // `<Height>1</Height>` без ссылки («Отступ реквизиты банка» формы
+        // «БанковскиеСчетаОрганизаций») рисовалась синей ссылкой (ADR-0233).
+        if (const TextNode* link = node.child(nameIndex + 12);
+            link != nullptr && link->isList()) {
+            item.hyperlink = integerChild(*link, 1) == 1;
         }
         // Пределы ширины надписи и картинки — через двадцать одно поле после
         // имени.  Без них надпись «Отсканируйте QR-код на печатной форме
@@ -2974,24 +3066,31 @@ void resolvePathMarkers(const Form& form, std::vector<Item>* items,
 /// Номера реквизитов формы постоянны (`<Attribute … id="3">` выгрузки), и
 /// выгрузка пишет в пути именно имя — `КомпоновщикНастроек.Settings.Filter`
 /// (ADR-0229).  Номер без реквизита путь очищает: чужое имя хуже пустого.
+/// Тем же номером адресован и путь заголовка группы (`<TitleDataPath>`):
+/// `#attr59` → «ЗаголовокСтраницаБанк» (ADR-0233).
 void resolveFormAttributeRoots(const Form& form, std::vector<Item>* items) {
     constexpr std::u16string_view mark = kFormAttributeRootMark;
-    for (Item& item : *items) {
-        if (item.dataPath.starts_with(mark)) {
-            const std::size_t dot = item.dataPath.find(u'.');
-            const std::u16string_view number =
-                std::u16string_view(item.dataPath).substr(
-                    mark.size(), dot == std::u16string::npos ? std::string::npos
-                                                             : dot - mark.size());
-            const Attribute* attribute = findFormAttribute(form, parseDecimal(number));
-            if (attribute == nullptr || attribute->name.empty()) {
-                item.dataPath.clear();
-            } else if (dot == std::u16string::npos) {
-                item.dataPath = attribute->name;
-            } else {
-                item.dataPath = attribute->name + item.dataPath.substr(dot);
-            }
+    const auto resolve = [&form, mark](std::u16string* path) {
+        if (!path->starts_with(mark)) {
+            return;
         }
+        const std::size_t dot = path->find(u'.');
+        const std::u16string_view number =
+            std::u16string_view(*path).substr(
+                mark.size(), dot == std::u16string::npos ? std::string::npos
+                                                         : dot - mark.size());
+        const Attribute* attribute = findFormAttribute(form, parseDecimal(number));
+        if (attribute == nullptr || attribute->name.empty()) {
+            path->clear();
+        } else if (dot == std::u16string::npos) {
+            *path = attribute->name;
+        } else {
+            *path = attribute->name + path->substr(dot);
+        }
+    };
+    for (Item& item : *items) {
+        resolve(&item.dataPath);
+        resolve(&item.titleDataPath);
         resolveFormAttributeRoots(form, &item.children);
     }
 }

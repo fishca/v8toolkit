@@ -81,7 +81,8 @@ $modelCompareProps = @('kind', 'type', 'groupKind', 'fieldKind', 'visible', 'sho
                        'textEdit', 'width', 'height', 'maxWidth', 'autoMaxWidth',
                        'horizontal',
                        'fontStyle', 'fontHeight', 'fontBold', 'titleFontStyle',
-                       'titleFontHeight', 'caption', 'synonym', 'dataPath')
+                       'titleFontHeight', 'hyperlink', 'titleDataPath',
+                       'caption', 'synonym', 'dataPath')
 $modelPropTotals = @{}
 $results = New-Object System.Collections.ArrayList
 $index = 0

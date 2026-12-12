@@ -965,6 +965,13 @@ QString FormView::formModelDump() const {
         int fontBold = -1;
         QString titleFontStyle;
         int titleFontHeight = -1;
+        /// Гиперссылка декорации (`<Hyperlink>true</Hyperlink>`): от неё
+        /// зависит, рисуется надпись ссылкой или полужирной, а значит и её
+        /// ширина в раскладке (ADR-0233).
+        int hyperlink = 0;
+        /// Путь заголовка группы (`<TitleDataPath>`): заголовок берётся из
+        /// реквизита формы, а без него группа подписывается именем.
+        QString titleDataPath;
         int children = 0;
         int service = 0;
         QString title;
@@ -1020,6 +1027,8 @@ QString FormView::formModelDump() const {
             row.fontBold = item.font.hasFlags ? (item.font.bold ? 1 : 0) : -1;
             row.titleFontStyle = toQString(item.titleFont.styleRef);
             row.titleFontHeight = item.titleFont.heightTenths;
+            row.hyperlink = item.hyperlink ? 1 : 0;
+            row.titleDataPath = toQString(item.titleDataPath);
             row.children = int(item.children.size());
             row.service = isServiceItem(item) ? 1 : 0;
             row.title = toQString(item.title);
@@ -1041,7 +1050,7 @@ QString FormView::formModelDump() const {
         "titleLocation\trepresentation\tvalueKind\tformKind\tmultiLine\ttextEdit\t"
         "width\theight\thStretch\tvStretch\tmaxWidth\tautoMaxWidth\t"
         "orientation\tgroupMode\thorizontal\tfontStyle\tfontHeight\tfontBold\t"
-        "titleFontStyle\ttitleFontHeight\t"
+        "titleFontStyle\ttitleFontHeight\thyperlink\ttitleDataPath\t"
         "children\tservice\ttitle\tsynonym\t"
         "caption\tdataPath\n");
     for (const Row& row : rows) {
@@ -1071,6 +1080,8 @@ QString FormView::formModelDump() const {
                 QString::number(row.fontBold) + QLatin1Char('\t') +
                 row.titleFontStyle + QLatin1Char('\t') +
                 QString::number(row.titleFontHeight) + QLatin1Char('\t') +
+                QString::number(row.hyperlink) + QLatin1Char('\t') +
+                row.titleDataPath + QLatin1Char('\t') +
                 QString::number(row.children) + QLatin1Char('\t') +
                 QString::number(row.service) + QLatin1Char('\t') + row.title +
                 QLatin1Char('\t') + row.synonym + QLatin1Char('\t') + row.caption +
