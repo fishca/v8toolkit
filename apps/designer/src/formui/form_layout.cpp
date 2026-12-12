@@ -295,6 +295,14 @@ bool hasZeroWidth(const v8::form::Item& item) {
     return item.maxWidthUnits <= 0;
 }
 
+bool isRowNumberColumn(const v8::form::Item& column) {
+    if (column.standardColumn == -2) {
+        return true;
+    }
+    const std::size_t dot = column.dataPath.find_last_of(u'.');
+    return dot != std::u16string::npos && column.dataPath.substr(dot + 1) == u"LineNumber";
+}
+
 bool isInvisibleGroup(const v8::form::Item& item) {
     if (item.type != v8::form::ItemType::Group) {
         return false;

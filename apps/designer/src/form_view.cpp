@@ -4794,9 +4794,11 @@ QWidget* FormView::buildTableWidget(const v8::form::Item& item) {
         // Стандартный реквизит строки табличной части: платформа подписывает
         // колонку «N», а не именем поля.  В XML-выгрузке путь —
         // `Объект.ПрочиеРасходы.LineNumber`, и без этой ветки в шапке стояло
-        // «ПрочиеРасходыНомерСтроки» (ADR-0148).
-        if (const std::size_t dot = column.dataPath.find_last_of(u'.');
-            dot != std::u16string::npos && column.dataPath.substr(dot + 1) == u"LineNumber") {
+        // «ПрочиеРасходыНомерСтроки» (ADR-0148).  В двоичной записи путь
+        // адресован UUID, а номер строки помечен кодом `-2`: там синоним
+        // «Номер строки» из описания объекта тоже не подпись колонки — у
+        // клиента 8.3.27 в шапке «N», и колонка 90 px, а не 111 (ADR-0208).
+        if (v8::formui::layout::isRowNumberColumn(column)) {
             return QStringLiteral("N");
         }
         // Синоним колонки из метаданных табличной части (applyObjectInfo).

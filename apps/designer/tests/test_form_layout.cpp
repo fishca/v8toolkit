@@ -707,6 +707,27 @@ V8_TEST(form_layout_empty_group_is_not_drawn) {
     CHECK(!v8::formui::layout::isInvisibleGroup(pages));
 }
 
+V8_TEST(form_layout_row_number_column_is_labelled_n) {
+    // Колонка-номер строки табличной части: у клиента 8.3.27 в шапке «N», а
+    // ширина колонки — 90 px, а не 111, которые давало «Номер строки» из
+    // описания объекта (ADR-0208).  Оба вида записи опознаются одинаково:
+    // путь по имени в XML-выгрузке и код `-2` в двоичной форме.
+    v8::form::Item column = item(v8::form::ItemType::Field);
+    column.dataPath = u"Объект.ПрочиеРасходы.LineNumber";
+    CHECK(v8::formui::layout::isRowNumberColumn(column));
+
+    column.dataPath = u"Объект.0f1e3a1b-1111-4a4a-8a8a-111111111111.-2";
+    column.standardColumn = -2;
+    CHECK(v8::formui::layout::isRowNumberColumn(column));
+
+    // Обычная колонка без кода стандартного реквизита — не номер строки.
+    column.standardColumn = 0;
+    column.dataPath = u"Объект.ПрочиеРасходы.Сумма";
+    CHECK(!v8::formui::layout::isRowNumberColumn(column));
+    column.dataPath = u"LineNumber";
+    CHECK(!v8::formui::layout::isRowNumberColumn(column));
+}
+
 V8_TEST(form_layout_date_auto_width_matches_client) {
     // Поле даты без объявленных размеров: у клиента 8.3.27 поле «от:»
     // преамбулы 101 px, кнопка календаря 22 px — 122 px вместе (ADR-0155).
