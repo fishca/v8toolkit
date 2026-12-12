@@ -502,4 +502,16 @@ std::u16string itemTypeTitle(ItemType type);
 std::u16string fieldKindTitle(FieldKind kind);
 std::u16string groupKindTitle(int groupKind);
 
+/// Вид элемента в таблице измеренных событий (`InputField`, `LabelDecoration`,
+/// `Pages`, `Table`, `Form`) — тот же тег, что в `Form.xml`.  Пустая строка —
+/// события этого вида не измерены: у кнопки вызывается команда, у обычной
+/// группы, страницы и группы кнопок наборов обработчиков в корпусе нет (замер
+/// ADR-0191).  По нему панель свойств показывает список событий (ADR-0195).
+std::u16string itemEventTag(const Item& item);
+
+/// Все ли обработчики элемента записываются: у каждого события вида измерен
+/// GUID (ADR-0191).  Писатель отклоняет набор с неизмеренным событием, поэтому
+/// панель свойств и сохранение проверяют это заранее (ADR-0195).
+bool itemEventsMeasured(const Item& item);
+
 } // namespace v8::form

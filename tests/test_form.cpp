@@ -3585,6 +3585,90 @@ V8_TEST(form_event_guid_table) {
              u"8f42e083-be92-4102-b1f0-fa58452c1a63");
 }
 
+V8_TEST(form_event_names_for_tag) {
+    // Панель свойств показывает, какие события у вида элемента бывают: список
+    // берётся из той же таблицы замера, что и GUID-ы (ADR-0195).
+    const std::vector<std::u16string> input =
+        v8::metadata::formEventNamesForTag(u"InputField");
+    CHECK_EQ(input.size(), 12u);
+    // Порядок — порядок таблицы замера: `AutoComplete` первый, а событие,
+    // измеренное позже остальных, стоит последним, как и в таблице.
+    CHECK_EQ(input.front(), u"AutoComplete");
+    CHECK_EQ(input.back(), u"MultipleValueOpening");
+    bool hasOnChange = false;
+    for (const std::u16string& name : input) {
+        hasOnChange = hasOnChange || name == u"OnChange";
+    }
+    CHECK(hasOnChange);
+    // У `BeforeWrite`/`BeforeWriteAtServer` в таблице два GUID-а (форма
+    // документа и остальные формы), а имя события одно.
+    const std::vector<std::u16string> form = v8::metadata::formEventNamesForTag(u"Form");
+    CHECK_EQ(form.size(), 32u);
+    std::size_t beforeWrite = 0;
+    for (const std::u16string& name : form) {
+        if (name == u"BeforeWrite") {
+            ++beforeWrite;
+        }
+    }
+    CHECK_EQ(beforeWrite, 1u);
+    // У кнопки, обычной группы и страницы события не измерены вовсе.
+    CHECK(v8::metadata::formEventNamesForTag(u"Button").empty());
+    CHECK(v8::metadata::formEventNamesForTag(u"UsualGroup").empty());
+    CHECK(v8::metadata::formEventNamesForTag(u"Page").empty());
+    CHECK_EQ(v8::metadata::formEventNamesForTag(u"Pages").size(), 1u);
+    CHECK_EQ(v8::metadata::formEventNamesForTag(u"Table").size(), 27u);
+}
+
+V8_TEST(form_item_event_tag_from_model) {
+    // Модель прочитанной формы знает вид элемента: по нему панель свойств
+    // выбирает список событий (ADR-0195).
+    v8::form::Item field;
+    field.type = v8::form::ItemType::Field;
+    field.fieldKind = v8::form::FieldKind::Input;
+    CHECK_EQ(v8::form::itemEventTag(field), u"InputField");
+    field.fieldKind = v8::form::FieldKind::Label;
+    CHECK_EQ(v8::form::itemEventTag(field), u"LabelField");
+    field.fieldKind = v8::form::FieldKind::HTMLDocument;
+    CHECK_EQ(v8::form::itemEventTag(field), u"HTMLDocumentField");
+    // Тег вида есть и у полей, события которых в корпусе не встречались: тег
+    // повторяет вид записи, а пустой список событий вида — отдельный вопрос.
+    field.fieldKind = v8::form::FieldKind::ProgressBar;
+    CHECK_EQ(v8::form::itemEventTag(field), u"ProgressBarField");
+    CHECK(v8::metadata::formEventNamesForTag(u"ProgressBarField").empty());
+
+    v8::form::Item decoration;
+    decoration.type = v8::form::ItemType::Decoration;
+    CHECK_EQ(v8::form::itemEventTag(decoration), u"LabelDecoration");
+    decoration.pictureDecoration = true;
+    CHECK_EQ(v8::form::itemEventTag(decoration), u"PictureDecoration");
+
+    v8::form::Item group;
+    group.type = v8::form::ItemType::Group;
+    group.groupKind = 5;
+    CHECK(v8::form::itemEventTag(group).empty());
+    group.groupKind = 3;
+    CHECK_EQ(v8::form::itemEventTag(group), u"Pages");
+
+    v8::form::Item table;
+    table.type = v8::form::ItemType::Table;
+    CHECK_EQ(v8::form::itemEventTag(table), u"Table");
+    // Кнопка вызывает команду, событий у неё нет.
+    v8::form::Item button;
+    button.type = v8::form::ItemType::Button;
+    CHECK(v8::form::itemEventTag(button).empty());
+
+    // Записываемость набора: только измеренные GUID-ы.
+    CHECK(v8::form::itemEventsMeasured(field));
+    CHECK(v8::form::itemEventsMeasured(button));
+    table.events = {{u"OnChange", u"ТаблицаПриИзменении"}};
+    CHECK(v8::form::itemEventsMeasured(table));
+    table.events = {{u"НетТакого", u"Процедура"}};
+    CHECK(!v8::form::itemEventsMeasured(table));
+    table.events = {{u"OnChange", u"ТаблицаПриИзменении"}};
+    button.events = table.events;
+    CHECK(!v8::form::itemEventsMeasured(button));
+}
+
 V8_TEST(form_events_record_shape) {
     // Запись набора узнаётся по форме: `{n,(GUID,"процедура")×n,1,0,…}`.
     v8::metadata::cf::TextNode root;

@@ -431,6 +431,28 @@ std::u16string formEventName(std::u16string_view guid) {
     return std::u16string();
 }
 
+std::vector<std::u16string> formEventNamesForTag(std::u16string_view tag) {
+    std::vector<std::u16string> names;
+    for (const EventRow& row : kEventRows) {
+        if (std::u16string_view(row.tag) != tag) {
+            continue;
+        }
+        // У `BeforeWrite`/`BeforeWriteAtServer` в таблице два GUID-а — вариант
+        // формы документа и вариант остальных форм; имя события одно.
+        bool known = false;
+        for (const std::u16string& existing : names) {
+            if (existing == std::u16string_view(row.event)) {
+                known = true;
+                break;
+            }
+        }
+        if (!known) {
+            names.emplace_back(row.event);
+        }
+    }
+    return names;
+}
+
 std::u16string formEventGuid(std::u16string_view tag, std::u16string_view name,
                              bool documentForm) {
     constexpr std::u16string_view kDocumentBeforeWrite =

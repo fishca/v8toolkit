@@ -29,6 +29,9 @@ add_executable(v8_designer_tests
     ../src/formdesign/form_designer.cpp
     test_scheduled_job_dialog.cpp
     test_object_dialog.cpp
+    test_object_inspector.cpp
+    ../src/object_inspector.cpp
+    ../src/object_inspector.h
     test_form_layout.cpp
     test_form_command_bar.cpp
     test_form_checks.cpp

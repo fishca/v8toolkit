@@ -16,6 +16,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <memory>
 
 #include "shell/chrome.h"
 #include "shell/theme.h"
@@ -120,9 +121,16 @@ ObjectInspector::ObjectInspector(QWidget* parent) : QWidget(parent) {
 
 void ObjectInspector::setObject(const QString& name, const QString& kind,
                                 const QVector<ObjectInspectorProperty>& properties,
-                                const QStringList& events) {
+                                const QVector<ObjectInspectorEvent>& events) {
+    // Вкладка переживает смену объекта: выбор другого элемента или сохранение
+    // формы не должны выбрасывать пользователя со вкладки «События» на
+    // «Основные», как и в панели свойств 1С.
+    const QString previousTab = (tabs_ != nullptr && tabs_->count() > 0 &&
+                                 tabs_->currentIndex() >= 0)
+                                    ? tabs_->tabText(tabs_->currentIndex())
+                                    : QString();
     propertiesData_ = properties;
-    eventNames_ = events;
+    eventsData_ = events;
     objectName_->setText(name.isEmpty() ? QStringLiteral("(без имени)") : name);
     objectKind_->setText(kind);
     emit objectChanged(name);
@@ -130,6 +138,14 @@ void ObjectInspector::setObject(const QString& name, const QString& kind,
     status_->clear();
     status_->setVisible(false);
     rebuild();
+    if (!previousTab.isEmpty()) {
+        for (int i = 0; i < tabs_->count(); ++i) {
+            if (tabs_->tabText(i) == previousTab) {
+                tabs_->setCurrentIndex(i);
+                break;
+            }
+        }
+    }
     saveButton_->setEnabled(!propertiesData_.isEmpty());
     revertButton_->setEnabled(!propertiesData_.isEmpty());
     tabs_->setEnabled(!propertiesData_.isEmpty());
@@ -138,7 +154,7 @@ void ObjectInspector::setObject(const QString& name, const QString& kind,
 
 void ObjectInspector::clearObject() {
     propertiesData_.clear();
-    eventNames_.clear();
+    eventsData_.clear();
     objectName_->setText(QStringLiteral("—"));
     objectKind_->clear();
     emit objectChanged(QString());
@@ -148,7 +164,7 @@ void ObjectInspector::clearObject() {
     revertButton_->setEnabled(false);
     tabs_->setEnabled(false);
     filter_->setEnabled(false);
-    tabs_->clear();
+    clearTabs();
     propertyTrees_.clear();
     events_ = nullptr;
 }
@@ -197,9 +213,22 @@ QTreeWidget* ObjectInspector::createPropertyTree(QWidget* parent) {
     return tree;
 }
 
+void ObjectInspector::clearTabs() {
+    // `QTabWidget::clear()` снимает страницы, но не удаляет их: без удаления
+    // каждый выбор элемента оставлял бы в инспекторе скрытое дерево свойств и
+    // скрытую вкладку событий (и `findChild` в smoke-прогонах находил бы
+    // старую).  Страницы удаляются сразу — пересборка идёт из выбора в дереве
+    // или из сохранения формы, а не из сигнала самих страниц.
+    while (tabs_->count() > 0) {
+        QWidget* page = tabs_->widget(0);
+        tabs_->removeTab(0);
+        delete page;
+    }
+}
+
 void ObjectInspector::rebuild() {
     updating_ = true;
-    tabs_->clear();
+    clearTabs();
     propertyTrees_.clear();
     events_ = nullptr;
 
@@ -239,22 +268,54 @@ void ObjectInspector::rebuild() {
     events_->setAlternatingRowColors(false);
     events_->setSelectionMode(QAbstractItemView::SingleSelection);
     events_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    events_->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     events_->header()->setStretchLastSection(true);
-    if (eventNames_.isEmpty()) {
+    if (eventsData_.isEmpty()) {
         auto* empty = new QTreeWidgetItem(events_);
         empty->setText(0, QStringLiteral("Событий нет"));
         empty->setText(1, QStringLiteral("—"));
         empty->setFlags(Qt::ItemIsEnabled);
     } else {
-        for (const QString& event : eventNames_) {
+        for (const ObjectInspectorEvent& event : eventsData_) {
             auto* row = new QTreeWidgetItem(events_);
-            row->setText(0, event);
-            row->setText(1, QStringLiteral("(не назначен)"));
+            row->setText(0, event.name);
             row->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            events_->setItemWidget(row, 1, makeEventHandlerEditor(event, events_));
         }
+        events_->expandAll();
     }
     tabs_->addTab(events_, QStringLiteral("События"));
     updating_ = false;
+}
+
+QWidget* ObjectInspector::makeEventHandlerEditor(const ObjectInspectorEvent& event,
+                                                 QTreeWidget* parent) {
+    auto* edit = new QLineEdit(event.handler, parent);
+    edit->setPlaceholderText(QStringLiteral("(не назначен)"));
+    edit->setEnabled(event.editable);
+    if (event.handler.isEmpty()) {
+        edit->setToolTip(QStringLiteral("Введите имя процедуры модуля формы — "
+                                        "пустое поле снимает обработчик."));
+    }
+    const QString name = event.name;
+    // Последнее применённое значение: `editingFinished` приходит и при уходе
+    // фокуса без правки, а повторный сигнал означал бы «правка есть» без неё.
+    auto applied = std::make_shared<QString>(event.handler);
+    // Правка применяется по завершении ввода: набор новой процедуры создаёт
+    // заготовку в модуле, и делать это на каждый символ нельзя (ADR-0195).
+    connect(edit, &QLineEdit::editingFinished, this, [this, edit, name, applied] {
+        if (updating_) {
+            return;
+        }
+        const QString text = edit->text().trimmed();
+        if (text == *applied) {
+            return;
+        }
+        edit->setText(text);
+        *applied = text;
+        emit eventHandlerChanged(name, text);
+    });
+    return edit;
 }
 
 QWidget* ObjectInspector::makeEditor(const ObjectInspectorProperty& property,
@@ -361,6 +422,26 @@ void ObjectInspector::applyFilter(const QString& text) {
         const int index = tabs_->indexOf(tree);
         if (index >= 0) {
             tabs_->setTabVisible(index, visible > 0 || needle.isEmpty());
+        }
+    }
+    // Вкладка «События» фильтруется по имени события и имени обработчика: в
+    // панели 1С поиск по вкладке тоже ищет по обеим колонкам (ADR-0195).
+    if (events_ != nullptr && !eventsData_.isEmpty()) {
+        for (int i = 0; i < events_->topLevelItemCount(); ++i) {
+            QTreeWidgetItem* row = events_->topLevelItem(i);
+            if (row == nullptr) {
+                continue;
+            }
+            bool match = needle.isEmpty() ||
+                         row->text(0).contains(needle, Qt::CaseInsensitive);
+            if (!match) {
+                if (QWidget* editor = events_->itemWidget(row, 1)) {
+                    if (auto* edit = qobject_cast<QLineEdit*>(editor)) {
+                        match = edit->text().contains(needle, Qt::CaseInsensitive);
+                    }
+                }
+            }
+            row->setHidden(!match);
         }
     }
 }

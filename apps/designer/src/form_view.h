@@ -11,8 +11,10 @@
 #include <utility>
 #include <vector>
 #include <QWidget>
+#include <QVector>
 
 #include "v8/form/form.h"
+#include "object_inspector.h"
 
 class QCheckBox;
 class QLabel;
@@ -190,6 +192,8 @@ public:
     /// текущему выбранному элементу, применить свойство или сохранить.
     void refreshInspector();
     void applyExternalInspectorProperty(const QString& key, const QVariant& value);
+    /// Правка обработчика события из общего инспектора (вкладка «События»).
+    void applyExternalInspectorEvent(const QString& name, const QString& handler);
     bool saveExternalInspector();
     void revertExternalInspector();
 
@@ -206,7 +210,11 @@ private:
     void registerWidget(const v8::form::Item& item, QWidget* widget);
     void selectItem(const v8::form::Item* item);
     void updateInspector(const v8::form::Item* item);
+    /// Список событий элемента для вкладки «События»: назначенные обработчики
+    /// и измеренные события вида, которым обработчик ещё не задан (ADR-0195).
+    QVector<ObjectInspectorEvent> inspectorEvents(const v8::form::Item& item) const;
     void applyInspectorProperty(const QString& key, const QVariant& value);
+    void applyEventHandler(const QString& name, const QString& handler);
     void refreshTreeItem(const v8::form::Item& item);
     void revertInspector();
     bool saveInspectorToXml();

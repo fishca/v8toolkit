@@ -93,6 +93,11 @@ public:
     /// Выбирает элемент в текущей открытой вкладке формы (для снимков и
     /// smoke-проверки Object Inspector).
     bool selectOpenFormItem(const QString& name);
+    /// Ставит обработчик события элементу открытой формы тем же путём, что
+    /// ввод в панели свойств, и с `save` пишет форму (`--form-event` + 
+    /// `--form-save`): smoke-проверка записи событий из конструктора (ADR-0195).
+    bool setOpenFormEvent(const QString& item, const QString& event,
+                          const QString& handler, bool save);
     /// Переключает страницу формы в открытой вкладке (`--form-page`): у форм
     /// из `.1CD` страницы тоже есть, а снимки вкладок нужны для сверки с 1С.
     bool selectOpenFormPage(int index);

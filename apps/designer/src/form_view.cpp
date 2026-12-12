@@ -3,6 +3,7 @@
 #include "v8/form/form_styles.h"
 #include "v8/form/form_types.h"
 #include "v8/form/form_xml_writer.h"
+#include "v8/metadata/form_events.h"
 
 #include "form_field_dialog.h"
 #include "form_group_dialog.h"
@@ -585,6 +586,10 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
         connect(objectInspector_, &ObjectInspector::propertyChanged, this,
                 [this](const QString& key, const QVariant& value) {
                     applyInspectorProperty(key, value);
+                });
+        connect(objectInspector_, &ObjectInspector::eventHandlerChanged, this,
+                [this](const QString& name, const QString& handler) {
+                    applyEventHandler(name, handler);
                 });
         connect(objectInspector_, &ObjectInspector::saveRequested, this,
                 [this] { saveSelectedFormItem(); });
@@ -1250,8 +1255,7 @@ void FormView::updateInspector(const v8::form::Item* item) {
 
     objectInspector_->setObject(
         item->name.empty() ? QStringLiteral("(без имени)") : toQString(item->name),
-        itemKindLabel(*item), properties,
-        {});
+        itemKindLabel(*item), properties, inspectorEvents(*item));
     objectInspector_->setSaveText(xmlSource ? QStringLiteral("Сохранить XML")
                                            : QStringLiteral("Сохранить в базу"));
     objectInspector_->setSaveEnabled(xmlSource || saveItemHandler_ != nullptr);
@@ -1268,6 +1272,83 @@ void FormView::updateInspector(const v8::form::Item* item) {
     // Возможности правки (добавить/удалить/переместить) теперь определяются
     // при открытии контекстного меню: отдельной панели кнопок у формы из базы
     // больше нет, как и в Конфигураторе 1С.
+}
+
+QVector<ObjectInspectorEvent> FormView::inspectorEvents(const v8::form::Item& item) const {
+    QVector<ObjectInspectorEvent> events;
+    const bool xmlSource =
+        elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
+    const bool writable = xmlSource || saveItemHandler_ != nullptr;
+    const std::u16string tag = v8::form::itemEventTag(item);
+    // Назначенные обработчики — в порядке записи формы: платформа дописывает
+    // новое событие последним, и панель показывает тот же порядок (ADR-0195).
+    for (const v8::form::EventBinding& binding : item.events) {
+        ObjectInspectorEvent event;
+        event.name = toQString(binding.name);
+        event.handler = toQString(binding.handler);
+        // Без измеренного GUID-а событие не записать: писатель откажется, а
+        // платформа отбросила бы обработчик молча (ADR-0191).
+        event.editable = writable && !tag.empty() &&
+                         !v8::metadata::formEventGuid(tag, binding.name, false).empty();
+        events.push_back(event);
+    }
+    // Измеренные события вида, которым обработчик ещё не задан: в панели 1С
+    // они тоже видны, иначе не догадаться, какие события у элемента бывают.
+    for (const std::u16string& name : v8::metadata::formEventNamesForTag(tag)) {
+        bool assigned = false;
+        for (const v8::form::EventBinding& binding : item.events) {
+            if (v8::base::equalsIgnoreCase(binding.name, name)) {
+                assigned = true;
+                break;
+            }
+        }
+        if (assigned) {
+            continue;
+        }
+        ObjectInspectorEvent event;
+        event.name = toQString(name);
+        event.editable = writable;
+        events.push_back(event);
+    }
+    return events;
+}
+
+void FormView::applyEventHandler(const QString& name, const QString& handler) {
+    if (selectedItem_ == nullptr || name.isEmpty()) {
+        return;
+    }
+    const std::u16string eventName = name.toStdU16String();
+    const std::u16string text = handler.trimmed().toStdU16String();
+    std::vector<v8::form::EventBinding>& events = selectedItem_->events;
+    const auto it = std::find_if(
+        events.begin(), events.end(), [&eventName](const v8::form::EventBinding& binding) {
+            return v8::base::equalsIgnoreCase(binding.name, eventName);
+        });
+    if (text.empty()) {
+        if (it == events.end()) {
+            return;
+        }
+        events.erase(it);
+    } else if (it != events.end()) {
+        if (it->handler == text) {
+            return;
+        }
+        it->handler = text;
+    } else {
+        // Новое событие — в конец: так же пишет сама платформа.
+        events.push_back(v8::form::EventBinding{eventName, text});
+    }
+    if (objectInspector_ != nullptr) {
+        objectInspector_->setDirty(true);
+    }
+    if (hint_ != nullptr) {
+        hint_->setText(text.empty()
+                           ? QStringLiteral("Событие %1 без обработчика — "
+                                            "модуль формы не изменится").arg(name)
+                           : QStringLiteral("Событие %1: %2 — заготовка процедуры "
+                                            "появится при сохранении")
+                                 .arg(name, toQString(text)));
+    }
 }
 
 void FormView::refreshTreeItem(const v8::form::Item& item) {
@@ -1505,6 +1586,17 @@ bool FormView::saveInspectorToXml() {
         }
     }
 
+    // Обработчики событий: набор заменяется целиком, чтобы модель и запись не
+    // расходились (снятое в панели событие исчезает из `<Events>`).  Набор с
+    // неизмеренным событием не пишется вовсе — писатель отклонил бы правку.
+    const std::u16string eventTag = v8::form::itemEventTag(item);
+    if (!eventTag.empty() && v8::form::itemEventsMeasured(item)) {
+        edit.updateEvents = true;
+        edit.clearEvents = true;
+        edit.events = item.events;
+        edit.createHandlers = true;
+    }
+
 #if defined(_WIN32)
     const std::filesystem::path path(elementName_.toStdWString());
 #else
@@ -1660,6 +1752,10 @@ void FormView::refreshInspector() {
 
 void FormView::applyExternalInspectorProperty(const QString& key, const QVariant& value) {
     applyInspectorProperty(key, value);
+}
+
+void FormView::applyExternalInspectorEvent(const QString& name, const QString& handler) {
+    applyEventHandler(name, handler);
 }
 
 bool FormView::saveExternalInspector() {

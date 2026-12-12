@@ -1387,6 +1387,12 @@ void MainWindow::createObjectInspectorDock() {
                     view->applyExternalInspectorProperty(key, value);
                 }
             });
+    connect(objectInspector_, &ObjectInspector::eventHandlerChanged, this,
+            [this](const QString& name, const QString& handler) {
+                if (FormView* view = currentFormView()) {
+                    view->applyExternalInspectorEvent(name, handler);
+                }
+            });
     connect(objectInspector_, &ObjectInspector::saveRequested, this, [this] {
         if (FormView* view = currentFormView()) {
             view->saveExternalInspector();
@@ -7309,6 +7315,20 @@ bool MainWindow::selectOpenFormItem(const QString& name) {
     return view != nullptr && view->selectFormItem(name);
 }
 
+bool MainWindow::setOpenFormEvent(const QString& item, const QString& event,
+                                  const QString& handler, bool save) {
+    if (tabs_ == nullptr) {
+        return false;
+    }
+    auto* view = dynamic_cast<FormView*>(tabs_->currentWidget());
+    if (view == nullptr || !view->selectFormItem(item)) {
+        return false;
+    }
+    // Тот же сигнал, что приходит из вкладки «События» панели свойств.
+    view->applyExternalInspectorEvent(event, handler);
+    return !save || view->saveExternalInspector();
+}
+
 bool MainWindow::selectOpenFormPage(int index) {
     if (tabs_ == nullptr || index < 0) {
         return false;
@@ -8215,6 +8235,15 @@ bool MainWindow::updateFormItemInDatabase(const QString& catalogName,
         draft.updateCollapsedTitle = true;
         draft.collapsedTitle = item.collapsedTitle;
         }
+    }
+    // Обработчики событий элемента (ADR-0195): набор заменяется целиком, как и
+    // в панели Конфигуратора — снятое событие исчезает из записи.  Неизмеренное
+    // событие не пишется: писатель отклонил бы правку целиком (ADR-0191).
+    const std::u16string eventTag = v8::form::itemEventTag(item);
+    if (!eventTag.empty() && v8::form::itemEventsMeasured(item)) {
+        draft.events.clear = true;
+        draft.events.set = item.events;
+        draft.createHandlers = true;
     }
     v8::metadata::FormWriteResult result;
     if (!v8::metadata::updateFormItem(*editor, draft, &result, &failure)) {

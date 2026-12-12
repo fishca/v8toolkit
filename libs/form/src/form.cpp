@@ -2590,4 +2590,82 @@ std::u16string groupKindTitle(int groupKind) {
     }
 }
 
+std::u16string itemEventTag(const Item& item) {
+    switch (item.type) {
+    case ItemType::Field:
+        // Поле: вид определяется `FieldKind` — он и лежит в записи элемента
+        // шестым полем, по которому GUID-ы событий и измерены (ADR-0191).
+        switch (item.fieldKind) {
+        case FieldKind::Label:
+            return u"LabelField";
+        case FieldKind::Input:
+            return u"InputField";
+        case FieldKind::CheckBox:
+            return u"CheckBoxField";
+        case FieldKind::Picture:
+            return u"PictureField";
+        case FieldKind::RadioButton:
+            return u"RadioButtonField";
+        case FieldKind::SpreadSheetDocument:
+            return u"SpreadSheetDocumentField";
+        case FieldKind::TextDocument:
+            return u"TextDocumentField";
+        case FieldKind::Calendar:
+            return u"CalendarField";
+        case FieldKind::ProgressBar:
+            return u"ProgressBarField";
+        case FieldKind::TrackBar:
+            return u"TrackBarField";
+        case FieldKind::Chart:
+            return u"ChartField";
+        case FieldKind::GraphicalSchema:
+            return u"GraphicalSchemaField";
+        case FieldKind::HTMLDocument:
+            return u"HTMLDocumentField";
+        case FieldKind::FormattedDocument:
+            return u"FormattedDocumentField";
+        case FieldKind::Planner:
+            return u"PlannerField";
+        case FieldKind::PDFDocument:
+            return u"PDFDocumentField";
+        case FieldKind::Unknown:
+            return std::u16string();
+        }
+        return std::u16string();
+    case ItemType::Decoration:
+        // У декорации вида в записи два: картинка и надпись, у каждой свой
+        // набор событий (`Click`, `URLProcessing`).
+        return item.pictureDecoration ? u"PictureDecoration" : u"LabelDecoration";
+    case ItemType::Group:
+        // События измерены только у группы страниц (`OnCurrentPageChange`);
+        // у обычной группы, страницы и группы кнопок наборов в корпусе нет.
+        return item.groupKind == 3 ? u"Pages" : std::u16string();
+    case ItemType::Table:
+        return u"Table";
+    case ItemType::Button:
+    case ItemType::Column:
+    case ItemType::Search:
+    case ItemType::AutoCommandBar:
+    case ItemType::Other:
+        break;
+    }
+    return std::u16string();
+}
+
+bool itemEventsMeasured(const Item& item) {
+    if (item.events.empty()) {
+        return true;
+    }
+    const std::u16string tag = itemEventTag(item);
+    if (tag.empty()) {
+        return false;
+    }
+    for (const EventBinding& binding : item.events) {
+        if (v8::metadata::formEventGuid(tag, binding.name, false).empty()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace v8::form

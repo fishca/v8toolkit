@@ -1499,6 +1499,51 @@ V8_TEST(metadata_form_item_events_in_place) {
             CHECK_EQ(events[0].handler, u"КодНачалоВыбора");
         }
     }
+    // Замена набора целиком — то, как сохраняет панель свойств конструктора
+    // (`clear` и полный список, ADR-0195): прежний выбор исчезает, запись
+    // остаётся разложенной по двум местам, как у платформы.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormItemUpdate update;
+        update.catalog = u"Справочник1";
+        update.form = u"Цель";
+        update.name = u"Код";
+        update.events.clear = true;
+        update.events.set.push_back({u"OnChange", u"КодЗаменён"});
+        update.events.set.push_back({u"Clearing", u"КодОчищен"});
+        CHECK(v8::metadata::updateFormItem(*editor, update, &form, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        v8::metadata::cf::TextNode root;
+        CHECK(parseStagedFormText(rows, form.uuid, &root, &error));
+        const v8::metadata::cf::TextNode* field = findFieldFormRecord(root, u"Код");
+        CHECK(field != nullptr);
+        if (field == nullptr) {
+            return;
+        }
+        std::vector<v8::metadata::FormEventBinding> events;
+        v8::metadata::readFormEvents(*field, &events);
+        CHECK_EQ(events.size(), 2u);
+        if (events.size() == 2u) {
+            CHECK_EQ(events[0].name, u"OnChange");
+            CHECK_EQ(events[0].handler, u"КодЗаменён");
+            CHECK_EQ(events[1].name, u"Clearing");
+            CHECK_EQ(events[1].handler, u"КодОчищен");
+        }
+    }
     // Неизмеренное событие отклоняется целиком: база остаётся прежней, а
     // обработчик не теряется молча.
     {

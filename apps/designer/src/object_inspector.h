@@ -40,6 +40,18 @@ struct ObjectInspectorProperty {
     bool enabled = true;
 };
 
+/// Событие во вкладке «События»: имя события (`OnChange`, `OnCreateAtServer`)
+/// и процедура-обработчик модуля формы.  Пустой обработчик — событие не
+/// назначено; такие строки панель показывает по замеренной таблице событий
+/// вида элемента (ADR-0195), чтобы видеть, какие события у него бывают.
+struct ObjectInspectorEvent {
+    QString name;
+    QString handler;
+    /// Ложь — событие только для чтения: у вида элемента событие не измерено,
+    /// или источник формы не позволяет запись.
+    bool editable = true;
+};
+
 /// Инспектор объектов в духе Delphi Object Inspector / панели Properties
 /// Visual Studio: выбранный объект, вкладки «Свойства»/«События», категории,
 /// двухколоночная таблица и редакторы по типу значения.
@@ -55,7 +67,7 @@ public:
 
     void setObject(const QString& name, const QString& kind,
                    const QVector<ObjectInspectorProperty>& properties,
-                   const QStringList& events = {});
+                   const QVector<ObjectInspectorEvent>& events = {});
     void clearObject();
     void setDirty(bool dirty);
     void setSaveText(const QString& text);
@@ -64,14 +76,21 @@ public:
 
 signals:
     void propertyChanged(const QString& key, const QVariant& value);
+    /// Правка обработчика события: пустая строка снимает обработчик.
+    void eventHandlerChanged(const QString& name, const QString& handler);
     void saveRequested();
     void revertRequested();
     void objectChanged(const QString& name);
 
+
 private:
     void rebuild();
+    /// Снимает и удаляет страницы вкладок: `QTabWidget::clear()` снимает их,
+    /// но оставляет скрытыми детьми (ADR-0195).
+    void clearTabs();
     QTreeWidget* createPropertyTree(QWidget* parent);
     QWidget* makeEditor(const ObjectInspectorProperty& property, QTreeWidget* parent);
+    QWidget* makeEventHandlerEditor(const ObjectInspectorEvent& event, QTreeWidget* parent);
     void applyFilter(const QString& text);
 
     QLabel* objectName_ = nullptr;
@@ -83,7 +102,7 @@ private:
     QTreeWidget* events_ = nullptr;
     QPushButton* saveButton_ = nullptr;
     QPushButton* revertButton_ = nullptr;
-    QStringList eventNames_;
+    QVector<ObjectInspectorEvent> eventsData_;
     QVector<ObjectInspectorProperty> propertiesData_;
     bool updating_ = false;
     bool dirty_ = false;

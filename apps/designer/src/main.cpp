@@ -24,6 +24,7 @@
 #include <QPixmap>
 #include <QScrollArea>
 #include <QStringList>
+#include <QTabWidget>
 #include <QTimer>
 #include <QTranslator>
 #include <QTreeWidget>
@@ -41,6 +42,7 @@
 #include "main_window.h"
 #include "mxledit/mxl_editor.h"
 #include "object_dialog.h"
+#include "object_inspector.h"
 #include "shell/build_info.h"
 #include "shell/theme.h"
 #include "template_dialog.h"
@@ -227,6 +229,8 @@ int main(int argc, char** argv) {
             argument == QStringLiteral("--mxl-print-preview-screenshot") ||
             argument == QStringLiteral("--designer-select") ||
             argument == QStringLiteral("--designer-filter") ||
+            argument == QStringLiteral("--inspector-tab") ||
+            argument == QStringLiteral("--form-event") ||
             argument == QStringLiteral("--form-filter")) {
             ++i;
             continue;
@@ -1026,6 +1030,53 @@ int main(int argc, char** argv) {
         window.openFormXmlFile(arguments.at(formXmlIndex + 1), page, itemName,
                                titleEdit,
                                arguments.contains(QStringLiteral("--form-save")));
+    }
+
+    // `--form-event <элемент>=<Событие>:<Процедура>` ставит обработчик события
+    // тем же путём, что ввод в панели свойств; с `--form-save` набор пишется в
+    // форму — smoke-проверка записи событий из конструктора (ADR-0195).
+    const int formEventIndex = arguments.indexOf(QStringLiteral("--form-event"));
+    if (formEventIndex >= 0 && formEventIndex + 1 < arguments.size()) {
+        const QString spec = arguments.at(formEventIndex + 1);
+        const int equals = spec.indexOf(QLatin1Char('='));
+        const int colon = spec.indexOf(QLatin1Char(':'), equals + 1);
+        if (equals > 0 && colon > equals + 1) {
+            const QString item = spec.left(equals);
+            const QString event = spec.mid(equals + 1, colon - equals - 1);
+            const QString handler = spec.mid(colon + 1);
+            if (!window.setOpenFormEvent(item, event, handler,
+                                         arguments.contains(QStringLiteral("--form-save")))) {
+                catalogFailed = true;
+            }
+        } else {
+            catalogFailed = true;
+        }
+    }
+
+    // `--inspector-tab <Свойства|События>` выбирает вкладку инспектора после
+    // выбора элемента: снимок вкладки «События» показывает обработчик и
+    // свободные события вида (ADR-0195), а не только свойства.  Переносим на
+    // следующий шаг цикла: сохранение формы перечитывает её и пересобирает
+    // вкладки инспектора, и выбор до этого сбросился бы на «Основные».
+    const int inspectorTabIndex = arguments.indexOf(QStringLiteral("--inspector-tab"));
+    if (inspectorTabIndex >= 0 && inspectorTabIndex + 1 < arguments.size()) {
+        const QString wanted = arguments.at(inspectorTabIndex + 1);
+        QTimer::singleShot(0, &window, [&window, wanted] {
+            auto* inspector = window.findChild<ObjectInspector*>();
+            if (inspector == nullptr) {
+                return;
+            }
+            auto* tabs = inspector->findChild<QTabWidget*>(QStringLiteral("objectInspectorTabs"));
+            if (tabs == nullptr) {
+                return;
+            }
+            for (int i = 0; i < tabs->count(); ++i) {
+                if (tabs->tabText(i).compare(wanted, Qt::CaseInsensitive) == 0) {
+                    tabs->setCurrentIndex(i);
+                    break;
+                }
+            }
+        });
     }
 
     // `--open-template-xml <Template.xml>` показывает XML-выгрузку табличного
