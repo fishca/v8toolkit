@@ -2363,10 +2363,11 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
     // из одной `<VerticalScroll>` в сериализации платформы и шаблон пустой
     // формы).  У формы длиной 64 поля это 45 и 55 — прежнее «поле 55» было
     // верно только для такой длины.  Читается второе поле: заданное значение
-    // платформа пишет в оба.  Нет поля или оно не число — «авто».  У форм
+    // платформа пишет в оба.  Заголовок короче блока или поле не число —
+    // «авто».  У форм
     // версии 3 (старая платформа) блок не измерен, поэтому прокрутка у них —
     // «авто»; поля 9, 10 и 17 у обеих версий на одних местах.
-    if (form->formatVersion >= 4 && header->children.size() > 9) {
+    if (form->formatVersion >= 4 && header->children.size() > 23) {
         if (const TextNode* scroll = header->child(header->children.size() - 9)) {
             if (scroll->isInteger()) {
                 form->verticalScroll = scrollPolicyFromCode(toInt(scroll->toInteger()));
