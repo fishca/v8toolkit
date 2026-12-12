@@ -238,7 +238,7 @@ BOM и с другой версией) отвергается явной оши�
 | `VerticalStretch` | 3668 |
 | `ColumnsCount` | 336 |
 | `VerticalScroll` (свойство формы) | 2531 |
-| `VerticalScroll`, значения | `useIfNecessary` (2527 форм), `useWithoutStretch` (4); `auto` и `use` платформа принимает, но в выгрузку не пишет — поле 55 заголовка 0…3 (ADR-0197) |
+| `VerticalScroll`, значения | `useIfNecessary` (2527 форм), `useWithoutStretch` (4); `auto` и `use` платформа принимает, но в выгрузку не пишет — код 0…3 в блоке из 24 полей в конце заголовка, дважды: за 19 и за 9 полей до конца (ADR-0197, ADR-0198) |
 | `ChildItemsWidth` | 273 |
 | прокрутка группы | свойства нет: только `VerticalScroll` формы и `HorizontalScrollBar`/`VerticalScrollBar` таблиц |
 | таблицы без `VerticalStretch` | 364 из 368 в выборке 500 форм; `true` — ни одной |
