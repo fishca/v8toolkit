@@ -613,11 +613,13 @@ V8_TEST(form_parse_version4) {
     CHECK_EQ(form.commands[0].synonym, u"Первая");
 }
 
-V8_TEST(form_binary_command_bar_is_auto_command_bar_by_negative_id) {
-    // Вложенная командная панель (панель таблицы) — та же группа вида 9, но со
-    // своим номером: платформа записывает её `{22,{номер,GUID},…}` и выводит
-    // строкой листа, а панель самой формы — со ссылкой `{-1,GUID}` и без рамки
-    // (ADR-0209, замер формы документа «АвансовыйОтчет» УТ 11.5.22).
+V8_TEST(form_binary_command_bars_are_auto_command_bars) {
+    // Группа вида 9 — командная панель: и панель самой формы (ссылка
+    // `{-1,GUID}`, строка листа под заголовком), и панель таблицы
+    // (`{22,{номер,GUID},…}`, своя строка у таблицы).  Выгрузка пишет обе
+    // одинаково — `<AutoCommandBar>`, поэтому модель двоичной записи даёт тот
+    // же вид `AutoCommandBar`, а место панели задаётся её положением в дереве
+    // (ADR-0209, ADR-0221).
     const std::vector<std::u16string> items = {
         groupItem(-1, u"ФормаКоманднаяПанель", 9, u"", {}),
         groupItem(1, u"ПанельТаблицы", 9, u"", {}),
@@ -631,7 +633,7 @@ V8_TEST(form_binary_command_bar_is_auto_command_bar_by_negative_id) {
     CHECK_EQ(form.items[0].type, v8::form::ItemType::AutoCommandBar);
     CHECK_EQ(form.items[0].groupKind, 9);
     CHECK_EQ(form.items[0].name, u"ФормаКоманднаяПанель");
-    CHECK_EQ(form.items[1].type, v8::form::ItemType::Group);
+    CHECK_EQ(form.items[1].type, v8::form::ItemType::AutoCommandBar);
     CHECK_EQ(form.items[1].groupKind, 9);
     CHECK_EQ(form.items[1].name, u"ПанельТаблицы");
 }
@@ -810,7 +812,7 @@ V8_TEST(form_marks_command_bar_children_as_buttons) {
     if (form.items.empty()) {
         return;
     }
-    CHECK(form.items[0].type == ItemType::Group);
+    CHECK(form.items[0].type == ItemType::AutoCommandBar);
     CHECK_EQ(form.items[0].children.size(), std::size_t{2});
     if (form.items[0].children.size() != 2) {
         return;
@@ -5757,4 +5759,52 @@ V8_TEST(form_binary_standard_period_field_paths) {
     CHECK(form.items[0].synonym.empty());
     CHECK(form.items[1].synonym.empty());
     CHECK_EQ(form.items[3].synonym, u"Период");
+}
+
+V8_TEST(form_binary_group_kinds_match_dump_model) {
+    // Двоичная запись хранит командные панели и подменю теми же кодами вида
+    // группы, а модель выгрузки их различает по виду элемента: `<Popup>` —
+    // кнопка с `popup`, `<AutoCommandBar>` — `AutoCommandBar`, `<CommandBar>` —
+    // группа вида 9.  Выравнивание кодов делает модель одной у обоих разборов:
+    // 180 строк из 203 расходившихся на 40 формах `Documents` УТ 11.5.22
+    // приходились ровно на эти три вида (124 подменю, 46 автопанелей,
+    // 10 командных панелей; ADR-0221).
+    const std::vector<std::u16string> items = {
+        // Панель таблицы: вид группы 9 — автокомандная панель.
+        groupItem(1, u"СписокКоманднаяПанель", 9, u"", {}),
+        // Командная панель, объявленная в форме: в записи вид 0.
+        groupItem(2, u"КомандыЗаполнения", 0, u"Команды заполнения",
+                  {buttonItem(3, u"Оформить", u"Оформить")}),
+        // Подменю: вид 1, дети — кнопки.
+        groupItem(4, u"ПодменюПечать", 1, u"Печать",
+                  {buttonItem(5, u"КнопкаПечати", u"Печать")}),
+        // Обычная группа вида 5 остаётся группой.
+        groupItem(6, u"ГруппаШапки", 5, u"Шапка", {}),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{4});
+    if (form.items.size() != 4u) {
+        return;
+    }
+    CHECK(form.items[0].type == v8::form::ItemType::AutoCommandBar);
+    CHECK_EQ(form.items[0].groupKind, 9);
+    // Командная панель становится группой вида 9 — как у выгрузки.
+    CHECK(form.items[1].type == v8::form::ItemType::Group);
+    CHECK_EQ(form.items[1].groupKind, 9);
+    CHECK_EQ(form.items[1].children.size(), std::size_t{1});
+    // Подменю — кнопка с выпадающим списком, без вида группы.
+    CHECK(form.items[2].type == v8::form::ItemType::Button);
+    CHECK(form.items[2].popup);
+    CHECK_EQ(form.items[2].groupKind, -1);
+    CHECK_EQ(v8::form::itemKindTitle(form.items[2]), u"Подменю");
+    CHECK(form.items[3].type == v8::form::ItemType::Group);
+    CHECK_EQ(form.items[3].groupKind, 5);
+    CHECK_EQ(v8::form::itemKindTitle(form.items[3]), u"Обычная группа");
 }
