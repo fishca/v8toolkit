@@ -310,6 +310,53 @@ V8_TEST(form_layout_standard_submenu_look) {
     CHECK(!v8::formui::standardSubmenuLook(QStringLiteral("Создать на основании копии")).known);
 }
 
+V8_TEST(form_layout_standard_panel_commands) {
+    // Панель списка платформа достраивает сама: у клиента 8.3.27 (окно
+    // 1400×900) в форме списка авансовых отчетов стоят «Создать» подписью в
+    // 77 px, «Скопировать» пиктограммой в 30 px, «Дополнительные сведения»
+    // после «Создать на основании» (на месте объявленной группы глобальных
+    // команд) и «Органайзер» с меню перед строкой поиска (ADR-0204).
+    const std::vector<v8::formui::StandardPanelCommand> declared =
+        v8::formui::standardPanelLeadingCommands(true);
+    CHECK_EQ(declared.size(), std::size_t(2));
+    CHECK_EQ(declared[0].title, QStringLiteral("Создать"));
+    CHECK(declared[0].textOnly);
+    CHECK_EQ(declared[0].width, 77);
+    CHECK_EQ(declared[1].title, QStringLiteral("Скопировать"));
+    CHECK(declared[1].glyph == v8::formui::Glyph::Copy);
+    CHECK(!declared[1].textOnly);
+    CHECK_EQ(declared[1].width, 30);
+
+    // Группы глобальных команд в записи формы нет — «Дополнительные сведения»
+    // встают сразу после «Скопировать»: так они стоят в форме списка расходных
+    // ордеров.
+    const std::vector<v8::formui::StandardPanelCommand> autofilled =
+        v8::formui::standardPanelLeadingCommands(false);
+    CHECK_EQ(autofilled.size(), std::size_t(3));
+    CHECK_EQ(autofilled[2].title, QStringLiteral("Дополнительные сведения"));
+    CHECK(autofilled[2].glyph == v8::formui::Glyph::AdditionalInfo);
+    CHECK_EQ(autofilled[2].width, 30);
+
+    const v8::formui::StandardPanelCommand global =
+        v8::formui::standardPanelGlobalCommand();
+    CHECK_EQ(global.title, QStringLiteral("Дополнительные сведения"));
+    CHECK_EQ(global.width, 30);
+
+    // «Органайзер» раскрывает «Напомнить…» и «Создать заметку», поэтому у него
+    // меню и рамка 42 px, как у прочих кнопок с пиктограммой и стрелкой.
+    const v8::formui::StandardPanelCommand trailing =
+        v8::formui::standardPanelTrailingCommand();
+    CHECK_EQ(trailing.title, QStringLiteral("Органайзер"));
+    CHECK(trailing.popup);
+    CHECK(trailing.glyph == v8::formui::Glyph::Organizer);
+    CHECK_EQ(trailing.width, 42);
+
+    // Автозаполнение выключено только явным `<Autofill>false</Autofill>`.
+    CHECK(v8::formui::panelAutofills(false, true));
+    CHECK(v8::formui::panelAutofills(true, true));
+    CHECK(!v8::formui::panelAutofills(true, false));
+}
+
 V8_TEST(form_layout_standard_submenu_platform_order) {
     // Порядок стандартных групп задаёт платформа, а не запись формы: в
     // выгрузке авансового отчёта «Отчеты» объявлены последними, а у клиента

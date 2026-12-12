@@ -668,6 +668,11 @@ Item parseItem(const Node* node) {
         item.type = ItemType::AutoCommandBar;
         item.groupKind = 9;
         item.orientation = 1;
+        // Автозаполнение панели стандартными командами: тег есть — значение
+        // его, тега нет — платформа достраивает панель (ADR-0204).
+        const std::int8_t autofill = flagOf(node, u"Autofill");
+        item.hasAutofill = autofill >= 0;
+        item.autofill = autofill != 0;
         parseChildItems(node, &item.children);
         return item;
     }
@@ -676,6 +681,9 @@ Item parseItem(const Node* node) {
         item.groupKind = 9;
         item.orientation = 1;
         item.commandSource = elementText(node, u"CommandSource");
+        const std::int8_t autofill = flagOf(node, u"Autofill");
+        item.hasAutofill = autofill >= 0;
+        item.autofill = autofill != 0;
         parseChildItems(node, &item.children);
         return item;
     }

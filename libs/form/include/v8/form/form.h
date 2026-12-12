@@ -319,6 +319,12 @@ struct Item {
     /// (признак — `<GUID коллекции>`), -1 — источник не задан или прочитан из
     /// XML по имени.  Нужен, чтобы до разрешения имён записать `Item.<номер>`.
     int commandSourceItemId = -1;
+    /// `<Autofill>` командной панели: платформа достраивает панель списка
+    /// стандартными командами, если тега нет или он `true` (замер ADR-0204:
+    /// у формы списка авансовых отчетов автозаполнение включено у панели
+    /// таблицы, у панели списка расходных ордеров — у панели формы).
+    bool hasAutofill = false;
+    bool autofill = true;
     /// Orientation of a page from its {18,...} block; -1 when not a page.
     int pageMode = -1;
     /// Width and height in form units (tenths of a pixel), -1 — auto.

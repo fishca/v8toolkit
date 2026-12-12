@@ -314,6 +314,47 @@ void paintGlyph(QPainter& painter, Glyph glyph, const QRectF& rect) {
         painter.setBrush(Qt::NoBrush);
         break;
     }
+    case Glyph::AdditionalInfo: {
+        // «Дополнительные сведения» — синий список: рамка с четырьмя
+        // полосками строк, как в меню «Еще» клиента 8.3.27 (ADR-0204).
+        const QRectF frame(rect.left() + s * 0.2, rect.top() + s * 0.08, s * 0.6, s * 0.84);
+        painter.setPen(QPen(QColor(120, 150, 190), std::max(1.0, stroke * 0.9)));
+        painter.setBrush(QColor(225, 235, 245));
+        painter.drawRoundedRect(frame, 1.5, 1.5);
+        painter.setPen(QPen(QColor(150, 175, 205), std::max(1.4, stroke)));
+        for (int i = 0; i < 4; ++i) {
+            const double y = frame.top() + s * (0.22 + i * 0.19);
+            painter.drawLine(QPointF(frame.left() + s * 0.08, y),
+                             QPointF(frame.right() - s * 0.08, y));
+        }
+        painter.setBrush(Qt::NoBrush);
+        break;
+    }
+    case Glyph::Organizer: {
+        // «Органайзер» — жёлтая записка с часами: у клиента группа раскрывает
+        // «Напомнить…» и «Создать заметку» (ADR-0204).
+        const QRectF sheet(rect.left() + s * 0.12, rect.top() + s * 0.12, s * 0.56, s * 0.72);
+        painter.setPen(QPen(QColor(180, 150, 90), std::max(1.0, stroke * 0.9)));
+        painter.setBrush(QColor(245, 226, 160));
+        painter.drawRect(sheet);
+        painter.setPen(QPen(QColor(190, 165, 110), 0.9));
+        for (int i = 0; i < 2; ++i) {
+            const double y = sheet.top() + s * (0.28 + i * 0.22);
+            painter.drawLine(QPointF(sheet.left() + s * 0.1, y),
+                             QPointF(sheet.right() - s * 0.1, y));
+        }
+        // Часы в правом нижнем углу: белый циферблат в синем ободе.
+        const QPointF clock(rect.right() - s * 0.24, rect.bottom() - s * 0.24);
+        const double clockRadius = s * 0.24;
+        painter.setPen(QPen(QColor(90, 120, 160), 0.9));
+        painter.setBrush(Qt::white);
+        painter.drawEllipse(clock, clockRadius, clockRadius);
+        painter.setPen(QPen(QColor(60, 90, 130), 1.0));
+        painter.drawLine(clock, QPointF(clock.x(), clock.y() - clockRadius * 0.55));
+        painter.drawLine(clock, QPointF(clock.x() + clockRadius * 0.45, clock.y()));
+        painter.setBrush(Qt::NoBrush);
+        break;
+    }
     case Glyph::None:
         break;
     }
@@ -400,6 +441,50 @@ int standardSubmenuRank(const QString& title) {
         return 60;
     }
     return kStandardSubmenuRankUnknown;
+}
+
+std::vector<StandardPanelCommand> standardPanelLeadingCommands(bool globalGroupDeclared) {
+    // Замер окна 8.3.27 при 100 % по форме списка авансовых отчетов (окно
+    // 1400×900): «Создать» 224…300 (77 px, подписью), «Скопировать» 310…339
+    // (30 px, документ с зелёным плюсом), затем объявленные кнопки формы;
+    // «Дополнительные сведения» 411…440 (30 px, синий список) стоят после
+    // «Создать на основании» — то есть на месте объявленной группы глобальных
+    // команд.  У формы списка расходных ордеров такой группы нет, и те же
+    // «Дополнительные сведения» встают сразу после «Скопировать» (ADR-0204).
+    std::vector<StandardPanelCommand> result;
+    StandardPanelCommand create;
+    create.title = QStringLiteral("Создать");
+    create.textOnly = true;
+    create.width = 77;
+    result.push_back(create);
+    StandardPanelCommand copy;
+    copy.title = QStringLiteral("Скопировать");
+    copy.glyph = Glyph::Copy;
+    copy.width = 30;
+    result.push_back(copy);
+    if (!globalGroupDeclared) {
+        result.push_back(standardPanelGlobalCommand());
+    }
+    return result;
+}
+
+StandardPanelCommand standardPanelGlobalCommand() {
+    StandardPanelCommand command;
+    command.title = QStringLiteral("Дополнительные сведения");
+    command.glyph = Glyph::AdditionalInfo;
+    command.width = 30;
+    return command;
+}
+
+StandardPanelCommand standardPanelTrailingCommand() {
+    // «Органайзер» у клиента — последняя стандартная кнопка перед строкой
+    // поиска: 698…739 (42 px), пиктограмма с раскрывающимся меню (ADR-0204).
+    StandardPanelCommand command;
+    command.title = QStringLiteral("Органайзер");
+    command.glyph = Glyph::Organizer;
+    command.popup = true;
+    command.width = 42;
+    return command;
 }
 
 QPixmap glyphPixmap(Glyph glyph, int size) {

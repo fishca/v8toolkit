@@ -889,6 +889,40 @@ V8_TEST(form_xml_parses_table_command_bar_and_search_additions) {
 }
 
 
+V8_TEST(form_xml_parses_command_bar_autofill) {
+    // `<Autofill>` панели: без тега платформа достраивает панель стандартными
+    // командами, `<Autofill>false</Autofill>` это выключает.  По признаку
+    // превью решает, добавлять ли «Создать», «Скопировать», «Дополнительные
+    // сведения» и «Органайзер» (замер ADR-0204).
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <AutoCommandBar name="ФормаКоманднаяПанель" id="-1">
+        <Autofill>false</Autofill>
+    </AutoCommandBar>
+    <ChildItems>
+        <Table name="Список" id="5">
+            <DataPath>Список</DataPath>
+            <AutoCommandBar name="СписокКоманднаяПанель" id="-1"/>
+        </Table>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK_EQ(form.items.size(), 2u);
+    const v8::form::Item& bar = form.items[0];
+    CHECK(bar.type == v8::form::ItemType::AutoCommandBar);
+    CHECK(bar.hasAutofill);
+    CHECK(!bar.autofill);
+    // Панель таблицы тега не объявляет: платформа её достраивает.
+    const v8::form::Item& table = form.items[1];
+    CHECK_EQ(table.children.size(), 1u);
+    CHECK(table.children[0].type == v8::form::ItemType::AutoCommandBar);
+    CHECK(!table.children[0].hasAutofill);
+    CHECK(table.children[0].autofill);
+}
+
+
 V8_TEST(form_xml_parses_stretch_grid_and_scroll) {
     const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
 <Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">

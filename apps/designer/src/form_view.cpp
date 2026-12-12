@@ -3739,6 +3739,41 @@ bool isStandardGroup(const v8::form::Item& item) {
            v8::formui::standardSubmenuLook(toQString(item.title)).known;
 }
 
+/// Таблица динамического списка формы: по ней превью решает, достраивает ли
+/// платформа панель списка стандартными командами.  Обходятся и вложенные
+/// группы — таблица списка лежит внутри страницы или группы формы.
+const v8::form::Item* findDynamicListTable(const v8::form::Form& form,
+                                           const std::vector<v8::form::Item>& items) {
+    for (const v8::form::Item& item : items) {
+        if (item.type == v8::form::ItemType::Table &&
+            v8::form::isDynamicListTable(form, item)) {
+            return &item;
+        }
+        if (const v8::form::Item* found = findDynamicListTable(form, item.children)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+/// У элемента есть собственные кнопки команд: так у таблицы списка
+/// определяется своя командная панель с объявленными кнопками (у формы списка
+/// расходных ордеров она пуста, и команды объявлены у панели формы, ADR-0204).
+bool hasOwnCommandButtons(const v8::form::Item& item) {
+    for (const v8::form::Item& child : item.children) {
+        if (!child.visible) {
+            continue;
+        }
+        if (child.type == v8::form::ItemType::Button) {
+            return true;
+        }
+        if (child.type == v8::form::ItemType::Group && hasOwnCommandButtons(child)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                                          const v8::form::Item* table) {
     auto* bar = new v8::formui::CommandBar(previewContent_);
@@ -3761,9 +3796,68 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
             button->setGlyph(buttonGlyph(source));
         }
     };
+    // Панель списка платформа достраивает сама: «Создать», «Скопировать»,
+    // «Дополнительные сведения» и «Органайзер» в записи формы не объявлены, а
+    // у клиента 8.3.27 стоят на панели списка (замер ADR-0204).  Панелью
+    // списка считается панель таблицы динамического списка и панель самой
+    // формы, когда у таблицы своей панели с кнопками нет.
+    const v8::form::Item* listTable = findDynamicListTable(form_, form_.items);
+    const bool listPanel =
+        table != nullptr
+            ? v8::form::isDynamicListTable(form_, *table)
+            : (listTable != nullptr && !hasOwnCommandButtons(*listTable));
+    const bool platformFilledPanel =
+        listPanel && v8::formui::panelAutofills(item.hasAutofill, item.autofill);
+    // Объявленная группа глобальных команд: платформа наполняет её сама, и
+    // «Дополнительные сведения» стоят на её месте, а не в начале панели.
+    bool globalGroupDeclared = false;
+    for (const v8::form::Item& child : item.children) {
+        if (child.type == v8::form::ItemType::Group &&
+            child.commandSource == u"FormCommandPanelGlobalCommands" &&
+            !hasOwnCommandButtons(child)) {
+            globalGroupDeclared = true;
+        }
+    }
+    const auto addStandardButton = [&](const v8::formui::StandardPanelCommand& command) {
+        auto* button = new v8::formui::Button(command.textOnly ? command.title : QString(), bar);
+        button->setKind(v8::formui::Button::Kind::Normal);
+        button->setToolTip(command.title);
+        if (command.glyph != v8::formui::Glyph::None) {
+            button->setGlyph(command.glyph);
+        }
+        if (command.textOnly) {
+            // «Создать» у клиента 8.3.27 — подписью в 77 px, поля по 15, как
+            // у кнопки по умолчанию (ADR-0204).
+            button->setPadding(15);
+        } else {
+            button->setIconOnly(true);
+            button->setMinimumWidth(command.width);
+            button->setMaximumWidth(command.width);
+        }
+        if (command.popup) {
+            button->setDropDown(true);
+        }
+        bar->addButton(button, false);
+        ++buttons;
+    };
+    if (platformFilledPanel) {
+        for (const v8::formui::StandardPanelCommand& command :
+             v8::formui::standardPanelLeadingCommands(globalGroupDeclared)) {
+            addStandardButton(command);
+        }
+    }
     std::function<void(const v8::form::Item&)> addChild =
         [&](const v8::form::Item& child) {
             if (!child.visible) {
+                return;
+            }
+            if (platformFilledPanel && child.type == v8::form::ItemType::Group &&
+                child.commandSource == u"FormCommandPanelGlobalCommands" &&
+                !hasOwnCommandButtons(child)) {
+                // Группа объявляет источник команд, а состав достраивает
+                // платформа: в окне 8.3.27 на её месте стоит «Дополнительные
+                // сведения» — после «Создать на основании» (ADR-0204).
+                addStandardButton(v8::formui::standardPanelGlobalCommand());
                 return;
             }
             if (child.type == v8::form::ItemType::Group && child.groupKind == 6) {
@@ -3955,11 +4049,16 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                     applyIcon(button, child);
                 }
                 button->setIconOnly(true);
-                // У «Отчетов» клиент рисует только пиктограмму: стрелки
-                // подменю в кнопке нет (534…563 — лист списка и рамка), хотя у
-                // подменю с подписью она есть (ADR-0163).
-                button->setDropDown(child.popup && !platformPictureOnly);
-                const int iconWidth = platformPictureOnly ? 30 : (child.popup ? 42 : 30);
+                // Стрелку меню платформа снимает лишь там, где сама сменила
+                // представление группы: у «Отчетов» формы документа запись
+                // объявляет `PictureAndText`, и у клиента кнопка занимает
+                // 534…563 — 30 px без стрелки (ADR-0163).  Если же запись
+                // объявляет `Picture` (форма списка авансовых отчетов), стрелка
+                // остаётся и кнопка занимает 40 px (ADR-0204).
+                const bool platformDropsArrow = platformPictureOnly && !popupIcon;
+                button->setDropDown(child.popup && !platformDropsArrow);
+                const int iconWidth =
+                    platformDropsArrow ? 30 : (child.popup ? 42 : 30);
                 button->setMinimumWidth(iconWidth);
                 button->setMaximumWidth(iconWidth);
             } else {
@@ -4009,10 +4108,13 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
     }
     // Собственные кнопки формы платформа выводит в порядке записи, а
     // стандартные группы достраивает сама и ставит после них в своём порядке
-    // (ADR-0163).  Порядок записи у групп при этом не соблюдается: у клиента
-    // «Отчеты» стоят перед «ЭДО» и «Печатью», хотя в выгрузке объявлены
-    // последними.
-    const bool orderStandardGroups = table == nullptr;
+    // (ADR-0163).  Порядок записи у групп в панели формы документа при этом не
+    // соблюдается: у клиента «Отчеты» стоят перед «ЭДО» и «Печатью», хотя в
+    // выгрузке объявлены последними.  Панель списка порядок записи сохраняет:
+    // у клиента 8.3.27 в форме списка расходных ордеров «ЭДО», «Печать»,
+    // «Создать на основании», «Отчеты» стоят именно в порядке записи
+    // (ADR-0204).
+    const bool orderStandardGroups = table == nullptr && !listPanel;
     for (const v8::form::Item& child : item.children) {
         if (orderStandardGroups && isStandardGroup(child)) {
             continue;
@@ -4044,6 +4146,12 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
             addChild(*group);
             ++added;
         }
+    }
+    if (platformFilledPanel) {
+        // «Органайзер» платформа ставит последней стандартной кнопкой: она
+        // стоит после собственных кнопок формы, но перед строкой поиска и
+        // «Еще» — 698…739 окна 8.3.27 (ADR-0204).
+        addStandardButton(v8::formui::standardPanelTrailingCommand());
     }
     const bool tableExtras =
         table != nullptr && (table->hasSearchString || table->hasSearchControl);
@@ -4098,9 +4206,11 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
         bar->addButton(more, false);
         moreButton = more;
     }
-    // «?» есть только у панели формы: панель таблицы у платформы его не
-    // выводит — справка живёт в «Еще».
-    if (table == nullptr && !hasHelp) {
+    // «?» есть у панели формы и у панели списка: у формы документа панель
+    // таблицы его не выводит — справка живёт в «Еще» (ADR-0150), а у клиента
+    // 8.3.27 в форме списка авансовых отчетов «?» стоит и на панели таблицы
+    // (1348…1378, ADR-0204).
+    if (!hasHelp && (table == nullptr || platformFilledPanel)) {
         auto* help = new v8::formui::Button(QStringLiteral("?"), bar);
         help->setKind(v8::formui::Button::Kind::Normal);
         // «?» у клиента 8.3.27 — 30 px (931…960), как пиктограммная кнопка.
