@@ -478,11 +478,19 @@ Item parseItem(const Node* node) {
     // `GroupVerticalAlign` — положение элемента в родителе по вертикали;
     // у полей панели итогов 1С задаёт его вместо `VerticalAlign`.
     item.groupVerticalAlign = alignmentOf(node, u"GroupVerticalAlign");
-    if (item.groupVerticalAlign < 0) {
-        item.groupVerticalAlign = item.verticalAlign;
-    }
     // У группы `VerticalAlign` — выравнивание содержимого, а не положение
     // в родителе: рендерер раскладывает по нему столбец панели итогов.
+    // Подстановка `VerticalAlign` в положение допустима только для неё не
+    // группы: у «ГруппаСуммы5» дампа «Авансового отчёта» `<VerticalAlign>Bottom`
+    // ставит «Отклонено» во вторую строку панели итогов, а положение группы
+    // задаёт `VerticalStretch` (ADR-0214).
+    const std::u16string localName = node->localName();
+    const bool groupElement = localName == u"UsualGroup" || localName == u"Pages" ||
+                              localName == u"Page" || localName == u"CommandBar" ||
+                              localName == u"ButtonGroup" || localName == u"ColumnGroup";
+    if (item.groupVerticalAlign < 0 && !groupElement) {
+        item.groupVerticalAlign = item.verticalAlign;
+    }
     item.contentVerticalAlign = item.verticalAlign;
     item.horizontalAlign = alignmentOf(node, u"HorizontalAlign");
     item.backColor = elementText(node, u"BackColor");

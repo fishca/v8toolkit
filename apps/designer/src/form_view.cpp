@@ -345,6 +345,13 @@ QString groupAlignText(int code, bool vertical) {
     }
 }
 
+/// Служебные записи двоичной формы — «РасширеннаяПодсказка» и
+/// «КонтекстноеМеню» — лежат в дереве детьми группы, а в XML-выгрузке их там
+/// нет: правило «занимает ли элемент место» живёт в раскладке (ADR-0214).
+bool isLayoutChild(const v8::form::Item& item) {
+    return v8::formui::layout::isLayoutItem(item);
+}
+
 bool isCommandBar(const v8::form::Item& item) {    if (item.type == v8::form::ItemType::AutoCommandBar) {
         return true;
     }
@@ -3169,7 +3176,7 @@ int FormView::rowSpacing(const std::vector<v8::form::Item>& items) const {
     bool any = false;
     bool columnsOnly = true;
     for (const v8::form::Item& child : items) {
-        if (!child.visible) {
+        if (!isLayoutChild(child)) {
             continue;
         }
         any = true;
@@ -3227,7 +3234,7 @@ int FormView::preferredRowWidth(const std::vector<v8::form::Item>& items,
     int count = 0;
     bool firstField = true;
     for (const v8::form::Item& child : items) {
-        if (!child.visible) {
+        if (!isLayoutChild(child)) {
             continue;
         }
         int childWidth = 0;
@@ -3268,7 +3275,7 @@ int FormView::minimumItemWidth(const v8::form::Item& item, int captionLabel) con
         int count = 0;
         bool firstField = true;
         for (const v8::form::Item& child : item.children) {
-            if (!child.visible) {
+            if (!isLayoutChild(child)) {
                 continue;
             }
             int childWidth = 0;
@@ -3435,7 +3442,7 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
             const int columns = std::clamp(item.columnsCount, 1, 12);
             int index = 0;
             for (const v8::form::Item& child : item.children) {
-                if (!child.visible) {
+                if (!isLayoutChild(child)) {
                     continue;
                 }
                 QWidget* widget = buildItemWidget(child);
@@ -3482,7 +3489,7 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
         std::vector<const v8::form::Item*> children;
         children.reserve(item.children.size());
         for (const v8::form::Item& child : item.children) {
-            if (child.visible) {
+            if (isLayoutChild(child)) {
                 children.push_back(&child);
             }
         }
@@ -3585,10 +3592,15 @@ bool FormView::layoutGroupChildren(const v8::form::Item& item, QVBoxLayout* body
             const int weight = horizontalWeight(child);
             rowLayout->addWidget(widget, weight);
             // GroupVerticalAlign ставит «Отклонено» в нижнюю строку панели
-            // итогов, где соседние колонки занимают две строки; у формы из
-            // XML его заменяет VerticalAlign.
-            const int rowAlign = child.groupVerticalAlign >= 0 ? child.groupVerticalAlign
-                                                               : child.verticalAlign;
+            // итогов, где соседние колонки занимают две строки; у полей формы
+            // из XML его заменяет VerticalAlign.  У группы VerticalAlign —
+            // выравнивание содержимого, и в положение ряда оно не идёт:
+            // «ГруппаСуммы5» растянута на две строки (VerticalStretch), а
+            // «Отклонено» прижато к низу её содержимым (ADR-0214).
+            int rowAlign = child.groupVerticalAlign;
+            if (rowAlign < 0 && child.type != v8::form::ItemType::Group) {
+                rowAlign = child.verticalAlign;
+            }
             if (rowAlign == 2) {
                 rowLayout->setAlignment(widget, Qt::AlignBottom);
             } else if (rowAlign == 1) {

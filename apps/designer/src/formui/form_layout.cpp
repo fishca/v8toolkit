@@ -380,6 +380,10 @@ bool isInvisibleGroup(const v8::form::Item& item) {
     return !titled && !painted;
 }
 
+bool isLayoutItem(const v8::form::Item& item) {
+    return item.visible && !v8::form::isServiceItem(item);
+}
+
 int fixedHeight(const v8::form::Item& item) {
     if (stretchesVertically(item) || item.heightUnits <= 0) {
         return -1;

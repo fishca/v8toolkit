@@ -926,3 +926,36 @@ V8_TEST(form_layout_table_search_additions_follow_command_bar_autofill) {
     CHECK(additions.searchString);
     CHECK(additions.searchControl);
 }
+
+/// Служебные записи двоичной формы — расширенная подсказка и контекстное
+/// меню — лежат в дереве детьми группы, а в XML-выгрузке их там нет: место в
+/// раскладке они не занимают.  Ряд, считавший их соседями, брал зазор 4 px
+/// вместо 6 между колонками-группами, и правая колонка шапки выходила 332 px
+/// вместо 336, поле — 164 вместо 168 (ADR-0214).
+V8_TEST(form_layout_service_items_do_not_take_place) {
+    v8::form::Item field = item(v8::form::ItemType::Field);
+    field.name = u"Организация";
+    CHECK(v8::formui::layout::isLayoutItem(field));
+
+    v8::form::Item hidden = field;
+    hidden.visible = false;
+    CHECK(!v8::formui::layout::isLayoutItem(hidden));
+
+    v8::form::Item tooltip = item(v8::form::ItemType::Decoration);
+    tooltip.name = u"ОрганизацияРасширеннаяПодсказка";
+    CHECK(!v8::formui::layout::isLayoutItem(tooltip));
+
+    v8::form::Item contextMenu = item(v8::form::ItemType::Group);
+    contextMenu.name = u"ОрганизацияКонтекстноеМеню";
+    contextMenu.groupKind = 8;
+    CHECK(!v8::formui::layout::isLayoutItem(contextMenu));
+
+    v8::form::Item commandBar = item(v8::form::ItemType::AutoCommandBar);
+    commandBar.name = u"ФормаКоманднаяПанель";
+    CHECK(!v8::formui::layout::isLayoutItem(commandBar));
+
+    v8::form::Item group = item(v8::form::ItemType::Group);
+    group.name = u"ГруппаШапкаЛево";
+    group.groupKind = 5;
+    CHECK(v8::formui::layout::isLayoutItem(group));
+}

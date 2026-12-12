@@ -4800,6 +4800,51 @@ V8_TEST(form_xml_reads_header_properties) {
     CHECK(form.verticalScroll == v8::form::ScrollPolicy::Auto);
 }
 
+/// `<VerticalAlign>` группы — выравнивание её содержимого, а не положение в
+/// родителе: у «ГруппаСуммы5» дампа «Авансового отчёта» тег ставит «Отклонено»
+/// во вторую строку панели итогов, а растягивает группу на две строки
+/// `<VerticalStretch>true</VerticalStretch>`.  Положение в родителе задаёт
+/// `<GroupVerticalAlign>`, и только у поля 1С пишет его вместо `<VerticalAlign>`
+/// (замер ADR-0214).
+V8_TEST(form_xml_group_vertical_align_is_content_alignment) {
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+    <ChildItems>
+        <UsualGroup name="Группа" id="1">
+            <VerticalStretch>true</VerticalStretch>
+            <Group>Vertical</Group>
+            <VerticalAlign>Bottom</VerticalAlign>
+            <ChildItems>
+                <InputField name="Поле" id="2"/>
+            </ChildItems>
+        </UsualGroup>
+        <InputField name="ПолеВнизу" id="3">
+            <GroupVerticalAlign>Bottom</GroupVerticalAlign>
+        </InputField>
+        <InputField name="ПолеПоВертикали" id="4">
+            <VerticalAlign>Bottom</VerticalAlign>
+        </InputField>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t(3));
+
+    const v8::form::Item& group = form.items[0];
+    CHECK(group.type == v8::form::ItemType::Group);
+    CHECK_EQ(group.verticalAlign, 2);
+    CHECK_EQ(group.contentVerticalAlign, 2);
+    CHECK_EQ(group.groupVerticalAlign, -1);
+    CHECK(group.hasVerticalStretch && group.verticalStretch);
+
+    // Поле: `<GroupVerticalAlign>` — положение в родителе, `<VerticalAlign>` у
+    // поля — запасной источник того же положения.
+    CHECK_EQ(form.items[1].groupVerticalAlign, 2);
+    CHECK_EQ(form.items[2].groupVerticalAlign, 2);
+}
+
 /// Запись свойств заголовка в Form.xml: теги встают в порядке платформы
 /// (Title, Width, WindowOpeningMode, AutoTitle, CommandBarLocation,
 /// VerticalScroll), а значение по умолчанию тега не пишет — так же поступает
