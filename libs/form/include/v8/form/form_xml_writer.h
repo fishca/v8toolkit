@@ -123,6 +123,14 @@ struct FormItemEdit {
     /// `<CommandSource>` группы кнопок: "Form", "FormCommandPanelGlobalCommands"
     /// или "Item.<имя>" — замер ADR-0190; пусто — снять тег.
     std::u16string commandSource;
+    /// `<Events>` элемента (замер ADR-0191): `events` добавляет или заменяет
+    /// обработчик по имени события, `removeEvents` снимает перечисленные,
+    /// `clearEvents` снимает все.  Пустой итоговый список удаляет блок; какие
+    /// события допустимы у элемента, решает платформа при загрузке выгрузки.
+    std::vector<EventBinding> events;
+    std::vector<std::u16string> removeEvents;
+    bool updateEvents = false;
+    bool clearEvents = false;
     bool updateTitleFont = false;
     bool updateShortcut = false;
     bool updateFormat = false;

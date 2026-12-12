@@ -511,6 +511,142 @@ std::u16string toolTipRepresentationWord(int code) {    switch (code) {
     }
 }
 
+bool isWhitespaceText(const Node* node) {
+    if (node == nullptr || !node->isText()) {
+        return false;
+    }
+    for (const char16_t ch : node->value()) {
+        if (ch != u' ' && ch != u'\t' && ch != u'\r' && ch != u'\n') {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Отступ строки, на которой стоит узел: белое поле перед ним в родителе.
+std::u16string lineIndentOf(Node& node) {
+    Node* parent = node.parent();
+    if (parent == nullptr) {
+        return {};
+    }
+    const std::size_t index = childIndex(*parent, &node);
+    for (std::size_t i = index; i > 0; --i) {
+        if (isWhitespaceText(parent->children()[i - 1].get())) {
+            return parent->children()[i - 1]->value();
+        }
+    }
+    return {};
+}
+
+/// Шаг отступа файла: разница между отступом элемента и отступом его детей.
+/// Так новый блок получает тот же шаг, что и остальная выгрузка (табуляция
+/// платформы или пробелы EDT-проекта).
+std::u16string indentStepOf(Node& node, const std::u16string& childIndent) {
+    const std::u16string own = lineIndentOf(node);
+    if (!own.empty() && childIndent.size() > own.size() &&
+        childIndent.compare(0, own.size(), own) == 0) {
+        std::u16string step = childIndent.substr(own.size());
+        if (!step.empty()) {
+            return step;
+        }
+    }
+    return u"\t";
+}
+
+/// `<Events>` элемента: обработчики добавляются, заменяются по имени и
+/// снимаются; блок встаёт перед `<ChildItems>` — там его держит платформа
+/// (`<ContextMenu>`, `<ExtendedTooltip>`, `<Events>`), а пустой список удаляет
+/// блок.  Отступ берётся у соседних строк, иначе выгрузка перестаёт быть
+/// построчной (замер ADR-0191).
+void writeEvents(Node& item, const FormItemEdit& edit) {
+    std::vector<EventBinding> merged;
+    if (!edit.clearEvents) {
+        if (const Node* existing = item.childLocal(u"Events")) {
+            for (const auto& child : existing->children()) {
+                if (child->kind() != NodeKind::Element ||
+                    child->localName() != u"Event") {
+                    continue;
+                }
+                EventBinding binding;
+                binding.name = child->attributeValue(u"name");
+                binding.handler = v8::base::trim(child->textContent());
+                if (!binding.name.empty() && !binding.handler.empty()) {
+                    merged.push_back(std::move(binding));
+                }
+            }
+        }
+    }
+    for (const std::u16string& name : edit.removeEvents) {
+        merged.erase(std::remove_if(merged.begin(), merged.end(),
+                                    [&name](const EventBinding& binding) {
+                                        return v8::base::equalsIgnoreCase(binding.name, name);
+                                    }),
+                     merged.end());
+    }
+    for (const EventBinding& binding : edit.events) {
+        if (binding.name.empty() || binding.handler.empty()) {
+            continue;
+        }
+        bool replaced = false;
+        for (EventBinding& existing : merged) {
+            if (v8::base::equalsIgnoreCase(existing.name, binding.name)) {
+                existing = binding;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) {
+            merged.push_back(binding);
+        }
+    }
+    removeIfPresent(item, u"Events");
+    if (merged.empty()) {
+        return;
+    }
+    // Место блока — перед `<ChildItems>` (там его держит платформа); у
+    // элемента без детей — после последнего свойства.  Отступ строки берём у
+    // соседнего элемента или у `<ChildItems>`, чтобы выгрузка осталась
+    // построчной.
+    std::size_t at = item.children().size();
+    std::u16string lineIndent = u"\n\t\t\t";
+    if (Node* childItems = item.childLocal(u"ChildItems")) {
+        at = childIndex(item, childItems);
+        if (at > 0 && isWhitespaceText(item.children()[at - 1].get())) {
+            lineIndent = item.children()[at - 1]->value();
+            --at;
+        }
+    } else {
+        for (std::size_t i = item.children().size(); i > 0; --i) {
+            Node* child = item.children()[i - 1].get();
+            if (isWhitespaceText(child)) {
+                continue;
+            }
+            if (child->isElement()) {
+                if (i >= 2 && isWhitespaceText(item.children()[i - 2].get())) {
+                    lineIndent = item.children()[i - 2]->value();
+                }
+                at = i;
+                break;
+            }
+        }
+    }
+    auto indentNode = [](const std::u16string& value) {
+        auto node = std::make_unique<Node>(NodeKind::Text);
+        node->setValue(value);
+        return node;
+    };
+    item.insertChild(at, indentNode(lineIndent));
+    Node& block = item.insertElement(at + 1, u"Events");
+    const std::u16string innerIndent = lineIndent + indentStepOf(item, lineIndent);
+    for (const EventBinding& event : merged) {
+        block.appendChild(indentNode(innerIndent));
+        Node& element = block.appendElement(u"Event");
+        element.setAttribute(u"name", event.name);
+        element.appendText(event.handler);
+    }
+    block.appendChild(indentNode(lineIndent));
+}
+
 } // namespace
 
 bool saveFormItemProperties(const std::filesystem::path& path,
@@ -799,6 +935,11 @@ bool saveFormItemProperties(const std::filesystem::path& path,
         writeTextTag(*item, u"TitleDataPath", edit.titleDataPath,
                      findAnchor(*item, {u"Format", u"Shortcut", u"Behavior", u"Title"}));
     }
+    // Обработчики событий `<Events>` — замер 8.3.27 (ADR-0191): добавление,
+    // замена по имени события, снятие одного или всех; пустой итог удаляет блок.
+    if (edit.updateEvents) {
+        writeEvents(*item, edit);
+    }
 
     if (edit.updateWidth) {
         if (edit.width > 0) {
@@ -1020,3 +1161,6 @@ bool moveFormItem(const std::filesystem::path& path,
 }
 
 } // namespace v8::form
+
+
+

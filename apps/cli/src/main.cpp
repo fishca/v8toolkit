@@ -423,7 +423,8 @@ void printUsage() {
               u"[--show-title true|false] [--title-location 0..5] "
               u"[--orientation Vertical|Horizontal] [--representation None|Strong|Weak|Normal] "
               u"[--behavior Usual|Collapsible] [--collapsed true|false] "
-              u"[--columns N] [--width N] [--height N]");
+              u"[--columns N] [--width N] [--height N] "
+              u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events]");
     printLine(u"  v8tool form add-button <Form.xml> <id-родителя> <имя> "
               u"[--title текст] [--command команда] [--default]");
     printLine(u"  v8tool form create <выгрузка> <справочник> <имя> [--synonym текст]");
@@ -1643,6 +1644,19 @@ void printFormItems(const std::vector<v8::form::Item>& items, int depth) {
                     : item.horizontalAlign == 1 ? u" · значение по центру"
                                                 : u" · значение вправо";
         }
+        // Обработчики событий элемента (`<Events>`, замер ADR-0191): по ним
+        // видно, какие процедуры модуля формы вызывать.
+        if (!item.events.empty()) {
+            line += u" · события ";
+            std::u16string list;
+            for (const v8::form::EventBinding& event : item.events) {
+                if (!list.empty()) {
+                    list += u", ";
+                }
+                list += event.name + u"=" + event.handler;
+            }
+            line += list;
+        }
         printLine(line);
         printFormItems(item.children, depth + 1);
     }
@@ -1851,6 +1865,18 @@ int runCfForm(const std::filesystem::path& path, const std::string& objectQuery,
               u", команд: " + u16Number(static_cast<std::uint64_t>(form.commands.size())) +
               u", модуль: " + u16Number(static_cast<std::uint64_t>(form.moduleText.size())) +
               u" симв.");
+    // Обработчики событий самой формы (`<Events>` рядом с командной панелью,
+    // замер ADR-0191): какие процедуры модуля вызывает платформа.
+    if (!form.events.empty()) {
+        std::u16string list;
+        for (const v8::form::EventBinding& event : form.events) {
+            if (!list.empty()) {
+                list += u", ";
+            }
+            list += event.name + u"=" + event.handler;
+        }
+        printLine(u"События:    " + list);
+    }
     printLine(u"");
     printLine(u"Элементы:");
     printFormItems(form.items, 1);
@@ -12484,7 +12510,8 @@ int runFormSet(const std::vector<std::string>& args,
                    u"[--current-row-use Use|DontUse|Auto] [--title-data-path путь] "
                    u"[--pages-representation None|TabsOnTop|TabsOnBottom] "
                    u"[--button-group-representation Auto|Compact] "
-                   u"[--command-source None|Form|FormCommandPanelGlobalCommands|Item.<имя>]");
+                   u"[--command-source None|Form|FormCommandPanelGlobalCommands|Item.<имя>] "
+                   u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events]");
         return 2;
     }
 
@@ -12720,6 +12747,40 @@ int runFormSet(const std::vector<std::string>& args,
         if (option == "--title-data-path" && i + 1 < args.size()) {
             edit.titleDataPath = v8::base::fromUtf8(args[++i]);
             edit.updateTitleDataPath = true;
+            continue;
+        }
+        // События элемента `<Events>` (замер ADR-0191): `--event Имя=Процедура`
+        // добавляет или заменяет обработчик, `--remove-event Имя` снимает его,
+        // `--clear-events` снимает все.  Допустимость события у элемента
+        // проверяет платформа при загрузке выгрузки.
+        if (option == "--event" && i + 1 < args.size()) {
+            const std::u16string value = v8::base::fromUtf8(args[++i]);
+            const std::size_t separator = value.find(u'=');
+            if (separator == std::u16string::npos || separator == 0 ||
+                separator + 1 >= value.size()) {
+                printError(u"Для --event ожидается Имя=Процедура, например "
+                           u"OnChange=ТоварыПриИзменении");
+                return 2;
+            }
+            v8::form::EventBinding binding;
+            binding.name = v8::base::trim(value.substr(0, separator));
+            binding.handler = v8::base::trim(value.substr(separator + 1));
+            if (binding.name.empty() || binding.handler.empty()) {
+                printError(u"Для --event ожидается Имя=Процедура");
+                return 2;
+            }
+            edit.events.push_back(std::move(binding));
+            edit.updateEvents = true;
+            continue;
+        }
+        if (option == "--remove-event" && i + 1 < args.size()) {
+            edit.removeEvents.push_back(v8::base::trim(v8::base::fromUtf8(args[++i])));
+            edit.updateEvents = true;
+            continue;
+        }
+        if (option == "--clear-events") {
+            edit.clearEvents = true;
+            edit.updateEvents = true;
             continue;
         }
         printError(u"Неизвестный параметр: " + v8::base::fromUtf8(option));

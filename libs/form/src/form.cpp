@@ -1972,6 +1972,12 @@ Item parseItem(const TextNode& node) {
     // поэтому ищется по форме записи, а не по номеру поля.
     readPicture(node, &item);
 
+    // Обработчики событий: наборы `{n,(GUID,"процедура")×n,1,0,…}` лежат и в
+    // узле элемента, и в узле расположения (у поля ввода — `OnChange` в узле,
+    // выбор и очистка — в расположении), поэтому собираются по форме записи
+    // (замер ADR-0191).
+    v8::metadata::readFormEvents(node, &item.events);
+
     for (const TextNode& child : node.children) {
         if (isItemNode(child)) {
             item.children.push_back(parseItem(child));
@@ -2344,6 +2350,11 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
             form->moduleText = module->scalar();
         }
     }
+
+    // События самой формы: запись набора обработчиков лежит среди полей
+    // заголовка (`{n,(GUID,"процедура")×n,1,0,…}`), на месте, которое зависит
+    // от вида формы, — поэтому ищется по форме записи (замер ADR-0191).
+    v8::metadata::readFormEvents(*header, &form->events);
 
     // Элементы формы — прямые дочерние элементы заголовка формы.
     for (const TextNode& child : header->children) {

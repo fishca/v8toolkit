@@ -5,7 +5,15 @@
 #include <string>
 #include <vector>
 
+#include "v8/metadata/form_events.h"
+
 namespace v8::form {
+
+/// Обработчик события элемента формы: `<Events><Event name="OnChange">имя
+/// процедуры</Event></Events>` в XML-выгрузке и пара `GUID события` + имя
+/// процедуры в двоичной записи (замер ADR-0191).  Тип общий с писателем
+/// двоичной формы (`FormItemUpdate`), поэтому объявлен в библиотеке метаданных.
+using EventBinding = v8::metadata::FormEventBinding;
 
 /// Kind of one managed-form element.  The value is derived from the element
 /// class code 1C writes before the element name; the codes are grouped into
@@ -343,6 +351,11 @@ struct Item {
     bool hasSearchControl = false;
     /// Captions of a choice list (radio buttons, for example).
     std::vector<std::u16string> choiceItems;
+    /// Обработчики событий элемента (`<Events>`).  В двоичной форме их наборы
+    /// разложены по нескольким записям (у поля ввода — событие `OnChange` в узле
+    /// элемента и остальные события в узле расположения), здесь они собраны в
+    /// один список в порядке платформы (замер ADR-0191).
+    std::vector<EventBinding> events;
     std::vector<Item> children;
 };
 
@@ -446,6 +459,10 @@ struct Form {
     int commandBarLocation = 1;
     /// `<VerticalScroll>` формы; отсутствие тега — useIfNecessary.
     ScrollPolicy verticalScroll = ScrollPolicy::UseIfNecessary;
+    /// Обработчики событий самой формы (`<Events>` рядом с `<AutoCommandBar>`):
+    /// `OnCreateAtServer`, `BeforeWrite`, `OnOpen` и остальные — по одному на
+    /// событие (замер ADR-0191).
+    std::vector<EventBinding> events;
     std::vector<Item> items;
     std::vector<Attribute> attributes;
     std::vector<Command> commands;

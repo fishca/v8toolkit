@@ -9,6 +9,7 @@ add_library(v8_metadata STATIC
     src/exchange_plan_tabulars.inc
     src/exchange_plan_commands.inc
     src/filter_criteria.inc
+    src/form_events.cpp
     src/event_subscriptions.inc
     src/db_schema.cpp
     src/platform_cache.cpp
@@ -24,3 +25,4 @@ target_include_directories(v8_metadata PUBLIC
     $<INSTALL_INTERFACE:include>)
 
 target_link_libraries(v8_metadata PUBLIC v8::base v8::storage v8::xml)
+

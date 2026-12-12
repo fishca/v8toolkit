@@ -345,6 +345,29 @@ void parseItems(const Node* container, std::vector<Item>* out);
 
 Item parseItem(const Node* node);
 
+/// `<Events><Event name="OnChange">Процедура</Event>…</Events>`: имя события
+/// платформы и процедура модуля формы.  Пустые записи платформы не пишутся,
+/// поэтому пропускаются и здесь (замер ADR-0191).
+void parseEvents(const Node* node, std::vector<EventBinding>* out) {
+    const Node* events = elementChild(node, u"Events");
+    if (events == nullptr || out == nullptr) {
+        return;
+    }
+    for (const std::unique_ptr<Node>& child : events->children()) {
+        if (child->kind() != xml::NodeKind::Element ||
+            child->localName() != u"Event") {
+            continue;
+        }
+        EventBinding binding;
+        binding.name = child->attributeValue(u"name");
+        binding.handler = v8::base::trim(child->textContent());
+        if (binding.name.empty() || binding.handler.empty()) {
+            continue;
+        }
+        out->push_back(std::move(binding));
+    }
+}
+
 void parseChildItems(const Node* node, std::vector<Item>* out) {
     // Платформа кладёт `<AutoCommandBar>` и `<CommandBar>` рядом с
     // `<ChildItems>`, до него: панель таблицы («Создать», «Подобрать…»,
@@ -400,6 +423,7 @@ Item parseItem(const Node* node) {
     item.title = titleOf(node);
     item.tooltip = localized(elementChild(node, u"ToolTip"));
     item.dataPath = elementText(node, u"DataPath");
+    parseEvents(node, &item.events);
     item.commandName = elementText(node, u"CommandName");
     item.buttonRepresentation = elementText(node, u"Representation");
     item.commandBarButton = elementText(node, u"Type") == u"CommandBarButton";
@@ -949,6 +973,8 @@ bool parseFormXml(std::u16string_view xmlText, Form* form, std::u16string* error
         return false;
     }
     form->title = titleOf(root);
+    // События самой формы стоят отдельным `<Events>` рядом с `<AutoCommandBar>`.
+    parseEvents(root, &form->events);
 
     // `<VerticalScroll>` — свойство самой формы; у групп и страниц своей
     // прокрутки в формате нет (см. docs/internal/1c-form-and-mxl.md).

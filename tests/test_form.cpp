@@ -3426,3 +3426,373 @@ V8_TEST(form_xml_writes_button_group_command_source) {
     }
 }
 
+
+/// Запись набора обработчиков двоичной формы (замер ADR-0191):
+/// `{n,(GUID,"процедура")×n,1,0,(GUID,0,1)×n}`.
+std::u16string eventRecord(
+    const std::vector<std::pair<std::u16string, std::u16string>>& events) {
+    std::u16string head = u"{";
+    head += number(static_cast<int>(events.size()));
+    for (const auto& entry : events) {
+        head += u",";
+        head += entry.first;
+        head += u",";
+        head += ::quoted(entry.second);
+    }
+    head += u",1,0";
+    for (const auto& entry : events) {
+        head += u",";
+        head += entry.first;
+        head += u",0,1";
+    }
+    head += u"}";
+    return head;
+}
+
+V8_TEST(form_binary_item_events) {
+    // Обработчики событий двоичной формы: у поля ввода набор `OnChange` лежит
+    // в узле элемента, а выбор и очистка — в узле расположения.  Разбор ищет
+    // записи по форме, а не по номеру поля, поэтому обе находятся (ADR-0191).
+    const std::u16string changeRecord = eventRecord({
+        {u"fe115cc8-9e33-4684-a166-bd5136fe7a9f", u"СтатусПриИзменении"},
+    });
+    const std::u16string layoutRecord = [&changeRecord] {
+        std::vector<std::u16string> slots(66, u"0");
+        slots[0] = u"36";
+        slots[1] = u"{3,0}";
+        slots[36] = eventRecord({
+            {u"1960479b-4d89-4eba-8b39-0aa802020558", u"ОрганизацияНачалоВыбора"},
+            {u"b50dc41b-c15a-4ebe-a17f-d01e51c47de6", u"ОрганизацияОчистка"},
+        });
+        return joinSlots(slots);
+    }();
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"Статус", 2, u"Статус", 1, true, {}, {},
+                  {layoutRecord, changeRecord}),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 1u);
+    if (form.items.size() != 1u) {
+        return;
+    }
+    const v8::form::Item& field = form.items[0];
+    CHECK_EQ(field.events.size(), 3u);
+    if (field.events.size() != 3u) {
+        return;
+    }
+    CHECK_EQ(field.events[0].name, u"OnChange");
+    CHECK_EQ(field.events[0].handler, u"СтатусПриИзменении");
+    CHECK_EQ(field.events[1].name, u"StartChoice");
+    CHECK_EQ(field.events[1].handler, u"ОрганизацияНачалоВыбора");
+    CHECK_EQ(field.events[2].name, u"Clearing");
+    CHECK_EQ(field.events[2].handler, u"ОрганизацияОчистка");
+}
+
+V8_TEST(form_binary_item_events_unknown_guid_is_kept) {
+    // Неизмеренный GUID не теряется: имя события остаётся `Event.<guid>`,
+    // иначе обработчик исчез бы из просмотра молча.
+    const std::string guid = "11111111-2222-3333-4444-555555555555";
+    const std::u16string record = eventRecord({
+        {v8::base::fromUtf8(guid), u"НеизвестныйОбработчик"},
+    });
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"Поле", 2, u"", 1, true, {}, {}, {record}),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK_EQ(form.items.size(), 1u);
+    if (form.items.size() != 1u) {
+        return;
+    }
+    CHECK_EQ(form.items[0].events.size(), 1u);
+    if (form.items[0].events.size() != 1u) {
+        return;
+    }
+    CHECK_EQ(form.items[0].events[0].name, v8::base::fromUtf8("Event." + guid));
+    CHECK_EQ(form.items[0].events[0].handler, u"НеизвестныйОбработчик");
+}
+
+V8_TEST(form_binary_form_events_and_write_aliases) {
+    // События самой формы лежат в записи заголовка; у форм документов
+    // `BeforeWriteAtServer` пишется GUID-ом 8f42e083…, у остальных — bf0ac0e1…
+    // Оба варианта обязаны читаться одним именем (замер ADR-0191).
+    const std::u16string formEvents = eventRecord({
+        {u"9f2e5ddb-3492-4f5d-8f0d-416b8d1d5c5b", u"ПриСозданииНаСервере"},
+        {u"8f42e083-be92-4102-b1f0-fa58452c1a63", u"ПередЗаписьюНаСервере"},
+        {u"9cc34712-da5f-4faa-a653-343d2085fbe8", u"ПередЗаписью"},
+    });
+    std::u16string header = formHeader(u"", true, 1,
+                                      {fieldItem(1, u"Поле", 2, u"", 1, true)});
+    // Запись набора — последнее поле заголовка.
+    header.pop_back();
+    header += u"," + formEvents + u"}";
+    const std::u16string text =
+        formPayload(4, header, u"", listSection(4, {}), listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK_EQ(form.events.size(), 3u);
+    if (form.events.size() != 3u) {
+        return;
+    }
+    CHECK_EQ(form.events[0].name, u"OnCreateAtServer");
+    CHECK_EQ(form.events[1].name, u"BeforeWriteAtServer");
+    CHECK_EQ(form.events[2].name, u"BeforeWrite");
+}
+
+V8_TEST(form_event_guid_table) {
+    // Таблица замера: имя события узнаётся по GUID-у, GUID — по виду элемента
+    // и имени.  События записи объекта у форм документов отличаются.
+    CHECK_EQ(v8::metadata::formEventName(u"fe115cc8-9e33-4684-a166-bd5136fe7a9f"),
+             u"OnChange");
+    CHECK_EQ(v8::metadata::formEventName(u"509eca20-d6e4-4fef-a0f8-3a6b44c64178"),
+             u"URLProcessing");
+    CHECK_EQ(v8::metadata::formEventName(u"8f42e083-be92-4102-b1f0-fa58452c1a63"),
+             u"BeforeWriteAtServer");
+    CHECK_EQ(v8::metadata::formEventName(u"bf0ac0e1-bcbb-4dfe-8fc4-0b1923b461a6"),
+             u"BeforeWriteAtServer");
+    CHECK_EQ(v8::metadata::formEventName(u"e6e68c5f-dc83-43c1-b6ca-438be00b77c1"),
+             u"MultipleValueOpening");
+    CHECK(v8::metadata::formEventName(u"00000000-0000-0000-0000-000000000000").empty());
+    CHECK_EQ(v8::metadata::formEventGuid(u"InputField", u"OnChange"),
+             u"fe115cc8-9e33-4684-a166-bd5136fe7a9f");
+    CHECK_EQ(v8::metadata::formEventGuid(u"Table", u"ValueChoice"),
+             u"0d8cf5b0-55eb-4d1e-960a-22c160210945");
+    // `Click` у разных видов элементов — разные GUID-ы.
+    CHECK_EQ(v8::metadata::formEventGuid(u"PictureDecoration", u"Click"),
+             u"9874537f-454c-40ae-83e9-3b9cefbc6d08");
+    CHECK_EQ(v8::metadata::formEventGuid(u"LabelDecoration", u"Click"),
+             u"11707a99-4eb9-4373-bc8c-84891483a034");
+    // Событие чужого элемента не подставляется.
+    CHECK(v8::metadata::formEventGuid(u"Pages", u"OnChange").empty());
+    CHECK_EQ(v8::metadata::formEventGuid(u"Form", u"BeforeWrite", false),
+             u"9cc34712-da5f-4faa-a653-343d2085fbe8");
+    CHECK_EQ(v8::metadata::formEventGuid(u"Form", u"BeforeWrite", true),
+             u"8a5894c9-d2ff-4c1d-b433-89cc352bbfbc");
+    CHECK_EQ(v8::metadata::formEventGuid(u"Form", u"BeforeWriteAtServer", false),
+             u"bf0ac0e1-bcbb-4dfe-8fc4-0b1923b461a6");
+    CHECK_EQ(v8::metadata::formEventGuid(u"Form", u"BeforeWriteAtServer", true),
+             u"8f42e083-be92-4102-b1f0-fa58452c1a63");
+}
+
+V8_TEST(form_events_record_shape) {
+    // Запись набора узнаётся по форме: `{n,(GUID,"процедура")×n,1,0,…}`.
+    v8::metadata::cf::TextNode root;
+    v8::metadata::cf::TextError error;
+    const std::u16string text = eventRecord({
+        {u"fe115cc8-9e33-4684-a166-bd5136fe7a9f", u"Обработчик"},
+    });
+    CHECK(v8::metadata::cf::parseText(text, root, &error));
+    CHECK(v8::metadata::isFormEventRecord(root));
+    std::vector<v8::metadata::FormEventBinding> events;
+    v8::metadata::appendFormEventRecord(root, &events);
+    CHECK_EQ(events.size(), 1u);
+    if (events.size() == 1u) {
+        CHECK_EQ(events[0].name, u"OnChange");
+        CHECK_EQ(events[0].handler, u"Обработчик");
+    }
+    // Пустая запись платформы `{0,1,0}` — тоже набор, но без обработчиков.
+    v8::metadata::cf::TextNode empty;
+    CHECK(v8::metadata::cf::parseText(u"{0,1,0}", empty, &error));
+    CHECK(v8::metadata::isFormEventRecord(empty));
+    events.clear();
+    v8::metadata::appendFormEventRecord(empty, &events);
+    CHECK(events.empty());
+    // Запись другой формы — не набор.
+    v8::metadata::cf::TextNode other;
+    CHECK(v8::metadata::cf::parseText(u"{2,1,0}", other, &error));
+    CHECK(!v8::metadata::isFormEventRecord(other));
+
+    // Сборка записи: GUID берётся по виду элемента и имени события, хвост
+    // повторяет GUID-ы в том же порядке, а неизмеренное событие пропускается.
+    int skipped = 0;
+    const v8::metadata::cf::TextNode built = v8::metadata::makeFormEventRecord(
+        {{u"OnChange", u"СтатусПриИзменении"},
+         {u"StartChoice", u"СтатусНачалоВыбора"},
+         {u"НетТакого", u"Неизвестный"}},
+        u"InputField", false, &skipped);
+    CHECK_EQ(skipped, 1);
+    CHECK(v8::metadata::isFormEventRecord(built));
+    CHECK_EQ(built.children.size(), 13u);
+    std::vector<v8::metadata::FormEventBinding> builtEvents;
+    v8::metadata::appendFormEventRecord(built, &builtEvents);
+    CHECK_EQ(builtEvents.size(), 2u);
+    if (builtEvents.size() == 2u) {
+        CHECK_EQ(builtEvents[0].name, u"OnChange");
+        CHECK_EQ(builtEvents[0].handler, u"СтатусПриИзменении");
+        CHECK_EQ(builtEvents[1].name, u"StartChoice");
+        CHECK_EQ(builtEvents[1].handler, u"СтатусНачалоВыбора");
+    }
+    CHECK_EQ(built.children[1].normalizedGuid(),
+             u"fe115cc8-9e33-4684-a166-bd5136fe7a9f");
+}
+
+V8_TEST(form_xml_reads_events) {
+    // `<Events>` XML-выгрузки: имя события платформы и процедура модуля — у
+    // элемента и у самой формы (замер ADR-0191).
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform">
+    <Events>
+        <Event name="OnCreateAtServer">ПриСозданииНаСервере</Event>
+        <Event name="BeforeWrite">ПередЗаписью</Event>
+    </Events>
+    <ChildItems>
+        <InputField name="Статус" id="5">
+            <Events>
+                <Event name="OnChange">СтатусПриИзменении</Event>
+                <Event name="Clearing">СтатусОчистка</Event>
+            </Events>
+        </InputField>
+        <InputField name="БезСобытий" id="6"/>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.events.size(), 2u);
+    if (form.events.size() == 2u) {
+        CHECK_EQ(form.events[0].name, u"OnCreateAtServer");
+        CHECK_EQ(form.events[0].handler, u"ПриСозданииНаСервере");
+        CHECK_EQ(form.events[1].name, u"BeforeWrite");
+    }
+    CHECK_EQ(form.items.size(), 2u);
+    if (form.items.size() != 2u) {
+        return;
+    }
+    CHECK_EQ(form.items[0].events.size(), 2u);
+    if (form.items[0].events.size() == 2u) {
+        CHECK_EQ(form.items[0].events[0].name, u"OnChange");
+        CHECK_EQ(form.items[0].events[0].handler, u"СтатусПриИзменении");
+        CHECK_EQ(form.items[0].events[1].name, u"Clearing");
+        CHECK_EQ(form.items[0].events[1].handler, u"СтатусОчистка");
+    }
+    CHECK(form.items[1].events.empty());
+}
+
+V8_TEST(form_xml_writes_events) {
+    // Запись `<Events>` в выгрузке: `--event` добавляет или заменяет
+    // обработчик, `--remove-event` снимает его, пустой список удаляет блок;
+    // тег встаёт перед `<ChildItems>` с отступами строки (ADR-0191).
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "v8_form_writer_events_test.xml";
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find("v8_form_writer_events_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+    const std::string xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"\n"
+        "      xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+        "  <ChildItems>\n"
+        "    <InputField name=\"Статус\" id=\"5\">\n"
+        "      <DataPath>Объект.Статус</DataPath>\n"
+        "    </InputField>\n"
+        "    <UsualGroup name=\"Группа\" id=\"6\">\n"
+        "      <ChildItems>\n"
+        "      </ChildItems>\n"
+        "    </UsualGroup>\n"
+        "  </ChildItems>\n"
+        "</Form>\n";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    }
+    auto readBack = [&path] {
+        std::ifstream input(path, std::ios::binary);
+        const std::string saved((std::istreambuf_iterator<char>(input)),
+                                std::istreambuf_iterator<char>());
+        input.close();
+        return saved;
+    };
+
+    v8::form::FormItemEdit edit;
+    edit.id = u"5";
+    edit.updateEvents = true;
+    edit.events = {{u"OnChange", u"СтатусПриИзменении"}};
+    v8::form::FormSaveResult result;
+    CHECK(v8::form::saveFormItemProperties(path, edit, &result));
+    CHECK(result.ok);
+    std::string saved = readBack();
+    CHECK(saved.find("\n      <Events>\n        <Event name=\"OnChange\">"
+                     "СтатусПриИзменении</Event>\n      </Events>")
+          != std::string::npos);
+    // Тег стоит перед закрывающим тегом элемента.
+    CHECK(saved.find("<Events>") < saved.find("</InputField>"));
+
+    // Второе событие добавляется, а не затирает первое.
+    edit.events = {{u"Clearing", u"СтатусОчистка"}};
+    CHECK(v8::form::saveFormItemProperties(path, edit, &result));
+    saved = readBack();
+    CHECK(saved.find("<Event name=\"OnChange\">СтатусПриИзменении</Event>")
+          != std::string::npos);
+    CHECK(saved.find("<Event name=\"Clearing\">СтатусОчистка</Event>")
+          != std::string::npos);
+
+    // Замена обработчика по имени события.
+    edit.events = {{u"OnChange", u"ДругойОбработчик"}};
+    CHECK(v8::form::saveFormItemProperties(path, edit, &result));
+    saved = readBack();
+    CHECK(saved.find("<Event name=\"OnChange\">ДругойОбработчик</Event>")
+          != std::string::npos);
+    CHECK(saved.find("СтатусПриИзменении") == std::string::npos);
+
+    // Снятие одного события.
+    edit.events.clear();
+    edit.removeEvents = {u"Clearing"};
+    CHECK(v8::form::saveFormItemProperties(path, edit, &result));
+    saved = readBack();
+    CHECK(saved.find("Clearing") == std::string::npos);
+    CHECK(saved.find("<Event name=\"OnChange\">ДругойОбработчик</Event>")
+          != std::string::npos);
+
+    // Группа получает блок перед своим `<ChildItems>`.
+    v8::form::FormItemEdit groupEdit;
+    groupEdit.id = u"6";
+    groupEdit.updateEvents = true;
+    groupEdit.events = {{u"OnCurrentPageChange", u"СтраницыПриСмене"}};
+    CHECK(v8::form::saveFormItemProperties(path, groupEdit, &result));
+    saved = readBack();
+    CHECK(saved.find("<Events>\n        <Event name=\"OnCurrentPageChange\">"
+                     "СтраницыПриСмене</Event>\n      </Events>\n      <ChildItems>")
+          != std::string::npos);
+
+    // Пустой итоговый список удаляет блок; отступ удалённого блока не остаётся.
+    for (const std::u16string id : {std::u16string(u"5"), std::u16string(u"6")}) {
+        v8::form::FormItemEdit clearEdit;
+        clearEdit.id = id;
+        clearEdit.updateEvents = true;
+        clearEdit.clearEvents = true;
+        CHECK(v8::form::saveFormItemProperties(path, clearEdit, &result));
+    }
+    saved = readBack();
+    CHECK(saved.find("<Events>") == std::string::npos);
+    CHECK(saved.find("\n\n") == std::string::npos);
+
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find(
+                "v8_form_writer_events_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+}
+
+
+
+
+
+
+
