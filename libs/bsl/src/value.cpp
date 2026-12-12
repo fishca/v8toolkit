@@ -48,19 +48,33 @@ std::u16string pad(int value, int width) {
 } // namespace
 
 std::optional<Date> Date::parseLiteral(std::u16string_view text) {
-    if (text.size() != 8 && text.size() != 14) {
+    // Разделители платформенной записи (`-`, `:`, `,`, `T`, пробел) значимых
+    // цифр не добавляют: `'20231231'`, `'2023-12-31'` и `'2023,12,31'` —
+    // одна и та же дата.  Измеренные формы корпуса — 8, 12 и 14 цифр
+    // (ADR-0194); 12 цифр — без секунд.
+    std::u16string digits;
+    digits.reserve(text.size());
+    for (const char16_t ch : text) {
+        if (ch >= u'0' && ch <= u'9') {
+            digits.push_back(ch);
+        }
+    }
+    const std::u16string_view compact = digits;
+    if (compact.size() != 8 && compact.size() != 12 && compact.size() != 14) {
         return std::nullopt;
     }
 
     Date date;
-    date.year =
-        digitAt(text, 0) * 1000 + digitAt(text, 1) * 100 + digitAt(text, 2) * 10 + digitAt(text, 3);
-    date.month = digitAt(text, 4) * 10 + digitAt(text, 5);
-    date.day = digitAt(text, 6) * 10 + digitAt(text, 7);
-    if (text.size() == 14) {
-        date.hour = digitAt(text, 8) * 10 + digitAt(text, 9);
-        date.minute = digitAt(text, 10) * 10 + digitAt(text, 11);
-        date.second = digitAt(text, 12) * 10 + digitAt(text, 13);
+    date.year = digitAt(compact, 0) * 1000 + digitAt(compact, 1) * 100 +
+                digitAt(compact, 2) * 10 + digitAt(compact, 3);
+    date.month = digitAt(compact, 4) * 10 + digitAt(compact, 5);
+    date.day = digitAt(compact, 6) * 10 + digitAt(compact, 7);
+    if (compact.size() >= 12) {
+        date.hour = digitAt(compact, 8) * 10 + digitAt(compact, 9);
+        date.minute = digitAt(compact, 10) * 10 + digitAt(compact, 11);
+    }
+    if (compact.size() == 14) {
+        date.second = digitAt(compact, 12) * 10 + digitAt(compact, 13);
     }
 
     if (date.year < 1 || date.month < 1 || date.month > 12) {

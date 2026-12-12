@@ -174,6 +174,82 @@ V8_TEST(interpreter_module_variables_are_visible_before_declaration) {
     CHECK_EQ(output.messages.at(0), u"Неопределено");
 }
 
+V8_TEST(interpreter_remainder_operator) {
+    const RunOutput output = runSource(uR"(
+Сообщить(7 % 3);
+Сообщить(10 % 5);
+Сообщить(0 - 7 % 3);
+Сообщить(8 % 3 * 2);
+)");
+    CHECK(output.success);
+    CHECK_EQ(output.messages.at(0), u"1");
+    CHECK_EQ(output.messages.at(1), u"0");
+    CHECK_EQ(output.messages.at(2), u"-1");
+    CHECK_EQ(output.messages.at(3), u"4");
+}
+
+V8_TEST(interpreter_remainder_by_zero_is_error) {
+    const RunOutput output = runSource(uR"(
+Сообщить(7 % 0);
+)");
+    CHECK(!output.success);
+    CHECK(output.error.find(u"Деление на ноль") != std::u16string::npos);
+}
+
+V8_TEST(interpreter_omitted_arguments_take_defaults) {
+    const RunOutput output = runSource(uR"(
+Функция Показать(А = 1, Б = 2)
+    Возврат Строка(А) + "/" + Строка(Б);
+КонецФункции
+
+Сообщить(Показать(, 5));
+Сообщить(Показать(9, ));
+Сообщить(Показать());
+)");
+    CHECK(output.success);
+    CHECK_EQ(output.messages.at(0), u"1/5");
+    CHECK_EQ(output.messages.at(1), u"9/2");
+    CHECK_EQ(output.messages.at(2), u"1/2");
+}
+
+V8_TEST(interpreter_too_many_arguments_is_error) {
+    const RunOutput output = runSource(uR"(
+Процедура Один(А)
+КонецПроцедуры
+Один(1, 2);
+)");
+    CHECK(!output.success);
+    CHECK(output.error.find(u"Слишком много аргументов") != std::u16string::npos);
+}
+
+V8_TEST(interpreter_accepts_short_date_literal) {
+    const RunOutput output = runSource(uR"(
+Сообщить('000101010000');
+Сообщить('0001-01-01');
+Сообщить('2023,12,31');
+)");
+    CHECK(output.success);
+    CHECK_EQ(output.messages.at(0), u"01.01.0001 00:00:00");
+    CHECK_EQ(output.messages.at(1), u"01.01.0001 00:00:00");
+    CHECK_EQ(output.messages.at(2), u"31.12.2023 00:00:00");
+}
+
+V8_TEST(interpreter_async_procedure_runs_synchronously) {
+    const RunOutput output = runSource(uR"(
+Асинх Функция Удвоить(Знач Значение)
+    Возврат Значение * 2;
+КонецФункции
+
+Асинх Процедура Основное()
+    Сообщить(Ждать Удвоить(21));
+КонецПроцедуры
+
+Основное();
+)");
+    CHECK(output.success);
+    CHECK_EQ(output.messages.at(0), u"42");
+}
+
 V8_TEST(interpreter_break_does_not_escape_procedure) {
     const RunOutput output = runSource(uR"(
 Процедура Ломать()
@@ -187,4 +263,109 @@ V8_TEST(interpreter_break_does_not_escape_procedure) {
 )");
     CHECK(!output.success);
     CHECK(output.error.find(u"Прервать вне цикла") != std::u16string::npos);
+}
+
+V8_TEST(interpreter_ternary_picks_branch) {
+    const RunOutput output = runSource(uR"(
+Сообщить(?(1 > 2, "больше", "меньше"));
+Сообщить(?(1 < 2, "верно", "неверно"));
+)");
+    CHECK(output.success);
+    CHECK_EQ(output.messages.at(0), u"меньше");
+    CHECK_EQ(output.messages.at(1), u"верно");
+}
+
+V8_TEST(interpreter_ternary_is_lazy) {
+    // Невыбранная ветвь не вычисляется, поэтому деление на ноль в ней не
+    // срабатывает — как и в платформе.
+    const RunOutput output = runSource(uR"(
+Сообщить(?(Истина, "коротко", 1 / 0));
+)");
+    CHECK(output.success);
+    CHECK_EQ(output.messages.at(0), u"коротко");
+}
+
+V8_TEST(interpreter_try_catches_runtime_error) {
+    const RunOutput output = runSource(uR"(
+Попытка
+    Сообщить(1 / 0);
+Исключение
+    Сообщить("поймали: " + ОписаниеОшибки());
+КонецПопытки;
+Сообщить("после");
+)");
+    CHECK(output.success);
+    CHECK_EQ(output.messages.size(), static_cast<std::size_t>(2));
+    CHECK(output.messages.at(0).find(u"поймали: ") == 0);
+    CHECK(output.messages.at(0).find(u"Деление на ноль") != std::u16string::npos);
+    CHECK_EQ(output.messages.at(1), u"после");
+}
+
+V8_TEST(interpreter_try_without_handler_swallows_error) {
+    const RunOutput output = runSource(uR"(
+Попытка
+    Сообщить(1 / 0);
+КонецПопытки;
+Сообщить("живы");
+)");
+    CHECK(output.success);
+    CHECK_EQ(output.messages.at(0), u"живы");
+}
+
+V8_TEST(interpreter_raise_and_reraise) {
+    const RunOutput output = runSource(uR"(
+Процедура Падать()
+    ВызватьИсключение "моя ошибка";
+КонецПроцедуры
+
+Попытка
+    Попытка
+        Падать();
+    Исключение
+        Сообщить("внутри: " + ОписаниеОшибки());
+        ВызватьИсключение;
+    КонецПопытки;
+Исключение
+    Сообщить("снаружи: " + ОписаниеОшибки());
+КонецПопытки;
+)");
+    CHECK(output.success);
+    CHECK_EQ(output.messages.size(), static_cast<std::size_t>(2));
+    CHECK_EQ(output.messages.at(0), u"внутри: моя ошибка");
+    CHECK_EQ(output.messages.at(1), u"снаружи: моя ошибка");
+}
+
+V8_TEST(interpreter_raise_outside_handler_is_error) {
+    const RunOutput output = runSource(uR"(
+ВызватьИсключение;
+)");
+    CHECK(!output.success);
+    CHECK(output.error.find(u"только в обработчике") != std::u16string::npos);
+}
+
+V8_TEST(interpreter_try_does_not_swallow_loop_control) {
+    const RunOutput output = runSource(uR"(
+Сумма = 0;
+Для Счётчик = 1 По 5 Цикл
+    Попытка
+        Если Счётчик = 3 Тогда
+            Прервать;
+        КонецЕсли;
+        Сумма = Сумма + Счётчик;
+    Исключение
+        Сумма = 99;
+    КонецПопытки;
+КонецЦикла;
+Сообщить(Сумма);
+)");
+    CHECK(output.success);
+    CHECK_EQ(output.messages.at(0), u"3");
+}
+
+V8_TEST(interpreter_description_of_error_is_empty_outside_handler) {
+    const RunOutput output = runSource(uR"(
+Сообщить("[" + ОписаниеОшибки() + "]");
+)");
+    CHECK(output.success);
+    CHECK_EQ(output.messages.at(0), u"[]");
 }

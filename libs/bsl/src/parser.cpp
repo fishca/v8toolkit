@@ -44,6 +44,8 @@ std::optional<BinaryInfo> binaryInfo(TokenKind kind) {
         return BinaryInfo{5, BinaryOp::Mul};
     case TokenKind::Slash:
         return BinaryInfo{5, BinaryOp::Div};
+    case TokenKind::Percent:
+        return BinaryInfo{5, BinaryOp::Mod};
     default:
         return std::nullopt;
     }
@@ -60,6 +62,9 @@ public:
             if (match(TokenKind::Semicolon)) {
                 continue;
             }
+            // `Асинх` — пометка асинхронной процедуры перед объявлением.
+            // В синхронной модели проекта она на разбор не влияет.
+            (void)match(TokenKind::KwAsync);
             if (check(TokenKind::KwProcedure) || check(TokenKind::KwFunction)) {
                 module->statements.push_back(parseProcedure());
             } else {
@@ -121,6 +126,26 @@ private:
     std::unique_ptr<T> finish(std::unique_ptr<T> node, const base::SourcePosition& begin) {
         node->span = base::SourceSpan{begin, previous().span.end};
         return node;
+    }
+
+    /// Свойства и методы после точки могут совпадать с ключевыми словами:
+    /// `Обработчик.Процедура`, `КодВозвратаДиалога.Прервать`, `Строка.Шаг`,
+    /// `Параметры.Значение`.  Контекст после '.' однозначен, поэтому имя
+    /// принимается любым идентификатором или ключевым словом.
+    static bool isNameToken(TokenKind kind) {
+        switch (kind) {
+        case TokenKind::Identifier:
+            return true;
+        default:
+            return kind >= TokenKind::KwIf && kind <= TokenKind::KwAwait;
+        }
+    }
+
+    const Token& expectName(std::u16string message) {
+        if (!isNameToken(current().kind)) {
+            fail(std::move(message), current());
+        }
+        return advance();
     }
 
     bool atBlockEnd(std::initializer_list<TokenKind> stops) const {
@@ -200,7 +225,9 @@ private:
         case TokenKind::KwVar:
             return parseVar();
         case TokenKind::KwTry:
-            fail(u"Конструкция «Попытка ... Исключение» пока не поддерживается", current());
+            return parseTry();
+        case TokenKind::KwRaise:
+            return parseRaise();
         case TokenKind::KwProcedure:
         case TokenKind::KwFunction:
             fail(u"Вложенные процедуры и функции не поддерживаются", current());
@@ -285,7 +312,8 @@ private:
         if (!check(TokenKind::Semicolon) &&
             !atBlockEnd({TokenKind::KwEndIf, TokenKind::KwElse, TokenKind::KwElseIf,
                          TokenKind::KwEndDo, TokenKind::KwEndProcedure,
-                         TokenKind::KwEndFunction})) {
+                         TokenKind::KwEndFunction, TokenKind::KwExcept,
+                         TokenKind::KwEndTry})) {
             statement->value = parseExpression();
         }
         consumeTerminator();
@@ -304,6 +332,50 @@ private:
         advance();
         consumeTerminator();
         return finish(std::make_unique<ContinueStmt>(), begin);
+    }
+
+    StmtPtr parseTry() {
+        const base::SourcePosition begin = current().span.begin;
+        advance(); // Попытка
+
+        auto statement = std::make_unique<TryStmt>();
+        statement->body = parseBlock({TokenKind::KwExcept, TokenKind::KwEndTry});
+        if (match(TokenKind::KwExcept)) {
+            statement->handlerSpan = previous().span;
+            statement->handler = parseBlock({TokenKind::KwEndTry});
+        }
+        (void)expect(TokenKind::KwEndTry, u"Ожидалось ключевое слово КонецПопытки");
+        return finish(std::move(statement), begin);
+    }
+
+    StmtPtr parseRaise() {
+        const base::SourcePosition begin = current().span.begin;
+        advance(); // ВызватьИсключение
+
+        auto statement = std::make_unique<RaiseStmt>();
+        if (check(TokenKind::LParen)) {
+            // Форма метода: `ВызватьИсключение(Текст, КатегорияОшибки, …)`.
+            // Первый аргумент — текст ошибки; остальные (категория, информация
+            // об ошибке) проект пока не хранит.
+            advance();
+            std::vector<ExprPtr> arguments;
+            parseCallArguments(arguments);
+            (void)expect(TokenKind::RParen, u"Ожидалась закрывающая скобка");
+            if (!arguments.empty() && arguments.front() != nullptr) {
+                statement->value = std::move(arguments.front());
+            }
+            consumeTerminator();
+            return finish(std::move(statement), begin);
+        }
+        if (!check(TokenKind::Semicolon) &&
+            !atBlockEnd({TokenKind::KwEndIf, TokenKind::KwElse, TokenKind::KwElseIf,
+                         TokenKind::KwEndDo, TokenKind::KwEndProcedure,
+                         TokenKind::KwEndFunction, TokenKind::KwExcept,
+                         TokenKind::KwEndTry})) {
+            statement->value = parseExpression();
+        }
+        consumeTerminator();
+        return finish(std::move(statement), begin);
     }
 
     StmtPtr parseVar() {
@@ -354,6 +426,8 @@ private:
         case TokenKind::KwEndDo:
         case TokenKind::KwEndProcedure:
         case TokenKind::KwEndFunction:
+        case TokenKind::KwExcept:
+        case TokenKind::KwEndTry:
             return;
         default:
             fail(u"Ожидался символ ';'", current());
@@ -410,6 +484,11 @@ private:
             node->operand = parseUnary();
             return finish(std::move(node), begin);
         }
+        if (match(TokenKind::KwAwait)) {
+            // `Ждать` — ожидание обещания.  Модель проекта синхронная, поэтому
+            // значение выражения берётся как есть.
+            return parseUnary();
+        }
         return parsePostfix(parsePrimary());
     }
 
@@ -418,12 +497,18 @@ private:
         switch (token.kind) {
         case TokenKind::Number: {
             advance();
+            // `0.` и `1.` — число с пустой дробной частью; значимое значение
+            // у него как у целого (ADR-0194).
+            std::u16string text = token.text;
+            if (!text.empty() && text.back() == u'.') {
+                text.pop_back();
+            }
             std::u16string error;
-            if (!base::Decimal::parse(token.text, &error)) {
+            if (!base::Decimal::parse(text, &error)) {
                 fail(error, token);
             }
             auto node = std::make_unique<NumberLiteral>();
-            node->text = token.text;
+            node->text = text;
             node->span = token.span;
             return node;
         }
@@ -432,6 +517,14 @@ private:
             auto node = std::make_unique<StringLiteral>();
             node->value = token.literal;
             node->span = token.span;
+            // Смежные строковые литералы платформа принимает как один текст:
+            // `"GOST R 34.10-2001" "GOST R 34.11-2012"` встречается в корпусе
+            // УТ 11.5.22, и `/CheckModules` такой модуль принимает.
+            while (check(TokenKind::String)) {
+                const Token& next = advance();
+                node->value += next.literal;
+                node->span.end = next.span.end;
+            }
             return node;
         }
         case TokenKind::Date: {
@@ -468,6 +561,22 @@ private:
             node->span = token.span;
             return node;
         }
+        // Контекстные ключевые слова не зарезервированы: в корпусе есть
+        // переменные и реквизиты с такими именами — `Шаг = НаименованиеМетода
+        // + "/…"`, `Знач = …`.  Структурные слова (`Если`, `Тогда`, `Цикл`,
+        // `КонецПопытки`, …) остаются зарезервированными.
+        case TokenKind::KwStep:
+        case TokenKind::KwVal:
+        case TokenKind::KwEach:
+        case TokenKind::KwIn:
+        case TokenKind::KwTo:
+        case TokenKind::KwExport: {
+            advance();
+            auto node = std::make_unique<NameExpr>();
+            node->name = token.text;
+            node->span = token.span;
+            return node;
+        }
         case TokenKind::LParen: {
             advance();
             ExprPtr inner = parseExpression();
@@ -476,8 +585,48 @@ private:
         }
         case TokenKind::KwNew:
             return parseNew();
+        case TokenKind::Question: {
+            const base::SourcePosition begin = token.span.begin;
+            advance(); // '?'
+            (void)expect(TokenKind::LParen, u"Ожидалась открывающая скобка после '?'");
+            auto node = std::make_unique<TernaryExpr>();
+            node->condition = parseExpression();
+            (void)expect(TokenKind::Comma, u"Ожидалась запятая в условном выражении");
+            node->thenValue = parseExpression();
+            (void)expect(TokenKind::Comma, u"Ожидалась запятая в условном выражении");
+            node->elseValue = parseExpression();
+            (void)expect(TokenKind::RParen, u"Ожидалась закрывающая скобка");
+            return finish(std::move(node), begin);
+        }
         default:
             fail(u"Ожидалось выражение", token);
+        }
+    }
+
+    /// Список аргументов вызова.  Пустая позиция — пропущенный аргумент:
+    /// `ПоказатьЗначение(, Получатель)` или хвостовая
+    /// `СообщитьПользователю(Текст, , , );` в языке допустимы, платформа
+    /// подставляет вместо них значения по умолчанию.  Позиций столько же,
+    /// сколько запятых плюс одна; пропущенный аргумент — `nullptr` в списке.
+    void parseCallArguments(std::vector<ExprPtr>& out) {
+        if (check(TokenKind::RParen)) {
+            return;
+        }
+        while (true) {
+            if (check(TokenKind::RParen)) {
+                // текущая позиция пустая, а запятая перед ней уже съедена
+                out.push_back(nullptr);
+                break;
+            }
+            if (check(TokenKind::Comma)) {
+                out.push_back(nullptr);
+                advance();
+                continue;
+            }
+            out.push_back(parseExpression());
+            if (!match(TokenKind::Comma)) {
+                break;
+            }
         }
     }
 
@@ -486,16 +635,25 @@ private:
         advance(); // Новый
 
         auto node = std::make_unique<NewExpr>();
+        if (check(TokenKind::LParen)) {
+            // Динамический конструктор: `Новый(Тип("Граница"), Параметры)`.
+            // Первый аргумент — выражение типа, остальные — аргументы
+            // конструктора.
+            advance();
+            std::vector<ExprPtr> arguments;
+            parseCallArguments(arguments);
+            (void)expect(TokenKind::RParen, u"Ожидалась закрывающая скобка");
+            if (!arguments.empty()) {
+                node->typeExpr = std::move(arguments.front());
+            }
+            for (std::size_t index = 1; index < arguments.size(); ++index) {
+                node->arguments.push_back(std::move(arguments[index]));
+            }
+            return finish(std::move(node), begin);
+        }
         node->typeName = expect(TokenKind::Identifier, u"Ожидалось имя типа").text;
         if (match(TokenKind::LParen)) {
-            if (!check(TokenKind::RParen)) {
-                while (true) {
-                    node->arguments.push_back(parseExpression());
-                    if (!match(TokenKind::Comma)) {
-                        break;
-                    }
-                }
-            }
+            parseCallArguments(node->arguments);
             (void)expect(TokenKind::RParen, u"Ожидалась закрывающая скобка");
         }
         return finish(std::move(node), begin);
@@ -505,7 +663,7 @@ private:
         while (true) {
             if (match(TokenKind::Dot)) {
                 const Token& name =
-                    expect(TokenKind::Identifier, u"Ожидалось имя свойства после '.'");
+                    expectName(u"Ожидалось имя свойства после '.'");
                 auto node = std::make_unique<MemberExpr>();
                 node->object = std::move(expression);
                 node->member = name.text;
@@ -525,14 +683,7 @@ private:
             if (match(TokenKind::LParen)) {
                 auto node = std::make_unique<CallExpr>();
                 node->callee = std::move(expression);
-                if (!check(TokenKind::RParen)) {
-                    while (true) {
-                        node->arguments.push_back(parseExpression());
-                        if (!match(TokenKind::Comma)) {
-                            break;
-                        }
-                    }
-                }
+                parseCallArguments(node->arguments);
                 (void)expect(TokenKind::RParen, u"Ожидалась закрывающая скобка");
                 node->span = base::SourceSpan{node->callee->span.begin, previous().span.end};
                 expression = std::move(node);

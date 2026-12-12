@@ -49,11 +49,17 @@ enum class TokenKind {
     KwExcept,
     KwEndTry,
     KwRaise,
+    /// `Асинх` перед объявлением процедуры: асинхронный вызов.
+    KwAsync,
+    /// `Ждать` перед выражением-обещанием.
+    KwAwait,
 
     Plus,
     Minus,
     Star,
     Slash,
+    /// `%` — остаток от деления.
+    Percent,
     Equals,
     NotEqual,
     Less,
@@ -67,6 +73,8 @@ enum class TokenKind {
     Comma,
     Semicolon,
     Dot,
+    /// `?` — начало условного выражения `?(Условие, Истина, Ложь)`.
+    Question,
 };
 
 struct Token {

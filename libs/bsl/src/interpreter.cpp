@@ -198,6 +198,12 @@ struct Interpreter::Impl {
     std::unordered_map<std::u16string, Builtin> builtins;
     OutputFn output;
     int callDepth = 0;
+    /// Текст ошибки, которую обрабатывает ближайший блок `Исключение`; его
+    /// возвращает `ОписаниеОшибки()` и повторяет `ВызватьИсключение;`.
+    std::u16string currentError;
+    /// Глубина вложенности обработчиков `Исключение`: без неё
+    /// `ВызватьИсключение;` вне обработчика — ошибка.
+    int handlerDepth = 0;
 
     Impl() {
         registerBuiltins();
@@ -230,6 +236,8 @@ struct Interpreter::Impl {
         moduleEnvironment = std::make_unique<Environment>(nullptr);
         procedures.clear();
         callDepth = 0;
+        currentError.clear();
+        handlerDepth = 0;
         for (const StmtPtr& statement : module.statements) {
             const auto* procedure = dynamic_cast<const ProcDecl*>(statement.get());
             if (procedure == nullptr) {
@@ -320,6 +328,14 @@ struct Interpreter::Impl {
             executeForEach(*forEach, environment);
             return;
         }
+        if (const auto* tryStatement = dynamic_cast<const TryStmt*>(&statement)) {
+            executeTry(*tryStatement, environment);
+            return;
+        }
+        if (const auto* raiseStatement = dynamic_cast<const RaiseStmt*>(&statement)) {
+            executeRaise(*raiseStatement, environment);
+            return;
+        }
         if (const auto* returnStatement = dynamic_cast<const ReturnStmt*>(&statement)) {
             Value value = Value::undefined();
             if (returnStatement->value != nullptr) {
@@ -391,6 +407,41 @@ struct Interpreter::Impl {
                 break;
             }
         }
+    }
+
+    /// `Попытка … Исключение … КонецПопытки`: ошибки времени выполнения
+    /// передаются обработчику, а `Прервать`/`Продолжить`/`Возврат`
+    /// остаются управляющим переходом и проходят сквозь обработчик.
+    void executeTry(const TryStmt& statement, Environment& environment) {
+        try {
+            executeBlock(statement.body, environment);
+        } catch (const RuntimeError& error) {
+            const std::u16string savedError = currentError;
+            currentError = error.message;
+            ++handlerDepth;
+            try {
+                executeBlock(statement.handler, environment);
+            } catch (...) {
+                --handlerDepth;
+                currentError = savedError;
+                throw;
+            }
+            --handlerDepth;
+            currentError = savedError;
+        }
+    }
+
+    void executeRaise(const RaiseStmt& statement, Environment& environment) {
+        if (statement.value != nullptr) {
+            const Value value = evaluate(*statement.value, environment);
+            runtimeError(statement.span, value.toString());
+        }
+        if (handlerDepth == 0) {
+            runtimeError(statement.span,
+                         u"ВызватьИсключение без выражения можно использовать только "
+                         u"в обработчике Исключение");
+        }
+        runtimeError(statement.span, currentError);
     }
 
     void assign(const Expr& target, Value value, Environment& environment) {
@@ -471,6 +522,12 @@ struct Interpreter::Impl {
         }
         if (const auto* binary = dynamic_cast<const BinaryExpr*>(&expression)) {
             return evaluateBinary(*binary, environment);
+        }
+        if (const auto* ternary = dynamic_cast<const TernaryExpr*>(&expression)) {
+            const bool condition =
+                toBoolean(evaluate(*ternary->condition, environment), ternary->condition->span);
+            return condition ? evaluate(*ternary->thenValue, environment)
+                             : evaluate(*ternary->elseValue, environment);
         }
         if (const auto* call = dynamic_cast<const CallExpr*>(&expression)) {
             return evaluateCall(*call, environment);
@@ -573,6 +630,14 @@ struct Interpreter::Impl {
             case BinaryOp::Div:
                 return Value::number(requireNumber(left, expression.span) /
                                      requireNumber(right, expression.span));
+            case BinaryOp::Mod: {
+                const base::Decimal divisor = requireNumber(right, expression.span);
+                const base::Decimal dividend = requireNumber(left, expression.span);
+                // Остаток усечённого деления: a - b * целая_часть(a / b).
+                // Для целых это обычный остаток; знак берётся от делимого,
+                // как в платформе.
+                return Value::number(dividend - divisor * (dividend / divisor).truncated());
+            }
             case BinaryOp::Equal:
                 return Value::boolean(valuesEqual(left, right));
             case BinaryOp::NotEqual:
@@ -596,34 +661,34 @@ struct Interpreter::Impl {
     }
 
     Value evaluateCall(const CallExpr& call, Environment& environment) {
+        const auto* name = dynamic_cast<const NameExpr*>(call.callee.get());
+        if (name == nullptr) {
+            runtimeError(call.span, u"Вызов метода или выражения пока не поддерживается");
+        }
+        const std::u16string key = base::foldCase(name->name);
+        const auto procedure = procedures.find(key);
+        if (procedure != procedures.end()) {
+            return callProcedure(*procedure->second, call.arguments, environment, call.span);
+        }
+
+        // Встроенные функции получают Неопределено на месте пропущенного
+        // аргумента: значения по умолчанию платформенных методов проекту
+        // неизвестны.
         std::vector<Value> arguments;
         arguments.reserve(call.arguments.size());
         for (const ExprPtr& argument : call.arguments) {
-            arguments.push_back(evaluate(*argument, environment));
-        }
-
-        if (const auto* name = dynamic_cast<const NameExpr*>(call.callee.get())) {
-            return callByName(name->name, arguments, call.span);
-        }
-        runtimeError(call.span, u"Вызов метода или выражения пока не поддерживается");
-    }
-
-    Value callByName(const std::u16string& name, const std::vector<Value>& arguments,
-                     const base::SourceSpan& span) {
-        const std::u16string key = base::foldCase(name);
-        const auto procedure = procedures.find(key);
-        if (procedure != procedures.end()) {
-            return callProcedure(*procedure->second, arguments, span);
+            arguments.push_back(argument != nullptr ? evaluate(*argument, environment)
+                                                    : Value::undefined());
         }
         const auto builtin = builtins.find(key);
         if (builtin != builtins.end()) {
-            return builtin->second(arguments, span);
+            return builtin->second(arguments, call.span);
         }
-        runtimeError(span, u"Процедура или функция '" + name + u"' не найдена");
+        runtimeError(call.span, u"Процедура или функция '" + name->name + u"' не найдена");
     }
 
-    Value callProcedure(const ProcDecl& procedure, const std::vector<Value>& arguments,
-                        const base::SourceSpan& span) {
+    Value callProcedure(const ProcDecl& procedure, const std::vector<ExprPtr>& arguments,
+                        Environment& caller, const base::SourceSpan& span) {
         if (arguments.size() > procedure.params.size()) {
             runtimeError(span, u"Слишком много аргументов при вызове '" + procedure.name +
                                    u"': ожидалось не более " +
@@ -644,15 +709,26 @@ struct Interpreter::Impl {
             runtimeError(span, u"Превышена максимальная глубина вызовов");
         }
 
+        // Аргументы вычисляются в среде вызывающего, значения по умолчанию —
+        // в среде вызываемой процедуры: параметр по умолчанию может ссылаться
+        // на ранее объявленные параметры.
+        std::vector<Value> values;
+        values.reserve(procedure.params.size());
+        for (std::size_t index = 0; index < arguments.size(); ++index) {
+            values.push_back(arguments[index] != nullptr ? evaluate(*arguments[index], caller)
+                                                         : Value::undefined());
+        }
+
         Environment local(moduleEnvironment.get());
         for (std::size_t index = 0; index < procedure.params.size(); ++index) {
             const Param& parameter = procedure.params[index];
+            const bool omitted = index >= values.size() || arguments[index] == nullptr;
             Value value = Value::undefined();
-            if (index < arguments.size()) {
-                value = arguments[index];
+            if (!omitted) {
+                value = values[index];
             } else if (parameter.defaultValue != nullptr) {
                 value = evaluate(*parameter.defaultValue, local);
-            } else {
+            } else if (index >= values.size()) {
                 runtimeError(span, u"Не передан параметр '" + parameter.name + u"'");
             }
             local.declare(parameter.name, std::move(value));
@@ -671,10 +747,18 @@ struct Interpreter::Impl {
     }
 
     Value evaluateNew(const NewExpr& expression, Environment& environment) {
+        if (expression.typeExpr != nullptr) {
+            (void)evaluate(*expression.typeExpr, environment);
+            runtimeError(expression.span,
+                         u"Конструктор по значению типа пока не поддерживается");
+        }
         const std::u16string type = base::foldCase(expression.typeName);
+        // Пропущенный аргумент конструктора равносилен отсутствующему.
+        const bool hasSizeArgument =
+            !expression.arguments.empty() && expression.arguments[0] != nullptr;
         if (type == u"массив" || type == u"array") {
             auto array = std::make_shared<Array>();
-            if (!expression.arguments.empty()) {
+            if (hasSizeArgument) {
                 requireArgCount(u"Массив", expression.arguments.size(), 0, 1, expression.span);
                 const Value sizeValue = evaluate(*expression.arguments[0], environment);
                 const std::int64_t size = requireInteger(sizeValue, expression.span);
@@ -686,7 +770,7 @@ struct Interpreter::Impl {
             return Value::array(std::move(array));
         }
         if (type == u"структура" || type == u"structure") {
-            if (!expression.arguments.empty()) {
+            if (hasSizeArgument) {
                 runtimeError(expression.span,
                              u"Конструктор Структуры с параметрами пока не поддерживается");
             }
@@ -708,6 +792,11 @@ struct Interpreter::Impl {
             requireArgCount(u"Строка", args.size(), 1, 1, span);
             return Value::string(args[0].toString());
         });
+        addBuiltin(u"ОписаниеОшибки",
+                   [this](const std::vector<Value>& args, const base::SourceSpan& span) {
+                       requireArgCount(u"ОписаниеОшибки", args.size(), 0, 0, span);
+                       return Value::string(currentError);
+                   });
         addBuiltin(u"Число", [](const std::vector<Value>& args, const base::SourceSpan& span) {
             requireArgCount(u"Число", args.size(), 1, 1, span);
             if (args[0].type() == Value::Type::Number) {

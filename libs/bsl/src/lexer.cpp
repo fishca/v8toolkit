@@ -1,5 +1,6 @@
 #include "v8/bsl/lexer.h"
 
+#include <algorithm>
 #include <unordered_map>
 #include <utility>
 
@@ -31,6 +32,50 @@ bool isIdentifierPart(char16_t ch) {
 bool isWhitespace(char16_t ch) {
     return ch == u' ' || ch == u'\t' || ch == u'\r' || ch == u'\n' || ch == u'\f' || ch == u'\v' ||
            ch == u'\u00A0';
+}
+
+bool allDigits(std::u16string_view text) {
+    return !text.empty() && std::all_of(text.begin(), text.end(),
+                                        [](char16_t ch) { return isAsciiDigit(ch); });
+}
+
+/// Формы литеральной даты платформы.  Замер корпуса (ADR-0194, 2 000 модулей,
+/// 214 литералов): 8 цифр — 167, 14 — 28, 12 — 4, с разделителями — единицы
+/// (`'0001-01-01'`, `'0001,01,01'`).  Цифры значимы, разделители — нет.
+bool isValidDateLiteral(std::u16string_view text) {
+    if (allDigits(text)) {
+        return text.size() == 8 || text.size() == 12 || text.size() == 14;
+    }
+    // ГГГГ-ММ-ДД[<T|пробел>ЧЧ:ММ[:СС]]
+    const std::size_t dateLength = 10;
+    if (text.size() >= dateLength) {
+        const std::u16string_view date = text.substr(0, dateLength);
+        const bool dateOk = isAsciiDigit(date[0]) && isAsciiDigit(date[1]) &&
+                            isAsciiDigit(date[2]) && isAsciiDigit(date[3]) && date[4] == u'-' &&
+                            isAsciiDigit(date[5]) && isAsciiDigit(date[6]) && date[7] == u'-' &&
+                            isAsciiDigit(date[8]) && isAsciiDigit(date[9]);
+        if (dateOk) {
+            if (text.size() == dateLength) {
+                return true;
+            }
+            const char16_t separator = text[dateLength];
+            if (separator != u'T' && separator != u' ') {
+                return false;
+            }
+            const std::u16string_view time = text.substr(dateLength + 1);
+            const bool timeOk = (time.size() == 5 || time.size() == 8) &&
+                                isAsciiDigit(time[0]) && isAsciiDigit(time[1]) && time[2] == u':' &&
+                                isAsciiDigit(time[3]) && isAsciiDigit(time[4]) &&
+                                (time.size() == 5 ||
+                                 (time[5] == u':' && isAsciiDigit(time[6]) && isAsciiDigit(time[7])));
+            return timeOk;
+        }
+    }
+    // ГГГГ,ММ,ДД
+    return text.size() == 10 && isAsciiDigit(text[0]) && isAsciiDigit(text[1]) &&
+           isAsciiDigit(text[2]) && isAsciiDigit(text[3]) && text[4] == u',' &&
+           isAsciiDigit(text[5]) && isAsciiDigit(text[6]) && text[7] == u',' &&
+           isAsciiDigit(text[8]) && isAsciiDigit(text[9]);
 }
 
 TokenKind keywordKind(const std::u16string& folded) {
@@ -104,6 +149,10 @@ TokenKind keywordKind(const std::u16string& folded) {
         {u"endtry", TokenKind::KwEndTry},
         {u"вызватьисключение", TokenKind::KwRaise},
         {u"raise", TokenKind::KwRaise},
+        {u"асинх", TokenKind::KwAsync},
+        {u"async", TokenKind::KwAsync},
+        {u"ждать", TokenKind::KwAwait},
+        {u"await", TokenKind::KwAwait},
     };
     const auto it = keywords.find(folded);
     return it == keywords.end() ? TokenKind::Identifier : it->second;
@@ -224,6 +273,10 @@ private:
                 while (!atEnd() && isAsciiDigit(peek())) {
                     advance();
                 }
+            } else if (peek() == u'.' && !isIdentifierStart(peek(1))) {
+                // Число с точкой без дробной части: `0.`, `1.` — так пишет
+                // сгенерированный код корпуса (`Если Приход[...] < 0. Тогда`).
+                advance();
             }
             return makeToken(TokenKind::Number, textFrom(offset), {}, begin);
         }
@@ -245,6 +298,8 @@ private:
             return makeToken(TokenKind::Star, textFrom(offset), {}, begin);
         case u'/':
             return makeToken(TokenKind::Slash, textFrom(offset), {}, begin);
+        case u'%':
+            return makeToken(TokenKind::Percent, textFrom(offset), {}, begin);
         case u'=':
             return makeToken(TokenKind::Equals, textFrom(offset), {}, begin);
         case u'<':
@@ -277,6 +332,8 @@ private:
             return makeToken(TokenKind::Semicolon, textFrom(offset), {}, begin);
         case u'.':
             return makeToken(TokenKind::Dot, textFrom(offset), {}, begin);
+        case u'?':
+            return makeToken(TokenKind::Question, textFrom(offset), {}, begin);
         default:
             diagnostics_.error(spanFrom(begin), std::u16string(u"Непредусмотренный символ: ") + ch);
             return makeToken(TokenKind::EndOfFile, textFrom(offset), {}, begin);
@@ -288,8 +345,9 @@ private:
         std::u16string value;
         bool closed = false;
         while (!atEnd()) {
-            const char16_t ch = advance();
+            const char16_t ch = peek();
             if (ch == u'"') {
+                advance();
                 if (peek() == u'"') {
                     advance();
                     value.push_back(u'"');
@@ -298,12 +356,39 @@ private:
                 closed = true;
                 break;
             }
-            value.push_back(ch);
+            value.push_back(advance());
+            if (ch == u'\n') {
+                // Перевод строки внутри литерала (многострочный текст запроса).
+                // Строки-комментарии `//` между строками запроса платформа
+                // принимает (ADR-0194): они пропускаются и в текст не входят.
+                skipCommentLineInsideLiteral();
+            }
         }
         if (!closed) {
             diagnostics_.error(spanFrom(begin), u"Незавершённая строковая константа");
         }
         return makeToken(TokenKind::String, textFrom(offset), std::move(value), begin);
+    }
+
+    /// Стоя на начале физической строки внутри литерала, пропускает строку,
+    /// если она — комментарий `//`, до перевода строки (его обработает цикл).
+    void skipCommentLineInsideLiteral() {
+        std::size_t lookahead = index_;
+        while (lookahead < source_.size()) {
+            const char16_t ch = source_[lookahead];
+            if (ch == u' ' || ch == u'\t' || ch == u'\f' || ch == u'\v') {
+                ++lookahead;
+                continue;
+            }
+            break;
+        }
+        if (lookahead + 1 >= source_.size() || source_[lookahead] != u'/' ||
+            source_[lookahead + 1] != u'/') {
+            return;
+        }
+        while (!atEnd() && peek() != u'\n') {
+            advance();
+        }
     }
 
     Token scanDate(base::SourcePosition begin, std::size_t offset) {
@@ -320,20 +405,12 @@ private:
         }
         if (!closed) {
             diagnostics_.error(spanFrom(begin), u"Незавершённая литеральная дата");
-        } else {
-            bool digitsOnly = true;
-            for (const char16_t ch : value) {
-                if (!isAsciiDigit(ch)) {
-                    digitsOnly = false;
-                    break;
-                }
-            }
-            const bool validLength = value.size() == 8 || value.size() == 14;
-            if (!digitsOnly || !validLength) {
-                diagnostics_.error(
-                    spanFrom(begin),
-                    u"Литеральная дата должна содержать 8 или 14 цифр: 'ГГГГММДД[ЧЧММСС]'");
-            }
+        } else if (!isValidDateLiteral(value)) {
+            diagnostics_.error(spanFrom(begin),
+                               u"Литеральная дата должна быть записана как "
+                               u"'ГГГГММДД', 'ГГГГММДДЧЧММ' или 'ГГГГММДДЧЧММСС' "
+                               u"(допустимы разделители: 'ГГГГ-ММ-ДД', "
+                               u"'ГГГГ,ММ,ДД', 'ГГГГ-ММ-ДДTЧЧ:ММ:СС')");
         }
         return makeToken(TokenKind::Date, textFrom(offset), std::move(value), begin);
     }
@@ -443,6 +520,10 @@ const char* tokenKindName(TokenKind kind) {
         return "KwEndTry";
     case TokenKind::KwRaise:
         return "KwRaise";
+    case TokenKind::KwAsync:
+        return "KwAsync";
+    case TokenKind::KwAwait:
+        return "KwAwait";
     case TokenKind::Plus:
         return "Plus";
     case TokenKind::Minus:
@@ -451,6 +532,8 @@ const char* tokenKindName(TokenKind kind) {
         return "Star";
     case TokenKind::Slash:
         return "Slash";
+    case TokenKind::Percent:
+        return "Percent";
     case TokenKind::Equals:
         return "Equals";
     case TokenKind::NotEqual:
@@ -477,6 +560,8 @@ const char* tokenKindName(TokenKind kind) {
         return "Semicolon";
     case TokenKind::Dot:
         return "Dot";
+    case TokenKind::Question:
+        return "Question";
     }
     return "Unknown";
 }

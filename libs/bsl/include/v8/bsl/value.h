@@ -30,8 +30,10 @@ struct Date {
     int minute = 0;
     int second = 0;
 
-    /// Accepts 'ГГГГММДД' and 'ГГГГММДДЧЧММСС'.  The lexer already checks that
-    /// the literal has 8 or 14 digits; this validates the actual calendar.
+    /// Accepts 8, 12 or 14 digits ('ГГГГММДД', 'ГГГГММДДЧЧММ',
+    /// 'ГГГГММДДЧЧММСС') with optional separators `-`, `:`, `,`, `T` or a
+    /// space, so `'2023-12-31'` and `'20231231'` mean the same date.  The
+    /// lexer checks the shape first; this validates the actual calendar.
     static std::optional<Date> parseLiteral(std::u16string_view text);
 
     std::u16string toString() const;

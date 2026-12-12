@@ -27,6 +27,8 @@ enum class BinaryOp {
     Sub,
     Mul,
     Div,
+    /// `%` — остаток от деления (знак — как у делимого).
+    Mod,
     Equal,
     NotEqual,
     Less,
@@ -73,6 +75,7 @@ struct BinaryExpr : Expr {
 
 struct CallExpr : Expr {
     ExprPtr callee;
+    /// Пропущенный аргумент (`Метод(a, , b)`) — элемент `nullptr`.
     std::vector<ExprPtr> arguments;
 };
 
@@ -88,7 +91,19 @@ struct IndexExpr : Expr {
 
 struct NewExpr : Expr {
     std::u16string typeName;
+    /// Динамический тип (`Новый(Тип("Граница"), Параметры)`); тогда
+    /// `typeName` пуст.
+    ExprPtr typeExpr;
+    /// Пропущенный аргумент конструктора — элемент `nullptr`.
     std::vector<ExprPtr> arguments;
+};
+
+/// Условное выражение `?(Условие, Истина, Ложь)` — единственный трёхместный
+/// оператор BSL.  Ветви вычисляются лениво: берётся только выбранная.
+struct TernaryExpr : Expr {
+    ExprPtr condition;
+    ExprPtr thenValue;
+    ExprPtr elseValue;
 };
 
 struct ExprStmt : Stmt {
@@ -136,6 +151,21 @@ struct ForEachStmt : Stmt {
 
 struct ReturnStmt : Stmt {
     ExprPtr value; // may be null for procedures
+};
+
+/// `ВызватьИсключение [Выражение];`.  Без выражения повторяет исключение,
+/// которое сейчас обрабатывается, и вне обработчика `Исключение` запрещён.
+struct RaiseStmt : Stmt {
+    ExprPtr value; // may be null
+};
+
+/// `Попытка … Исключение … КонецПопытки`.  Блок `Исключение` необязателен:
+/// `Попытка … КонецПопытки` глушит ошибки.
+struct TryStmt : Stmt {
+    StmtList body;
+    StmtList handler;
+    /// Позиция ключевого слова `Исключение` — для диагностики.
+    base::SourceSpan handlerSpan;
 };
 
 struct BreakStmt : Stmt {};
