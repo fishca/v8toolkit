@@ -90,3 +90,19 @@ V8_TEST(lexer_skips_preprocessor_directives) {
     CHECK(hasToken(tokens, TokenKind::Identifier));
     CHECK(hasToken(tokens, TokenKind::Semicolon));
 }
+
+/// Директивы компиляции формы и модулей (`&НаКлиенте`, `&НаСервере…`,
+/// `&НаКлиентеНаСервереБезКонтекста`) — пометка строки перед объявлением, а не
+/// оператор: без этого разбора модуль формы не прочитать (ADR-0193).
+V8_TEST(lexer_skips_compile_directives) {
+    DiagnosticSink diagnostics;
+    const std::vector<Token> tokens = v8::bsl::tokenize(
+        u"&НаКлиенте\nПроцедура Тест(Элемент)\n\tСообщить(1);\nКонецПроцедуры\n"
+        u"&НаСервереБезКонтекста\nФункция Значение()\n\tВозврат 1;\nКонецФункции\n"
+        u"&НаКлиентеНаСервереБезКонтекста\nПроцедура Общая()\nКонецПроцедуры\n",
+        diagnostics);
+    CHECK(!diagnostics.hasErrors());
+    CHECK(hasToken(tokens, TokenKind::KwProcedure));
+    CHECK(hasToken(tokens, TokenKind::Identifier));
+    CHECK(hasToken(tokens, TokenKind::Semicolon));
+}
