@@ -863,6 +863,51 @@ Item parseItem(const Node* node) {
         item.fieldKindCode = 15;
         return item;
     }
+    // Редкие виды полей: раньше веток не было, элемент не получал вида, и
+    // `parseChildItems` выбрасывал его как `Other` — поле пропадало из модели
+    // целиком, вместе со своим местом в раскладке.  В «Банковских счетах
+    // организаций» из-за этого не было текстового документа «Текст
+    // корреспондента»: соседние флажки сжимались со 287 px до 178, а строки
+    // ниже сдвигались на 4 и 8 px; в «Настройке демо-данных» — диаграммы
+    // «Диаграмма», от которой левая колонка получала 463 px вместо 88
+    // (ADR-0234).  Коды видов — те же, что у платформенных записей:
+    // `fieldKindFromCode(7, 9, 10, 11, 14, 20)`.
+    if (local == u"TextDocumentField") {
+        item.type = ItemType::Field;
+        item.fieldKind = FieldKind::TextDocument;
+        item.fieldKindCode = 7;
+        return item;
+    }
+    if (local == u"ProgressBarField") {
+        item.type = ItemType::Field;
+        item.fieldKind = FieldKind::ProgressBar;
+        item.fieldKindCode = 9;
+        return item;
+    }
+    if (local == u"TrackBarField") {
+        item.type = ItemType::Field;
+        item.fieldKind = FieldKind::TrackBar;
+        item.fieldKindCode = 10;
+        return item;
+    }
+    if (local == u"ChartField") {
+        item.type = ItemType::Field;
+        item.fieldKind = FieldKind::Chart;
+        item.fieldKindCode = 11;
+        return item;
+    }
+    if (local == u"GraphicalSchemaField") {
+        item.type = ItemType::Field;
+        item.fieldKind = FieldKind::GraphicalSchema;
+        item.fieldKindCode = 14;
+        return item;
+    }
+    if (local == u"PDFDocumentField") {
+        item.type = ItemType::Field;
+        item.fieldKind = FieldKind::PDFDocument;
+        item.fieldKindCode = 20;
+        return item;
+    }
     if (local == u"LabelDecoration" || local == u"PictureDecoration" ||
         local == u"Decoration") {
         item.type = ItemType::Decoration;

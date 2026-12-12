@@ -358,12 +358,27 @@ bool isCommandBar(const v8::form::Item& item) {    if (item.type == v8::form::It
         return true;
     }
     // Обычная горизонтальная группа из одних кнопок — та же командная
-    // панель (в XML такие группы встречаются без Group=CommandBar).
-    if (item.groupKind == 5 && item.orientation == 1 && !item.children.empty()) {
-        return std::all_of(item.children.begin(), item.children.end(),
-                           [](const v8::form::Item& child) {
-                               return child.type == v8::form::ItemType::Button;
-                           });
+    // панель (в XML такие группы встречаются без Group=CommandBar).  Служебные
+    // записи двоичной формы (расширенная подсказка группы, контекстное меню)
+    // лежат её детьми, а выгрузка их в дерево не пишет: без пропуска группа
+    // «ГруппаКоманды» формы списка «БонусныеПрограммыЛояльности» из базы
+    // оставалась обычной группой, и кнопка рисовалась подписью 418 px вместо
+    // пиктограммы 30 px в панели (ADR-0234).  Режим «горизонтально, если
+    // помещается» (2) сюда не входит: в записи у него стоит та же единица
+    // ориентации, а выгрузка тега не пишет вовсе, поэтому группа «ГруппаЗакрыть»
+    // из базы становилась панелью, а из выгрузки — обычной группой.
+    if (item.groupKind == 5 && item.orientation == 1 && item.groupMode != 2) {
+        bool anyButton = false;
+        for (const v8::form::Item& child : item.children) {
+            if (!child.visible || v8::form::isServiceItem(child)) {
+                continue;
+            }
+            if (child.type != v8::form::ItemType::Button) {
+                return false;
+            }
+            anyButton = true;
+        }
+        return anyButton;
     }
     return false;
 }
@@ -4047,6 +4062,16 @@ bool hasOwnCommandButtons(const v8::form::Item& item) {
         }
         if (child.type == v8::form::ItemType::Button) {
             return true;
+        }
+        // Контекстное меню — группа вида 8, и её кнопки («Изменить
+        // выделенные») к кнопкам панели не относятся: двоичная форма держит
+        // меню отдельным ребёнком таблицы, а выгрузка — тегом
+        // `<ContextMenu>`, который в дерево не попадает.  Без пропуска панель
+        // списка «БизнесРегионы» считалась своей, и платформа не достраивала
+        // стандартные «Создать», «Скопировать» и значки — из базы панель
+        // выходила на 166 px короче (ADR-0234).
+        if (child.type == v8::form::ItemType::Group && child.groupKind == 8) {
+            continue;
         }
         // Панель таблицы — узел `AutoCommandBar`, а не `Group` (в XML-выгрузке
         // она так и называется): без рекурсии в него кнопки панели не

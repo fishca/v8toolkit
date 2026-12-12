@@ -634,6 +634,15 @@ ValueKind valueKindFromTypeName(std::u16string_view typeName, int stringLength) 
         typeName.find(u"Ссылка.") != std::u16string_view::npos) {
         return ValueKind::Reference;
     }
+    // `cfg:Characteristic.СтатьиРасходов` — ссылка на план видов характеристик:
+    // в выгрузке этот вид ссылки назван коротким `Characteristic`, а не
+    // `ChartOfCharacteristicTypesRef` (в описаниях объектов УТ 11.5.22 таких
+    // записей 252 против 261).  Без правила «Аналитика расходов/активов» акта
+    // премии клиенту оставалась полем неизвестного вида и получала 210 px
+    // вместо 280, как у ссылки (ADR-0234).
+    if (typeName.find(u"Characteristic.") != std::u16string_view::npos) {
+        return ValueKind::Reference;
+    }
     // `cfg:DefinedType.ДенежнаяСумма` — составной тип, но денежные суммы 1С
     // всегда показывает числом: пустая сумма — «0», отклонённая — красным.
     const bool definedType = typeName.find(u"DefinedType.") != std::u16string_view::npos ||

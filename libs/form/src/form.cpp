@@ -1018,6 +1018,13 @@ void readFieldGeometry(const TextNode& node, Item* item) {
             height = -1;
         }
     } else if (code == u"1" || code == u"5") {
+        // Диаграмма и текстовый документ записаны в базе теми же умолчаниями
+        // 50×10: у диаграммы «Диаграмма» формы «Настройка демо-данных» тега
+        // `<Width>` в выгрузке нет, а 50 единиц из записи давали полю ширину
+        // 650 px вместо раскладочной (ADR-0234).
+        if (width == 50) {
+            width = -1;
+        }
         if (height == 10) {
             height = -1;
         }
@@ -1234,6 +1241,30 @@ void readDecorationGeometry(const TextNode& node, std::size_t nameIndex, Item* i
 // У кнопки «хвост» занят подсказкой и служебными полями, поэтому её пара
 // читается от имени (см. ниже).
 // 0 — Left/Top, 1 — Center, 2 — Right/Bottom, 3 — Auto (тег не пишется).
+//
+// У декорации «хвост» положения не хранит: у всех декораций корпуса
+// четвертое и третье с конца поля равны 3 (Auto), и положения терялись —
+// «ДекорацияТире» («Книга покупок») растягивалась на всю строку вместо
+// центрирования в ней.  Положение декорации-надписи лежит отдельным блоком из
+// девяти полей с первым 5: третье поле блока — горизонтальное, четвёртое —
+// вертикальное (замер ADR-0234 по четырём формам: Center/Center — 1/1,
+// Bottom — 2, Top — 0, Right — 2, Auto — 3, тега нет — 3).  У
+// декорации-картинки на том же месте блок из тринадцати полей с первым 4, и
+// третье/четвёртое поля там к положению не относятся.
+const TextNode* decorationAlignBlock(const TextNode& node) {
+    for (const TextNode& child : node.children) {
+        if (!child.isList() || child.children.size() != 9) {
+            continue;
+        }
+        const TextNode* first = child.child(0);
+        if (first != nullptr && first->isInteger() &&
+            first->toInteger() == static_cast<std::int64_t>(5)) {
+            return &child;
+        }
+    }
+    return nullptr;
+}
+
 void readElementAlignment(const TextNode& node, std::size_t nameIndex, Item* item) {
     int horizontalFromEnd = -1;
     int verticalFromEnd = -1;
@@ -1243,6 +1274,18 @@ void readElementAlignment(const TextNode& node, std::size_t nameIndex, Item* ite
     } else if (isDecorationCode(item->typeCode)) {
         horizontalFromEnd = 4;
         verticalFromEnd = 3;
+        if (const TextNode* block = decorationAlignBlock(node)) {
+            const int horizontal = slotInteger(*block, 2);
+            if (horizontal >= 0 && horizontal <= 2) {
+                item->groupHorizontalAlign = horizontal;
+            }
+            const int vertical = slotInteger(*block, 3);
+            if (vertical >= 0 && vertical <= 2) {
+                item->groupVerticalAlign = vertical;
+                item->verticalAlign = vertical;
+            }
+            return;
+        }
     } else if (item->typeCode == 35) {
         horizontalFromEnd = 3;
     } else if (item->typeCode == 37) {
@@ -3334,10 +3377,18 @@ void applyCommandReferences(Form* form) {
                         if (item.shortcut.empty() && !command->shortcut.empty()) {
                             item.shortcut = command->shortcut;
                         }
-                        if (item.buttonRepresentation.empty()) {
-                            item.buttonRepresentation =
-                                standardCommandRepresentation(command->standardCommand);
-                        }
+                        // Представление у объявленной команды формы берётся
+                        // только из записи кнопки (0 — подпись, 1 — пиктограмма,
+                        // 2 — пиктограмма с подписью, 3 — тега в выгрузке нет).
+                        // Выводить его из имени команды нельзя: выгрузка
+                        // материализует `<Representation>` по фактическому
+                        // значению и пишет `Picture` только там, где 1С рисует
+                        // пиктограмму.  В корпусе УТ 11.5.22 у кнопок команды
+                        // «Записать» тега нет в 80 случаях из 89, а у
+                        // «ЗаписатьДокумент» `Picture` стоит в 193 из 223;
+                        // прежний вывод из имени делал «Записать» формой
+                        // «Параметры прописи валюты (_en)» пиктограммой 30 px
+                        // вместо подписи 79 px (ADR-0234).
                         if (item.buttonRepresentation == u"Picture") {
                             item.commandBarButton = true;
                         }

@@ -393,6 +393,27 @@ std::u16string labelDecorationItem(int id, std::u16string_view name,
     return joinSlots(fields);
 }
 
+/// Декорация-надпись с блоком оформления `{5, 0, <гориз.>, <верт.>, …}`:
+/// положение в родителе записано не в «хвосте» записи (там всегда 3 — Auto), а
+/// девятнадцатым полем узла (замер ADR-0234).  0 — Left/Top, 1 — Center,
+/// 2 — Right/Bottom, 3 — Auto.
+std::u16string labelDecorationWithAlign(int id, std::u16string_view name,
+                                        std::u16string_view title, int horizontal,
+                                        int vertical) {
+    std::vector<std::u16string> fields(36, u"0");
+    fields[0] = u"12";
+    fields[1] = itemRef(id);
+    fields[6] = std::u16string(name);
+    fields[7] = localized(title);
+    fields[8] = localized(u"");
+    fields[9] = u"1";
+    fields[18] = u"{5,0," + number(horizontal) + u"," + number(vertical) +
+                 u",0,{3,0,1,0},{3,3,4,{0}},{3,3,4,{0}},{7,3,0,{1,0},0,1,0," +
+                 std::u16string(kZeroGuid) + u"}}";
+    fields[21] = u"1";
+    return joinSlots(fields);
+}
+
 /// Таблица с положением заголовка: `{55, {номер, GUID}, 0, 0, 0, "<имя>",
 /// <TitleLocation>, …}` — поле стоит сразу после имени (замер ADR-0227: у
 /// «Остатков бонусных баллов» с `<TitleLocation>Top</TitleLocation>` там 3).
@@ -3380,6 +3401,39 @@ V8_TEST(form_binary_decoration_width_limits) {
     CHECK(!label.autoMaxWidth);
 }
 
+V8_TEST(form_binary_decoration_position_from_layout_block) {
+    // Положение декорации-надписи в родителе двоичная форма хранит блоком
+    // `{5,0,<гориз.>,<верт.>,…}`, а не в «хвосте» записи: у всех декораций
+    // корпуса четвёртое и третье с конца поля — 3 (Auto).  Без чтения блока
+    // «ДекорацияТире» («Книга покупок») растягивалась на всю строку вместо
+    // центрирования, а «ТекстПриКорректныхКонтрагентах» стоял сверху вместо
+    // низа (ADR-0234).
+    const std::vector<std::u16string> items = {
+        labelDecorationWithAlign(1, u"ДекорацияТире", u"–", 1, 1),
+        labelDecorationWithAlign(2, u"ТекстПриКорректныхКонтрагентах", u"нет", 0, 2),
+        labelDecorationWithAlign(3, u"ТекстДопИнформацияПоПроверке", u"доп", 0, 3),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 3u);
+    if (form.items.size() != 3u) {
+        return;
+    }
+    CHECK_EQ(form.items[0].groupHorizontalAlign, 1);
+    CHECK_EQ(form.items[0].groupVerticalAlign, 1);
+    CHECK_EQ(form.items[0].verticalAlign, 1);
+    CHECK_EQ(form.items[1].groupVerticalAlign, 2);
+    CHECK_EQ(form.items[1].verticalAlign, 2);
+    // Auto (3) — положение не задано, как и отсутствие тега в выгрузке.
+    CHECK_EQ(form.items[2].groupVerticalAlign, -1);
+    CHECK_EQ(form.items[2].verticalAlign, -1);
+}
+
 // У флажка первое поле записи `{11,…}` — `<ThreeState>`, а не ширина: в форме
 // «Настройка доступности» справочника «Варианты анализа целевых показателей» у
 // колонки с `<ThreeState>true</ThreeState>` стоит 1, у соседних флажков без
@@ -3822,6 +3876,25 @@ V8_TEST(object_xml_applies_synonyms_types_and_tabular_columns) {
     CHECK(form.items[3].valueKind == v8::form::ValueKind::Date);
 }
 
+V8_TEST(object_attribute_type_name_maps_characteristic_reference) {
+    // В описании объекта ссылка на план видов характеристик записана коротким
+    // `cfg:Characteristic.<имя>` (252 записи в описаниях УТ 11.5.22 против 261
+    // `ChartOfCharacteristicTypesRef`).  Без правила «Аналитика
+    // расходов/активов» акта премии клиенту оставалась полем неизвестного
+    // вида: 210 px вместо 280, как у ссылки (ADR-0234).
+    using v8::form::ValueKind;
+    CHECK(v8::form::valueKindFromTypeName(u"cfg:Characteristic.СтатьиРасходов") ==
+          ValueKind::Reference);
+    CHECK(v8::form::valueKindFromTypeName(
+              u"cfg:ChartOfCharacteristicTypesRef.ВидыСубконто") == ValueKind::Reference);
+    CHECK(v8::form::valueKindFromTypeName(u"cfg:CatalogRef.Контрагенты") ==
+          ValueKind::Reference);
+    CHECK(v8::form::valueKindFromTypeName(u"cfg:EnumRef.ВидыЦен") == ValueKind::Enum);
+    // Определяемый тип без признака суммы платформа раскрывает по значению.
+    CHECK(v8::form::valueKindFromTypeName(u"cfg:DefinedType.СтавкаНДС") ==
+          ValueKind::Unknown);
+}
+
 V8_TEST(object_info_resolves_binary_guid_data_paths) {
     v8::form::ObjectInfo info;
     info.kind = u"Document";
@@ -4227,6 +4300,97 @@ V8_TEST(form_binary_field_layout_sizes_stretch_and_colors) {
     CHECK(!field.multiLine);
     CHECK_EQ(field.textColor, u"style:SpecialTextColor");
     CHECK(field.backColor.empty());
+}
+
+V8_TEST(form_binary_rare_field_default_sizes_are_not_declared) {
+    // Диаграмма и текстовый документ записаны в базе действующими размерами
+    // 50×10, а не объявленными: платформа эти умолчания в Form.xml не пишет.
+    // Без сброса диаграмма «Диаграмма» формы «Настройка демо-данных» получала
+    // 50 единиц ширины вместо раскладочной, а текстовый документ «Текст
+    // корреспондента» — лишнюю высоту (ADR-0234).
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"Диаграмма", 11, u"", 0, true, {}, {},
+                  {u"{1,50,10,2,2,0,0,0,0}"}),
+        fieldItem(2, u"ТекстКорреспондента", 7, u"", 0, true, {}, {},
+                  {u"{5,50,10,2,2,0,0,0,0}"}),
+        fieldItem(3, u"ТекстПисьма", 7, u"", 0, true, {}, {},
+                  {u"{5,30,12,2,2,0,0,0,0}"}),
+    };
+    const std::u16string text =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 3u);
+    if (form.items.size() != 3u) {
+        return;
+    }
+    // Умолчание 50×10 не становится размером поля.
+    CHECK_EQ(form.items[0].widthUnits, -1);
+    CHECK_EQ(form.items[0].heightUnits, -1);
+    CHECK_EQ(form.items[1].widthUnits, -1);
+    CHECK_EQ(form.items[1].heightUnits, -1);
+    // Объявленные размеры рядом с умолчаниями остаются как есть.
+    CHECK_EQ(form.items[2].widthUnits, 30);
+    CHECK_EQ(form.items[2].heightUnits, 12);
+}
+
+V8_TEST(form_xml_parses_rare_field_kinds) {
+    // Редкие виды полей: `<TextDocumentField>`, `<ProgressBarField>`,
+    // `<TrackBarField>`, `<ChartField>`, `<GraphicalSchemaField>`,
+    // `<PDFDocumentField>`.  Веток разбора у них не было, элемент оставался
+    // без вида, и `parseChildItems` выбрасывал его из модели — поле пропадало
+    // из раскладки вместе со своим местом: в «Банковских счетах организаций»
+    // не было текстового документа «Текст корреспондента», и соседние флажки
+    // сжимались со 287 px до 178 (ADR-0234).
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core"
+      xmlns:xr="http://v8.1c.ru/8.3/xcf/readable">
+    <ChildItems>
+        <TextDocumentField name="ТекстКорреспондента" id="1">
+            <DataPath>Объект.ТекстКорреспондента</DataPath>
+        </TextDocumentField>
+        <ChartField name="Диаграмма" id="2">
+            <DataPath>Диаграмма</DataPath>
+        </ChartField>
+        <ProgressBarField name="Прогресс" id="3">
+            <DataPath>Объект.Прогресс</DataPath>
+        </ProgressBarField>
+        <TrackBarField name="Ползунок" id="4">
+            <DataPath>Объект.Ползунок</DataPath>
+        </TrackBarField>
+        <GraphicalSchemaField name="Схема" id="5">
+            <DataPath>Объект.Схема</DataPath>
+        </GraphicalSchemaField>
+        <PDFDocumentField name="ПросмотрPDF" id="6">
+            <DataPath>Объект.ПросмотрPDF</DataPath>
+        </PDFDocumentField>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), 6u);
+    if (form.items.size() != 6u) {
+        return;
+    }
+    CHECK(form.items[0].type == v8::form::ItemType::Field);
+    CHECK(form.items[0].fieldKind == v8::form::FieldKind::TextDocument);
+    CHECK_EQ(form.items[0].fieldKindCode, 7);
+    CHECK_EQ(form.items[0].dataPath, u"Объект.ТекстКорреспондента");
+    CHECK(form.items[1].fieldKind == v8::form::FieldKind::Chart);
+    CHECK_EQ(form.items[1].fieldKindCode, 11);
+    CHECK(form.items[2].fieldKind == v8::form::FieldKind::ProgressBar);
+    CHECK_EQ(form.items[2].fieldKindCode, 9);
+    CHECK(form.items[3].fieldKind == v8::form::FieldKind::TrackBar);
+    CHECK_EQ(form.items[3].fieldKindCode, 10);
+    CHECK(form.items[4].fieldKind == v8::form::FieldKind::GraphicalSchema);
+    CHECK_EQ(form.items[4].fieldKindCode, 14);
+    CHECK(form.items[5].fieldKind == v8::form::FieldKind::PDFDocument);
+    CHECK_EQ(form.items[5].fieldKindCode, 20);
 }
 
 V8_TEST(form_binary_group_width_alignment_and_style) {
@@ -4661,12 +4825,15 @@ V8_TEST(form_binary_command_bar_buttons_take_titles_and_pictures_from_commands) 
     CHECK_EQ(bar.children[0].commandId, 12);
     CHECK_EQ(bar.children[0].title, u"Провести и закрыть");
     CHECK_EQ(bar.children[0].commandName, u"Form.Command.ПровестиИЗакрыть");
-    // «Провести и закрыть» 1С подписывает, а «Записать» и «Провести» —
-    // пиктограммы (у XML-выгрузки у них <Representation>Picture</…>).
+    // Представление берётся из записи кнопки, а не из имени команды: у всех
+    // кнопок здесь записано 3 (тега `<Representation>` в выгрузке нет), и
+    // выгрузка пишет `Picture` только там, где 1С рисует пиктограмму
+    // (ADR-0234).  Подпись при этом приходит от команды.
     CHECK(bar.children[0].buttonRepresentation.empty());
     CHECK_EQ(bar.children[1].title, u"Записать");
-    CHECK_EQ(bar.children[1].buttonRepresentation, u"Picture");
-    CHECK_EQ(bar.children[2].buttonRepresentation, u"Picture");
+    CHECK_EQ(bar.children[1].commandName, u"Form.Command.ЗаписатьДокумент");
+    CHECK(bar.children[1].buttonRepresentation.empty());
+    CHECK(bar.children[2].buttonRepresentation.empty());
     // Стандартная команда таблицы записи в форме не имеет: подпись берётся из
     // имени кнопки, а представление остаётся `Auto` — у клиента 8.3.27
     // «Добавить» на панели табличной части подписана, а не пиктограмма
