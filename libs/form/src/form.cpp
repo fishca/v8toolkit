@@ -1390,6 +1390,192 @@ std::u16string pathSegmentName(const TextNode& record) {
     return {};
 }
 
+/// GUID стандартного поля «Компоновщик настроек» объекта отчёта в двоичном
+/// пути: `{4,{1},{0,b9754f01-…},{0},{1}}`.  Выгрузка пишет такое поле
+/// английским именем (`Отчет.SettingsComposer.Settings.Filter`), а следующие
+/// отрезки — номерами свойств типов компоновки данных.  GUID снят с форм
+/// «Форма отчёта» отчёта «Наличие счетов фактур» и «Форма настроек» отчёта
+/// «Контактная информация» УТ 11.5.22 — в обеих он один и тот же (ADR-0229).
+constexpr std::u16string_view kReportSettingsComposerGuid =
+    u"b9754f01-29e9-11d6-a3c7-0050bae0a776";
+
+/// Номер из отрезка пути вида `{12}`: -1 — отрезок записан не одним числом.
+int barePathCode(const TextNode& record) {
+    if (!record.isList() || record.children.size() != 1 ||
+        !record.children[0].isInteger()) {
+        return -1;
+    }
+    return toInt(record.children[0].toInteger());
+}
+
+/// Поля «Настроек» компоновщика (`dcsset:DataCompositionSettings`):
+/// `Settings.Filter` — 1, `Settings.Order` — 3,
+/// `Settings.ConditionalAppearance` — 4.  Номера сняты с тех же двух форм:
+/// `{4,{1},{0,guid},{0},{1}}` → `…Settings.Filter`,
+/// `{…,{0},{3}}` → `…Settings.Order`, `{…,{0},{4}}` →
+/// `…Settings.ConditionalAppearance` (ADR-0229).
+const char16_t* settingsFieldName(int code) {
+    switch (code) {
+    case 1:
+        return u"Filter";
+    case 3:
+        return u"Order";
+    case 4:
+        return u"ConditionalAppearance";
+    }
+    return nullptr;
+}
+
+/// Поля элемента отбора (`dcsset:FilterItem`).
+const char16_t* filterItemFieldName(int code) {
+    switch (code) {
+    case 0:
+        // «Доступные поля отбора»: элемент «Форма настроек» отчёта
+        // «Контактная информация» УТ 11.5.22 адресует их нулём —
+        // `{5,{1},{0,guid},{0},{1},{0}}` против `…Filter.FilterAvailableFields`
+        // в выгрузке (ADR-0229).
+        return u"FilterAvailableFields";
+    case 10000:
+        return u"Use";
+    case 10002:
+        return u"LeftValue";
+    case 10003:
+        return u"ComparisonType";
+    case 10005:
+        return u"RightValue";
+    case 10006:
+        return u"Date";
+    case 10007:
+        return u"GroupType";
+    case 10010:
+        return u"Presentation";
+    }
+    return nullptr;
+}
+
+/// Поля элемента порядка (`dcsset:OrderItem`).
+const char16_t* orderItemFieldName(int code) {
+    switch (code) {
+    case 10000:
+        return u"Use";
+    case 10002:
+        return u"Field";
+    case 10003:
+        return u"OrderType";
+    }
+    return nullptr;
+}
+
+/// Поля элемента условного оформления (`dcsset:ConditionalAppearanceItem`).
+const char16_t* appearanceItemFieldName(int code) {
+    switch (code) {
+    case 10000:
+        return u"Use";
+    case 10001:
+        return u"Appearance";
+    case 10002:
+        return u"Filter";
+    case 10003:
+        return u"Fields";
+    case 10004:
+        return u"Presentation";
+    }
+    return nullptr;
+}
+
+/// Номера свойств компоновщика настроек, начиная с отрезка `first`: уровень
+/// говорит, поля какого типа названы следующим числом.  Неизмеренный номер
+/// обрывает путь — лучше пустой путь, чем выдуманное имя (ADR-0229).
+bool appendSettingsCodes(const TextNode& node, std::size_t first, std::u16string* path) {
+    // 0 — компоновщик, 1 — настройки, 2 — отбор, 3 — порядок, 4 — оформление.
+    int level = 0;
+    for (std::size_t i = first; i < node.children.size(); ++i) {
+        const int code = barePathCode(node.children[i]);
+        if (code < 0) {
+            return false;
+        }
+        const char16_t* name = nullptr;
+        switch (level) {
+        case 0:
+            name = code == 0 ? u"Settings" : nullptr;
+            level = code == 0 ? 1 : -1;
+            break;
+        case 1:
+            name = settingsFieldName(code);
+            level = code == 1 ? 2 : code == 3 ? 3 : code == 4 ? 4 : -1;
+            break;
+        case 2:
+            name = filterItemFieldName(code);
+            level = -1;
+            break;
+        case 3:
+            name = orderItemFieldName(code);
+            level = -1;
+            break;
+        case 4:
+            name = appearanceItemFieldName(code);
+            level = -1;
+            break;
+        default:
+            return false;
+        }
+        if (name == nullptr) {
+            return false;
+        }
+        *path += u"." + std::u16string(name);
+    }
+    return true;
+}
+
+/// Путь через компоновщик настроек отчёта: `{3,{1},{0,guid},{0},{1}}` —
+/// `SettingsComposer.Settings.Filter`, `{5,…}` добавляет поле элемента
+/// (`…Filter.LeftValue`).
+std::u16string settingsComposerPath(const TextNode& node) {
+    if (node.children.size() < 4) {
+        return {};
+    }
+    const TextNode& root = node.children[1];
+    const TextNode& composer = node.children[2];
+    if (barePathCode(root) != 1) {
+        return {};
+    }
+    if (!composer.isList() || composer.children.size() != 2 ||
+        !composer.children[1].isGuid() ||
+        composer.children[1].scalar() != kReportSettingsComposerGuid) {
+        return {};
+    }
+    std::u16string path = u"SettingsComposer";
+    if (!appendSettingsCodes(node, 3, &path)) {
+        return {};
+    }
+    return path;
+}
+
+/// Корень пути, адресованный номером реквизита формы: `#attr3` — реквизит
+/// №3.  Так записан путь поля компоновщика настроек, объявленного реквизитом
+/// формы: `{3,{3},{0},{1}}` — `КомпоновщикНастроек.Settings.Filter`, тогда как
+/// у отчёта тот же компоновщик — стандартное поле объекта (`{0,guid}`).
+/// Номер реквизита заменяется именем отдельным проходом, когда раздел
+/// реквизитов уже прочитан (ADR-0229).
+constexpr std::u16string_view kFormAttributeRootMark = u"#attr";
+
+std::u16string formAttributeSettingsPath(const TextNode& node) {
+    if (node.children.size() < 3) {
+        return {};
+    }
+    const int attributeId = barePathCode(node.children[1]);
+    // `{1}` — главный реквизит формы (`Объект`), а не номер реквизита формы:
+    // такие пути собираются как обычно (`Объект.<ТЧ>.<колонка>`).
+    if (attributeId <= 1) {
+        return {};
+    }
+    std::u16string path = std::u16string(kFormAttributeRootMark) + integerText(attributeId);
+    if (!appendSettingsCodes(node, 2, &path)) {
+        return {};
+    }
+    return path;
+}
+
 std::u16string binaryDataPath(const TextNode& node) {
     if (!node.isList() || node.children.size() < 3) {
         return {};
@@ -1444,6 +1630,19 @@ std::u16string binaryDataPath(const TextNode& node) {
     // три (поле ссылочного реквизита: `Объект.Услуги.Номенклатура.Code`).
     // У стандартной колонки поле — `{-2}` (номер строки).  Метрика снята по
     // формам «АвансовыйОтчет» и «АктВыполненныхРабот» УТ 11.5.22.
+    if (node.children.size() > 3) {
+        const std::u16string composer = settingsComposerPath(node);
+        if (!composer.empty()) {
+            return u"Объект." + composer;
+        }
+        // Компоновщик настроек, объявленный реквизитом формы: корень пути —
+        // номер реквизита (`#attr3`), имя подставит проход
+        // `resolveFormAttributeRoots` (ADR-0229).
+        const std::u16string attributePath = formAttributeSettingsPath(node);
+        if (!attributePath.empty()) {
+            return attributePath;
+        }
+    }
     if ((kind == u"3" || kind == u"4") && node.children.size() > 3) {
         const std::u16string section = pathSegmentName(node.children[2]);
         const std::u16string column = pathSegmentName(node.children[3]);
@@ -1537,6 +1736,13 @@ constexpr std::u16string_view kStandardPeriodTypeGuid =
 /// (`ВариантыАнализаЦелевыхПоказателей`) УТ 11.5.22 (ADR-0227).
 constexpr std::u16string_view kSettingsComposerTypeGuid =
     u"cab0d12b-3c88-4993-8edc-8c3827cadc7d";
+
+/// GUID встроенного типа «Список значений» (`v8:ValueListType` выгрузки):
+/// реквизит формы записан ссылкой `{"Pattern",{"#",4772b3b4-…}}`.  GUID снят с
+/// реквизита «СписокВидовДокументов» формы «Выбор видов документов» обработки
+/// «Взаимодействие МП ЭПД» УТ 11.5.22 (ADR-0229).
+constexpr std::u16string_view kValueListTypeGuid =
+    u"4772b3b4-f4a3-49c0-a1a5-8cb5961511a3";
 
 /// Вид значения по записи типа двоичной формы: `{"Pattern",{"N",10,4}}` —
 /// число, `{"S"}` — строка, `{"B"}` — булево, `{"D"}` — дата, `{"#",guid}` —
@@ -2775,6 +2981,33 @@ void resolvePathMarkers(const Form& form, std::vector<Item>* items,
     }
 }
 
+/// Подстановка имени реквизита формы в корень пути: двоичная запись адресует
+/// реквизит номером (`#attr3`), а раздел реквизитов прочитан позже, чем пути.
+/// Номера реквизитов формы постоянны (`<Attribute … id="3">` выгрузки), и
+/// выгрузка пишет в пути именно имя — `КомпоновщикНастроек.Settings.Filter`
+/// (ADR-0229).  Номер без реквизита путь очищает: чужое имя хуже пустого.
+void resolveFormAttributeRoots(const Form& form, std::vector<Item>* items) {
+    constexpr std::u16string_view mark = kFormAttributeRootMark;
+    for (Item& item : *items) {
+        if (item.dataPath.starts_with(mark)) {
+            const std::size_t dot = item.dataPath.find(u'.');
+            const std::u16string_view number =
+                std::u16string_view(item.dataPath).substr(
+                    mark.size(), dot == std::u16string::npos ? std::string::npos
+                                                             : dot - mark.size());
+            const Attribute* attribute = findFormAttribute(form, parseDecimal(number));
+            if (attribute == nullptr || attribute->name.empty()) {
+                item.dataPath.clear();
+            } else if (dot == std::u16string::npos) {
+                item.dataPath = attribute->name;
+            } else {
+                item.dataPath = attribute->name + item.dataPath.substr(dot);
+            }
+        }
+        resolveFormAttributeRoots(form, &item.children);
+    }
+}
+
 // ------------------------------------------------ команды кнопок ----
 /// Имя стандартной команды платформы → вид, которым её адресует выгрузка
 /// (`Form.StandardCommand.<вид>`).  Двоичная форма отдельного поля не пишет:
@@ -2836,6 +3069,44 @@ std::u16string standardCommandFromName(std::u16string_view name) {
     const std::u16string folded = v8::base::foldCase(name);
     for (const StandardCommandName& entry : kStandardCommandNames) {
         if (folded == entry.name) {
+            return entry.standard;
+        }
+    }
+    return std::u16string();
+}
+
+/// Вид стандартной команды платформы по GUID из ссылки кнопки.  Двоичная
+/// кнопка со стандартной командой записана парой `{0,GUID}`: нулевой номер
+/// вместо номера команды формы, а GUID у каждой стандартной команды свой —
+/// `<CommandName>Form.StandardCommand.Close</CommandName>` выгрузки.  Имя
+/// элемента при этом ни о чём не говорит: кнопки «Отмена» (обработка
+/// «Бизнес-сеть», форма «Отправка приглашения») и «КомандаЗакрытьОдиночная»
+/// (та же обработка, форма «Регистрация организаций») — это `Close`, и по
+/// хвосту имени вид не находился.  Замер 34 форм `DataProcessors`,
+/// `Documents`, `Catalogs` и `Reports` УТ 11.5.22: каждая пара GUID→вид
+/// встретилась с одним и тем же видом и без противоречий (ADR-0229).
+struct StandardCommandGuid {
+    const char16_t* guid;
+    const char16_t* standard;
+};
+
+const StandardCommandGuid kStandardCommandGuids[] = {
+    {u"3772996b-41f4-4c47-a5a8-ea397db424ae", u"Close"},
+    {u"679b62d9-ff72-4329-bf3a-c0c32b311dd2", u"Cancel"},
+    {u"39bb0fe9-771d-4dd5-8a6e-2d16984523af", u"Help"},
+    {u"198ea630-fda2-4cda-8a23-f999f4c67ee6", u"CustomizeForm"},
+    {u"b0c9afb6-320c-4e36-be21-8f6d48116415", u"LoadReportSettings"},
+    {u"7910bb04-ddcc-4e5d-89f0-104c6ad0f187", u"SaveReportSettings"},
+    {u"239f0103-8de9-4fdf-b485-eb5531da7e51", u"SaveValues"},
+    {u"71e0226e-ebb2-4e33-8745-0a94a01bbf15", u"RestoreValues"},
+};
+
+std::u16string standardCommandFromGuid(std::u16string_view guid) {
+    if (guid.empty()) {
+        return std::u16string();
+    }
+    for (const StandardCommandGuid& entry : kStandardCommandGuids) {
+        if (v8::base::equalsIgnoreCase(guid, entry.guid)) {
             return entry.standard;
         }
     }
@@ -3003,7 +3274,10 @@ void applyCommandReferences(Form* form) {
                         // подпись 84 px, а не пиктограмма (ADR-0210).
                         const std::u16string suffix = stripTablePrefix(table, item.name);
                         std::u16string kind =
-                            standardCommandFromName(suffix.empty() ? item.name : suffix);
+                            standardCommandFromGuid(item.commandRefGuid);
+                        if (kind.empty()) {
+                            kind = standardCommandFromName(suffix.empty() ? item.name : suffix);
+                        }
                         if (kind.empty()) {
                             // «ФормаНайтиВсеДействия» и
                             // «ИзменитьФормуВсеФункции»: уточнение области
@@ -3348,6 +3622,32 @@ void fillSettingsComposerColumns(Attribute* attribute) {
     attribute->columns.push_back(std::move(column));
 }
 
+/// Колонки списка значений (`v8:ValueListType` выгрузки): состав задаёт
+/// платформа, а поле адресует колонку номером.  Номера сняты с двух форм, где
+/// поле привязано к колонке списка: «Выбор видов документов» обработки
+/// «Взаимодействие МП ЭПД» (`{2,{1},{2}}` — пометка, `{2,{1},{0}}` —
+/// значение) и «Настройка полей» отчёта «Поиск контрагентов» (`{2,{2},{2}}`
+/// — пометка, `{2,{2},{1}}` — представление); выгрузка пишет
+/// `Список.Check`, `Список.Value`, `Список.Presentation` (ADR-0229).
+void fillValueListColumns(Attribute* attribute) {
+    if (attribute == nullptr) {
+        return;
+    }
+    attribute->typeHint = u"v8:ValueListType";
+    constexpr std::pair<int, std::u16string_view> columns[] = {
+        {0, u"Value"}, {1, u"Presentation"}, {2, u"Check"}};
+    for (const auto& [id, name] : columns) {
+        Attribute column;
+        column.id = id;
+        column.name = std::u16string(name);
+        if (name == u"Check") {
+            // Колонка пометки — флажок: без вида значения ячейка рисовалась бы
+            // текстовой.
+            column.kind = ValueKind::Boolean;
+        }
+        attribute->columns.push_back(std::move(column));
+    }
+}
 bool looksLikeForm(std::span<const std::uint8_t> payload) {
     const std::optional<std::u16string> decoded = metadata::cf::decodeText(payload);
     if (!decoded.has_value()) {
@@ -3566,6 +3866,11 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
                     // имени в записи формы нет (ADR-0227).
                     fillSettingsComposerColumns(&attribute);
                 }
+                if (attribute.typeGuid == kValueListTypeGuid) {
+                    // Список значений: колонки «Значение», «Представление» и
+                    // «Пометка» адресуются номерами (ADR-0229).
+                    fillValueListColumns(&attribute);
+                }
                 // Колонки реквизита-таблицы значений: счётчик — тринадцатое
                 // поле записи, сами колонки идут следом.  Подписи колонок 1С
                 // выводит по их синонимам, а не по именам.
@@ -3666,6 +3971,9 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
     // Стандартные реквизиты объекта в путях: код раскрывается именем по виду
     // владельца формы (ADR-0226).
     resolveStandardObjectSegments(*form, &form->items);
+    // Корни путей, адресованные номером реквизита формы (`#attr3`): имя берётся
+    // из раздела реквизитов, который прочитан выше (ADR-0229).
+    resolveFormAttributeRoots(*form, &form->items);
     // Подписи полей и заголовки колонок таблиц значений берутся из реквизитов
     // формы — их записи прочитаны выше.
     applyFormAttributesToItems(*form, &form->items, false);

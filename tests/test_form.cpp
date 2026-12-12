@@ -6581,3 +6581,159 @@ V8_TEST(form_xml_report_paths_resolve_like_binary) {
     CHECK_EQ(form.items[0].dataPath, u"Отчет.НачалоПериода");
     CHECK_EQ(form.items[0].synonym, u"Начало периода");
 }
+
+V8_TEST(form_binary_value_list_columns) {
+    // Список значений (`v8:ValueListType`): состав колонок задаёт платформа,
+    // поле адресует колонку номером — 0 «Значение», 1 «Представление»,
+    // 2 «Пометка».  Замер двух форм УТ 11.5.22: «Выбор видов документов»
+    // обработки «Взаимодействие МП ЭПД» (`{2,{1},{2}}` — пометка,
+    // `{2,{1},{0}}` — значение) и «Настройка полей» отчёта «Поиск
+    // контрагентов» (`{2,{2},{2}}` — пометка, `{2,{2},{1}}` — представление);
+    // без таблицы колонок путь оставался пустым (ADR-0229).
+    const std::vector<std::u16string> attributes = {
+        attributeEntryWithType(1, u"СписокВидовДокументов", u"Список видов документов",
+                               u"{\"Pattern\",{\"#\",4772b3b4-f4a3-49c0-a1a5-8cb5961511a3}}"),
+        attributeEntryWithType(2, u"Поля", u"Поля",
+                               u"{\"Pattern\",{\"#\",4772b3b4-f4a3-49c0-a1a5-8cb5961511a3}}"),
+    };
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"СписокВидовДокументовПометка", 1, u"", 1, true, {}, u"{2,{1},{2}}"),
+        fieldItem(2, u"СписокВидовДокументовЗначение", 1, u"", 1, true, {}, u"{2,{1},{0}}"),
+        fieldItem(3, u"ПоляПредставление", 1, u"", 1, true, {}, u"{2,{2},{1}}"),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, attributes),
+                    listSection(0, {}));
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.attributes.size(), std::size_t{2});
+    if (form.attributes.size() != 2u || form.items.size() != 3u) {
+        return;
+    }
+    CHECK_EQ(form.attributes[0].typeHint, u"v8:ValueListType");
+    CHECK_EQ(form.attributes[0].columns.size(), std::size_t{3});
+    CHECK_EQ(form.attributes[0].columns[0].name, u"Value");
+    CHECK_EQ(form.attributes[0].columns[1].name, u"Presentation");
+    CHECK_EQ(form.attributes[0].columns[2].name, u"Check");
+    CHECK(form.attributes[0].columns[2].kind == v8::form::ValueKind::Boolean);
+    CHECK_EQ(form.items[0].dataPath, u"СписокВидовДокументов.Check");
+    CHECK_EQ(form.items[1].dataPath, u"СписокВидовДокументов.Value");
+    CHECK_EQ(form.items[2].dataPath, u"Поля.Presentation");
+}
+
+V8_TEST(form_binary_settings_composer_paths) {
+    // Компоновщик настроек отчёта: двоичный путь
+    // `{4,{1},{0,b9754f01-…},{0},{1}}` соответствует выгрузке
+    // `Отчет.SettingsComposer.Settings.Filter`, а пятый отрезок — поле
+    // элемента отбора, порядка или условного оформления (10000 «Use» и
+    // далее).  Номера сняты с форм «Форма отчёта» отчёта «Наличие счетов
+    // фактур» и «Форма настроек» отчёта «Контактная информация» УТ 11.5.22
+    // (ADR-0229).
+    const std::u16string composer = u"{0,b9754f01-29e9-11d6-a3c7-0050bae0a776}";
+    const std::vector<std::u16string> items = {
+        tableItemWithPath(1, u"Отборы", u"{4,{1}," + composer + u",{0},{1}}", {}),
+        fieldItem(2, u"ОтборыЛевоеЗначение", 1, u"", 1, true, {},
+                  u"{5,{1}," + composer + u",{0},{1},{10002}}"),
+        fieldItem(3, u"Сортировка", 1, u"", 1, true, {},
+                  u"{4,{1}," + composer + u",{0},{3}}"),
+        fieldItem(4, u"УсловноеОформлениеОформление", 1, u"", 1, true, {},
+                  u"{5,{1}," + composer + u",{0},{4},{10001}}"),
+        // Неизмеренный номер обрывает путь: выдуманного имени не появляется.
+        fieldItem(5, u"ОтборыНеизвестное", 1, u"", 1, true, {},
+                  u"{5,{1}," + composer + u",{0},{1},{99999}}"),
+        // Доступные поля отбора — нулевой номер у элемента отбора.
+        fieldItem(6, u"КомпоновщикНастроекНастройкиОтборДоступныеПоляОтбора", 1, u"", 1,
+                  true, {}, u"{5,{1}," + composer + u",{0},{1},{0}}"),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(0, {}),
+                    listSection(0, {}));
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error, u"Report"));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{6});
+    if (form.items.size() != 6u) {
+        return;
+    }
+    CHECK_EQ(form.items[0].dataPath, u"Отчет.SettingsComposer.Settings.Filter");
+    CHECK_EQ(form.items[1].dataPath, u"Отчет.SettingsComposer.Settings.Filter.LeftValue");
+    CHECK_EQ(form.items[2].dataPath, u"Отчет.SettingsComposer.Settings.Order");
+    CHECK_EQ(form.items[3].dataPath,
+             u"Отчет.SettingsComposer.Settings.ConditionalAppearance.Appearance");
+    CHECK(form.items[4].dataPath.empty());
+    CHECK_EQ(form.items[5].dataPath,
+             u"Отчет.SettingsComposer.Settings.Filter.FilterAvailableFields");
+}
+
+V8_TEST(form_binary_settings_composer_of_form_attribute) {
+    // Компоновщик настроек, объявленный реквизитом формы (обработка
+    // «Выгрузка базы товаров ВТСД» УТ 11.5.22): путь `{3,{3},{0},{1}}` —
+    // номер реквизита (`<Attribute name="КомпоновщикНастроек" id="3">`), затем
+    // «Настройки» (0) и «Отбор» (1); выгрузка пишет
+    // `КомпоновщикНастроек.Settings.Filter`.  Имя реквизита подставляется,
+    // когда раздел реквизитов прочитан (ADR-0229).
+    const std::vector<std::u16string> attributes = {
+        attributeEntryWithType(3, u"КомпоновщикНастроек", u"Компоновщик настроек",
+                               u"{\"Pattern\",{\"#\",cab0d12b-3c88-4993-8edc-8c3827cadc7d}}"),
+    };
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"Отбор", 1, u"", 1, true, {}, u"{3,{3},{0},{1}}"),
+        // Реквизита с таким номером в форме нет — путь очищается.
+        fieldItem(2, u"Отбор2", 1, u"", 1, true, {}, u"{3,{9},{0},{1}}"),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, attributes),
+                    listSection(0, {}));
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.attributes.size(), std::size_t{1});
+    CHECK_EQ(form.items.size(), std::size_t{2});
+    if (form.items.size() != 2u) {
+        return;
+    }
+    CHECK_EQ(form.items[0].dataPath, u"КомпоновщикНастроек.Settings.Filter");
+    CHECK(form.items[1].dataPath.empty());
+}
+
+V8_TEST(form_binary_standard_command_by_reference_guid) {
+    // Кнопка со стандартной командой записана ссылкой `{0,GUID}`, и имя
+    // элемента о команде не говорит: «Отмена» в форме «Отправка приглашения»
+    // и «КомандаЗакрытьОдиночная» в «Регистрации организаций» (обработка
+    // «Бизнес-сеть» УТ 11.5.22) — это `Form.StandardCommand.Close`.  По
+    // хвосту имени вид не находился, и подписью становилось имя элемента;
+    // GUID снят замером 34 форм, у каждой пары вид один и тот же (ADR-0229).
+    const std::vector<std::u16string> items = {
+        buttonItemFlags(1, u"Отмена", u"", true, true, 0,
+                        u"3772996b-41f4-4c47-a5a8-ea397db424ae"),
+        buttonItemFlags(2, u"КомандаЗакрытьОдиночная", u"", true, true, 0,
+                        u"3772996b-41f4-4c47-a5a8-ea397db424ae"),
+        buttonItemFlags(3, u"ФормаСправка", u"", true, true, 0,
+                        u"39bb0fe9-771d-4dd5-8a6e-2d16984523af"),
+        // Незнакомый GUID: вид ищется по имени, как раньше.
+        buttonItemFlags(4, u"ФормаНайти", u"", true, true, 0, kZeroGuid),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(0, {}),
+                    listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{4});
+    if (form.items.size() != 4u) {
+        return;
+    }
+    CHECK_EQ(form.items[0].title, u"Закрыть");
+    CHECK_EQ(form.items[1].title, u"Закрыть");
+    CHECK_EQ(form.items[0].commandName, u"Form.StandardCommand.Close");
+    CHECK_EQ(form.items[2].title, u"Справка");
+    CHECK_EQ(form.items[3].title, u"Найти");
+}
