@@ -474,6 +474,9 @@ void printUsage() {
     printLine(u"  v8tool form module-db <база> <владелец> <форма> [--out <файл>]");
     printLine(u"                                                модуль формы из базы "
               u"(как Ext/Form/Module.bsl)");
+    printLine(u"  v8tool form payload-db <база> <владелец> <форма> [--out <файл>]");
+    printLine(u"                                                текст двоичной записи "
+              u"формы из базы");
     printLine(u"  v8tool form set-module-db <база> <владелец> <форма> --file <модуль.bsl>");
     printLine(u"                                                [--check] [--apply] — "
               u"записать модуль формы");
@@ -11740,6 +11743,64 @@ int runFormModuleDb(const std::vector<std::string>& args,
     return 0;
 }
 
+/// «v8tool form payload-db»: текст двоичной записи формы из базы.  Печатается
+/// как есть — это тот же текст, что разбирает `v8::form::parseForm`, поэтому в
+/// нём видны поля, которых нет в разобранной модели (тип реквизита, служебные
+/// узлы).  С `--out` файл пишется UTF-8 с BOM, как выгрузка платформы.
+int runFormPayloadDb(const std::vector<std::string>& args,
+                     const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 6 || paths.size() < 6) {
+        printError(u"Использование: v8tool form payload-db <база> <владелец> <форма> "
+                   u"[--out <файл>]");
+        return 2;
+    }
+    std::string outPath;
+    for (std::size_t i = 6; i < args.size(); ++i) {
+        if (args[i] == "--out") {
+            if (i + 1 >= args.size()) {
+                printError(u"Не хватает значения для --out");
+                return 2;
+            }
+            outPath = args[++i];
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+        return 2;
+    }
+    std::u16string text;
+    std::u16string uuid;
+    std::u16string error;
+    if (!v8::metadata::readFormPayloadText(paths[3], v8::base::fromUtf8(args[4]),
+                                           v8::base::fromUtf8(args[5]), &text, &uuid,
+                                           &error)) {
+        printError(error);
+        return 1;
+    }
+    printField(u"UUID формы:", uuid);
+    printField(u"Символов в записи:", u16Number(static_cast<std::uint32_t>(text.size())));
+    if (outPath.empty()) {
+        printLine(text);
+        return 0;
+    }
+    std::ofstream stream(std::filesystem::path(v8::base::fromUtf8(outPath)),
+                         std::ios::binary | std::ios::trunc);
+    if (!stream) {
+        printError(u"Не удалось открыть файл для записи: " + v8::base::fromUtf8(outPath));
+        return 1;
+    }
+    const std::string bom("\xEF\xBB\xBF");
+    stream.write(bom.data(), static_cast<std::streamsize>(bom.size()));
+    const std::string bytes = v8::base::toUtf8(text);
+    stream.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    stream.flush();
+    if (!stream) {
+        printError(u"Не удалось записать файл: " + v8::base::fromUtf8(outPath));
+        return 1;
+    }
+    printField(u"Запись выгружена в:", v8::base::fromUtf8(outPath));
+    return 0;
+}
+
 /// «v8tool form set-module-db»: модуль формы в CONFIGSAVE.  Строки приводятся к
 /// CRLF, BOM убирается — в таком виде текст лежит в двоичной записи формы.
 /// `--check` дополнительно проверяет синтаксис нашим разборщиком BSL: он знает
@@ -13555,6 +13616,9 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
         }
         if (args.size() >= 3 && args[2] == "module-db") {
             return runFormModuleDb(args, paths);
+        }
+        if (args.size() >= 3 && args[2] == "payload-db") {
+            return runFormPayloadDb(args, paths);
         }
         if (args.size() >= 3 && args[2] == "set-module-db") {
             return runFormSetModuleDb(args, paths);

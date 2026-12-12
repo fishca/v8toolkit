@@ -284,6 +284,15 @@ std::u16string attributeEntry(int id, std::u16string_view name,
         + u",{\"Pattern\",{\"S\",\"20\",\"1\"}},{0,0}}";
 }
 
+/// Реквизит формы с заданной записью типа: у динамического списка это ссылка на
+/// встроенный тип платформы, а не `{"Pattern",{"S","20","1"}}` (ADR-0206).
+std::u16string attributeEntryWithType(int id, std::u16string_view name,
+                                      std::u16string_view title,
+                                      std::u16string_view type) {
+    return u"{9,{" + number(id) + u"},0," + quoted(name) + u"," + localized(title) + u","
+        + std::u16string(type) + u",{0,0}}";
+}
+
 std::u16string commandEntry(int id, std::u16string_view name,
                             std::u16string_view title) {
     return u"{9,{" + number(id) + u"," + kItemGuid + u"}," + quoted(name) + u","
@@ -2556,6 +2565,65 @@ V8_TEST(object_info_titles_dynamic_list_columns) {
     CHECK(form.items[0].children[1].synonym.empty());
     // Значение таблицы итогов подпись из реквизитов объекта не берёт.
     CHECK(form.items[1].children[0].synonym.empty());
+}
+
+V8_TEST(form_binary_dynamic_list_from_type_guid) {
+    // Двоичная запись формы не пишет тип реквизита тегом: динамический список
+    // записан ссылкой на встроенный тип платформы `{"Pattern",{"#",65abad24-…}}`,
+    // и по ней таблица списка должна узнаваться так же, как по
+    // `<v8:Type>cfg:DynamicList</v8:Type>` XML-выгрузки.  Замер трёх форм списка
+    // УТ 11.5.22 (авансовые отчёты, расходные ордера, валюты) — ADR-0206.
+    const std::u16string dynamicListType =
+        u"{\"Pattern\",{\"#\",65abad24-838b-4987-8b35-ed9e2bd4d9c8}}";
+    const std::vector<std::u16string> attributes = {
+        attributeEntryWithType(1, u"Список", u"Список", dynamicListType),
+        attributeEntryWithType(2, u"ТаблицаИтогов", u"Итоги",
+                               u"{\"Pattern\",{\"#\",89e4b3a4-9c3e-4f0f-9b2b-0f1b2f0f0e01}}"),
+    };
+    const std::vector<std::u16string> items = {
+        tableItemWithPath(
+            1, u"Список", u"{1,{1}}",
+            {fieldItem(2, u"Номер", 2, u"Номер", 1, true, {},
+                       u"{2,{1},{0,ab0b6824-99ba-4b8d-857d-ed8ef017d499}}"),
+             fieldItem(3, u"СуммаОтклонено", 2, u"", 1, true, {}, u"{2,{1},{16}}"),
+             fieldItem(4, u"Перерасход", 2, u"", 0, true)}),
+        tableItemWithPath(5, u"ТаблицаИтогов", u"{1,{2}}", {}),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, attributes),
+                    listSection(0, {}));
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.attributes.size(), std::size_t{2});
+    if (form.attributes.size() != 2u || form.items.size() != 2u) {
+        return;
+    }
+    // Разбор приводит ссылку к той же подсказке, что у XML-выгрузки: по ней
+    // инспектор и раскладка узнают динамический список.
+    CHECK_EQ(form.attributes[0].typeGuid, u"65abad24-838b-4987-8b35-ed9e2bd4d9c8");
+    CHECK_EQ(form.attributes[0].typeHint, u"cfg:DynamicList");
+    CHECK(form.attributes[1].typeHint.empty());
+    // Таблица ссылается на реквизит номером, а не путём; после разбора у неё
+    // путь реквизита, как у XML-выгрузки.
+    CHECK_EQ(form.items[0].attributeId, 1);
+    CHECK_EQ(form.items[0].dataPath, u"Список");
+    CHECK_EQ(form.items[1].attributeId, 2);
+    CHECK(v8::form::isDynamicListTable(form, form.items[0]));
+    CHECK(!v8::form::isDynamicListTable(form, form.items[1]));
+    // Колонки списка адресованы номером `{2,{1},{16}}`: путь собирается из
+    // реквизита и имени элемента.  У «Перерасхода» пути нет — платформа его
+    // колонкой списка не считает (ADR-0203).
+    CHECK_EQ(form.items[0].children.size(), std::size_t{3});
+    if (form.items[0].children.size() != 3u) {
+        return;
+    }
+    CHECK_EQ(form.items[0].children[0].dataPath,
+             u"Объект.ab0b6824-99ba-4b8d-857d-ed8ef017d499");
+    CHECK_EQ(form.items[0].children[1].dataPath, u"Список.СуммаОтклонено");
+    CHECK(form.items[0].children[2].dataPath.empty());
 }
 
 V8_TEST(form_binary_tabular_column_paths_take_titles_from_object) {

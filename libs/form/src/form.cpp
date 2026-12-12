@@ -1410,6 +1410,15 @@ void parsePathIds(const TextNode& node, Item* item) {
     }
 }
 
+/// GUID встроенного типа «Динамический список» в двоичной записи формы:
+/// реквизит, у которого XML-выгрузка объявляет `<v8:Type>cfg:DynamicList</v8:Type>`,
+/// записан ссылкой `{"Pattern",{"#",65abad24-838b-4987-8b35-ed9e2bd4d9c8}}`.
+/// Замер трёх форм списка УТ 11.5.22 — форма списка авансовых отчётов,
+/// расходных кассовых ордеров и справочника валют; в каждой записи GUID стоит
+/// ровно один раз (ADR-0206).
+constexpr std::u16string_view kDynamicListTypeGuid =
+    u"65abad24-838b-4987-8b35-ed9e2bd4d9c8";
+
 /// Вид значения по записи типа двоичной формы: `{"Pattern",{"N",10,4}}` —
 /// число, `{"S"}` — строка, `{"B"}` — булево, `{"D"}` — дата, `{"#",guid}` —
 /// ссылка или определяемый тип (без описания метаданных их не отличить).
@@ -2138,8 +2147,55 @@ void applyFormAttributesToItems(const Form& form, std::vector<Item>* items, bool
     }
 }
 
-// ------------------------------------------------ команды кнопок ----
+// ---------------------------------- путь динамического списка ----
 
+/// Колонки динамического списка двоичная запись адресует номером
+/// (`{2,{1},{16}}` — реквизит 1, колонка 16), а не путём, как XML-выгрузка
+/// (`Список.СуммаОтклонено`).  Без пути раскладка не могла ни подписать
+/// колонку синонимом реквизита объекта, ни отбросить элемент без пути —
+/// «Перерасход» формы списка авансовых отчётов (ADR-0203, ADR-0206).
+/// Таблица получает путь реквизита, а её колонки — `<реквизит>.<имя элемента>`.
+void linkDynamicListColumns(const Form& form, std::vector<Item>* items) {
+    for (Item& item : *items) {
+        if (item.type == ItemType::Table) {
+            const Attribute* list = nullptr;
+            for (const Attribute& attribute : form.attributes) {
+                if (attribute.typeHint != u"cfg:DynamicList") {
+                    continue;
+                }
+                const bool matches =
+                    !item.dataPath.empty()
+                        ? v8::base::equalsIgnoreCase(attribute.name, item.dataPath)
+                        : attribute.id >= 0 && attribute.id == item.attributeId;
+                if (matches) {
+                    list = &attribute;
+                    break;
+                }
+            }
+            if (list != nullptr) {
+                if (item.dataPath.empty()) {
+                    item.dataPath = list->name;
+                }
+                std::function<void(std::vector<Item>*)> fill = [&](std::vector<Item>* nodes) {
+                    for (Item& node : *nodes) {
+                        // Номер колонки есть только у пути вида `{2,{n},{m}}`:
+                        // элемент без пути («Перерасход») остаётся без DataPath,
+                        // и в шапку списка он не попадает — как у платформы.
+                        if ((node.type == ItemType::Field || node.type == ItemType::Column) &&
+                            node.dataPath.empty() && !node.name.empty() && node.columnId >= 0) {
+                            node.dataPath = list->name + u"." + node.name;
+                        }
+                        fill(&node.children);
+                    }
+                };
+                fill(&item.children);
+            }
+        }
+        linkDynamicListColumns(form, &item.children);
+    }
+}
+
+// ------------------------------------------------ команды кнопок ----
 /// Вид стандартной команды платформы по имени команды формы.  Отдельного
 /// поля у двоичной формы нет, а имена стандартных команд постоянны:
 /// «ПровестиИЗакрыть», «ЗаписатьДокумент», «Добавить».  Пусто — команда
@@ -2432,6 +2488,12 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
                 attribute.id = pathRecordId(entry->child(1));
                 attribute.kind = typePatternKind(entry->child(5));
                 attribute.typeGuid = typePatternGuid(entry->child(5));
+                // Динамический список записан ссылкой на встроенный тип
+                // платформы; подсказка та же, что у XML-выгрузки, — по ней
+                // раскладка отличает список от таблицы значений (ADR-0203).
+                if (attribute.typeGuid == kDynamicListTypeGuid) {
+                    attribute.typeHint = u"cfg:DynamicList";
+                }
                 // Колонки реквизита-таблицы значений: счётчик — тринадцатое
                 // поле записи, сами колонки идут следом.  Подписи колонок 1С
                 // выводит по их синонимам, а не по именам.
@@ -2509,6 +2571,9 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
         }
     }
 
+    // Колонки динамического списка адресуются номером, а не путём: без пути
+    // раскладка не подпишет их и не отбросит элемент без поля списка.
+    linkDynamicListColumns(*form, &form->items);
     // Подписи полей и заголовки колонок таблиц значений берутся из реквизитов
     // формы — их записи прочитаны выше.
     applyFormAttributesToItems(*form, &form->items, false);
@@ -2841,16 +2906,22 @@ bool formEventsMeasured(const Form& form) {
 }
 
 bool isDynamicListTable(const Form& form, const Item& table) {
-    if (table.type != ItemType::Table || table.dataPath.empty()) {
+    if (table.type != ItemType::Table) {
         return false;
     }
+    // XML-выгрузка ссылается на реквизит путём (`<DataPath>Список</DataPath>`),
+    // двоичная форма — номером реквизита в записи пути `{1,{1}}`, поэтому
+    // таблица ищется по тому ключу, который у неё есть (ADR-0206).
     for (const Attribute& attribute : form.attributes) {
-        if (!v8::base::equalsIgnoreCase(attribute.name, table.dataPath)) {
+        const bool matches = !table.dataPath.empty()
+                                 ? v8::base::equalsIgnoreCase(attribute.name, table.dataPath)
+                                 : attribute.id >= 0 && attribute.id == table.attributeId;
+        if (!matches) {
             continue;
         }
-        // Тип реквизита пишет выгрузка формы (`<v8:Type>cfg:DynamicList</v8:Type>`);
-        // у двоичной формы тип реквизита неизвестен, и таблицу динамическим
-        // списком не считаем — там колонки разбираются по DataPath.
+        // Тип реквизита пишет выгрузка формы (`<v8:Type>cfg:DynamicList</v8:Type>`),
+        // а двоичная запись — ссылкой на встроенный тип; разбор приводит оба
+        // случая к одной подсказке.
         return attribute.typeHint == u"cfg:DynamicList";
     }
     return false;

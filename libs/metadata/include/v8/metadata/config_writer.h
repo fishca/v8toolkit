@@ -1917,6 +1917,14 @@ bool readFormModule(const std::filesystem::path& databasePath, std::u16string_vi
                     std::u16string_view form, FormModuleInfo* info,
                     std::u16string* error);
 
+/// Текст двоичной записи формы из базы (`<uuid>.0`) как есть — та же запись,
+/// что разбирает `v8::form::parseForm`.  Нужен для замеров двоичного формата:
+/// поля, которых нет в разобранной модели (тип реквизита, служебные узлы),
+/// видны только в тексте (замер ADR-0206).
+bool readFormPayloadText(const std::filesystem::path& databasePath, std::u16string_view owner,
+                         std::u16string_view form, std::u16string* text,
+                         std::u16string* uuid, std::u16string* error);
+
 /// Записывает модуль формы в staged-конфигурацию (`CONFIGSAVE`): текст кладётся
 /// третьим элементом корня формы.  Пустой текст допустим — это модуль без кода.
 /// Применение — платформой (`/UpdateDBCfg`) или `applyStagedConfiguration`.

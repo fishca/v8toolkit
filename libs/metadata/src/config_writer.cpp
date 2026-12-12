@@ -7239,11 +7239,14 @@ bool updateFormHeader(DatabaseEditor& editor, const FormHeaderUpdate& draft,
                             result, error);
 }
 
-bool readFormModule(const std::filesystem::path& databasePath, std::u16string_view owner,
-                    std::u16string_view form, FormModuleInfo* info, std::u16string* error) {
-    if (info != nullptr) {
-        *info = FormModuleInfo{};
-    }
+namespace {
+
+/// Строки конфигурации и UUID выбранной в них формы: общий шаг чтения любого
+/// файла формы из базы — `CONFIGSAVE`, если неприменённая конфигурация есть,
+/// иначе `CONFIG` (ADR-0193).
+bool loadFormFileRows(const std::filesystem::path& databasePath, std::u16string_view owner,
+                      std::u16string_view form, std::vector<FileRow>* rows,
+                      std::u16string* formUuid, std::u16string* error) {
     const std::u16string formWanted = v8::base::trim(form);
     if (formWanted.empty()) {
         setError(error, u"Не задано имя формы");
@@ -7267,11 +7270,30 @@ bool readFormModule(const std::filesystem::path& databasePath, std::u16string_vi
     if (stagedTable != nullptr && !readFileRows(*stagedTable, stagedRows, error)) {
         return false;
     }
-    const std::vector<FileRow>& rows = stagedRows.empty() ? appliedRows : stagedRows;
-    std::size_t formIndex = rows.size();
-    std::u16string formUuid;
-    if (!selectObjectForm(rows, v8::base::trim(owner), formWanted, &formIndex, &formUuid,
+    *rows = stagedRows.empty() ? std::move(appliedRows) : std::move(stagedRows);
+    std::size_t formIndex = rows->size();
+    if (!selectObjectForm(*rows, v8::base::trim(owner), formWanted, &formIndex, formUuid,
                           error)) {
+        return false;
+    }
+    return true;
+}
+
+} // namespace
+
+bool readFormPayloadText(const std::filesystem::path& databasePath, std::u16string_view owner,
+                         std::u16string_view form, std::u16string* text,
+                         std::u16string* uuid, std::u16string* error) {
+    if (text != nullptr) {
+        text->clear();
+    }
+    if (uuid != nullptr) {
+        uuid->clear();
+    }
+    const std::u16string formWanted = v8::base::trim(form);
+    std::vector<FileRow> rows;
+    std::u16string formUuid;
+    if (!loadFormFileRows(databasePath, owner, form, &rows, &formUuid, error)) {
         return false;
     }
     const FileRow* payload = findFile(rows, formUuid + u".0");
@@ -7281,6 +7303,26 @@ bool readFormModule(const std::filesystem::path& databasePath, std::u16string_vi
     }
     std::u16string payloadText;
     if (!decodeStoredText(*payload, &payloadText, error)) {
+        return false;
+    }
+    if (text != nullptr) {
+        *text = std::move(payloadText);
+    }
+    if (uuid != nullptr) {
+        *uuid = std::move(formUuid);
+    }
+    return true;
+}
+
+bool readFormModule(const std::filesystem::path& databasePath, std::u16string_view owner,
+                    std::u16string_view form, FormModuleInfo* info, std::u16string* error) {
+    if (info != nullptr) {
+        *info = FormModuleInfo{};
+    }
+    const std::u16string formWanted = v8::base::trim(form);
+    std::u16string payloadText;
+    std::u16string formUuid;
+    if (!readFormPayloadText(databasePath, owner, form, &payloadText, &formUuid, error)) {
         return false;
     }
     TextNode root;
