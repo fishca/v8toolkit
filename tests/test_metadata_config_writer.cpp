@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -1562,6 +1563,108 @@ V8_TEST(metadata_form_item_events_in_place) {
         CHECK(error.find(u"не измерено") != std::u16string::npos);
         editor->discard();
     }
+}
+
+/// Применение конфигурации с двоичными файлами (ADR-0202).  У обычной формы
+/// платформа хранит `Form.bin` — двоичный контейнер, который начинается с
+/// `FF FF FF 7F`; после `/LoadConfigFromFiles` такие записи лежат в CONFIGSAVE,
+/// и применение не имеет права читать их как текст (раньше падало целиком).
+V8_TEST(metadata_apply_skips_binary_files) {
+    TempFile file("apply-binary");
+    std::u16string error;
+    CHECK(file.write(v8test::buildUninitializedDatabase()));
+    v8::metadata::ApplyResult applied;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        CHECK(v8::metadata::applyStagedConfiguration(*editor, &applied, &error));
+        CHECK(editor->save(&error));
+    }
+    // Один и тот же двоичный файл в применённой и в неприменённой конфигурации,
+    // содержимое разное: применение обязано перенести файл, а не разбирать его.
+    const std::u16string binaryName = u"01d80ddd-dce5-4db3-beb5-f63c97cb05b9";
+    const std::vector<std::uint8_t> appliedBytes = {0xFF, 0xFF, 0xFF, 0x7F, 0x00, 0x01};
+    const std::vector<std::uint8_t> stagedBytes = {0xFF, 0xFF, 0xFF, 0x7F, 0x00, 0x02, 0x03};
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        const auto addBinaryRow = [&error](v8::storage::DatabaseEditor& target,
+                                           const char16_t* table,
+                                           const std::vector<std::uint8_t>& payload) {
+            v8::storage::FieldValues values;
+            values.emplace_back(u"FILENAME", u"01d80ddd-dce5-4db3-beb5-f63c97cb05b9");
+            values.emplace_back(u"CREATION", u"2026-12-12 00:00:00");
+            values.emplace_back(u"MODIFIED", u"2026-12-12 00:00:00");
+            values.emplace_back(u"ATTRIBUTES", u"0");
+            values.emplace_back(u"DATASIZE", u"0");
+            values.emplace_back(u"PARTNO", u"0");
+            std::uint32_t record = 0;
+            if (!target.appendRecord(table, values, &record, &error)) {
+                return false;
+            }
+            return target.setBlob(table, record, u"BINARYDATA",
+                                  v8::storage::deflateStored(payload), &error);
+        };
+        CHECK(addBinaryRow(*editor, u"CONFIG", appliedBytes));
+        CHECK(addBinaryRow(*editor, u"CONFIGSAVE", stagedBytes));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        CHECK(v8::metadata::applyStagedConfiguration(*editor, &applied, &error));
+        CHECK_EQ(applied.filesApplied, 1u);
+        CHECK(editor->save(&error));
+    }
+    // Файл переехал целиком: в CONFIG лежит содержимое из CONFIGSAVE.
+    const std::unique_ptr<v8::storage::Database> database =
+        v8::storage::Database::open(file.path(), &error);
+    CHECK(database != nullptr);
+    if (database == nullptr) {
+        return;
+    }
+    const v8::storage::Table* appliedTable = database->findTable(u"CONFIG");
+    CHECK(appliedTable != nullptr);
+    const v8::storage::Table* stagedTable = database->findTable(u"CONFIGSAVE");
+    CHECK(stagedTable != nullptr);
+    if (appliedTable == nullptr || stagedTable == nullptr) {
+        return;
+    }
+    std::vector<FileRecord> appliedRows;
+    std::vector<FileRecord> stagedRows;
+    CHECK(readFiles(*appliedTable, appliedRows, &error));
+    CHECK(readFiles(*stagedTable, stagedRows, &error));
+    const FileRecord* transferred = nullptr;
+    for (const FileRecord& row : appliedRows) {
+        if (row.name == binaryName) {
+            transferred = &row;
+        }
+    }
+    CHECK(transferred != nullptr);
+    if (transferred != nullptr) {
+        CHECK(transferred->payload == stagedBytes);
+        // DATASIZE — длина записанного deflate-потока, как у платформы.
+        CHECK_EQ(transferred->dataSize,
+                 v8::base::fromUtf8(std::to_string(transferred->storedSize)));
+    }
+    // Неприменённая конфигурация опустела.
+    CHECK(stagedRows.empty());
 }
 
 /// Заготовка обработчика: директива и параметры из замера корпуса УТ 11.5.22

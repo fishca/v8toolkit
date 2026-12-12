@@ -10081,10 +10081,15 @@ bool applyNodeAttributeChanges(DatabaseEditor& editor, const std::vector<FileRow
         if (applied == nullptr || applied->stored == staged.stored) {
             continue;
         }
-        const std::optional<std::u16string> stagedText = decodePayload(staged.stored, error);
-        const std::optional<std::u16string> appliedText = decodePayload(applied->stored, error);
+        const std::optional<std::u16string> stagedText = decodePayload(staged.stored, nullptr);
+        const std::optional<std::u16string> appliedText = decodePayload(applied->stored, nullptr);
         if (!stagedText.has_value() || !appliedText.has_value()) {
-            return false;
+            // Не текст — значит двоичный файл конфигурации: у обычной формы
+            // `Form.bin` (8.3.27) полезная нагрузка начинается с `FF FF FF 7F`.
+            // Описателем вида такой файл быть не может, и применение его не
+            // трогает (ADR-0202): с `error` здесь падало применение всей
+            // конфигурации, загруженной Конфигуратором из файлов.
+            continue;
         }
         // План обмена без физической таблицы узлов отличаем от прочих файлов
         // конфигурации по описателю: у них коллекция реквизитов другая.
@@ -11339,20 +11344,8 @@ bool applyStagedConfiguration(DatabaseEditor& editor, ApplyResult* result, std::
     const std::vector<FileRow> stagedForLoop = stagedNow;
     for (const FileRow& staged : stagedForLoop) {
         const FileRow* existing = findFile(appliedNow, staged.name);
-        // `DATASIZE` — длина несжатого файла; если записать туда размер
-        // deflate-потока, платформа не откроет конфигурацию.
-        std::size_t payloadSize = 0;
-        if (!staged.dataSize.empty()) {
-            payloadSize = static_cast<std::size_t>(
-                std::strtoull(v8::base::toUtf8(staged.dataSize).c_str(), nullptr, 10));
-        }
-        if (payloadSize == 0) {
-            const std::optional<std::u16string> text = decodePayload(staged.stored, error);
-            if (!text.has_value()) {
-                return false;
-            }
-            payloadSize = v8::base::toUtf8(*text).size();
-        }
+        // `DATASIZE` перенесённого файла — длина deflate-потока, который мы
+        // записали: по ней платформа проверяет целостность файла (ADR-0202).
         const std::size_t writeSize = staged.stored.size();
         const std::u16string dataSize = numberText(writeSize);
         if (existing != nullptr && existing->stored == staged.stored &&
