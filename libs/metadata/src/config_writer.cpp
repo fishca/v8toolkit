@@ -7343,6 +7343,16 @@ bool addFormButton(DatabaseEditor& editor, const FormButtonDraft& draft, FormWri
     if (!appendToContainer(container, kCommandBarChildCollection, buttonNode, error)) {
         return false;
     }
+    // Действие команды — процедура модуля формы: 1С создаёт заготовку
+    // `&НаКлиенте Процедура <действие>(Команда)` (замер ADR-0193).  Если такая
+    // процедура уже есть, модуль не меняется.
+    if (draft.createHandlers) {
+        v8::metadata::FormEventEdit actionEdit;
+        actionEdit.set.push_back(v8::metadata::FormEventBinding{u"Action", action});
+        if (!ensureFormHandlersInRoot(root, u"Command", actionEdit, result, error)) {
+            return false;
+        }
+    }
 
     if (!writeFormPayload(editor, stagedRows, rows, payloadIndex, root, formUuid, result, error)) {
         return false;

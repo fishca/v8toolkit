@@ -292,6 +292,9 @@ constexpr HandlerRow kHandlerRows[] = {
     {u"CalendarField", u"OnPeriodOutput", u"НаКлиенте", u"Элемент, ОформлениеПериода"},
     {u"CalendarField", u"Selection", u"НаКлиенте", u"Элемент, ВыбраннаяДата"},
     {u"CheckBoxField", u"OnChange", u"НаКлиенте", u"Элемент"},
+    // Действие команды формы (<Command><Action>) — обработчик команды, а не
+    // событие элемента: 15 042 из 15 307 в корпусе — &НаКлиенте Процедура(Команда).
+    {u"Command", u"Action", u"НаКлиенте", u"Команда"},
     {u"ExtendedTooltip", u"Click", u"НаКлиенте", u"Элемент"},
     {u"ExtendedTooltip", u"URLProcessing", u"НаКлиенте", u"Элемент, НавигационнаяСсылкаФорматированнойСтроки, СтандартнаяОбработка"},
     {u"Form", u"AfterWrite", u"НаКлиенте", u"ПараметрыЗаписи"},

@@ -1799,6 +1799,19 @@ V8_TEST(metadata_form_events_in_place) {
         std::vector<v8::metadata::FormEventBinding> events;
         v8::metadata::readFormEvents(root.children[1], &events);
         CHECK(events.empty());
+        // Модуль формы: заготовки процедур остаются — снятие обработчика
+        // процедуру не удаляет, так же поступает и Конфигуратор (ADR-0193).
+        CHECK(root.children.size() > 2);
+        if (root.children.size() > 2) {
+            CHECK(root.children[2].isString());
+            const std::u16string& module = root.children[2].scalar();
+            CHECK(module.find(u"&НаСервере\r\n"
+                              u"Процедура ПриСозданииНаСервере(Отказ, СтандартнаяОбработка)\r\n"
+                              u"\t\r\nКонецПроцедуры\r\n") != std::u16string::npos);
+            CHECK(module.find(u"&НаКлиенте\r\n"
+                              u"Процедура ПередЗаписью(Отказ, ПараметрыЗаписи)\r\n"
+                              u"\t\r\nКонецПроцедуры\r\n") != std::u16string::npos);
+        }
     }
 }
 
@@ -1830,6 +1843,12 @@ V8_TEST(metadata_add_button_to_form_without_platform) {
         button.title = u"Записать";
         button.action = u"ОбработчикЗаписи";
         CHECK(v8::metadata::addFormButton(*editor, button, &form, &error));
+        // Действие команды — процедура модуля формы: заготовка дописывается
+        // так же, как для обработчика события (замер ADR-0193).
+        CHECK_EQ(form.handlersCreated.size(), 1u);
+        if (form.handlersCreated.size() == 1u) {
+            CHECK_EQ(form.handlersCreated[0], u"ОбработчикЗаписи");
+        }
 
         // Имя элемента в форме уникально: повторная кнопка отклоняется и
         // результат отклонённой записи не затирает uuid удачной.
@@ -1857,6 +1876,7 @@ V8_TEST(metadata_add_button_to_form_without_platform) {
         std::vector<FileRecord> rows;
         CHECK(readFiles(*staged, rows, &error));
         bool button = false;
+        bool handler = false;
         for (const FileRecord& row : rows) {
             if (row.name != form.uuid + u".0") {
                 continue;
@@ -1866,8 +1886,12 @@ V8_TEST(metadata_add_button_to_form_without_platform) {
                      text.find("\"КнопкаЗаписатьКоманда\"") != std::string::npos &&
                      text.find("\"ОбработчикЗаписи\"") != std::string::npos &&
                      text.find("\"Записать\"") != std::string::npos;
+            // Модуль формы — третий элемент корня: заготовка действия команды.
+            handler = text.find("\"&НаКлиенте\r\nПроцедура ОбработчикЗаписи(Команда)") !=
+                      std::string::npos;
         }
         CHECK(button);
+        CHECK(handler);
     }
 }
 

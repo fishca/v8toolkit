@@ -11990,7 +11990,8 @@ int runFormAddButtonDb(const std::vector<std::string>& args,
     if (args.size() < 7 || paths.size() < 7) {
         printError(u"Использование: v8tool form add-button-db <база> <владелец> "
                    u"<форма> <кнопка> [--title текст] [--command команда] "
-                   u"[--action обработчик] [--group контейнер] [--apply]");
+                   u"[--action обработчик] [--group контейнер] [--no-handlers] "
+                   u"[--apply]");
         return 2;
     }
     v8::metadata::FormButtonDraft draft;
@@ -12013,6 +12014,10 @@ int runFormAddButtonDb(const std::vector<std::string>& args,
         }
         if (args[i] == "--group" && i + 1 < args.size()) {
             draft.group = v8::base::fromUtf8(args[++i]);
+            continue;
+        }
+        if (args[i] == "--no-handlers") {
+            draft.createHandlers = false;
             continue;
         }
         if (args[i] == "--apply") {
@@ -12050,6 +12055,7 @@ int runFormAddButtonDb(const std::vector<std::string>& args,
         return 1;
     }
     printField(u"UUID формы:", result.uuid);
+    printHandlersCreated(result.handlersCreated);
     printField(u"Состояние:", apply ? u"применена в CONFIG" : u"ожидает применения (CONFIGSAVE)");
     return 0;
 }
