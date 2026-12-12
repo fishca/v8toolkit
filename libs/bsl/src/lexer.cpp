@@ -71,11 +71,18 @@ bool isValidDateLiteral(std::u16string_view text) {
             return timeOk;
         }
     }
-    // ГГГГ,ММ,ДД
-    return text.size() == 10 && isAsciiDigit(text[0]) && isAsciiDigit(text[1]) &&
-           isAsciiDigit(text[2]) && isAsciiDigit(text[3]) && text[4] == u',' &&
-           isAsciiDigit(text[5]) && isAsciiDigit(text[6]) && text[7] == u',' &&
-           isAsciiDigit(text[8]) && isAsciiDigit(text[9]);
+    // ГГГГ,ММ,ДД и ГГГГ.ММ.ДД — то же правило разделителя, что и у ISO-формы.
+    if (text.size() == 10) {
+        const bool dateOk = isAsciiDigit(text[0]) && isAsciiDigit(text[1]) &&
+                            isAsciiDigit(text[2]) && isAsciiDigit(text[3]) &&
+                            (text[4] == u',' || text[4] == u'.') && isAsciiDigit(text[5]) &&
+                            isAsciiDigit(text[6]) && text[7] == text[4] &&
+                            isAsciiDigit(text[8]) && isAsciiDigit(text[9]);
+        if (dateOk) {
+            return true;
+        }
+    }
+    return false;
 }
 
 TokenKind keywordKind(const std::u16string& folded) {
@@ -153,6 +160,8 @@ TokenKind keywordKind(const std::u16string& folded) {
         {u"async", TokenKind::KwAsync},
         {u"ждать", TokenKind::KwAwait},
         {u"await", TokenKind::KwAwait},
+        {u"выполнить", TokenKind::KwExecute},
+        {u"execute", TokenKind::KwExecute},
     };
     const auto it = keywords.find(folded);
     return it == keywords.end() ? TokenKind::Identifier : it->second;
@@ -410,7 +419,8 @@ private:
                                u"Литеральная дата должна быть записана как "
                                u"'ГГГГММДД', 'ГГГГММДДЧЧММ' или 'ГГГГММДДЧЧММСС' "
                                u"(допустимы разделители: 'ГГГГ-ММ-ДД', "
-                               u"'ГГГГ,ММ,ДД', 'ГГГГ-ММ-ДДTЧЧ:ММ:СС')");
+                               u"'ГГГГ,ММ,ДД', 'ГГГГ.ММ.ДД', "
+                               u"'ГГГГ-ММ-ДДTЧЧ:ММ:СС')");
         }
         return makeToken(TokenKind::Date, textFrom(offset), std::move(value), begin);
     }
@@ -524,6 +534,8 @@ const char* tokenKindName(TokenKind kind) {
         return "KwAsync";
     case TokenKind::KwAwait:
         return "KwAwait";
+    case TokenKind::KwExecute:
+        return "KwExecute";
     case TokenKind::Plus:
         return "Plus";
     case TokenKind::Minus:

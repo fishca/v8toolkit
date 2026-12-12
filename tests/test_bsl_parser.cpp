@@ -168,6 +168,46 @@ V8_TEST(parser_concatenates_adjacent_string_literals) {
     CHECK_EQ(literal->value, u"GOST R 34.10-2001GOST R 34.11-2012");
 }
 
+V8_TEST(parser_builds_execute_statement) {
+    DiagnosticSink diagnostics;
+    const auto module = v8::bsl::parseModule(uR"BSL(
+Выполнить ИмяМетода + "(" + Параметры + ")";
+)BSL",
+                                             diagnostics);
+    CHECK(!diagnostics.hasErrors());
+    CHECK(module != nullptr);
+    CHECK_EQ(module->statements.size(), static_cast<std::size_t>(1));
+    CHECK(dynamic_cast<const v8::bsl::ExecuteStmt*>(module->statements[0].get()) != nullptr);
+}
+
+V8_TEST(parser_allows_contextual_name_in_parameters_and_loops) {
+    DiagnosticSink diagnostics;
+    const auto module = v8::bsl::parseModule(uR"(
+Процедура ПерейтиКШагуМастера(Знач Шаг)
+    Для Шаг = 1 По Отступ Цикл
+        Сообщить(Шаг);
+    КонецЦикла;
+    Для Каждого Шаг Из Структура Цикл
+        Сообщить(Шаг);
+    КонецЦикла;
+КонецПроцедуры
+)",
+                                             diagnostics);
+    CHECK(!diagnostics.hasErrors());
+    CHECK(module != nullptr);
+    const auto* procedure = dynamic_cast<const v8::bsl::ProcDecl*>(module->statements[0].get());
+    CHECK(procedure != nullptr);
+    CHECK_EQ(procedure->params.size(), static_cast<std::size_t>(1));
+    CHECK_EQ(procedure->params[0].name, u"Шаг");
+}
+
+V8_TEST(parser_accepts_dotted_date_literal) {
+    DiagnosticSink diagnostics;
+    const auto module = v8::bsl::parseModule(uR"(Дата = '0001.01.01';)", diagnostics);
+    CHECK(!diagnostics.hasErrors());
+    CHECK(module != nullptr);
+}
+
 V8_TEST(parser_builds_module) {
     DiagnosticSink diagnostics;
     const auto module = v8::bsl::parseModule(uR"(

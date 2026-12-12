@@ -137,12 +137,37 @@ private:
         case TokenKind::Identifier:
             return true;
         default:
-            return kind >= TokenKind::KwIf && kind <= TokenKind::KwAwait;
+            return kind >= TokenKind::KwIf && kind <= TokenKind::KwExecute;
         }
     }
 
     const Token& expectName(std::u16string message) {
         if (!isNameToken(current().kind)) {
+            fail(std::move(message), current());
+        }
+        return advance();
+    }
+
+    /// Имя параметра и переменной цикла: контекстные ключевые слова
+    /// зарезервированными не являются — в корпусе есть
+    /// `Процедура НастроитьФормуПоШагу(Шаг)` и `Для Шаг = 1 По Отступ Цикл`.
+    static bool isContextualNameToken(TokenKind kind) {
+        switch (kind) {
+        case TokenKind::Identifier:
+        case TokenKind::KwStep:
+        case TokenKind::KwVal:
+        case TokenKind::KwEach:
+        case TokenKind::KwIn:
+        case TokenKind::KwTo:
+        case TokenKind::KwExport:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    const Token& expectContextualName(std::u16string message) {
+        if (!isContextualNameToken(current().kind)) {
             fail(std::move(message), current());
         }
         return advance();
@@ -187,7 +212,7 @@ private:
             while (true) {
                 (void)match(TokenKind::KwVal);
                 Param param;
-                param.name = expect(TokenKind::Identifier, u"Ожидалось имя параметра").text;
+                param.name = expectContextualName(u"Ожидалось имя параметра").text;
                 if (match(TokenKind::Equals)) {
                     param.defaultValue = parseExpression();
                 }
@@ -228,6 +253,8 @@ private:
             return parseTry();
         case TokenKind::KwRaise:
             return parseRaise();
+        case TokenKind::KwExecute:
+            return parseExecute();
         case TokenKind::KwProcedure:
         case TokenKind::KwFunction:
             fail(u"Вложенные процедуры и функции не поддерживаются", current());
@@ -280,7 +307,7 @@ private:
         if (match(TokenKind::KwEach)) {
             auto statement = std::make_unique<ForEachStmt>();
             statement->variable =
-                expect(TokenKind::Identifier, u"Ожидалось имя переменной цикла").text;
+                expectContextualName(u"Ожидалось имя переменной цикла").text;
             (void)expect(TokenKind::KwIn, u"Ожидалось ключевое слово Из");
             statement->collection = parseExpression();
             (void)expect(TokenKind::KwDo, u"Ожидалось ключевое слово Цикл");
@@ -290,7 +317,7 @@ private:
         }
 
         auto statement = std::make_unique<ForStmt>();
-        statement->variable = expect(TokenKind::Identifier, u"Ожидалось имя переменной цикла").text;
+        statement->variable = expectContextualName(u"Ожидалось имя переменной цикла").text;
         (void)expect(TokenKind::Equals, u"Ожидался знак '='");
         statement->from = parseExpression();
         (void)expect(TokenKind::KwTo, u"Ожидалось ключевое слово По");
@@ -374,6 +401,16 @@ private:
                          TokenKind::KwEndTry})) {
             statement->value = parseExpression();
         }
+        consumeTerminator();
+        return finish(std::move(statement), begin);
+    }
+
+    StmtPtr parseExecute() {
+        const base::SourcePosition begin = current().span.begin;
+        advance(); // Выполнить
+
+        auto statement = std::make_unique<ExecuteStmt>();
+        statement->code = parseExpression();
         consumeTerminator();
         return finish(std::move(statement), begin);
     }

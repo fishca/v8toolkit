@@ -53,6 +53,8 @@ enum class TokenKind {
     KwAsync,
     /// `Ждать` перед выражением-обещанием.
     KwAwait,
+    /// `Выполнить` — оператор исполнения кода из строки.
+    KwExecute,
 
     Plus,
     Minus,

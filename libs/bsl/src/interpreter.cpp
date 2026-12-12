@@ -9,7 +9,9 @@
 #include <unordered_map>
 #include <utility>
 
+#include "v8/base/diagnostic.h"
 #include "v8/base/string_utils.h"
+#include "v8/bsl/parser.h"
 
 namespace v8::bsl {
 namespace {
@@ -336,6 +338,10 @@ struct Interpreter::Impl {
             executeRaise(*raiseStatement, environment);
             return;
         }
+        if (const auto* executeStatement = dynamic_cast<const ExecuteStmt*>(&statement)) {
+            executeExecute(*executeStatement, environment);
+            return;
+        }
         if (const auto* returnStatement = dynamic_cast<const ReturnStmt*>(&statement)) {
             Value value = Value::undefined();
             if (returnStatement->value != nullptr) {
@@ -428,6 +434,31 @@ struct Interpreter::Impl {
             }
             --handlerDepth;
             currentError = savedError;
+        }
+    }
+
+    /// `Выполнить <строка>;` — код из строки исполняется в текущей области
+    /// видимости, как в платформе: переменные вызывающего контекста видны и
+    /// изменяемы.
+    void executeExecute(const ExecuteStmt& statement, Environment& environment) {
+        const std::u16string text =
+            requireString(evaluate(*statement.code, environment), statement.span);
+        base::DiagnosticSink diagnostics;
+        const std::unique_ptr<Module> module = parseModule(text, diagnostics);
+        if (module == nullptr) {
+            std::u16string message = u"Выполнить: код не разобран";
+            for (const base::Diagnostic& diagnostic : diagnostics.diagnostics()) {
+                message += u"\n";
+                message += base::formatDiagnostic(diagnostic);
+            }
+            runtimeError(statement.span, std::move(message));
+        }
+        for (const StmtPtr& inner : module->statements) {
+            if (dynamic_cast<const ProcDecl*>(inner.get()) != nullptr) {
+                runtimeError(statement.span,
+                             u"Выполнить: объявления процедур внутри кода не поддерживаются");
+            }
+            executeStatement(*inner, environment);
         }
     }
 

@@ -250,6 +250,24 @@ V8_TEST(interpreter_async_procedure_runs_synchronously) {
     CHECK_EQ(output.messages.at(0), u"42");
 }
 
+V8_TEST(interpreter_execute_runs_code_from_string) {
+    const RunOutput output = runSource(uR"(
+Значение = 1;
+Выполнить "Значение = Значение + 41;";
+Сообщить(Значение);
+)");
+    CHECK(output.success);
+    CHECK_EQ(output.messages.at(0), u"42");
+}
+
+V8_TEST(interpreter_execute_reports_broken_code) {
+    const RunOutput output = runSource(uR"(
+Выполнить "Значение = ;";
+)");
+    CHECK(!output.success);
+    CHECK(output.error.find(u"Выполнить: код не разобран") != std::u16string::npos);
+}
+
 V8_TEST(interpreter_break_does_not_escape_procedure) {
     const RunOutput output = runSource(uR"(
 Процедура Ломать()
