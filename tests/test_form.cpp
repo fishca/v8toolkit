@@ -5483,3 +5483,103 @@ V8_TEST(form_xml_writes_header_and_events_together) {
     std::filesystem::remove_all(directory, removeError);
 }
 
+
+V8_TEST(form_binary_path_markers_additional_columns_totals_and_current_data) {
+    // Пути, которые двоичная форма адресует не метаданными, а самой формой:
+    // дополнительная колонка таблицы (`<AdditionalColumns>`), итог колонки
+    // (`Total<Имя>`) и поле, привязанное к текущей строке таблицы.  Выгрузка
+    // пишет их именами, двоичная запись — номером колонки, номером поля-итога
+    // и ссылкой на элемент: без подстановки имён модель расходилась в 94
+    // строках на 40 формах `Documents` УТ 11.5.22 (ADR-0219).
+    constexpr char16_t kObjectGuid[] = u"22222222-2222-2222-2222-222222222222";
+    constexpr char16_t kColumnGuid[] = u"33333333-3333-3333-3333-333333333333";
+    constexpr char16_t kNomGuid[] = u"44444444-4444-4444-4444-444444444444";
+    constexpr char16_t kCommentGuid[] = u"55555555-5555-5555-5555-555555555555";
+    constexpr char16_t kAdditionalColumnsGuid[] =
+        u"5bdad865-f2c5-434b-8041-ba4aad3b6687";
+
+    const std::u16string sectionPath =
+        u"{2,{1},{0," + std::u16string(kObjectGuid) + u"}}";
+    const std::u16string additionalEntry =
+        u"{0,{2,{1},{0," + std::u16string(kObjectGuid) + u"}},1,"
+        u"{5,1,0,\"Способ\",{1,0}}}";
+    const std::vector<std::u16string> tableChildren = {
+        // Дополнительная колонка: `{номер колонки, GUID коллекции}`.
+        fieldItem(11, u"ТоварыСпособ", 2, u"", 1, true, {},
+                  u"{3,{1},{0," + std::u16string(kObjectGuid) + u"},{" +
+                      u"1," + std::u16string(kAdditionalColumnsGuid) + u"}}"),
+        // Итог колонки: `{101000000, GUID колонки}`.
+        fieldItem(12, u"ТоварыСуммаИтог", 2, u"", 1, true, {},
+                  u"{3,{1},{0," + std::u16string(kObjectGuid) + u"},{101000000," +
+                      std::u16string(kColumnGuid) + u"}}"),
+        // Вложенный реквизит ссылочного поля: третий отрезок `{-2}` — `Code`.
+        fieldItem(13, u"ТоварыНоменклатураКод", 2, u"", 1, true, {},
+                  u"{4,{1},{0," + std::u16string(kObjectGuid) + u"},{0," +
+                      std::u16string(kNomGuid) + u"},{-2}}"),
+    };
+    const std::vector<std::u16string> items = {
+        tableItemWithPath(8, u"Товары", sectionPath, tableChildren),
+        tableItemWithPath(9, u"ТаблицаУслуг", u"{1,{4}}", {}),
+        // Поле вне таблицы, привязанное к текущей строке: ссылка на элемент 8
+        // и GUID колонки.
+        fieldItem(14, u"ТоварыКомментарийПодвал", 2, u"", 1, true, {},
+                  u"{2,{8," + std::u16string(kItemGuid) + u"},{0," +
+                      std::u16string(kCommentGuid) + u"}}"),
+        // То же у реквизита-таблицы значений: номер колонки 24 реквизита 4.
+        fieldItem(15, u"ТекущаяСуммаСНДС", 2, u"", 1, true, {},
+                  u"{2,{9," + std::u16string(kItemGuid) + u"},{24}}"),
+    };
+    const std::vector<std::u16string> attributes = {
+        valueTableAttributeEntry(4, u"ТаблицаУслуг", u"Таблица услуг",
+                                 {valueTableColumn(24, u"СуммаСНДС", u"Сумма с НДС")}),
+        additionalEntry,
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, attributes),
+                    listSection(5, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{4});
+    if (form.items.size() != 4 || form.items[0].children.size() != 3) {
+        return;
+    }
+    // До загрузки описания объекта имя дополнительной колонки уже подставлено
+    // разбором формы, номер итога помечен, реквизит элемента — именем.
+    CHECK_EQ(form.items[0].children[0].dataPath,
+             u"Объект." + std::u16string(kObjectGuid) + u".Способ");
+    CHECK_EQ(form.items[0].children[1].dataPath,
+             u"Объект." + std::u16string(kObjectGuid) + u".@33333333-3333-3333-3333-333333333333");
+    CHECK_EQ(form.items[0].children[2].dataPath,
+             u"Объект." + std::u16string(kObjectGuid) + u".44444444-4444-4444-4444-444444444444.-2");
+    CHECK_EQ(form.items[2].dataPath,
+             u"Items.Товары.CurrentData.55555555-5555-5555-5555-555555555555");
+    CHECK_EQ(form.items[3].dataPath, u"Items.ТаблицаУслуг.CurrentData.СуммаСНДС");
+
+    // Описание объекта разрешает GUID-ы: табличная часть, колонки, итог.
+    v8::form::ObjectInfo info;
+    info.kind = u"Document";
+    info.name = u"АвансовыйОтчет";
+    v8::form::ObjectAttribute goods;
+    goods.name = u"Товары";
+    goods.guid = kObjectGuid;
+    v8::form::ObjectAttribute sum;
+    sum.name = u"Сумма";
+    sum.guid = kColumnGuid;
+    v8::form::ObjectAttribute nomenclature;
+    nomenclature.name = u"Номенклатура";
+    nomenclature.guid = kNomGuid;
+    v8::form::ObjectAttribute comment;
+    comment.name = u"Комментарий";
+    comment.guid = kCommentGuid;
+    goods.columns = {sum, nomenclature, comment};
+    info.tabularSections = {goods};
+    v8::form::applyObjectInfo(info, &form);
+
+    CHECK_EQ(form.items[0].children[0].dataPath, u"Объект.Товары.Способ");
+    CHECK_EQ(form.items[0].children[1].dataPath, u"Объект.Товары.TotalСумма");
+    CHECK_EQ(form.items[0].children[2].dataPath, u"Объект.Товары.Номенклатура.Code");
+    CHECK_EQ(form.items[2].dataPath, u"Items.Товары.CurrentData.Комментарий");
+    CHECK_EQ(form.items[3].dataPath, u"Items.ТаблицаУслуг.CurrentData.СуммаСНДС");
+}

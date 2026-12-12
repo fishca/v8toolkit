@@ -176,6 +176,49 @@ void applyListColumn(const ObjectInfo& info, Item* item, std::u16string_view lis
     }
 }
 
+/// Приставка отрезка итога колонки табличной части: двоичная запись ставит
+/// перед номером поля-итога `101000000`, и разбор формы помечает такой
+/// отрезок `@` (`Объект.Товары.@<GUID колонки>`).  Выгрузка пишет итог как
+/// `Total<Имя колонки>` — `Объект.Товары.TotalСуммаПоДокументу` (ADR-0219).
+constexpr std::u16string_view kTotalSegmentMark = u"@";
+
+/// Вложенный реквизит ссылочного поля (`Объект.Услуги.Номенклатура.Code`):
+/// стандартный реквизит записан номером (`{-2}` — `Code`, `{-3}` —
+/// `Description`), обычный — GUID-ом.  Имя обычного реквизита в метаданных
+/// объекта не лежит (это реквизит другого объекта), но его знает имя элемента
+/// формы: у поля внутри таблицы оно склеено из имени таблицы, колонки и
+/// реквизита — `Услуги` + `Номенклатура` + `ЕдиницаИзмерения`.  Замер формы
+/// «АктВыполненныхРабот» УТ 11.5.22 (ADR-0219).
+std::u16string nestedSegmentName(const std::u16string& itemName,
+                                 const std::u16string& columnName,
+                                 std::u16string_view segment) {
+    if (segment == u"-2") {
+        return u"Code";
+    }
+    if (segment == u"-3") {
+        return u"Description";
+    }
+    if (segment.size() == 36 && segment.find(u'-') != std::u16string_view::npos &&
+        !columnName.empty()) {
+        const std::u16string foldedItem = v8::base::foldCase(itemName);
+        const std::u16string foldedColumn = v8::base::foldCase(columnName);
+        const std::size_t found = foldedItem.find(foldedColumn);
+        if (found != std::u16string::npos) {
+            const std::u16string tail = itemName.substr(found + columnName.size());
+            if (tail == u"Код") {
+                return u"Code";
+            }
+            if (tail == u"Наименование") {
+                return u"Description";
+            }
+            if (!tail.empty()) {
+                return tail;
+            }
+        }
+    }
+    return std::u16string(segment);
+}
+
 /// Путь к данным поля объекта: двоичная запись адресует реквизиты UUID
 /// (`Объект.c88d49ac-…`), стандартные реквизиты — номерами (`Объект.Code`,
 /// `Объект.Description`, `-2` у колонки табличной части), а выгрузка пишет
@@ -203,7 +246,7 @@ void applyObjectPathNames(const ObjectInfo& info, Item* item) {
         }
         start = dot + 1;
     }
-    if (segments.empty() || segments.size() > 2) {
+    if (segments.empty() || segments.size() > 3) {
         return;
     }
     const bool document = v8::base::equalsIgnoreCase(info.kind, u"Document") ||
@@ -261,25 +304,73 @@ void applyObjectPathNames(const ObjectInfo& info, Item* item) {
         }
         return;
     }
-    // Два отрезка — табличная часть и её колонка.
+    // Два и три отрезка — табличная часть, её колонка и вложенный реквизит
+    // ссылочного поля (`Объект.Услуги.Номенклатура.Code`).  Отрезок итога
+    // колонки разбор формы помечает приставкой `@`: у него номер поля
+    // `101000000`, а выгрузка пишет `Total<Имя колонки>` (ADR-0219).
+    const bool total = segments[1].starts_with(kTotalSegmentMark);
+    const std::u16string_view columnKey =
+        total ? std::u16string_view(segments[1]).substr(kTotalSegmentMark.size())
+              : segments[1];
     const ObjectAttribute* section = findAttribute(info.tabularSections, segments[0]);
     if (section == nullptr) {
         return;
     }
-    if (segments[1] == u"-2") {
-        item->dataPath = u"Объект." + section->name + u".LineNumber";
+    std::u16string columnName;
+    if (const ObjectAttribute* column = findAttribute(section->columns, columnKey)) {
+        columnName = column->name;
+    } else if (columnKey == u"-2") {
+        columnName = u"LineNumber";
+    } else {
+        columnName = std::u16string(columnKey);
+    }
+    std::u16string path = u"Объект." + section->name + u".";
+    if (total) {
+        path += u"Total";
+    }
+    path += columnName;
+    if (segments.size() == 3) {
+        path += u"." + nestedSegmentName(item->name, columnName, segments[2]);
+    }
+    item->dataPath = std::move(path);
+}
+
+/// Поле, привязанное к текущей строке таблицы: выгрузка пишет
+/// `Items.<таблица>.CurrentData.<поле>`, двоичная запись — GUID колонки
+/// (`{2,{номер элемента,GUID коллекции},{0,guid}}`).  Имя колонки берётся из
+/// описания объекта; у таблицы-реквизита формы его подставляет разбор формы.
+/// Подписи и вида значения здесь не добавляется: у выгрузки такой путь их
+/// тоже не даёт (ADR-0219).
+void applyCurrentDataPathNames(const ObjectInfo& info, Item* item) {
+    constexpr std::u16string_view marker = u".CurrentData.";
+    const std::size_t found = item->dataPath.rfind(marker);
+    if (found == std::u16string::npos) {
         return;
     }
-    item->dataPath = u"Объект." + section->name + u".";
-    if (const ObjectAttribute* column = findAttribute(section->columns, segments[1])) {
-        item->dataPath += column->name;
-    } else {
-        item->dataPath += std::u16string(segments[1]);
+    const std::u16string_view field =
+        std::u16string_view(item->dataPath).substr(found + marker.size());
+    if (field.empty() || field.find(u'.') != std::u16string_view::npos) {
+        return;
+    }
+    if (const ObjectAttribute* attribute = findAttribute(info.attributes, field)) {
+        item->dataPath =
+            item->dataPath.substr(0, found + marker.size()) + attribute->name;
+        return;
+    }
+    for (const ObjectAttribute& table : info.tabularSections) {
+        const ObjectAttribute* column = findAttribute(table.columns, field);
+        if (column == nullptr || column->name.empty()) {
+            continue;
+        }
+        item->dataPath =
+            item->dataPath.substr(0, found + marker.size()) + column->name;
+        return;
     }
 }
 
 void applyItem(const ObjectInfo& info, Item* item, std::u16string_view listRoot) {
     applyListColumn(info, item, listRoot);
+    applyCurrentDataPathNames(info, item);
     const std::u16string path = item->dataPath;
     if (!path.empty()) {
         const std::size_t firstDot = path.find(u'.');

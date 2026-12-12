@@ -14,10 +14,13 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -1326,6 +1329,28 @@ void readElementAlignment(const TextNode& node, Item* item) {
     }
 }
 
+/// GUID коллекции дополнительных колонок таблицы формы.  Вычисляемые
+/// колонки таблицы (`<AdditionalColumns table="Объект.Услуги">`) объявлены в
+/// самой форме, а не в метаданных, поэтому путь адресует их парой
+/// `{номер колонки, GUID коллекции}`: номер — это `<Column id>`, имя —
+/// `<Column name>`.  Замер двух форм УТ 11.5.22 («АвансовыйОтчет»,
+/// «АктВыполненныхРабот»): у всех таких ссылок GUID один и тот же (ADR-0219).
+constexpr std::u16string_view kAdditionalColumnsGuid =
+    u"5bdad865-f2c5-434b-8041-ba4aad3b6687";
+
+/// Номер поля-итога в записи пути: `{101000000, GUID колонки}` — выгрузка
+/// пишет такую колонку как `Total<Имя колонки>` (`Объект.Товары.TotalСумма`,
+/// `Объект.Товары.TotalСуммаПоДокументу`).
+constexpr std::u16string_view kTotalSegmentCode = u"101000000";
+
+/// Приставка отрезка дополнительной колонки: `Объект.<ТЧ>.#<номер>` до
+/// подстановки имени в `resolvePathMarkers`.
+constexpr std::u16string_view kAdditionalColumnMark = u"#";
+
+/// Приставка отрезка итога колонки: `Объект.<ТЧ>.@<GUID колонки>` до
+/// подстановки имени в `applyObjectInfo`.
+constexpr std::u16string_view kTotalSegmentMark = u"@";
+
 /// Имя одного отрезка двоичного пути: `{0,guid}` — реквизит объекта по UUID,
 /// `{1,0,guid}` — вложенный реквизит, `{-2}` — стандартный реквизит (номер
 /// строки табличной части), `{12}` — номер реквизита формы.  Пустая строка —
@@ -1335,7 +1360,19 @@ std::u16string pathSegmentName(const TextNode& record) {
         return {};
     }
     const std::u16string first = record.children[0].scalar();
-    if (first == u"0" && record.children.size() > 1 && record.children[1].isGuid()) {
+    // `{номер, guid}` — ссылка на реквизит метаданных.  Номер бывает не только
+    // 0: у колонок одной таблицы формы «АвансовыйОтчет» УТ 11.5.22 встретились
+    // 0, 1, 2, 4, 5, 6 — это вид реквизита в записи, а не часть имени.  Пара с
+    // GUID коллекции дополнительных колонок значением GUID не является: имя
+    // такой колонки лежит в самой форме (`resolvePathMarkers`), поэтому
+    // отрезок помечается номером колонки (ADR-0219).
+    if (record.children.size() == 2 && record.children[1].isGuid()) {
+        if (record.children[1].scalar() == kAdditionalColumnsGuid) {
+            return std::u16string(kAdditionalColumnMark) + first;
+        }
+        if (first == kTotalSegmentCode) {
+            return std::u16string(kTotalSegmentMark) + record.children[1].scalar();
+        }
         return record.children[1].scalar();
     }
     if (first == u"1" && record.children.size() > 2 && record.children[2].isGuid()) {
@@ -1343,6 +1380,12 @@ std::u16string pathSegmentName(const TextNode& record) {
     }
     if (first.starts_with(u'-') && record.children.size() == 1) {
         return first;
+    }
+    // `{номер}` — колонка реквизита-таблицы значений: имя колонки знает
+    // реквизит формы (`Items.<таблица>.CurrentData.#<номер>`), поэтому отрезок
+    // помечается номером и собирается в `resolvePathMarkers` (ADR-0219).
+    if (record.children.size() == 1 && record.children[0].isInteger()) {
+        return std::u16string(kAdditionalColumnMark) + first;
     }
     return {};
 }
@@ -1357,6 +1400,23 @@ std::u16string binaryDataPath(const TextNode& node) {
         if (!leaf.isList() || leaf.children.empty()) {
             return {};
         }
+        // Поле, привязанное к текущей строке таблицы:
+        // `{2,{номер элемента,GUID коллекции},{поле}}` — выгрузка пишет его
+        // `Items.<таблица>.CurrentData.<поле>`.  Номер элемента заменяется
+        // именем в `resolvePathMarkers`, номер колонки реквизита-таблицы
+        // значений — там же, имя поля по GUID — при загрузке описания объекта
+        // (`applyObjectInfo`, ADR-0219).
+        const TextNode& source = node.children[1];
+        if (source.isList() && source.children.size() == 2 &&
+            source.children[0].isInteger() && source.children[1].isGuid()) {
+            const std::u16string field = pathSegmentName(leaf);
+            if (field.empty()) {
+                return {};
+            }
+            return u"Items.#" +
+                   integerText(toInt(source.children[0].toInteger())) +
+                   u".CurrentData." + field;
+        }
         const std::u16string first = leaf.children[0].scalar();
         if (first == u"-2") {
             return u"Объект.Code";
@@ -1364,19 +1424,35 @@ std::u16string binaryDataPath(const TextNode& node) {
         if (first == u"-3") {
             return u"Объект.Description";
         }
+        // `{номер}` — поле реквизита формы или колонка таблицы значений: путь
+        // собирается из номера позже (`linkDynamicListColumns`), поэтому
+        // разбор пути оставляет его пустым и заполняет `parsePathIds`.
+        if (leaf.children.size() == 1 && leaf.children[0].isInteger()) {
+            return {};
+        }
         const std::u16string segment = pathSegmentName(leaf);
         return segment.empty() ? std::u16string() : u"Объект." + segment;
     }
-    // Три отрезка — поле табличной части документа: `{3,{1},{0,guid ТЧ},
-    // {0,guid колонки}}`, у стандартной колонки последний отрезок `{-2}`
-    // (номер строки).  Метрика снята по форме «АвансовыйОтчет» УТ 11.5.
-    if (kind == u"3" && node.children.size() > 3) {
+    // Отрезки табличной части: `{3,{1},{0,guid ТЧ},{поле колонки}}` — два
+    // отрезка, `{4,{1},{0,guid ТЧ},{0,guid колонки},{вложенный реквизит}}` —
+    // три (поле ссылочного реквизита: `Объект.Услуги.Номенклатура.Code`).
+    // У стандартной колонки поле — `{-2}` (номер строки).  Метрика снята по
+    // формам «АвансовыйОтчет» и «АктВыполненныхРабот» УТ 11.5.22.
+    if ((kind == u"3" || kind == u"4") && node.children.size() > 3) {
         const std::u16string section = pathSegmentName(node.children[2]);
         const std::u16string column = pathSegmentName(node.children[3]);
         if (section.empty() || column.empty()) {
             return {};
         }
-        return u"Объект." + section + u"." + column;
+        std::u16string path = u"Объект." + section + u"." + column;
+        if (kind == u"4" && node.children.size() > 4) {
+            const std::u16string nested = pathSegmentName(node.children[4]);
+            if (nested.empty()) {
+                return {};
+            }
+            path += u"." + nested;
+        }
+        return path;
     }
     return {};
 }
@@ -2335,6 +2411,172 @@ void linkDynamicListColumns(const Form& form, std::vector<Item>* items) {
     }
 }
 
+// ------------------------------------- пути данных по ссылкам формы ----
+/// Десятичное число из отрезка пути: `#12` даёт 12, всё прочее — -1.
+int parseDecimal(std::u16string_view text) {
+    if (text.empty()) {
+        return -1;
+    }
+    int value = 0;
+    for (const char16_t ch : text) {
+        if (ch < u'0' || ch > u'9') {
+            return -1;
+        }
+        value = value * 10 + static_cast<int>(ch - u'0');
+        if (value > 1000000000) {
+            return -1;
+        }
+    }
+    return value;
+}
+
+/// Дополнительные колонки таблиц формы — вычисляемые колонки, объявленные в
+/// самой форме (`<AdditionalColumns table="Объект.Услуги">`), а не в
+/// метаданных.  В разделе реквизитов они лежат группами
+/// `{0,{2,{1},{0,guid ТЧ}},<число>,{5,<номер>,0,"<имя>",…}×N}`, а поле
+/// ссылается на такую колонку парой `{номер, GUID коллекции}`.  Имя
+/// собирается здесь: таблица ключей — GUID табличной части, затем номер
+/// колонки (ADR-0219).
+void collectAdditionalColumns(
+    const TextNode& node,
+    std::map<std::u16string, std::map<int, std::u16string>>* out) {
+    if (!node.isList()) {
+        return;
+    }
+    const TextNode* table = node.child(1);
+    const int count = integerChild(node, 2);
+    if (integerChild(node, 0) == 0 && count > 0 && count <= 1024 &&
+        table != nullptr && table->isList() && table->children.size() == 3 &&
+        node.children.size() >= 3 + static_cast<std::size_t>(count)) {
+        std::u16string section;
+        const TextNode* kind = table->child(0);
+        const TextNode* segment = table->child(2);
+        if (kind != nullptr && kind->isInteger() && toInt(kind->toInteger()) == 2 &&
+            segment != nullptr && segment->isList() && segment->children.size() == 2 &&
+            segment->child(1) != nullptr && segment->child(1)->isGuid()) {
+            section = segment->child(1)->scalar();
+        }
+        if (!section.empty()) {
+            std::map<int, std::u16string>& columns = (*out)[section];
+            for (int index = 0; index < count; ++index) {
+                const TextNode* column = node.child(3 + static_cast<std::size_t>(index));
+                if (column == nullptr || !column->isList() ||
+                    column->children.size() < 4) {
+                    continue;
+                }
+                const int id = integerChild(*column, 1);
+                const TextNode* name = column->child(3);
+                if (id < 0 || name == nullptr || !name->isScalar()) {
+                    continue;
+                }
+                columns[id] = name->scalar();
+            }
+        }
+    }
+    for (const TextNode& child : node.children) {
+        collectAdditionalColumns(child, out);
+    }
+}
+
+/// Номера элементов формы: на них ссылаются пути, привязанные к текущей
+/// строке таблицы (`Items.#<номер>.CurrentData.<поле>`).  Номера уникальны
+/// только внутри коллекции: у служебных записей (контекстное меню, подсказка)
+/// свои коллекции со своими номерами, поэтому в таблицу попадают только
+/// таблицы — «текущие данные» есть лишь у них, и только у них имя непустое.
+void collectItemIds(const std::vector<Item>& items,
+                    std::unordered_map<int, const Item*>* out) {
+    for (const Item& item : items) {
+        if (item.binaryId >= 0 && item.type == ItemType::Table &&
+            !item.name.empty()) {
+            (*out)[item.binaryId] = &item;
+        }
+        collectItemIds(item.children, out);
+    }
+}
+
+/// Подстановка имён по ссылкам самой формы: номер элемента в
+/// `Items.#<номер>.CurrentData.<поле>` заменяется именем таблицы, номер
+/// колонки реквизита-таблицы значений — её именем, а номер дополнительной
+/// колонки в `Объект.<ТЧ>.#<номер>` — именем колонки.  Имена реквизитов
+/// метаданных по GUID подставляет `applyObjectInfo` — разбор формы от
+/// метаданных не зависит (ADR-0219).
+void resolvePathMarkers(const Form& form, std::vector<Item>* items,
+                        const std::unordered_map<int, const Item*>& itemsById,
+                        const std::map<std::u16string, std::map<int, std::u16string>>&
+                            additionalColumns) {
+    constexpr std::u16string_view itemsMark = u"Items.#";
+    constexpr std::u16string_view currentData = u"CurrentData.";
+    for (Item& item : *items) {
+        std::u16string& path = item.dataPath;
+        if (path.starts_with(itemsMark)) {
+            const std::size_t dot = path.find(u'.', itemsMark.size());
+            const int itemId = dot == std::u16string::npos
+                                   ? -1
+                                   : parseDecimal(std::u16string_view(path).substr(
+                                         itemsMark.size(), dot - itemsMark.size()));
+            const std::u16string_view rest =
+                dot == std::u16string::npos
+                    ? std::u16string_view()
+                    : std::u16string_view(path).substr(dot + 1);
+            const auto found = itemsById.find(itemId);
+            if (found == itemsById.end() || !rest.starts_with(currentData)) {
+                path.clear();
+            } else {
+                const Item* table = found->second;
+                const std::u16string_view field = rest.substr(currentData.size());
+                if (!field.empty() && field[0] == u'#') {
+                    std::u16string columnName;
+                    const Attribute* attribute = nullptr;
+                    for (const Attribute& candidate : form.attributes) {
+                        const bool matches =
+                            table->attributeId >= 0
+                                ? candidate.id == table->attributeId
+                                : v8::base::equalsIgnoreCase(candidate.name, table->name);
+                        if (matches) {
+                            attribute = &candidate;
+                            break;
+                        }
+                    }
+                    if (attribute != nullptr) {
+                        const int columnId = parseDecimal(field.substr(1));
+                        for (const Attribute& column : attribute->columns) {
+                            if (column.id == columnId) {
+                                columnName = column.name;
+                                break;
+                            }
+                        }
+                    }
+                    if (columnName.empty()) {
+                        path.clear();
+                    } else {
+                        path = u"Items." + table->name + u".CurrentData." + columnName;
+                    }
+                } else {
+                    path = u"Items." + table->name + u".CurrentData." +
+                           std::u16string(field);
+                }
+            }
+        } else if (path.starts_with(u"Объект.")) {
+            const std::size_t lastDot = path.rfind(u'.');
+            const std::u16string_view segment =
+                lastDot == std::u16string::npos
+                    ? std::u16string_view()
+                    : std::u16string_view(path).substr(lastDot + 1);
+            if (segment.size() > 1 && segment[0] == u'#') {
+                const auto section = additionalColumns.find(path.substr(7, lastDot - 7));
+                if (section != additionalColumns.end()) {
+                    const auto column =
+                        section->second.find(parseDecimal(segment.substr(1)));
+                    if (column != section->second.end()) {
+                        path = path.substr(0, lastDot + 1) + column->second;
+                    }
+                }
+            }
+        }
+        resolvePathMarkers(form, &item.children, itemsById, additionalColumns);
+    }
+}
+
 // ------------------------------------------------ команды кнопок ----
 /// Имя стандартной команды платформы → вид, которым её адресует выгрузка
 /// (`Form.StandardCommand.<вид>`).  Двоичная форма отдельного поля не пишет:
@@ -2930,6 +3172,18 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
     // Колонки динамического списка адресуются номером, а не путём: без пути
     // раскладка не подпишет их и не отбросит элемент без поля списка.
     linkDynamicListColumns(*form, &form->items);
+    // Пути, привязанные к элементам и колонкам самой формы: номер элемента в
+    // `Items.#<номер>.CurrentData.<поле>` и номер дополнительной колонки в
+    // `Объект.<ТЧ>.#<номер>` заменяются именами (ADR-0219).
+    {
+        std::map<std::u16string, std::map<int, std::u16string>> additionalColumns;
+        if (const TextNode* attributes = root.child(3)) {
+            collectAdditionalColumns(*attributes, &additionalColumns);
+        }
+        std::unordered_map<int, const Item*> itemsById;
+        collectItemIds(form->items, &itemsById);
+        resolvePathMarkers(*form, &form->items, itemsById, additionalColumns);
+    }
     // Подписи полей и заголовки колонок таблиц значений берутся из реквизитов
     // формы — их записи прочитаны выше.
     applyFormAttributesToItems(*form, &form->items, false);
