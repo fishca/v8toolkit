@@ -550,8 +550,14 @@ bool looksLikeForm(std::span<const std::uint8_t> payload);
 /// Parses the payload of the form element (`<guid>.0` of the configuration
 /// container or of the `CONFIG` table).  Returns false and fills `error` when
 /// the data is not a managed form.
+///
+/// `objectKind` — вид владельца формы (`Document`, `Catalog`, …).  Двоичная
+/// запись адресует стандартные реквизиты отрицательными кодами, и имя зависит
+/// от вида: у документа `-5` — `Ref`, у справочника — `Owner`.  Без вида
+/// отрезок пути остаётся кодом (ADR-0226).
 bool parseForm(std::span<const std::uint8_t> payload, Form* form,
-               std::u16string* error = nullptr);
+               std::u16string* error = nullptr,
+               std::u16string_view objectKind = std::u16string_view());
 
 /// Разбирает XML-выгрузку управляемой формы (`Ext/Form.xml`) в ту же модель,
 /// что и двоичная форма.  Так просмотрщик и будущий конструктор работают с

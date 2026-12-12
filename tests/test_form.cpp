@@ -315,11 +315,73 @@ std::u16string buttonItemFlags(int id, std::u16string_view name,
     return joinSlots(fields);
 }
 
+/// Кнопка панели со своим путём к данным: поле 4 записи (`.9`) — тот же путь,
+/// что у поля (`.11`): `{2,{1},{-5}}` — `Объект.Ref` у документа, а
+/// `{2,{номер элемента,GUID},{номер колонки}}` — поле текущей строки таблицы
+/// (ADR-0226).
+std::u16string buttonItemWithPath(int id, std::u16string_view name,
+                                  std::u16string_view path) {
+    std::vector<std::u16string> fields(52, u"0");
+    fields[0] = u"31";
+    fields[1] = itemRef(id);
+    fields[5] = std::u16string(name);
+    fields[6] = localized(u"");
+    fields[8] = u"{0," + std::u16string(kItemGuid) + u"}";
+    fields[9] = std::u16string(path);
+    fields[10] = u"3";
+    return joinSlots(fields);
+}
+
+/// Группа с детьми: после счётчика детей (поле 21) идут пары «GUID коллекции +
+/// запись ребёнка», а за ними хвост записи, первое поле которого — видимость.
+/// Поэтому видимость стоит на `22 + 2·count`, а не на постоянном месте
+/// (замер 1228 форм `Documents` УТ 11.5.22, ADR-0226).
+std::u16string groupItemWithChildren(int id, std::u16string_view name, int groupKind,
+                                     std::u16string_view title,
+                                     const std::vector<std::u16string>& children,
+                                     bool visible, std::u16string_view layout = {}) {
+    std::vector<std::u16string> fields(22, u"0");
+    fields[0] = u"22";
+    fields[1] = itemRef(id);
+    fields[5] = number(groupKind);
+    fields[6] = std::u16string(name);
+    fields[7] = localized(title);
+    fields[8] = localized(u"");
+    if (!layout.empty()) {
+        fields[20] = std::u16string(layout);
+    }
+    fields[21] = number(static_cast<int>(children.size()));
+    for (const std::u16string& child : children) {
+        fields.push_back(std::u16string(kItemGuid));
+        fields.push_back(child);
+    }
+    // Хвост: видимость, представление подсказки (0 — не задано), блоки стиля.
+    fields.push_back(visible ? u"1" : u"0");
+    fields.push_back(u"0");
+    fields.push_back(u"1");
+    fields.push_back(u"0");
+    fields.push_back(u"0");
+    fields.push_back(u"3");
+    fields.push_back(u"3");
+    fields.push_back(u"0");
+    return joinSlots(fields);
+}
+
+/// Группа колонок: её блок расположения начинается с кода 2, показ заголовка —
+/// третье поле блока (`<ShowTitle>false</ShowTitle>` даёт 0).  Блоки других
+/// видов начинаются с 18/23/28/29, поэтому общий поиск узла макета группу
+/// колонок не находил (ADR-0226).
+std::u16string columnGroupItem(int id, std::u16string_view name,
+                               std::u16string_view title, bool showTitle,
+                               const std::vector<std::u16string>& children) {
+    const std::u16string layout = u"{2,2," + number(showTitle ? 1 : 0) + u",0,3}";
+    return groupItemWithChildren(id, name, 2, title, children, true, layout);
+}
+
 /// Декорация-надпись: запись `{12, {номер, GUID}, 0, 0, 0, 0, "<имя>",
 /// <заголовок>, <подсказка>, 1, …}`; видимость — поле 21 (ADR-0224).
 std::u16string labelDecorationItem(int id, std::u16string_view name,
-                                   std::u16string_view title, bool visible) {
-    std::vector<std::u16string> fields(36, u"0");
+                                   std::u16string_view title, bool visible) {    std::vector<std::u16string> fields(36, u"0");
     fields[0] = u"12";
     fields[1] = itemRef(id);
     fields[5] = u"0";
@@ -1338,6 +1400,196 @@ V8_TEST(form_binary_hidden_button_and_decoration) {
     CHECK_EQ(form.items[1].title, u"Счет списания:");
     CHECK(form.items[2].visible);
     CHECK_EQ(form.items[2].title, u"Склад:");
+}
+
+V8_TEST(form_binary_button_command_parameter_path) {
+    // Параметр выполнения команды — то, что выгрузка пишет у кнопки тегом
+    // `<DataPath>`, — лежит в поле 4 записи кнопки (`.9`): у документа
+    // `{2,{1},{-5}}` значит «Объект.Ref», `{2,{1},{-8}}` — «Объект.RegisterRecords».
+    // Пока поле не читалось, у общей команды конфигурации путь терялся, и
+    // модель двоичной формы расходилась с выгрузкой в кнопках 40 форм (ADR-0226).
+    const std::vector<std::u16string> barChildren = {
+        buttonItemWithPath(1, u"ФормаОбщаяКомандаОбмен", u"{2,{1},{-5}}"),
+        buttonItemWithPath(2, u"ФормаЗаписать", u""),
+        buttonItemWithPath(3, u"ФормаОбщаяКомандаДвижения", u"{2,{1},{-8}}"),
+    };
+    const std::vector<std::u16string> items = {
+        groupItem(-1, u"ФормаКоманднаяПанель", 9, u"", barChildren),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(5, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error, u"Document"));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{1});
+    if (form.items.empty() || form.items[0].children.size() != 3) {
+        return;
+    }
+    const v8::form::Item& bar = form.items[0];
+    CHECK_EQ(bar.children[0].dataPath, u"Объект.Ref");
+    CHECK_EQ(bar.children[2].dataPath, u"Объект.RegisterRecords");
+    // Кнопка без параметра: поле 4 равно нулю, пути нет.
+    CHECK(bar.children[1].dataPath.empty());
+}
+
+V8_TEST(form_binary_standard_attribute_code_by_object_kind) {
+    // Отрицательный код отрезка пути считает позицию стандартного реквизита в
+    // списке вида объекта, поэтому одно и то же число у документа и
+    // справочника значит разное: `-5` — ссылка у документа и владелец у
+    // справочника, `-8` — движения у документа и ссылка у справочника.  Вид
+    // передаёт вызывающий (`parseForm`), и без него отрезок остаётся кодом:
+    // подставить чужое имя хуже, чем показать код (ADR-0226).
+    const std::vector<std::u16string> barChildren = {
+        buttonItemWithPath(1, u"Первое", u"{2,{1},{-5}}"),
+        buttonItemWithPath(2, u"Второе", u"{2,{1},{-8}}"),
+    };
+    const std::vector<std::u16string> items = {
+        groupItem(-1, u"ФормаКоманднаяПанель", 9, u"", barChildren),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(5, {}));
+    const auto paths = [&payload](std::u16string_view kind) {
+        v8::form::Form form;
+        std::u16string error;
+        std::vector<std::u16string> result;
+        if (!v8::form::parseForm(utf8Bytes(payload), &form, &error, kind)) {
+            return result;
+        }
+        if (form.items.empty() || form.items[0].children.size() != 2) {
+            return result;
+        }
+        for (const v8::form::Item& button : form.items[0].children) {
+            result.push_back(button.dataPath);
+        }
+        return result;
+    };
+    // Документ: `-5` — ссылка, `-8` — движения.
+    const std::vector<std::u16string> document = paths(u"Document");
+    CHECK_EQ(document.size(), std::size_t{2});
+    if (document.size() == 2) {
+        CHECK_EQ(document[0], u"Объект.Ref");
+        CHECK_EQ(document[1], u"Объект.RegisterRecords");
+    }
+    // Справочник: `-5` — владелец, `-8` — ссылка.
+    const std::vector<std::u16string> catalog = paths(u"Catalog");
+    CHECK_EQ(catalog.size(), std::size_t{2});
+    if (catalog.size() == 2) {
+        CHECK_EQ(catalog[0], u"Объект.Owner");
+        CHECK_EQ(catalog[1], u"Объект.Ref");
+    }
+    // Вид не передан — код остаётся кодом.
+    const std::vector<std::u16string> unknown = paths({});
+    CHECK_EQ(unknown.size(), std::size_t{2});
+    if (unknown.size() == 2) {
+        CHECK_EQ(unknown[0], u"Объект.-5");
+        CHECK_EQ(unknown[1], u"Объект.-8");
+    }
+}
+
+V8_TEST(form_binary_button_parameter_path_in_table) {
+    // Кнопка в панели таблицы адресует поле текущей строки той же записью, что
+    // и поле: `{2,{номер элемента,GUID коллекции},{номер колонки}}`.  Путь
+    // разрешается в `Items.<таблица>.CurrentData.<колонка>` проходом по
+    // элементам формы — так же, как у поля (ADR-0226).
+    const std::vector<std::u16string> barChildren = {
+        buttonItemWithPath(5, u"ТаблицаОбщаяКомандаОтправить",
+                           u"{2,{1," + std::u16string(kItemGuid) + u"},{4}}"),
+    };
+    const std::vector<std::u16string> tableChildren = {
+        groupItem(-1, u"ТаблицаКоманднаяПанель", 9, u"", barChildren),
+    };
+    const std::vector<std::u16string> columns = {
+        valueTableColumn(4, u"Сумма", u"Сумма"),
+    };
+    const std::vector<std::u16string> items = {
+        tableItemWithPath(1, u"Итоги", u"{1,{1}}", tableChildren),
+    };
+    const std::vector<std::u16string> attributes = {
+        valueTableAttributeEntry(1, u"Итоги", u"Итоги по валютам", columns),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, attributes),
+                    listSection(5, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{1});
+    if (form.items.empty() || form.items[0].children.empty() ||
+        form.items[0].children[0].children.size() != 1) {
+        return;
+    }
+    const v8::form::Item& button = form.items[0].children[0].children[0];
+    CHECK_EQ(button.dataPath, u"Items.Итоги.CurrentData.Сумма");
+}
+
+V8_TEST(form_binary_group_visibility_after_child_pairs) {
+    // Видимость группы стоит перед представлением подсказки, на `22 + 2·count`:
+    // после счётчика детей идут пары «GUID коллекции + запись ребёнка», поэтому
+    // положение зависит от их числа.  Замер 1228 форм `Documents` УТ 11.5.22:
+    // у 343 групп со `<Visible>false</Visible>` поле 0, у видимых 1 — у
+    // подменю, группы кнопок, обычной группы, страниц, страницы, группы
+    // колонок, командной панели и контекстного меню (ADR-0226).
+    const std::vector<std::u16string> children = {
+        buttonItem(5, u"Кнопка1", u"Одна"),
+        buttonItem(6, u"Кнопка2", u"Две"),
+        buttonItem(7, u"Кнопка3", u"Три"),
+    };
+    const std::vector<std::u16string> items = {
+        groupItemWithChildren(-1, u"ФормаКоманднаяПанель", 9, u"", {}, false),
+        groupItemWithChildren(2, u"ГруппаСкрытая", 5, u"Скрытая", children, false),
+        groupItemWithChildren(3, u"ГруппаВидимая", 5, u"Видимая", children, true),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(5, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{3});
+    if (form.items.size() != 3) {
+        return;
+    }
+    // Пустой контейнер: видимость — двадцать третье поле записи.
+    CHECK(!form.items[0].visible);
+    // Дети: три пары сдвигают хвост на шесть полей.
+    CHECK(!form.items[1].visible);
+    CHECK(form.items[2].visible);
+    CHECK_EQ(form.items[1].children.size(), std::size_t{3});
+}
+
+V8_TEST(form_binary_column_group_show_title) {
+    // У группы колонок свой блок расположения — `.20` с кодом 2, а показ
+    // заголовка в нём третье поле.  Общий поиск узла макета ищет коды
+    // 18/23/28/29 и группу колонок не находил, поэтому `<ShowTitle>false</ShowTitle>`
+    // не читался и заголовок всегда считался показанным.  Замер 27 групп
+    // колонок УТ 11.5.22: 12 без заголовка дали 0, 15 с заголовком — 1
+    // (ADR-0226).
+    const std::vector<std::u16string> columns = {
+        fieldItem(5, u"ТоварыСумма", 2, u"Сумма", 0, true, {}, u"{2,{1},{4}}"),
+    };
+    const std::vector<std::u16string> items = {
+        columnGroupItem(2, u"ТоварыГруппаЕдиница", u"Единица измерения", false, columns),
+        columnGroupItem(3, u"ТоварыГруппаСумма", u"Сумма", true, columns),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(5, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{2});
+    if (form.items.size() != 2) {
+        return;
+    }
+    CHECK_EQ(form.items[0].groupKind, 2);
+    CHECK(!form.items[0].showTitle);
+    CHECK(form.items[1].showTitle);
 }
 
 V8_TEST(form_binary_value_table_column_paths_through_column_group) {

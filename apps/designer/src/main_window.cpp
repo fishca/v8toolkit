@@ -10647,7 +10647,13 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
     }
     v8::form::Form form;
     std::u16string error;
-    if (!v8::form::parseForm(payload, &form, &error)) {
+    // Вид владельца нужен разбору путей к данным: стандартные реквизиты в
+    // двоичной записи адресованы отрицательными кодами, и имя кода зависит от
+    // вида объекта (`-5` у документа — ссылка, у справочника — владелец).
+    const std::u16string_view objectKind =
+        objectInfo != nullptr ? std::u16string_view(objectInfo->kind)
+                              : std::u16string_view();
+    if (!v8::form::parseForm(payload, &form, &error, objectKind)) {
         QString hint;
         if (!v8::form::looksLikeForm(payload)) {
             hint = QStringLiteral("\nДанные не похожи на управляемую форму: возможно, это "

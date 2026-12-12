@@ -1418,11 +1418,17 @@ std::u16string binaryDataPath(const TextNode& node) {
                    u".CurrentData." + field;
         }
         const std::u16string first = leaf.children[0].scalar();
-        if (first == u"-2") {
-            return u"Объект.Code";
-        }
-        if (first == u"-3") {
-            return u"Объект.Description";
+        // Стандартный реквизит объекта записан отрицательным кодом, а код
+        // считает позицию реквизита в списке вида объекта: у документа `-5` —
+        // ссылка (`Ref`), у справочника — владелец (`Owner`), а ссылка
+        // справочника — `-8`.  Вид объекта при разборе записи ещё не известен
+        // (его передаёт вызывающий), поэтому код переносится в путь как есть и
+        // раскрывается проходом `resolveStandardObjectSegments` — иначе имя
+        // приходилось бы угадывать и путь врал бы у одного из видов
+        // (ADR-0166, ADR-0226).
+        if (first.starts_with(u'-') && leaf.children.size() == 1 &&
+            leaf.children[0].isInteger()) {
+            return u"Объект." + first;
         }
         // `{номер}` — поле реквизита формы или колонка таблицы значений: путь
         // собирается из номера позже (`linkDynamicListColumns`), поэтому
@@ -1769,6 +1775,19 @@ Item parseItem(const TextNode& node, bool column = false) {
         if (visible == 0 || visible == 1) {
             item.visible = visible != 0;
         }
+        // Параметр выполнения команды («Путь к данным» в выгрузке) — поле 4
+        // записи кнопки, `.9`: у кнопки общей команды там лежит путь, а не
+        // имя команды (`{2,{1},{-5}}` — `Объект.Ref`), у кнопки формы записи
+        // со значением 0 нет.  Замер 393 кнопок с `<DataPath>` в выгрузке:
+        // путь читается тем же разбором, что у поля, и разрешается теми же
+        // проходами — именем таблицы в `resolvePathMarkers` по номеру
+        // элемента, именем колонки — в `linkDynamicListColumns` (ADR-0226).
+        if (const TextNode* path = node.child(nameIndex + 4)) {
+            item.dataPath = binaryDataPath(*path);
+            if (item.dataPath.empty()) {
+                parsePathIds(*path, &item);
+            }
+        }
     }
 
     // Видимость декорации — поле 21: у скрытой надписи, картинки и разделителя
@@ -1951,6 +1970,33 @@ Item parseItem(const TextNode& node, bool column = false) {
             if (toolTip >= 1 && toolTip <= 8) {
                 item.toolTipRepresentation = toolTip;
             }
+            // Видимость группы стоит перед представлением подсказки, на
+            // `22 + 2·count`: положение зависит от числа детей, потому что
+            // каждая пара — GUID коллекции и запись ребёнка.  Правило читалось
+            // только у видов 3–6 и с оговоркой «у подменю и командной панели
+            // запись устроена иначе» — замер показал, что формула у них та же.
+            // 1228 форм `Documents` УТ 11.5.22: у 343 групп со
+            // `<Visible>false</Visible>` поле 0, у видимых 1 — у подменю,
+            // группы кнопок, обычной группы, страниц, страницы, группы
+            // колонок, командной панели и контекстного меню (ADR-0226).
+            const int visible = integerChild(node, 22 + tailShift);
+            if (visible == 0 || visible == 1) {
+                item.visible = visible != 0;
+            }
+        }
+        // Группа колонок (вид 2): её блок расположения начинается с кода 2, а
+        // не с 18/23/28/29, поэтому `findLayoutNode` его не находит, и
+        // показ заголовка читается здесь — третьим полем блока.  Замер 27
+        // групп колонок УТ 11.5.22: 12 со `<ShowTitle>false</ShowTitle>` дали 0,
+        // 15 без тега — 1 (ADR-0226).
+        if (item.groupKind == 2) {
+            if (const TextNode* layout = node.child(20);
+                layout != nullptr && layout->isList() && layout->children.size() > 2) {
+                const int showTitle = layoutInteger(*layout, 2);
+                if (showTitle == 0 || showTitle == 1) {
+                    item.showTitle = showTitle != 0;
+                }
+            }
         }
         readGroupGeometry(node, nameIndex, &item);
     }
@@ -2053,27 +2099,6 @@ Item parseItem(const TextNode& node, bool column = false) {
             if (representation >= 0 && representation <= 2) {
                 item.pagesRepresentation = representation;
                 item.pagesAsTabs = representation != 0;
-            }
-        }
-    }
-
-    // Видимость группы: после блока свойств идёт список детей — поле 21
-    // хранит их число, дальше пары «коллекция, ребёнок», затем признак
-    // видимости (1 — видна, 0 — скрыта) и два поля 0 и 1.  У полей Visible
-    // стоит на своём смещении, поэтому группа читается этой формулой
-    // (сверено по выгрузке XML формы «РеализацияТоваровУслуг»: 101 группа).
-    // Формула проверена на страницах, странице, обычной группе и группе
-    // кнопок; у подменю и командной панели запись устроена иначе.
-    if (isGroupCode(item.typeCode) && item.groupKind >= 3 && item.groupKind <= 6 &&
-        nameIndex != kNoIndex) {
-        const int childCount = integerChild(node, 21);
-        if (childCount >= 0 && childCount <= 200) {
-            const std::size_t count = static_cast<std::size_t>(childCount);
-            const int visible = integerChild(node, 22 + 2 * count);
-            if ((visible == 0 || visible == 1) &&
-                integerChild(node, 23 + 2 * count) == 0 &&
-                integerChild(node, 24 + 2 * count) == 1) {
-                item.visible = visible != 0;
             }
         }
     }
@@ -2580,6 +2605,59 @@ void collectItemIds(const std::vector<Item>& items,
     }
 }
 
+/// Имя стандартного реквизита объекта по отрицательному коду в пути к данным.
+/// Код считает позицию реквизита в списке вида объекта, поэтому одно и то же
+/// число у документа и справочника значит разное: `-5` у документа — ссылка
+/// (`Ref`), у справочника — владелец (`Owner`), а ссылка справочника — `-8`.
+/// Таблица снята замером 8.3.27 (карта формата, ADR-0166) и проверена на
+/// путях `{2,{1},{-5}}`/`{2,{1},{-8}}` в 1228 формах `Documents` и 1198 формах
+/// `Catalogs` УТ 11.5.22 (ADR-0226).
+struct StandardObjectSegment {
+    std::u16string_view code;
+    std::u16string_view document;
+    std::u16string_view catalog;
+};
+
+constexpr StandardObjectSegment kStandardObjectSegments[] = {
+    {u"-2", u"Number", u"Code"},
+    {u"-3", u"Date", u"Description"},
+    {u"-4", u"DeletionMark", u"Parent"},
+    {u"-5", u"Ref", u"Owner"},
+    {u"-6", u"DataVersion", u""},
+    {u"-7", u"Posted", u"DeletionMark"},
+    {u"-8", u"RegisterRecords", u"Ref"},
+    {u"-13", u"", u"PredefinedDataName"},
+};
+
+/// Раскрытие кодов стандартных реквизитов в пути `Объект.<код>`.  Вид
+/// владельца знает вызывающий (`parseForm`), и без него отрезок остаётся
+/// кодом: чужое имя («Объект.Ref» у справочника) хуже видимого кода.
+void resolveStandardObjectSegments(const Form& form, std::vector<Item>* items) {
+    const bool document = v8::base::equalsIgnoreCase(form.object.kind, u"Document") ||
+                          v8::base::equalsIgnoreCase(form.object.kind, u"Документ");
+    const bool catalog = v8::base::equalsIgnoreCase(form.object.kind, u"Catalog") ||
+                         v8::base::equalsIgnoreCase(form.object.kind, u"Справочник");
+    constexpr std::u16string_view root = u"Объект.";
+    for (Item& item : *items) {
+        if ((document || catalog) && item.dataPath.starts_with(root)) {
+            const std::u16string_view rest =
+                std::u16string_view(item.dataPath).substr(root.size());
+            for (const StandardObjectSegment& entry : kStandardObjectSegments) {
+                if (rest != entry.code) {
+                    continue;
+                }
+                const std::u16string_view name =
+                    document ? entry.document : entry.catalog;
+                if (!name.empty()) {
+                    item.dataPath = u"Объект." + std::u16string(name);
+                }
+                break;
+            }
+        }
+        resolveStandardObjectSegments(form, &item.children);
+    }
+}
+
 /// Подстановка имён по ссылкам самой формы: номер элемента в
 /// `Items.#<номер>.CurrentData.<поле>` заменяется именем таблицы, номер
 /// колонки реквизита-таблицы значений — её именем, а номер дополнительной
@@ -2703,6 +2781,11 @@ const StandardCommandName kStandardCommandNames[] = {
     {u"справка", u"Help"},
     {u"изменитьформу", u"CustomizeForm"},
     {u"создать", u"Create"},
+    // Кнопка «Закрыть» панели формы: в 40 формах `Documents` её нет (у документа
+    // «Провести и закрыть»), а в формах элемента справочников есть, и без этой
+    // записи подписью становилось имя элемента — «ФормаЗакрыть» вместо
+    // «Закрыть» (замер форм `Catalogs`, ADR-0226).
+    {u"закрыть", u"Close"},
     {u"выделитьвсе", u"SelectAll"},
     {u"установитьпометкуудаления", u"SetDeletionMark"},
     {u"историяизменений", u"ChangeHistory"},
@@ -3189,7 +3272,7 @@ bool looksLikeForm(std::span<const std::uint8_t> payload) {
 }
 
 bool parseForm(std::span<const std::uint8_t> payload, Form* form,
-               std::u16string* error) {
+               std::u16string* error, std::u16string_view objectKind) {
     const auto fail = [error](std::u16string_view message) {
         if (error != nullptr) {
             *error = std::u16string(message);
@@ -3200,6 +3283,9 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
         return fail(u"Не передан получатель формы.");
     }
     *form = Form();
+    // Вид владельца нужен разбору путей: стандартные реквизиты записаны
+    // отрицательными кодами, и имя кода зависит от вида объекта (ADR-0226).
+    form->object.kind = std::u16string(objectKind);
 
     const std::optional<std::u16string> decoded = metadata::cf::decodeText(payload);
     if (!decoded.has_value() || decoded->empty()) {
@@ -3452,6 +3538,9 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
         collectItemIds(form->items, &itemsById);
         resolvePathMarkers(*form, &form->items, itemsById, additionalColumns);
     }
+    // Стандартные реквизиты объекта в путях: код раскрывается именем по виду
+    // владельца формы (ADR-0226).
+    resolveStandardObjectSegments(*form, &form->items);
     // Подписи полей и заголовки колонок таблиц значений берутся из реквизитов
     // формы — их записи прочитаны выше.
     applyFormAttributesToItems(*form, &form->items, false);
