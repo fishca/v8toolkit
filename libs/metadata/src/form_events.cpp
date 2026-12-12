@@ -96,6 +96,7 @@ constexpr EventRow kEventRows[] = {
     {u"Table", u"BeforeAddRow", u"2391e7b8-7235-45d7-ab7e-6ff3dc086396"},
     {u"Table", u"BeforeCollapse", u"a7a9dc42-29b6-4c5b-8980-6d0b87149bdd"},
     {u"Table", u"BeforeDeleteRow", u"2ccfdec5-583d-4eca-8319-e55de492665a"},
+    {u"Table", u"BeforeLoadUserSettingsAtServer", u"c41e7b98-098c-433e-8ac3-56ec2a2c49e2"},
     {u"Table", u"BeforeEditEnd", u"4d88756d-bad4-4fde-92e1-c1f1402ac6b2"},
     {u"Table", u"BeforeExpand", u"7c39b7bc-db0f-4410-9d98-8e5b7896995e"},
     {u"Table", u"BeforeRowChange", u"ab930362-ff94-4dcb-ad16-188805d23e3c"},
@@ -112,9 +113,11 @@ constexpr EventRow kEventRows[] = {
     {u"Table", u"OnCurrentParentChange", u"2971b9a9-1724-4f34-aaa4-f3db584c3ca0"},
     {u"Table", u"OnEditEnd", u"01d80ddd-dce5-4db3-beb5-f63c97cb05b9"},
     {u"Table", u"OnGetDataAtServer", u"97365900-eadf-4dfd-a9aa-fbb9ecabd079"},
+    {u"Table", u"OnLoadUserSettingsAtServer", u"336b3ee5-d67f-4651-b098-e2c53f8317e2"},
     {u"Table", u"OnStartEdit", u"b3c10170-c5ff-4cba-b537-679e1c872b45"},
     {u"Table", u"RefreshRequestProcessing", u"ff33c4d6-a0db-4906-992e-37b3f44cd97a"},
     {u"Table", u"Selection", u"1282f000-23b6-4887-87f4-9e8e79db3d32"},
+    {u"Table", u"OnUpdateUserSettingSetAtServer", u"e91128e6-621d-4dc8-b12e-bd65aeb37e2d"},
     {u"Table", u"ValueChoice", u"0d8cf5b0-55eb-4d1e-960a-22c160210945"},
     {u"TextDocumentField", u"OnChange", u"fe115cc8-9e33-4684-a166-bd5136fe7a9f"},
     {u"TrackBarField", u"OnChange", u"fe115cc8-9e33-4684-a166-bd5136fe7a9f"},
@@ -395,6 +398,7 @@ cf::TextNode makeFormEventRecord(const std::vector<FormEventBinding>& events,
 }
 
 } // namespace v8::metadata
+
 
 
 
