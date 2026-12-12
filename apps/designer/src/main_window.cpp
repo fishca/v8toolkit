@@ -1440,6 +1440,27 @@ QString MainWindow::dumpOpenFormPreviewGeometry() const {
     return QString();
 }
 
+bool MainWindow::openFormPreviewMenu(const QString& label) {
+    if (FormView* view = currentFormView()) {
+        return view->openPreviewMenu(label);
+    }
+    return false;
+}
+
+QPixmap MainWindow::grabOpenFormPreviewMenu() const {
+    if (FormView* view = currentFormView()) {
+        return view->grabPreviewMenu();
+    }
+    return QPixmap();
+}
+
+QString MainWindow::dumpOpenFormPreviewMenu() const {
+    if (FormView* view = currentFormView()) {
+        return view->previewMenuDump();
+    }
+    return QString();
+}
+
 QPixmap MainWindow::formPicturePixmap(const std::u16string& reference) {
     const QString token = toQString(reference);
     // Стандартные пиктограммы платформы (`StdPicture.Print`) растром не

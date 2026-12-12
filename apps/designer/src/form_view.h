@@ -30,6 +30,12 @@ class QTreeWidget;
 class QTreeWidgetItem;
 class QVBoxLayout;
 
+namespace v8::formui {
+class Button;
+class MenuPopup;
+struct MenuItem;
+} // namespace v8::formui
+
 /// Просмотр управляемой формы из базы: дерево элементов, макет, реквизиты,
 /// команды и модуль формы.  Отдельный виджет, чтобы окно не знало, как
 /// устроена форма: MainWindow читает элемент `<guid>.0` и отдаёт разобранную
@@ -112,6 +118,15 @@ public:
     /// высота в пикселях поверхности).  Раскладка сверяется с окном 1С по
     /// числам, а не на глаз: `--form-preview-dump` пишет эту таблицу в файл.
     QString previewGeometryDump() const;
+
+    /// Открывает меню командной панели так, как это делает пользователь:
+    /// щелчок по кнопке с подписью `label` («Еще», «Печать», группа формы).
+    /// `--form-preview-menu` вызывает это перед снимком и таблицей раскладки
+    /// (ADR-0212).
+    bool openPreviewMenu(const QString& label);
+    /// Снимок открытого меню командной панели; пусто — меню не открыто.
+    QString previewMenuDump() const;
+    QPixmap grabPreviewMenu() const;
 
     /// Пересобирает превью после смены светлой/тёмной темы: контролы формы
     /// читают палитру при создании.
@@ -345,6 +360,10 @@ private:
     QWidget* buildPopupGroupWidget(const v8::form::Item& item);
     QWidget* buildCommandBarWidget(const v8::form::Item& item,
                                    const v8::form::Item* table = nullptr);
+    /// Меню кнопки командной панели: пункты строятся в момент щелчка, потому
+    /// что состав «Еще» зависит от ширины панели, а переполнение считается при
+    /// каждой раскладке (ADR-0150, ADR-0212).
+    void showCommandBarMenu(v8::formui::Button* anchor, std::vector<v8::formui::MenuItem> items);
     QWidget* buildFieldWidget(const v8::form::Item& item);
     QWidget* buildButtonWidget(const v8::form::Item& item);
     QWidget* buildTableWidget(const v8::form::Item& item);
@@ -412,6 +431,10 @@ private:
     QScrollArea* previewArea_ = nullptr;
     QWidget* previewContent_ = nullptr;
     QVBoxLayout* previewLayout_ = nullptr;
+    /// Кнопки командных панелей, у которых есть меню, и открытое меню.  Пункты
+    /// строятся по щелчку: состав «Еще» зависит от ширины панели (ADR-0212).
+    std::vector<v8::formui::Button*> previewMenuButtons_;
+    v8::formui::MenuPopup* previewMenu_ = nullptr;
     /// Ширина поверхности для замеров (`--form-preview-width`); 0 — поверхность
     /// растягивается на видимую область, как окно клиента (ADR-0210).
     int previewFixedWidth_ = 0;

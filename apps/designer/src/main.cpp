@@ -220,6 +220,11 @@ int main(int argc, char** argv) {
             // пытался открыть PNG или TSV как элемент конфигурации.
             argument == QStringLiteral("--form-preview-screenshot") ||
             argument == QStringLiteral("--form-preview-dump") ||
+            // Меню командной панели: подпись кнопки, снимок и таблица строк
+            // меню — тоже со значениями (ADR-0212).
+            argument == QStringLiteral("--form-preview-menu") ||
+            argument == QStringLiteral("--form-preview-menu-shot") ||
+            argument == QStringLiteral("--form-preview-menu-dump") ||
             // Макет MXL: путь снимка и таблицы раскладки — тоже со значением.
             argument == QStringLiteral("--open-mxl") ||
             argument == QStringLiteral("--mxl-cell") ||
@@ -1216,6 +1221,17 @@ int main(int argc, char** argv) {
     // формы: геометрия раскладки сверяется с окном 1С числами, а не на глаз.
     const int formPreviewDumpIndex =
         arguments.indexOf(QStringLiteral("--form-preview-dump"));
+    // `--form-preview-menu <подпись>` открывает меню командной панели так же,
+    // как щелчок по кнопке («Еще», группа формы), `--form-preview-menu-shot`
+    // и `--form-preview-menu-dump` пишут снимок меню и таблицу его строк.
+    // Сверка меню с окном 1С идёт по числам: строки по 30 px, подпись с 46,
+    // сочетание клавиш справа (ADR-0212).
+    const int formPreviewMenuIndex =
+        arguments.indexOf(QStringLiteral("--form-preview-menu"));
+    const int formPreviewMenuShotIndex =
+        arguments.indexOf(QStringLiteral("--form-preview-menu-shot"));
+    const int formPreviewMenuDumpIndex =
+        arguments.indexOf(QStringLiteral("--form-preview-menu-dump"));
     // `--mxl-preview-screenshot <файл>` и `--mxl-dump <файл>` — то же для
     // редактора макета: снимок сетки и таблица раскладки ячеек.  `--mxl-save`
     // без них — скриптовый прогон: работу сделали и закрываемся, иначе прогон
@@ -1394,17 +1410,64 @@ int main(int argc, char** argv) {
             QCoreApplication::quit();
         });
     } else if ((formPreviewShotIndex >= 0 && formPreviewShotIndex + 1 < arguments.size()) ||
-               (formPreviewDumpIndex >= 0 && formPreviewDumpIndex + 1 < arguments.size())) {
+               (formPreviewDumpIndex >= 0 && formPreviewDumpIndex + 1 < arguments.size()) ||
+               (formPreviewMenuIndex >= 0 && formPreviewMenuIndex + 1 < arguments.size()) ||
+               (formPreviewMenuShotIndex >= 0 && formPreviewMenuShotIndex + 1 < arguments.size()) ||
+               (formPreviewMenuDumpIndex >= 0 && formPreviewMenuDumpIndex + 1 < arguments.size())) {
         // Снимок и таблица геометрии снимаются в одном проходе: так снимок и
-        // числа описывают одно и то же состояние раскладки.
+        // числа описывают одно и то же состояние раскладки.  Меню командной
+        // панели открывается до снимка: щелчок по «Еще» строит пункты по
+        // текущей ширине панели (ADR-0212).
         const QString path = formPreviewShotIndex >= 0 ? arguments.at(formPreviewShotIndex + 1)
                                                        : QString();
         const QString dumpPath = formPreviewDumpIndex >= 0
                                      ? arguments.at(formPreviewDumpIndex + 1)
                                      : QString();
-        QTimer::singleShot(800, &application, [&window, path, dumpPath] {
-            const QPixmap pixmap = path.isEmpty() ? QPixmap() : window.grabOpenFormPreview();
+        const QString menuLabel = formPreviewMenuIndex >= 0
+                                      ? arguments.at(formPreviewMenuIndex + 1)
+                                      : QString();
+        const QString menuShotPath = formPreviewMenuShotIndex >= 0
+                                         ? arguments.at(formPreviewMenuShotIndex + 1)
+                                         : QString();
+        const QString menuDumpPath = formPreviewMenuDumpIndex >= 0
+                                         ? arguments.at(formPreviewMenuDumpIndex + 1)
+                                         : QString();
+        QTimer::singleShot(800, &application, [&window, path, dumpPath, menuLabel,
+                                               menuShotPath, menuDumpPath] {
             QString failure;
+            if (!menuLabel.isEmpty()) {
+                // Меню — окно Qt::Popup: перед снимком ему нужен цикл событий,
+                // иначе первый проход отрисовки ещё не выполнен.
+                if (!window.openFormPreviewMenu(menuLabel)) {
+                    failure = QStringLiteral("меню «%1» не открылось").arg(menuLabel);
+                }
+                QCoreApplication::processEvents();
+            }
+            if (!menuShotPath.isEmpty()) {
+                const QPixmap menuPixmap = window.grabOpenFormPreviewMenu();
+                if (menuPixmap.isNull()) {
+                    failure = QStringLiteral("меню не открыто: нечего писать в снимок");
+                } else {
+                    QImageWriter writer(menuShotPath);
+                    if (!writer.write(menuPixmap.toImage())) {
+                        failure = writer.errorString();
+                    }
+                }
+            }
+            if (!menuDumpPath.isEmpty()) {
+                const QString menuDump = window.dumpOpenFormPreviewMenu();
+                if (menuDump.isEmpty()) {
+                    failure = QStringLiteral("меню не открыто: нечего писать в таблицу строк");
+                } else {
+                    QFile file(menuDumpPath);
+                    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                        failure = file.errorString();
+                    } else {
+                        file.write(menuDump.toUtf8());
+                    }
+                }
+            }
+            const QPixmap pixmap = path.isEmpty() ? QPixmap() : window.grabOpenFormPreview();
             if (!dumpPath.isEmpty()) {
                 const QString dump = window.dumpOpenFormPreviewGeometry();
                 if (dump.isEmpty()) {

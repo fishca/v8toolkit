@@ -61,6 +61,7 @@
 #include "formui/form_containers.h"
 #include "formui/form_fields.h"
 #include "formui/form_layout.h"
+#include "formui/form_menu.h"
 #include "formui/form_style.h"
 #include "formui/form_table.h"
 #include "shell/chrome.h"
@@ -2836,6 +2837,14 @@ void FormView::fillPreview() {
     widgets_.clear();
     checkedRadioPaths_.clear();
     clearHighlight();
+    // Кнопки с меню принадлежат прежнему превью: после пересборки их адреса
+    // недействительны, и поиск по ним был бы обращением к освобождённой
+    // памяти.  Открытое меню закрывается вместе с пересборкой.
+    previewMenuButtons_.clear();
+    if (previewMenu_ != nullptr) {
+        previewMenu_->close();
+        previewMenu_ = nullptr;
+    }
     if (previewLayout_ != nullptr) {
         QLayoutItem* item = nullptr;
         while ((item = previewLayout_->takeAt(0)) != nullptr) {
@@ -4249,7 +4258,118 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
     // у платформы в окне 981 px панель таблицы показывает четыре команды, а
     // «Заполнить полученными авансами и билетами» уходит в подменю.
     bar->setOverflowButton(moreButton);
+    // Щелчок по «Еще» раскрывает меню.  Состав зависит от ширины панели,
+    // поэтому пункты строятся в момент щелчка: у панели списка платформа
+    // перечисляет весь набор стандартных команд (замер ADR-0204), у остальных
+    // панелей — то, что не поместилось и было спрятано (ADR-0150, ADR-0212).
+    if (moreButton != nullptr) {
+        previewMenuButtons_.push_back(moreButton);
+        const bool standardMenu = platformFilledPanel;
+        QObject::connect(moreButton, &QAbstractButton::clicked, bar,
+                         [this, bar, moreButton, standardMenu] {
+            std::vector<v8::formui::MenuItem> entries;
+            if (standardMenu) {
+                entries = v8::formui::standardPanelMenuItems();
+            } else {
+                for (const v8::formui::OverflowCommand& command :
+                     bar->overflowCommands()) {
+                    v8::formui::MenuItem entry;
+                    entry.title = command.title;
+                    entry.glyph = command.glyph;
+                    if (entry.title.isEmpty()) {
+                        continue;
+                    }
+                    entries.push_back(entry);
+                }
+            }
+            showCommandBarMenu(moreButton, std::move(entries));
+        });
+    }
     return bar;
+}
+
+void FormView::showCommandBarMenu(v8::formui::Button* anchor,
+                                  std::vector<v8::formui::MenuItem> items) {
+    if (anchor == nullptr || items.empty()) {
+        return;
+    }
+    if (previewMenu_ != nullptr) {
+        delete previewMenu_;
+        previewMenu_ = nullptr;
+    }
+    auto* menu = new v8::formui::MenuPopup(this);
+    menu->setAttribute(Qt::WA_DeleteOnClose, true);
+    QObject::connect(menu, &QObject::destroyed, this, [this] { previewMenu_ = nullptr; });
+    menu->setItems(std::move(items));
+    previewMenu_ = menu;
+    menu->popupAt(anchor);
+}
+
+bool FormView::openPreviewMenu(const QString& label) {
+    // У формы бывает несколько панелей с одной и той же подписью кнопки
+    // (панель самой формы и панели таблиц на страницах), поэтому к подписи
+    // можно добавить номер по порядку: «Еще[2]» — вторая такая кнопка.
+    QString text = label;
+    int wanted = 1;
+    const int bracket = label.lastIndexOf(QLatin1Char('['));
+    if (bracket > 0 && label.endsWith(QLatin1Char(']'))) {
+        bool ok = false;
+        const int index = label.mid(bracket + 1, label.size() - bracket - 2).toInt(&ok);
+        if (ok && index > 0) {
+            wanted = index;
+            text = label.left(bracket);
+        }
+    }
+    int seen = 0;
+    for (v8::formui::Button* button : previewMenuButtons_) {
+        if (button == nullptr || button->text() != text) {
+            continue;
+        }
+        ++seen;
+        if (seen != wanted) {
+            continue;
+        }
+        button->click();
+        return previewMenu_ != nullptr;
+    }
+    return false;
+}
+
+QPixmap FormView::grabPreviewMenu() const {
+    return previewMenu_ != nullptr ? previewMenu_->grab() : QPixmap();
+}
+
+QString FormView::previewMenuDump() const {
+    if (previewMenu_ == nullptr) {
+        return QString();
+    }
+    // Таблица строк меню — для сверки метрик со снимком платформы: подпись,
+    // сочетание клавиш, вид пункта (обычный, подменю, выключенный, первый в
+    // группе) и рамка строки в координатах меню.
+    QString text = QStringLiteral("menu\titem\tkind\tx\ty\tw\th\n");
+    const auto& items = previewMenu_->items();
+    for (int index = 0; index < int(items.size()); ++index) {
+        const QRect rect = previewMenu_->itemRect(index);
+        if (!rect.isValid()) {
+            continue;
+        }
+        const v8::formui::MenuItem& item = items[std::size_t(index)];
+        QString kind = QStringLiteral("пункт");
+        if (!item.enabled) {
+            kind = QStringLiteral("выключен");
+        } else if (item.submenu) {
+            kind = QStringLiteral("подменю");
+        }
+        if (item.separatorBefore) {
+            kind += QStringLiteral(", после разделителя");
+        }
+        text += item.title + QLatin1Char('\t') + item.shortcut + QLatin1Char('\t') + kind +
+                QLatin1Char('\t') + QString::number(rect.x()) + QLatin1Char('\t') +
+                QString::number(rect.y()) + QLatin1Char('\t') +
+                QString::number(rect.width()) + QLatin1Char('\t') +
+                QString::number(rect.height()) + QLatin1Char('\n');
+    }
+    return text;
 }
 
 QWidget* FormView::buildGroupWidget(const v8::form::Item& item) {

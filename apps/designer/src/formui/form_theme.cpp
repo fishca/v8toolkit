@@ -133,6 +133,16 @@ Palette darkVariant(const Palette& light) {
         .columnSeparator = light.columnSeparator.isValid()
                                ? mix(light.columnSeparator, white, 0.35)
                                : QColor(),
+        // Меню команд: рамка и разделитель светлеют к чернилам, подсветка
+        // берётся из акцента, а сочетание клавиш — из вторичного текста.
+        // Светлая подсветка платформы (#FACC1F) в тёмной половине была бы
+        // ярким пятном, поэтому её место занимает акцент (ADR-0212).
+        .menuBorder = mix(text, background, 0.70),
+        .menuSeparator = light.menuSeparator.isValid()
+                             ? mix(light.menuSeparator, text, 0.80)
+                             : QColor(),
+        .menuHighlight = mix(accent, background, 0.35),
+        .menuShortcut = mix(text, background, 0.47),
     };
 }
 
@@ -224,6 +234,17 @@ Palette oneCPalette() {
         // Прежняя линия была цвета рамки #D2D2D2 — на 5 уровней темнее
         // (ADR-0161).
         .columnSeparator = rgb(0xDCDCDC),
+        // Меню команд платформы: белая панель в рамке #A0A0A0, группы
+        // разделены линией #D9D5C2, строка под курсором залита #FACC1F, а
+        // сочетание клавиш набрано серым #999999.  Замер снимка меню «Еще»
+        // панели списка в окне клиента 8.3.27 при 100 % (ADR-0212):
+        // рамка — строки 0 и 780, столбцы 0 и 389; разделители — строки 153,
+        // 187, 251, 375, 499, 563 и 597; подсветка — строки 2…30; «Ins» —
+        // x 345…359.
+        .menuBorder = rgb(0xA0A0A0),
+        .menuSeparator = rgb(0xD9D5C2),
+        .menuHighlight = rgb(0xFACC1F),
+        .menuShortcut = rgb(0x999999),
     };
 }
 

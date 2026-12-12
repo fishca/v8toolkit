@@ -140,6 +140,13 @@ public:
     /// Таблица рамок контролов поверхности формы (TSV).  `--form-preview-dump`
     /// пишет её в файл: геометрия сверяется с окном 1С по числам.
     QString dumpOpenFormPreviewGeometry() const;
+
+    /// Меню командной панели открытой формы: щелчок по кнопке с подписью
+    /// `label` (`--form-preview-menu`), снимок меню и таблица его строк —
+    /// `--form-preview-menu-shot` и `--form-preview-menu-dump` (ADR-0212).
+    bool openFormPreviewMenu(const QString& label);
+    QPixmap grabOpenFormPreviewMenu() const;
+    QString dumpOpenFormPreviewMenu() const;
     /// Картинка элемента формы растром по ссылке `CommonPicture.<имя|GUID>`:
     /// payload общей картинки из базы или файл `Ext/Picture` из выгрузки.
     /// Пустая картинка — рендерер рисует значок палитры (ADR-0136).

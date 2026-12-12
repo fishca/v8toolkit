@@ -244,26 +244,43 @@ bool CommandBar::commandVisible(QWidget* widget) const {
 }
 
 QStringList CommandBar::overflowTitles() const {
-    const auto titleOf = [](const Button* button) {
-        return button->text().isEmpty() ? button->toolTip() : button->text();
-    };
     QStringList titles;
+    for (const OverflowCommand& command : overflowCommands()) {
+        titles << command.title;
+    }
+    return titles;
+}
+
+std::vector<OverflowCommand> CommandBar::overflowCommands() const {
+    // Меню «Еще» строится по тем же командам, которые спрятаны: подпись —
+    // текст кнопки, у пиктограммной кнопки её даёт подсказка (у компактной
+    // группы стрелок «Переместить вверх/вниз» подписи живут только в
+    // подсказках), а рисунок платформа берёт из пиктограммы команды
+    // (ADR-0150, ADR-0212).
+    const auto append = [](std::vector<OverflowCommand>& result, const Button* button) {
+        OverflowCommand command;
+        command.title = button->text().isEmpty() ? button->toolTip() : button->text();
+        command.tooltip = button->toolTip();
+        command.glyph = button->glyph();
+        result.push_back(command);
+    };
+    std::vector<OverflowCommand> result;
     for (QWidget* widget : commands_) {
         if (commandVisible(widget)) {
             continue;
         }
         if (auto* button = dynamic_cast<Button*>(widget)) {
-            titles << titleOf(button);
+            append(result, button);
             continue;
         }
         // Компактная группа: подписи её кнопок — в подсказках.
         for (QObject* child : widget->children()) {
             if (auto* nested = dynamic_cast<Button*>(child)) {
-                titles << titleOf(nested);
+                append(result, nested);
             }
         }
     }
-    return titles;
+    return result;
 }
 
 QSize CommandBar::minimumSizeHint() const {

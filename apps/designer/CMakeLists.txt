@@ -191,7 +191,9 @@ qt_add_executable(v8designer
     src/formui/form_buttons.cpp
     src/formui/form_buttons.h
     src/formui/form_containers.cpp
+    src/formui/form_menu.cpp
     src/formui/form_containers.h
+    src/formui/form_menu.h
     src/formui/form_indicators.cpp
     src/formui/form_indicators.h
     src/formui/form_table.cpp

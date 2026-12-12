@@ -72,6 +72,36 @@ inline QColor columnSeparator() {
     return separator.isValid() ? separator : activePalette().border;
 }
 
+/// Рамка выпадающего меню команд: у платформы #A0A0A0 — замер меню «Еще»
+/// панели списка в окне 8.3.27 при 100 % (строки 0 и 780 снимка, столбцы 0 и
+/// 389).  Гаммы без своей роли берут `borderStrong` (ADR-0212).
+inline QColor menuBorder() {
+    const QColor& color = activePalette().menuBorder;
+    return color.isValid() ? color : activePalette().borderStrong;
+}
+
+/// Разделитель групп меню: у платформы #D9D5C2 (снимок меню «Еще», строки
+/// 153, 187, 251, 375, 499, 563 и 597).  Гаммы без своей роли — `border`.
+inline QColor menuSeparator() {
+    const QColor& color = activePalette().menuSeparator;
+    return color.isValid() ? color : activePalette().border;
+}
+
+/// Подсветка строки меню под курсором: у платформы #FACC1F — так закрашена
+/// первая строка меню «Еще» в снимке клиента 8.3.27 (строки 2…30).  Гаммы без
+/// своей роли подсвечивают строку `selected`.
+inline QColor menuHighlight() {
+    const QColor& color = activePalette().menuHighlight;
+    return color.isValid() ? color : activePalette().selected;
+}
+
+/// Сочетание клавиш в строке меню: у платформы серый #999999 (снимок меню
+/// «Еще», «Ins» на x 345…359).  Гаммы без своей роли — `muted`.
+inline QColor menuShortcut() {
+    const QColor& color = activePalette().menuShortcut;
+    return color.isValid() ? color : activePalette().muted;
+}
+
 // Встроенная кнопка поля: список, выбор, календарь.
 inline const QColor& kFieldButtonTop = activePalette().fieldButtonTop;
 inline const QColor& kFieldButtonBottom = activePalette().fieldButtonBottom;
@@ -169,6 +199,40 @@ inline constexpr int kIconColumnWidth = 30;
 /// (224..251), а не 26 (ADR-0148).
 inline constexpr int kCommandBarHeight = 27;
 inline constexpr int kTabHeight = 28;
+/// Строка выпадающего меню команд.  Снимок меню «Еще» панели списка в окне
+/// клиента 8.3.27 при 100 % (ADR-0212): 25 пунктов и 7 разделителей дают меню
+/// 781 px, а между двумя линиями-разделителями стоят 30 px строки и 4 px
+/// разделителя (153 → 187 — один пункт, 187 → 251 — два).
+inline constexpr int kMenuRowHeight = 30;
+/// Пиктограмма пункта меню: 16×16 на 19 px от левой кромки (снимок меню
+/// «Еще»: рисунок «Скопировать» занимает x 19…30, подпись начинается с 46).
+inline constexpr int kMenuIconLeft = 19;
+inline constexpr int kMenuIconSize = 16;
+/// Подпись пункта меню — 46 px от левой кромки (снимок меню «Еще»).
+inline constexpr int kMenuTextLeft = 46;
+/// Сочетание клавиш прижато к правой кромке: «Ins» кончается на 359 при
+/// ширине меню 390, то есть 31 px поля.
+inline constexpr int kMenuShortcutRight = 31;
+/// Треугольник подменю кончается за 15 px до правой кромки (снимок меню
+/// «Еще»: x 368…375 при ширине 390).
+inline constexpr int kMenuArrowRight = 15;
+inline constexpr int kMenuArrowWidth = 5;
+inline constexpr int kMenuArrowHeight = 9;
+/// Столбик сочетаний клавиш отделён от подписи: «Пометить на удаление / Снять
+/// пометку» кончается на 275, «Ctrl+Alt+F» начинается на 300 (снимок меню).
+inline constexpr int kMenuShortcutGap = 25;
+/// Разделитель групп: 2 px отступа сверху, линия 1 px, 1 px снизу; линия идёт
+/// с полем 2 px от кромок (снимок меню «Еще»: строка 153 закрашена с x 2 по
+/// x 387 при ширине 390).
+inline constexpr int kMenuSeparatorGapAbove = 2;
+inline constexpr int kMenuSeparatorGapBelow = 1;
+inline constexpr int kMenuSeparatorInset = 2;
+/// Поле меню: первая строка начинается сразу под рамкой (снимок меню «Еще»:
+/// подсветка «Создать» — строки 2…30 при рамке в строке 0), а под последней
+/// строкой перед рамкой остаётся 1 px (25 пунктов и 7 разделителей дают меню
+/// 781 px: 2 рамки + 750 + 28 + 1).
+inline constexpr int kMenuPaddingTop = 0;
+inline constexpr int kMenuPaddingBottom = 1;
 
 // Геометрия внутри метрик 1С: у полей ввода платформа срезает ровно один
 // пиксель угла, у кнопок — 2–3 px.  Замер клиента 8.3.27 при 100 %
