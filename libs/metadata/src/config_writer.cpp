@@ -7211,7 +7211,9 @@ bool updateFormModule(DatabaseEditor& editor, std::u16string_view owner,
     }
     TextNode* module = formModuleNode(root);
     module->kind = TextNode::Kind::String;
-    module->value = std::u16string(text);
+    // В базе модуль лежит с CRLF, а выгрузка платформы пишет его так же:
+    // текст от вызывающей стороны приводится к этому виду (замер ADR-0193).
+    module->value = v8::metadata::normalizeFormModule(text);
     return writeFormPayload(editor, stagedRows, rows, payloadIndex, root, formUuid, result,
                             error);
 }

@@ -1639,6 +1639,38 @@ V8_TEST(metadata_form_module_round_trip) {
         CHECK_EQ(info.uuid, form.uuid);
         CHECK_EQ(info.text, moduleText);
     }
+    // Одиночный LF от вызывающей стороны приводится к CRLF: в базе модуль
+    // лежит с CRLF, и выгрузка платформы возвращает его же.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        CHECK(v8::metadata::updateFormModule(*editor, u"Справочник1", u"Цель",
+                                             u"&НаКлиенте\nПроцедура Тест()\nКонецПроцедуры\n",
+                                             nullptr, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        v8::metadata::FormModuleInfo info;
+        CHECK(v8::metadata::readFormModule(file.path(), u"Справочник1", u"Цель", &info,
+                                           &error));
+        CHECK_EQ(info.text, u"&НаКлиенте\r\nПроцедура Тест()\r\nКонецПроцедуры\r\n");
+    }
+    // Возвращаем исходный текст: следующие шаги теста ждут его.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        CHECK(v8::metadata::updateFormModule(*editor, u"Справочник1", u"Цель", moduleText,
+                                             nullptr, &error));
+        CHECK(editor->save(&error));
+    }
     {
         // Событие дописывает заготовку в тот же модуль, не теряя прежний код.
         const std::unique_ptr<v8::storage::DatabaseEditor> editor =
