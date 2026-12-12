@@ -1676,6 +1676,11 @@ bool FormView::selectedEventsChanged() const {
     if (selectedItem_ == nullptr) {
         return false;
     }
+    // У элемента без имени искать нечего: сравнить с прочитанной формой можно
+    // только по имени, поэтому набор считается изменённым.
+    if (selectedItem_->name.empty()) {
+        return true;
+    }
     const v8::form::Item* saved = findSavedItem(savedForm_.items, selectedItem_->name);
     // Элемента в прочитанной форме нет (его только что создали): набор считается
     // изменённым, иначе обработчик не записался бы вовсе.
