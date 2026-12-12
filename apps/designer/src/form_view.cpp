@@ -4170,8 +4170,20 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
         // «Еще» — 698…739 окна 8.3.27 (ADR-0204).
         addStandardButton(v8::formui::standardPanelTrailingCommand());
     }
-    const bool tableExtras =
-        table != nullptr && (table->hasSearchString || table->hasSearchControl);
+    // «Дополнения» таблицы стоят справа от кнопок и левее «Еще»: строка
+    // поиска с очисткой и кнопка управления поиском (лупа с подменю).  Какие
+    // из них рисует панель, решает `commandBarSearchAdditions`: у «Прочих
+    // расходов» форма объявила панель с `<Autofill>false</Autofill>`, и у
+    // клиента 8.3.27 на странице «Расходы» есть только поле — оно дополнение
+    // самой панели, а лупы от таблицы нет (замер, ADR-0211).  Размеры по
+    // рамкам клиента 8.3.27 при 100 % (страницы «Расходы» и «Закупки» формы
+    // документа, форма списка): поле 570…827 — 258 px, лупа 838…879 — 42 px
+    // (пиктограмма со стрелкой подменю), «Еще» 889…949 — 61 px.  Зазоры: после
+    // поля 10 px, между лупой и «Еще» — обычные 9 px панели.  Прежние 248, 36,
+    // 15 и 20 (ADR-0148) были сняты на глаз.
+    const v8::formui::layout::SearchAdditions additions =
+        v8::formui::layout::commandBarSearchAdditions(item, table);
+    const bool tableExtras = additions.searchString || additions.searchControl;
     if (buttons == 0 && !tableExtras) {
         delete bar;
         return nullptr;
@@ -4180,37 +4192,34 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
     // (обновить, справка) в XML не перечислены — их добавляет платформа.
     // Если форма уже описала «Еще»/«Справку», второй раз не добавляем.
     bar->addStretch();
-    // «Дополнения» таблицы стоят справа от кнопок и левее «Еще»: строка
-    // поиска с очисткой и кнопка управления поиском (лупа с подменю).  Замер
-    // окна платформы 8.3.27 при 100 %: поле 248 px и 26 px высотой, зазор до
-    // лупы 15 px, лупа 36 px, зазор до «Еще» 20 px (ADR-0148).
-    if (tableExtras) {
-        if (table->hasSearchString) {
-            auto* search = new v8::formui::LineEdit(bar);
-            search->setPlaceholderText(QStringLiteral("Поиск (Ctrl+F)"));
-            search->setClearButtonEnabled(true);
-            search->setFixedWidth(248);
-            search->setToolTip(QStringLiteral("Поиск (Ctrl+F)"));
-            bar->addWidget(search);
+    if (additions.searchString) {
+        auto* search = new v8::formui::LineEdit(bar);
+        search->setPlaceholderText(QStringLiteral("Поиск (Ctrl+F)"));
+        search->setClearButtonEnabled(true);
+        search->setFixedWidth(258);
+        search->setToolTip(QStringLiteral("Поиск (Ctrl+F)"));
+        bar->addWidget(search);
+    }
+    if (additions.searchControl) {
+        if (additions.searchString) {
+            // Зазор между полем и лупой у клиента 10 px при обычных 9 у
+            // панели, поэтому добавляется 1 px.
+            bar->addSpacing(1);
         }
-        if (table->hasSearchControl) {
-            if (table->hasSearchString) {
-                bar->addSpacing(15);
-            }
-            auto* control = new v8::formui::Button(QString(), bar);
-            control->setKind(v8::formui::Button::Kind::Normal);
-            control->setGlyph(v8::formui::Glyph::Search);
-            control->setIconOnly(true);
-            control->setDropDown(true);
-            control->setMinimumWidth(36);
-            control->setMaximumWidth(36);
-            control->setToolTip(QStringLiteral("Управление поиском"));
-            bar->addButton(control, false);
-        }
+        auto* control = new v8::formui::Button(QString(), bar);
+        control->setKind(v8::formui::Button::Kind::Normal);
+        control->setGlyph(v8::formui::Glyph::Search);
+        control->setIconOnly(true);
+        control->setDropDown(true);
+        control->setMinimumWidth(42);
+        control->setMaximumWidth(42);
+        control->setToolTip(QStringLiteral("Управление поиском"));
+        bar->addButton(control, false);
     }
     if (!hasMore) {
-        if (tableExtras) {
-            bar->addSpacing(20);
+        if (additions.searchString && !additions.searchControl) {
+            // Поле без лупы отделено от «Еще» теми же 10 px.
+            bar->addSpacing(1);
         }
         auto* more = new v8::formui::Button(QStringLiteral("Еще"), bar);
         more->setKind(v8::formui::Button::Kind::Normal);

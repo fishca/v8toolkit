@@ -888,3 +888,41 @@ V8_TEST(form_layout_scroll_policy_stretches_and_compresses) {
     CHECK(!withoutStretch.stretchesVertical);
     CHECK(!withoutStretch.compresses);
 }
+V8_TEST(form_layout_table_search_additions_follow_command_bar_autofill) {
+    // Дополнения таблицы (`<SearchStringAddition>`, `<SearchControlAddition>`)
+    // платформа выводит в её панели, только когда панель автозаполняется.
+    // Замер клиента 8.3.27 по форме документа авансового отчёта: у «Прочих
+    // расходов» панель объявлена `<Autofill>false</Autofill>`, и на странице
+    // «Расходы» поле «Поиск (Ctrl+F)» есть (оно дополнение самой панели —
+    // `СтрокаПоиска_ПрочиеРасходы`), а лупы нет; у «Документов закупки» с
+    // автозаполнением есть и поле, и лупа (ADR-0211).
+    v8::form::Item bar = item(v8::form::ItemType::AutoCommandBar);
+    v8::form::Item table = item(v8::form::ItemType::Table);
+    table.hasSearchString = true;
+    table.hasSearchControl = true;
+
+    // Автозаполнение не выключено (тега нет или он `true`).
+    auto additions = v8::formui::layout::commandBarSearchAdditions(bar, &table);
+    CHECK(additions.searchString);
+    CHECK(additions.searchControl);
+
+    // Панель объявлена без дополнений: у таблицы с выключенным автозаполнением
+    // не рисуется ничего.
+    bar.hasAutofill = true;
+    bar.autofill = false;
+    additions = v8::formui::layout::commandBarSearchAdditions(bar, &table);
+    CHECK(!additions.searchString);
+    CHECK(!additions.searchControl);
+
+    // Строка поиска самой панели остаётся: она дополнение панели, а не таблицы.
+    bar.hasSearchString = true;
+    additions = v8::formui::layout::commandBarSearchAdditions(bar, &table);
+    CHECK(additions.searchString);
+    CHECK(!additions.searchControl);
+
+    // Панель без таблицы (панель формы) показывает только свои дополнения.
+    bar.hasSearchControl = true;
+    additions = v8::formui::layout::commandBarSearchAdditions(bar, nullptr);
+    CHECK(additions.searchString);
+    CHECK(additions.searchControl);
+}

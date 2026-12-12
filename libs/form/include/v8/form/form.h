@@ -347,13 +347,14 @@ struct Item {
     bool hasMaxWidth = false;
     bool autoMaxWidth = true;
     bool hasAutoMaxWidth = false;
-    /// `<SearchStringAddition>` таблицы: платформа выводит в панели таблицы
-    /// строку поиска «Поиск (Ctrl+F)» справа.  Это «дополнение» таблицы, а не
-    /// её элемент: дочерним узлом `ChildItems` оно не приходит, поэтому без
-    /// отдельного признака строка поиска в превью не появлялась (ADR-0148).
+    /// `<SearchStringAddition>` таблицы или командной панели: платформа
+    /// выводит в панели строку поиска «Поиск (Ctrl+F)» справа.  Это
+    /// «дополнение», а не элемент формы: в XML-выгрузке оно стоит соседом
+    /// `ChildItems` (у панели — внутри него), в двоичной записи — ребёнком со
+    /// своим кодом вида, поэтому в модели это признак (ADR-0148, ADR-0211).
     bool hasSearchString = false;
-    /// `<SearchControlAddition>` таблицы: кнопка управления поиском (лупа с
-    /// подменю) стоит рядом со строкой поиска.
+    /// `<SearchControlAddition>`: кнопка управления поиском (лупа с подменю)
+    /// стоит рядом со строкой поиска.
     bool hasSearchControl = false;
     /// Captions of a choice list (radio buttons, for example).
     std::vector<std::u16string> choiceItems;

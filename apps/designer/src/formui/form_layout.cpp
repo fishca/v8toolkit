@@ -104,6 +104,21 @@ bool isAutoIconButton(const v8::form::Item& item) {
            showsPicture(item);
 }
 
+SearchAdditions commandBarSearchAdditions(const v8::form::Item& bar,
+                                          const v8::form::Item* table) {
+    SearchAdditions additions;
+    additions.searchString = bar.hasSearchString;
+    additions.searchControl = bar.hasSearchControl;
+    // `<Autofill>` не выключен — платформа достраивает панель, и в неё
+    // попадают дополнения таблицы; выключен — состав панели задан формой, и
+    // таблицыны дополнения (в том числе лупа) не рисуются вовсе.
+    if (table != nullptr && (!bar.hasAutofill || bar.autofill)) {
+        additions.searchString = additions.searchString || table->hasSearchString;
+        additions.searchControl = additions.searchControl || table->hasSearchControl;
+    }
+    return additions;
+}
+
 bool isHorizontal(const v8::form::Item& item) {
     // «Горизонтально, если помещается» (`Group` в XML не пишется): 1С решает
     // по содержимому, а двоичная форма пишет в поле ориентации 1, поэтому

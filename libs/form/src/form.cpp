@@ -1815,6 +1815,25 @@ Item parseItem(const TextNode& node) {
         readGroupGeometry(node, nameIndex, &item);
     }
 
+    // Автозаполнение командной панели (`<Autofill>false</Autofill>` в выгрузке):
+    // у панели двадцатое поле записи — блок `{0,0,1}`, третье поле которого и
+    // есть признак.  Замер по трём панелям формы документа «АвансовыйОтчет»:
+    // у «Прочих расходов» 0 (в выгрузке `<Autofill>false</Autofill>`), у
+    // «Документов закупки» и панели самой формы 1 (тега в выгрузке нет).
+    // Признак важен для дополнений таблицы: их платформа выводит в панели,
+    // только когда панель автозаполняется (ADR-0211).
+    if (isGroupCode(item.typeCode) && item.groupKind == 9) {
+        const TextNode* autofill = node.child(20);
+        if (autofill != nullptr && autofill->isList() && autofill->children.size() >= 3 &&
+            integerChild(*autofill, 0) == 0 && integerChild(*autofill, 1) == 0) {
+            const int flag = layoutInteger(*autofill, 2);
+            if (flag == 0 || flag == 1) {
+                item.hasAutofill = true;
+                item.autofill = flag != 0;
+            }
+        }
+    }
+
     // Ориентация страницы: у тега Page нет узла макета {29,…} обычной группы,
     // вместо него в записи лежит блок {18,…} из двадцати полей (замер
     // ADR-0189).  Ориентация (`Group`) записана тремя полями — 2, 16 и 17:
@@ -1999,6 +2018,29 @@ Item parseItem(const TextNode& node) {
     for (const TextNode& child : node.children) {
         if (isItemNode(child)) {
             item.children.push_back(parseItem(child));
+        }
+    }
+
+    // Дополнения элемента — те же три узла со своим кодом вида перед именем:
+    // 0 — строка поиска, 1 — состояние просмотра, 2 — управление поиском
+    // (замер по форме документа «АвансовыйОтчет» 8.3.27: у таблицы «Прочие
+    // расходы» детьми стоят `…СтрокаПоиска`, `…СостояниеПросмотра` и
+    // `…УправлениеПоиском`, а в выгрузке это `<SearchStringAddition>`,
+    // `<ViewStatusAddition>` и `<SearchControlAddition>`).  Платформа выводит
+    // их в панели, а не в дереве элементов, поэтому в модели это признаки — как
+    // в разборе XML (ADR-0211).  Панель несёт дополнения и сама: у «Прочих
+    // расходов» строка поиска записана ребёнком командной панели.
+    if (isTableCode(item.typeCode) || item.type == ItemType::AutoCommandBar ||
+        (isGroupCode(item.typeCode) && item.groupKind == 9)) {
+        for (const Item& child : item.children) {
+            if (child.type != ItemType::Search) {
+                continue;
+            }
+            if (child.groupKind == 0) {
+                item.hasSearchString = true;
+            } else if (child.groupKind == 2) {
+                item.hasSearchControl = true;
+            }
         }
     }
     return item;

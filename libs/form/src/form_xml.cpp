@@ -410,6 +410,22 @@ void parseItems(const Node* container, std::vector<Item>* out) {
     }
 }
 
+/// Дополнения командной панели: `<SearchStringAddition>` и
+/// `<SearchControlAddition>` стоят её детьми — прямо или внутри
+/// `<ChildItems>`.  Платформа выводит их в самой панели, поэтому в модели это
+/// признаки, как у таблицы; у «Прочих расходов» формы документа авансового
+/// отчёта строка поиска записана именно так, и у клиента 8.3.27 на странице
+/// «Расходы» поле «Поиск (Ctrl+F)» стоит в панели таблицы (ADR-0211).
+void readCommandBarAdditions(const Node* node, Item* item) {
+    const auto has = [node](std::u16string_view localName) {
+        const Node* childItems = elementChild(node, u"ChildItems");
+        return elementChild(node, localName) != nullptr ||
+               elementChild(childItems, localName) != nullptr;
+    };
+    item->hasSearchString = has(u"SearchStringAddition");
+    item->hasSearchControl = has(u"SearchControlAddition");
+}
+
 Item parseItem(const Node* node) {
     const std::u16string local = node->localName();
     Item item;
@@ -668,6 +684,7 @@ Item parseItem(const Node* node) {
         const std::int8_t autofill = flagOf(node, u"Autofill");
         item.hasAutofill = autofill >= 0;
         item.autofill = autofill != 0;
+        readCommandBarAdditions(node, &item);
         parseChildItems(node, &item.children);
         return item;
     }
@@ -679,6 +696,7 @@ Item parseItem(const Node* node) {
         const std::int8_t autofill = flagOf(node, u"Autofill");
         item.hasAutofill = autofill >= 0;
         item.autofill = autofill != 0;
+        readCommandBarAdditions(node, &item);
         parseChildItems(node, &item.children);
         return item;
     }

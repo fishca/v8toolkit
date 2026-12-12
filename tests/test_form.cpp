@@ -544,6 +544,63 @@ V8_TEST(form_binary_command_bar_is_auto_command_bar_by_negative_id) {
     CHECK_EQ(form.items[1].name, u"ПанельТаблицы");
 }
 
+V8_TEST(form_binary_table_additions_and_command_bar_autofill) {
+    // Дополнения таблицы — `<SearchStringAddition>`, `<ViewStatusAddition>` и
+    // `<SearchControlAddition>` — платформа пишет её детьми со своим кодом вида
+    // перед именем (0 — строка поиска, 1 — состояние просмотра, 2 — управление
+    // поиском), а выводит в панели таблицы.  В модели это те же признаки, что
+    // у разбора XML, иначе у формы из базы в панели не было ни поля
+    // «Поиск (Ctrl+F)», ни лупы (ADR-0211).
+    auto additionItem = [](int id, std::u16string_view name, int kind) {
+        std::vector<std::u16string> fields(24, u"0");
+        fields[0] = u"5";
+        fields[1] = itemRef(id);
+        fields[5] = number(kind);
+        fields[6] = std::u16string(name);
+        return joinSlots(fields);
+    };
+    // Панель таблицы с выключенным автозаполнением (`<Autofill>false</Autofill>`
+    // в выгрузке): двадцатое поле записи панели — блок `{0,0,0}`, у
+    // автозаполняемой панели там `{0,0,1}` (замер по форме документа
+    // «АвансовыйОтчет» 8.3.27).
+    const std::vector<std::u16string> tableChildren = {
+        groupItem(85, u"ПрочиеРасходыКоманднаяПанель", 9, u"", {},
+                  u"{0,0,0}"),
+        additionItem(264, u"ПрочиеРасходыСтрокаПоиска", 0),
+        additionItem(267, u"ПрочиеРасходыСостояниеПросмотра", 1),
+        additionItem(270, u"ПрочиеРасходыУправлениеПоиском", 2),
+    };
+    const std::vector<std::u16string> items = {
+        tableItem(83, u"ПрочиеРасходы", u"Прочие расходы", tableChildren),
+        groupItem(591, u"ДокументыЗакупкиКоманднаяПанель", 9, u"", {},
+                  u"{0,0,1}"),
+    };
+    const std::u16string text = formPayload(4, formHeader(u"", true, 1, items), u"",
+                                            listSection(0, {}), listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK_EQ(form.items.size(), std::size_t{2});
+    const v8::form::Item& table = form.items[0];
+    CHECK_EQ(table.type, v8::form::ItemType::Table);
+    CHECK(table.hasSearchString);
+    CHECK(table.hasSearchControl);
+    // Сами дополнения остаются детьми: вид у них — «Строка поиска».
+    CHECK_EQ(table.children.size(), std::size_t{4});
+    CHECK_EQ(table.children[1].type, v8::form::ItemType::Search);
+    CHECK_EQ(table.children[1].groupKind, 0);
+    CHECK_EQ(table.children[3].groupKind, 2);
+    const v8::form::Item& ownBar = table.children[0];
+    CHECK(ownBar.type == v8::form::ItemType::AutoCommandBar ||
+          ownBar.groupKind == 9);
+    CHECK(ownBar.hasAutofill);
+    CHECK(!ownBar.autofill);
+    // У второй панели автозаполнение включено — дополнения таблицы платформа
+    // выводит в неё.
+    CHECK(form.items[1].hasAutofill);
+    CHECK(form.items[1].autofill);
+}
+
 V8_TEST(form_parse_field_horizontal_align) {
     // Выравнивание значения поля (`HorizontalAlign`) — семнадцатое поле после
     // имени (двадцать третье в узле): 0 — Left, 1 — Center, 2 — Right, 3 —
@@ -927,6 +984,53 @@ V8_TEST(form_xml_parses_table_command_bar_and_search_additions) {
     CHECK(table.children[0].children[0].buttonRepresentation.empty());
     CHECK(table.children[0].children[1].buttonRepresentation.empty());
     CHECK_EQ(table.children[1].dataPath, u"Список.Ссылка");
+}
+
+V8_TEST(form_xml_parses_command_bar_search_string_addition) {
+    // Строка поиска может быть дополнением самой панели, а не таблицы: у
+    // «Прочих расходов» формы документа авансового отчёта она записана
+    // `<SearchStringAddition>` внутри `<ChildItems>` панели, и у клиента 8.3.27
+    // на странице «Расходы» поле «Поиск (Ctrl+F)» стоит в панели таблицы, а
+    // лупы нет — панель объявлена с `<Autofill>false</Autofill>` (замер,
+    // ADR-0211).
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <ChildItems>
+        <Table name="ПрочиеРасходы" id="83">
+            <DataPath>ПрочиеРасходы</DataPath>
+            <AutoCommandBar name="ПрочиеРасходыКоманднаяПанель" id="85">
+                <Autofill>false</Autofill>
+                <ChildItems>
+                    <SearchStringAddition name="СтрокаПоиска_ПрочиеРасходы" id="870">
+                        <AdditionSource>
+                            <Item>ПрочиеРасходы</Item>
+                            <Type>SearchStringRepresentation</Type>
+                        </AdditionSource>
+                    </SearchStringAddition>
+                </ChildItems>
+            </AutoCommandBar>
+            <SearchStringAddition name="ПрочиеРасходыСтрокаПоиска" id="264"/>
+            <SearchControlAddition name="ПрочиеРасходыУправлениеПоиском" id="270"/>
+        </Table>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK_EQ(form.items.size(), 1u);
+    const v8::form::Item& table = form.items[0];
+    CHECK(table.type == v8::form::ItemType::Table);
+    CHECK_EQ(table.children.size(), 1u);
+    const v8::form::Item& bar = table.children[0];
+    CHECK(bar.type == v8::form::ItemType::AutoCommandBar);
+    // Автозаполнение выключено — таблицыны дополнения в панель не попадают,
+    // но строка поиска самой панели остаётся.
+    CHECK(bar.hasAutofill);
+    CHECK(!bar.autofill);
+    CHECK(bar.hasSearchString);
+    CHECK(!bar.hasSearchControl);
+    CHECK(table.hasSearchString);
+    CHECK(table.hasSearchControl);
 }
 
 V8_TEST(form_xml_standard_command_representation_keeps_explicit_and_form_paths) {
