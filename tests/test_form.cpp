@@ -518,7 +518,9 @@ V8_TEST(form_parse_version4) {
     const v8::form::Item& checkBox = group.children[1];
     CHECK_EQ(checkBox.fieldKind, v8::form::FieldKind::CheckBox);
     CHECK_EQ(checkBox.titleLocation, v8::form::TitleLocation::None);
-    CHECK_EQ(checkBox.showTitle, false);
+    // ShowTitle у поля не выводится из TitleLocation: выгрузка его не пишет,
+    // и умолчание — true; заголовок не выводится из-за `None` (ADR-0218).
+    CHECK_EQ(checkBox.showTitle, true);
     CHECK_EQ(checkBox.visible, false);
 
     // Кнопка: заголовок берётся из второй записи после имени.
@@ -3138,6 +3140,78 @@ V8_TEST(object_info_resolves_binary_guid_data_paths) {
     CHECK_EQ(form.items[1].synonym, u"Номер");
     CHECK_EQ(form.items[2].children[0].synonym, u"Сумма расхода");
     CHECK(form.items[2].children[0].valueKind == v8::form::ValueKind::Number);
+    // UUID и номера стандартных реквизитов заменяются именами: так путь в
+    // модели совпадает с путём выгрузки, а панель свойств показывает имя
+    // реквизита, а не GUID (ADR-0218).
+    CHECK_EQ(form.items[0].dataPath, u"Объект.Статус");
+    CHECK_EQ(form.items[1].dataPath, u"Объект.Number");
+    CHECK_EQ(form.items[2].dataPath, u"Объект.ПрочиеРасходы");
+    CHECK_EQ(form.items[2].children[0].dataPath, u"Объект.ПрочиеРасходы.Сумма");
+}
+
+V8_TEST(object_info_names_standard_records_and_lone_columns) {
+    // Стандартные реквизиты и колонки табличных частей двоичная форма
+    // адресует номерами: -2 — номер (или код), -3 — дата (или наименование),
+    // -2 у колонки табличной части — номер строки.  Выгрузка пишет имена,
+    // поэтому после переноса имён путь совпадает с её путём (ADR-0218).
+    v8::form::ObjectInfo document;
+    document.kind = u"Document";
+    document.name = u"АвансовыйОтчет";
+    v8::form::ObjectAttribute table;
+    table.guid = u"44444444-4444-4444-4444-444444444444";
+    table.name = u"ПрочиеРасходы";
+    v8::form::ObjectAttribute column;
+    column.guid = u"55555555-5555-5555-5555-555555555555";
+    column.name = u"Сумма";
+    table.columns.push_back(column);
+    document.tabularSections.push_back(table);
+
+    v8::form::Form form;
+    v8::form::Item date;
+    date.type = v8::form::ItemType::Field;
+    date.dataPath = u"Объект.Description";
+    v8::form::Item lineNumber;
+    lineNumber.type = v8::form::ItemType::Column;
+    lineNumber.dataPath = u"Объект.44444444-4444-4444-4444-444444444444.-2";
+    // Колонка без UUID таблицы: `{0,guid колонки}`.
+    v8::form::Item loneColumn;
+    loneColumn.type = v8::form::ItemType::Column;
+    loneColumn.dataPath = u"Объект.55555555-5555-5555-5555-555555555555";
+    form.items = {date, lineNumber, loneColumn};
+
+    v8::form::applyObjectInfo(document, &form);
+    CHECK_EQ(form.items[0].dataPath, u"Объект.Date");
+    CHECK_EQ(form.items[1].dataPath, u"Объект.ПрочиеРасходы.LineNumber");
+    CHECK_EQ(form.items[2].dataPath, u"Объект.ПрочиеРасходы.Сумма");
+
+    // У справочника те же номера значат код и наименование.
+    v8::form::ObjectInfo catalog;
+    catalog.kind = u"Catalog";
+    catalog.name = u"Валюты";
+    v8::form::Form other;
+    v8::form::Item code;
+    code.type = v8::form::ItemType::Field;
+    code.dataPath = u"Объект.Code";
+    v8::form::Item description;
+    description.type = v8::form::ItemType::Field;
+    description.dataPath = u"Объект.Description";
+    other.items = {code, description};
+    v8::form::applyObjectInfo(catalog, &other);
+    CHECK_EQ(other.items[0].dataPath, u"Объект.Code");
+    CHECK_EQ(other.items[1].dataPath, u"Объект.Description");
+
+    // Путь выгрузки уже с именами — перенос ничего не меняет.
+    v8::form::Form exported;
+    v8::form::Item exportedDate;
+    exportedDate.type = v8::form::ItemType::Field;
+    exportedDate.dataPath = u"Объект.Date";
+    v8::form::Item exportedColumn;
+    exportedColumn.type = v8::form::ItemType::Column;
+    exportedColumn.dataPath = u"Объект.ПрочиеРасходы.LineNumber";
+    exported.items = {exportedDate, exportedColumn};
+    v8::form::applyObjectInfo(document, &exported);
+    CHECK_EQ(exported.items[0].dataPath, u"Объект.Date");
+    CHECK_EQ(exported.items[1].dataPath, u"Объект.ПрочиеРасходы.LineNumber");
 }
 
 V8_TEST(object_info_titles_dynamic_list_columns) {
@@ -3238,7 +3312,10 @@ V8_TEST(form_binary_dynamic_list_from_type_guid) {
             1, u"Список", u"{1,{1}}",
             {fieldItem(2, u"Номер", 2, u"Номер", 1, true, {},
                        u"{2,{1},{0,ab0b6824-99ba-4b8d-857d-ed8ef017d499}}"),
-             fieldItem(3, u"СуммаОтклонено", 2, u"", 1, true, {}, u"{2,{1},{16}}"),
+             // Имя колонки склеено из имени реквизита и поля: в путь идёт
+             // только поле, как у выгрузки (ADR-0218).
+             fieldItem(3, u"СписокСуммаОтклонено", 2, u"", 1, true, {},
+                       u"{2,{1},{16}}"),
              fieldItem(4, u"Перерасход", 2, u"", 0, true)}),
         tableItemWithPath(5, u"ТаблицаИтогов", u"{1,{2}}", {}),
     };

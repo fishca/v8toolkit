@@ -176,6 +176,108 @@ void applyListColumn(const ObjectInfo& info, Item* item, std::u16string_view lis
     }
 }
 
+/// Путь к данным поля объекта: двоичная запись адресует реквизиты UUID
+/// (`Объект.c88d49ac-…`), стандартные реквизиты — номерами (`Объект.Code`,
+/// `Объект.Description`, `-2` у колонки табличной части), а выгрузка пишет
+/// их именами (`Объект.ОплатаПоставщикам`, `Объект.Number`, `Объект.Date`,
+/// `Объект.Товары.LineNumber`).  Имена берутся из описания объекта, поэтому
+/// перенос делается здесь, после разбора: разбор формы от метаданных не
+/// зависит (ADR-0218).  В модели путь становится таким же, как у выгрузки, —
+/// панель свойств показывает «Объект.ОплатаПоставщикам», а не UUID.
+void applyObjectPathNames(const ObjectInfo& info, Item* item) {
+    constexpr std::u16string_view root = u"Объект.";
+    if (!item->dataPath.starts_with(root)) {
+        return;
+    }
+    const std::u16string_view rest =
+        std::u16string_view(item->dataPath).substr(root.size());
+    std::vector<std::u16string_view> segments;
+    std::size_t start = 0;
+    for (;;) {
+        const std::size_t dot = rest.find(u'.', start);
+        segments.push_back(rest.substr(start, dot == std::u16string_view::npos
+                                                 ? std::u16string_view::npos
+                                                 : dot - start));
+        if (dot == std::u16string_view::npos) {
+            break;
+        }
+        start = dot + 1;
+    }
+    if (segments.empty() || segments.size() > 2) {
+        return;
+    }
+    const bool document = v8::base::equalsIgnoreCase(info.kind, u"Document") ||
+                          v8::base::equalsIgnoreCase(info.kind, u"Документ");
+    if (segments.size() == 1) {
+        const std::u16string_view key = segments[0];
+        // Стандартные реквизиты объекта.  Двоичная запись пишет их так же,
+        // как у справочника («Code», «Description»), а выгрузка называет
+        // реквизиты документа «Number» и «Date»; номера -2 и -3 встречаются
+        // в записи пути там, где вид значения ещё не разобран.
+        if (key == u"-2") {
+            item->dataPath = document ? u"Объект.Number" : u"Объект.Code";
+            return;
+        }
+        if (key == u"-3") {
+            item->dataPath = document ? u"Объект.Date" : u"Объект.Description";
+            return;
+        }
+        if (document && (v8::base::equalsIgnoreCase(key, u"Code") ||
+                         v8::base::equalsIgnoreCase(key, u"Код"))) {
+            item->dataPath = u"Объект.Number";
+            return;
+        }
+        if (document && (v8::base::equalsIgnoreCase(key, u"Description") ||
+                         v8::base::equalsIgnoreCase(key, u"Наименование"))) {
+            item->dataPath = u"Объект.Date";
+            return;
+        }
+        if (const ObjectAttribute* attribute = findAttribute(info.attributes, key)) {
+            item->dataPath = u"Объект." + attribute->name;
+            return;
+        }
+        if (const ObjectAttribute* section = findAttribute(info.tabularSections, key)) {
+            item->dataPath = u"Объект." + section->name;
+            return;
+        }
+        // Колонка табличной части без UUID самой таблицы (двоичная запись
+        // пишет `Объект.{0,guid колонки}`): имя дополняется именем таблицы,
+        // если реквизит с таким UUID один — иначе путь остаётся прежним.
+        const ObjectAttribute* section = nullptr;
+        const ObjectAttribute* column = nullptr;
+        for (const ObjectAttribute& table : info.tabularSections) {
+            const ObjectAttribute* found = findAttribute(table.columns, key);
+            if (found == nullptr) {
+                continue;
+            }
+            if (column != nullptr) {
+                return;
+            }
+            column = found;
+            section = &table;
+        }
+        if (column != nullptr) {
+            item->dataPath = u"Объект." + section->name + u"." + column->name;
+        }
+        return;
+    }
+    // Два отрезка — табличная часть и её колонка.
+    const ObjectAttribute* section = findAttribute(info.tabularSections, segments[0]);
+    if (section == nullptr) {
+        return;
+    }
+    if (segments[1] == u"-2") {
+        item->dataPath = u"Объект." + section->name + u".LineNumber";
+        return;
+    }
+    item->dataPath = u"Объект." + section->name + u".";
+    if (const ObjectAttribute* column = findAttribute(section->columns, segments[1])) {
+        item->dataPath += column->name;
+    } else {
+        item->dataPath += std::u16string(segments[1]);
+    }
+}
+
 void applyItem(const ObjectInfo& info, Item* item, std::u16string_view listRoot) {
     applyListColumn(info, item, listRoot);
     const std::u16string path = item->dataPath;
@@ -258,6 +360,7 @@ void applyItem(const ObjectInfo& info, Item* item, std::u16string_view listRoot)
                     item->valueKind = ValueKind::String;
                 }
             }
+            applyObjectPathNames(info, item);
         }
     }
 }

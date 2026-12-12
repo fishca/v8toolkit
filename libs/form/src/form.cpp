@@ -1524,12 +1524,17 @@ Item parseItem(const TextNode& node, bool column = false) {
     if (isFieldCode(item.typeCode) && nameIndex != kNoIndex) {
         // Сразу после имени — TitleLocation (0 — None, 1 — Auto, 2 — Left,
         // 3 — Top, 4 — Right, 5 — Bottom), через 37 полей — Visible.
+        // ShowTitle у поля не выводится из TitleLocation: выгрузка 1228 форм
+        // `Documents` УТ 11.5.22 не пишет `<ShowTitle>` ни у одного поля, и
+        // платформа показывает заголовок по умолчанию, даже когда он не
+        // выводится (`TitleLocation=None`): так записаны надпись «Место
+        // хранения» и флажок «ПрочиеРасходыОтклонено» (ADR-0218).  У групп и
+        // страниц ShowTitle хранится своим полем блока.
         if (const TextNode* location = node.child(nameIndex + 1)) {
             if (location->isInteger()) {
                 const int value = toInt(location->toInteger());
                 if (value >= 0 && value <= 5) {
                     item.titleLocation = static_cast<TitleLocation>(value);
-                    item.showTitle = item.titleLocation != TitleLocation::None;
                 }
             }
         }
@@ -2294,6 +2299,23 @@ void linkDynamicListColumns(const Form& form, std::vector<Item>* items) {
                 if (item.dataPath.empty()) {
                     item.dataPath = list->name;
                 }
+                // Имя элемента таблицы склеено из имени реквизита и имени поля
+                // («СписокВыполненныхРабот» + «Организация»), а путь данных у
+                // выгрузки — `<реквизит>.<поле>`.  Без снятия приставки колонка
+                // получала путь `СписокВыполненныхРабот.СписокВыполненныхРаботОрганизация`
+                // и оставалась без синонима реквизита объекта (ADR-0218).
+                const std::u16string foldedList = v8::base::foldCase(list->name);
+                const auto fieldOf = [&](const Item& node) -> std::u16string {
+                    if (foldedList.empty()) {
+                        return node.name;
+                    }
+                    const std::u16string folded = v8::base::foldCase(node.name);
+                    if (folded.size() > foldedList.size() &&
+                        folded.compare(0, foldedList.size(), foldedList) == 0) {
+                        return node.name.substr(foldedList.size());
+                    }
+                    return node.name;
+                };
                 std::function<void(std::vector<Item>*)> fill = [&](std::vector<Item>* nodes) {
                     for (Item& node : *nodes) {
                         // Номер колонки есть только у пути вида `{2,{n},{m}}`:
@@ -2301,7 +2323,7 @@ void linkDynamicListColumns(const Form& form, std::vector<Item>* items) {
                         // и в шапку списка он не попадает — как у платформы.
                         if ((node.type == ItemType::Field || node.type == ItemType::Column) &&
                             node.dataPath.empty() && !node.name.empty() && node.columnId >= 0) {
-                            node.dataPath = list->name + u"." + node.name;
+                            node.dataPath = list->name + u"." + fieldOf(node);
                         }
                         fill(&node.children);
                     }
