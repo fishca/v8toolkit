@@ -155,6 +155,20 @@ v8::formui::Glyph buttonGlyph(const v8::form::Item& item) {
     return v8::formui::Glyph::More;
 }
 
+/// Группы заполнения («Заполнение», «Заполнить в строках») платформа в меню
+/// «Еще» не выводит, пока ни одна их команда недоступна: у новой формы
+/// документа и пустой таблицы авансового отчёта их в меню нет, а у документа с
+/// заполненной строкой «Заполнить в строках» появляется (ADR-0213).  У превью
+/// данных нет, поэтому такие группы опускаются всегда.
+bool isFillGroup(const v8::form::Item& item) {
+    if (!item.popup) {
+        return false;
+    }
+    constexpr std::u16string_view prefix = u"Заполн";
+    return item.title.size() >= prefix.size() &&
+           item.title.compare(0, prefix.size(), prefix) == 0;
+}
+
 /// Шрифт элемента из `<Font>` формы.  У ссылки на элемент стиля семейство,
 /// размер и начертания раскрыты `resolveStyleFonts` по выгрузке («Заголовки
 /// строк шрифт» — курсив на основе `NormalTextFont`), у собственного шрифта они
@@ -3837,6 +3851,53 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
             globalGroupDeclared = true;
         }
     }
+    // Состав меню «Еще» собирается в том же обходе, что и кнопки: платформа
+    // перечисляет в нём *все* команды панели, а не только спрятанные — у
+    // клиента 8.3.27 в меню панели формы документа стоят и «Провести и
+    // закрыть», и спрятанные «Отчеты», а в меню панели таблицы и «Добавить»
+    // (ADR-0213).  Порядок, подписи, сочетания клавиш и разделители групп
+    // сняты с окна клиента; у панели списка состав другой — весь набор
+    // стандартных команд (ADR-0204).
+    const bool ownFormPanelMenu = table == nullptr && !platformFilledPanel;
+    std::vector<v8::formui::MenuItem> menuEntries;
+    if (ownFormPanelMenu) {
+        menuEntries =
+            v8::formui::standardFormPanelMenuLeading(form_.object.kind == u"Document");
+    }
+    // Пункт после группы с источником команд платформа отделяет разделителем
+    // («ЭДО» после «Дополнительных сведений», «Разбить строку» после
+    // стандартных команд таблицы), а внутри группы линию ставит перед её
+    // первой командой (ADR-0213).
+    bool separatorBeforeNext = false;
+    const auto addMenuEntry = [&](v8::formui::MenuItem entry) {
+        if (entry.title.isEmpty()) {
+            return;
+        }
+        if (separatorBeforeNext && !menuEntries.empty()) {
+            entry.separatorBefore = true;
+        }
+        separatorBeforeNext = false;
+        menuEntries.push_back(std::move(entry));
+    };
+    // Пиктограмма пункта меню повторяет записанную картинку кнопки и видимую
+    // стандартную команду; у команд без картинки колонка остаётся пустой, как
+    // у клиента («Добавить билет», «Заполнить…», «Найти:», ADR-0213).
+    const auto menuEntry = [](const v8::form::Item& source) {
+        v8::formui::MenuItem entry;
+        entry.title = toQString(source.title);
+        if (!source.picture.empty() ||
+            source.commandName.find(u"StandardCommand.") != std::u16string::npos) {
+            const v8::formui::Glyph glyph = buttonGlyph(source);
+            entry.glyph =
+                glyph == v8::formui::Glyph::More ? v8::formui::Glyph::None : glyph;
+        }
+        entry.shortcut = toQString(source.shortcut);
+        if (entry.shortcut.isEmpty()) {
+            entry.shortcut =
+                v8::formui::platformCommandShortcut(toQString(source.commandName));
+        }
+        return entry;
+    };
     const auto addStandardButton = [&](const v8::formui::StandardPanelCommand& command) {
         auto* button = new v8::formui::Button(command.textOnly ? command.title : QString(), bar);
         button->setKind(v8::formui::Button::Kind::Normal);
@@ -3884,6 +3945,44 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                     bar->addSpacing(v8::formui::kStandardGroupExtraGap);
                 }
                 addStandardButton(v8::formui::standardPanelGlobalCommand());
+                {
+                    // В меню на месте группы стоит «Дополнительные сведения»,
+                    // а следующий пункт платформа отделяет разделителем — как
+                    // в меню панели списка и панели формы документа (ADR-0204,
+                    // ADR-0213).
+                    const v8::formui::StandardPanelCommand global =
+                        v8::formui::standardPanelGlobalCommand();
+                    v8::formui::MenuItem entry;
+                    entry.title = global.title;
+                    entry.glyph = global.glyph;
+                    entry.separatorBefore = !menuEntries.empty();
+                    if (!entry.title.isEmpty()) {
+                        menuEntries.push_back(std::move(entry));
+                    }
+                    separatorBeforeNext = true;
+                }
+                return;
+            }
+            if (child.type == v8::form::ItemType::Group && table != nullptr &&
+                !child.commandSource.empty() &&
+                child.commandSource == std::u16string(u"Item.") + table->name) {
+                // Группа объявляет источник команд таблицы
+                // (`<CommandSource>Item.<Таблица></CommandSource>`): в меню
+                // платформа раскрывает стандартные команды на её месте, а
+                // объявленные внутри кнопки («Переместить вверх/вниз») идут
+                // следом отдельной группой (ADR-0213).
+                bool first = true;
+                for (v8::formui::MenuItem entry : v8::formui::standardTableMenuItems()) {
+                    if (first && !menuEntries.empty()) {
+                        entry.separatorBefore = true;
+                    }
+                    first = false;
+                    addMenuEntry(std::move(entry));
+                }
+                for (const v8::form::Item& nested : child.children) {
+                    addChild(nested);
+                }
+                separatorBeforeNext = true;
                 return;
             }
             if (child.type == v8::form::ItemType::Group && child.groupKind == 6) {
@@ -3911,6 +4010,17 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                         button->setMaximumWidth(30);
                         row->addWidget(button);
                         ++buttons;
+                        {
+                            // Кнопки компактной группы попадают в меню своими
+                            // подписями: «Переместить вверх/вниз» панели
+                            // таблицы стоят там отдельной группой с
+                            // разделителем (ADR-0213).
+                            v8::formui::MenuItem entry = menuEntry(nested);
+                            if (made.empty() && !menuEntries.empty()) {
+                                entry.separatorBefore = true;
+                            }
+                            addMenuEntry(std::move(entry));
+                        }
                         made.emplace_back(&nested, button);
                     }
                     if (row->count() == 0) {
@@ -3998,6 +4108,20 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                     // (ADR-0164).
                     submenu->setPadding(hasIcon ? 8 : 12);
                 }
+                // Пункт меню: платформа перечисляет подменю вместе с
+                // остальными командами панели.  Группы заполнения («Заполнение»,
+                // «Заполнить в строках») в меню не выводятся, пока ни одна их
+                // команда недоступна (ADR-0213).
+                if (!isFillGroup(child)) {
+                    v8::formui::MenuItem entry = menuEntry(child);
+                    if (standard.known &&
+                        standard.glyph != v8::formui::Glyph::None &&
+                        !standard.useRecordPicture) {
+                        entry.glyph = standard.glyph;
+                    }
+                    entry.submenu = true;
+                    addMenuEntry(std::move(entry));
+                }
                 registerWidget(child, submenu);
                 bar->addButton(submenu, false);
                 ++buttons;
@@ -4040,8 +4164,10 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
             }
             // Команда с `<LocationInCommandBar>InAdditionalSubmenu</...>` в 1С
             // не стоит на панели, а прячется в «Еще»: «Проверить контрагентов»
-            // в форме авансового отчёта.
+            // в форме авансового отчёта.  В меню она стоит на своём месте —
+            // сразу после «Отчетов» (ADR-0213).
             if (child.locationInCommandBar == u"InAdditionalSubmenu") {
+                addMenuEntry(menuEntry(child));
                 return;
             }
             auto* button = new v8::formui::Button(toQString(child.title), bar);
@@ -4140,6 +4266,21 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                 // — тот же `sizeHint`): отдельный минимум перебивал бы поля и
                 // возвращал прежнюю ширину.
             }
+            // Пункт меню «Еще»: платформа перечисляет и видимые кнопки панели.
+            // Подменю получает треугольник; группы заполнения («Заполнение»,
+            // «Заполнить в строках») платформа в меню не выводит, пока ни одна
+            // их команда недоступна (ADR-0213).
+            if (!(child.popup && isFillGroup(child))) {
+                v8::formui::MenuItem entry = menuEntry(child);
+                if (child.popup) {
+                    if (standard.known && standard.glyph != v8::formui::Glyph::None &&
+                        !standard.useRecordPicture) {
+                        entry.glyph = standard.glyph;
+                    }
+                    entry.submenu = true;
+                }
+                addMenuEntry(std::move(entry));
+            }
             registerWidget(child, button);
             bar->addButton(button, false);
             if (child.popup && child.title == u"Еще") {
@@ -4172,6 +4313,14 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
             bar->addSpacing(extra);
         }
         addChild(child);
+    }
+    // Хвост меню панели формы — стандартные команды, которых в записи нет:
+    // «Органайзер», «Изменить состав дополнительных реквизитов», «Присоединить
+    // файлы», «Файлы», «Изменить форму…», «Справка» (ADR-0213).
+    if (ownFormPanelMenu) {
+        for (v8::formui::MenuItem entry : v8::formui::standardFormPanelMenuTrailing()) {
+            menuEntries.push_back(std::move(entry));
+        }
     }
     if (platformFilledPanel) {
         // «Органайзер» платформа ставит последней стандартной кнопкой: она
@@ -4258,18 +4407,23 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
     // у платформы в окне 981 px панель таблицы показывает четыре команды, а
     // «Заполнить полученными авансами и билетами» уходит в подменю.
     bar->setOverflowButton(moreButton);
-    // Щелчок по «Еще» раскрывает меню.  Состав зависит от ширины панели,
-    // поэтому пункты строятся в момент щелчка: у панели списка платформа
-    // перечисляет весь набор стандартных команд (замер ADR-0204), у остальных
-    // панелей — то, что не поместилось и было спрятано (ADR-0150, ADR-0212).
+    // Щелчок по «Еще» раскрывает меню.  У панели списка платформа перечисляет
+    // весь набор стандартных команд (ADR-0204), у панели формы и панели
+    // таблицы — все команды панели в порядке записи: они собраны в
+    // `menuEntries` тем же обходом, что и кнопки (ADR-0213).  Если у панели
+    // объявленных команд нет (галерея контролов), остаются спрятанные —
+    // `overflowCommands()`.
     if (moreButton != nullptr) {
         previewMenuButtons_.push_back(moreButton);
         const bool standardMenu = platformFilledPanel;
         QObject::connect(moreButton, &QAbstractButton::clicked, bar,
-                         [this, bar, moreButton, standardMenu] {
-            std::vector<v8::formui::MenuItem> entries;
+                         [this, bar, moreButton, standardMenu,
+                          entries = std::move(menuEntries)] {
+            std::vector<v8::formui::MenuItem> items;
             if (standardMenu) {
-                entries = v8::formui::standardPanelMenuItems();
+                items = v8::formui::standardPanelMenuItems();
+            } else if (!entries.empty()) {
+                items = entries;
             } else {
                 for (const v8::formui::OverflowCommand& command :
                      bar->overflowCommands()) {
@@ -4279,10 +4433,10 @@ QWidget* FormView::buildCommandBarWidget(const v8::form::Item& item,
                     if (entry.title.isEmpty()) {
                         continue;
                     }
-                    entries.push_back(entry);
+                    items.push_back(entry);
                 }
             }
-            showCommandBarMenu(moreButton, std::move(entries));
+            showCommandBarMenu(moreButton, std::move(items));
         });
     }
     return bar;

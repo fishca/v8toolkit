@@ -411,6 +411,10 @@ struct Command {
     /// картинки не хранит — «Считать карту лояльности» в форме реализации УТ.
     std::u16string picture;
     bool pictureTransparent = false;
+    /// `<Shortcut>` команды (`Ctrl+S`, `Ctrl+Enter`, `Ctrl+F9`): в выгрузке
+    /// сочетание стоит у команды, а кнопка его не хранит.  Меню «Еще»
+    /// показывает сочетание справа от подписи (ADR-0213).
+    std::u16string shortcut;
 };
 
 /// One attribute of the metadata object the form belongs to.  `Form.xml`

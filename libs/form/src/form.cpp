@@ -2348,6 +2348,11 @@ void applyCommandReferences(Form* form) {
                     if (item.tooltip.empty() && !command->synonym.empty()) {
                         item.tooltip = command->synonym;
                     }
+                    // Сочетание клавиш меню «Еще» берёт у команды: в записи
+                    // кнопки его нет (ADR-0213).
+                    if (item.shortcut.empty() && !command->shortcut.empty()) {
+                        item.shortcut = command->shortcut;
+                    }
                     if (item.buttonRepresentation.empty()) {
                         item.buttonRepresentation =
                             standardCommandRepresentation(command->standardCommand);

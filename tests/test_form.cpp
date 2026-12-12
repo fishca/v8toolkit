@@ -1387,6 +1387,71 @@ V8_TEST(form_xml_pages_decorations_and_command_picture) {
     CHECK_EQ(label.textColor, u"web:FireBrick");
 }
 
+V8_TEST(form_xml_command_shortcut_reaches_button) {
+    // Сочетание клавиш выгрузка пишет у команды, а не у кнопки: меню «Еще»
+    // показывает его справа от подписи («Провести и закрыть» — Ctrl+Enter,
+    // «Записать» — Ctrl+S), поэтому разбор обязан перенести `<Shortcut>` с
+    // команды на элементы, которые на неё ссылаются (ADR-0213).
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <Commands>
+        <Command name="ЗаписатьДокумент" id="3">
+            <Title>
+                <v8:item>
+                    <v8:lang>ru</v8:lang>
+                    <v8:content>Записать</v8:content>
+                </v8:item>
+            </Title>
+            <Shortcut>Ctrl+S</Shortcut>
+        </Command>
+        <Command name="РазбитьСтроку" id="4">
+            <Title>
+                <v8:item>
+                    <v8:lang>ru</v8:lang>
+                    <v8:content>Разбить строку</v8:content>
+                </v8:item>
+            </Title>
+            <Shortcut>Ctrl+F9</Shortcut>
+        </Command>
+    </Commands>
+    <ChildItems>
+        <AutoCommandBar name="ФормаКоманднаяПанель" id="-1">
+            <ChildItems>
+                <Button name="ФормаЗаписать" id="5">
+                    <Type>CommandBarButton</Type>
+                    <CommandName>Form.Command.ЗаписатьДокумент</CommandName>
+                </Button>
+                <Button name="РазбитьСтроку" id="6">
+                    <Type>CommandBarButton</Type>
+                    <CommandName>Form.Command.РазбитьСтроку</CommandName>
+                </Button>
+            </ChildItems>
+        </AutoCommandBar>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK_EQ(form.commands.size(), 2u);
+    if (form.commands.size() != 2u) {
+        return;
+    }
+    CHECK_EQ(form.commands[0].shortcut, u"Ctrl+S");
+    CHECK_EQ(form.commands[1].shortcut, u"Ctrl+F9");
+    CHECK_EQ(form.items.size(), 1u);
+    if (form.items.size() != 1u) {
+        return;
+    }
+    const v8::form::Item& bar = form.items[0];
+    CHECK_EQ(bar.children.size(), 2u);
+    if (bar.children.size() != 2u) {
+        return;
+    }
+    CHECK_EQ(bar.children[0].title, u"Записать");
+    CHECK_EQ(bar.children[0].shortcut, u"Ctrl+S");
+    CHECK_EQ(bar.children[1].shortcut, u"Ctrl+F9");
+}
+
 V8_TEST(form_xml_writer_updates_extended_properties) {
     const auto path = std::filesystem::temp_directory_path() / "v8_form_writer_props_test.xml";
     std::filesystem::remove(path);

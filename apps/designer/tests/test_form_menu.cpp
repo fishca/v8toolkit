@@ -85,7 +85,8 @@ V8_TEST(form_menu_standard_panel_commands_follow_client_menu) {
     CHECK_EQ(items[5].title, QStringLiteral("Установить период…"));
     CHECK_EQ(items[6].title, QStringLiteral("Провести"));
     CHECK_EQ(items[7].title, QStringLiteral("Отменить проведение"));
-    CHECK_EQ(items[8].title, QStringLiteral("Найти…"));
+    CHECK_EQ(items[8].title,
+             QStringLiteral("Найти: Сейчас нет текущего значения для поиска"));
     CHECK_EQ(items[8].shortcut, QStringLiteral("Ctrl+Alt+F"));
     CHECK_EQ(items[10].title, QStringLiteral("Отменить поиск"));
     CHECK_EQ(items[17].title, QStringLiteral("Создать на основании"));
@@ -160,13 +161,26 @@ V8_TEST(form_menu_metrics_match_client_menu) {
     CHECK_EQ(menu.itemRect(24).top(), 749);
     CHECK_EQ(menu.itemRect(24).bottom(), 778);
 
-    // Ширина — по самой длинной подписи плюс столбец сочетаний клавиш: у
-    // клиента 390 px при «Пометить на удаление / Снять пометку» 229 px и
-    // «Ctrl+Alt+F» 59 px.
+    // Ширина — по самой длинной подписи плюс столбец сочетаний клавиш: сейчас
+    // это «Найти: Сейчас нет текущего значения для поиска» (поиска в превью
+    // нет, и платформа подписывает пункт так же — ADR-0213) и «Ctrl+Shift+Up»
+    // у пунктов перемещения.
     QFont font = v8::formui::style::font();
     const QFontMetrics metrics(font);
-    const QString longest = QStringLiteral("Пометить на удаление / Снять пометку");
-    const QString widestShortcut = QStringLiteral("Ctrl+Alt+F");
+    QString longest;
+    QString widestShortcut;
+    for (const v8::formui::MenuItem& item : menu.items()) {
+        if (metrics.horizontalAdvance(item.title) > metrics.horizontalAdvance(longest)) {
+            longest = item.title;
+        }
+        if (metrics.horizontalAdvance(item.shortcut) >
+            metrics.horizontalAdvance(widestShortcut)) {
+            widestShortcut = item.shortcut;
+        }
+    }
+    CHECK_EQ(longest,
+             QStringLiteral("Найти: Сейчас нет текущего значения для поиска"));
+    CHECK_EQ(widestShortcut, QStringLiteral("Ctrl+Alt+F"));
     const int expected = 2 + 46 + metrics.horizontalAdvance(longest) + 25 +
                          metrics.horizontalAdvance(widestShortcut) + 31;
     CHECK_EQ(size.width(), expected);
@@ -204,8 +218,98 @@ V8_TEST(form_menu_metrics_match_client_menu) {
     CHECK(firstInk < v8::formui::style::kMenuTextLeft + 6);
 }
 
-V8_TEST(form_menu_hidden_commands_become_entries) {
-    // Спрятанные в «Еще» команды панели отдаются с подписями и пиктограммами:
+V8_TEST(form_menu_standard_form_panel_commands_follow_client_menu) {
+    // Меню «Еще» панели самой формы — снимок окна клиента 8.3.27, форма
+    // документа авансового отчёта (ADR-0213): пять стандартных команд перед
+    // объявленными и шесть в хвосте, с разделителями по строкам 93, 127, 281,
+    // 315, 499 и 563 снимка.
+    const std::vector<v8::formui::MenuItem> leading =
+        v8::formui::standardFormPanelMenuLeading(true);
+    CHECK_EQ(leading.size(), 5);
+    CHECK_EQ(leading[0].title, QStringLiteral("Перечитать"));
+    CHECK_EQ(leading[0].glyph, v8::formui::Glyph::Refresh);
+    CHECK_EQ(leading[1].title, QStringLiteral("Скопировать"));
+    CHECK_EQ(leading[2].title, QStringLiteral("Пометить на удаление / Снять пометку"));
+    CHECK(leading[2].separatorBefore);
+    CHECK_EQ(leading[3].title, QStringLiteral("Отменить проведение"));
+    CHECK(!leading[3].separatorBefore);
+    CHECK_EQ(leading[4].title, QStringLiteral("Показать в списке"));
+    CHECK(leading[4].submenu);
+    CHECK(leading[4].separatorBefore);
+
+    // «Отменить проведение» платформа показывает только у документа.
+    const std::vector<v8::formui::MenuItem> catalog =
+        v8::formui::standardFormPanelMenuLeading(false);
+    CHECK_EQ(catalog.size(), 4);
+    CHECK_EQ(catalog[3].title, QStringLiteral("Показать в списке"));
+
+    const std::vector<v8::formui::MenuItem> trailing =
+        v8::formui::standardFormPanelMenuTrailing();
+    CHECK_EQ(trailing.size(), 6);
+    CHECK_EQ(trailing.front().title, QStringLiteral("Органайзер"));
+    CHECK(trailing.front().submenu);
+    CHECK_EQ(trailing[2].title, QStringLiteral("Присоединить файлы"));
+    CHECK(trailing[2].separatorBefore);
+    CHECK_EQ(trailing[4].title, QStringLiteral("Изменить форму…"));
+    CHECK(trailing[4].separatorBefore);
+    CHECK_EQ(trailing.back().title, QStringLiteral("Справка"));
+    CHECK_EQ(trailing.back().shortcut, QStringLiteral("F1"));
+}
+
+V8_TEST(form_menu_standard_table_commands_follow_client_menu) {
+    // Стандартные команды группы `<CommandSource>Item.<Таблица></CommandSource>`
+    // — меню «Еще» панели таблицы «Прочие расходы» (ADR-0213): десять пунктов,
+    // разделители перед «Скопировать» и «Сортировать по возрастанию», подпись
+    // поиска без значения.
+    const std::vector<v8::formui::MenuItem> items =
+        v8::formui::standardTableMenuItems();
+    CHECK_EQ(items.size(), 10);
+    CHECK_EQ(items.front().title, QStringLiteral("Скопировать"));
+    CHECK_EQ(items.front().shortcut, QStringLiteral("F9"));
+    CHECK(items.front().separatorBefore);
+    CHECK_EQ(items[1].title, QStringLiteral("Изменить"));
+    CHECK_EQ(items[2].title, QStringLiteral("Удалить"));
+    CHECK_EQ(items[2].shortcut, QStringLiteral("Del"));
+    CHECK_EQ(items[3].title, QStringLiteral("Закончить редактирование"));
+    CHECK_EQ(items[3].shortcut, QStringLiteral("Shift+F2"));
+    CHECK_EQ(items[4].title,
+             QStringLiteral("Найти: Сейчас нет текущего значения для поиска"));
+    CHECK_EQ(items[4].shortcut, QStringLiteral("Ctrl+Alt+F"));
+    CHECK(!items[4].separatorBefore);
+    CHECK_EQ(items[5].title, QStringLiteral("Расширенный поиск"));
+    CHECK_EQ(items[6].title, QStringLiteral("Отменить поиск"));
+    CHECK(!items[6].enabled);
+    CHECK_EQ(items[7].title, QStringLiteral("Сортировать по возрастанию"));
+    CHECK(items[7].separatorBefore);
+    CHECK(items[7].glyph == v8::formui::Glyph::SortAsc);
+    CHECK(items[8].glyph == v8::formui::Glyph::SortDesc);
+    CHECK_EQ(items.back().title, QStringLiteral("Вывести список…"));
+    CHECK(items.back().glyph == v8::formui::Glyph::List);
+}
+
+V8_TEST(form_menu_platform_command_shortcuts) {
+    // Сочетания стандартных команд таблицы — снимок меню клиента 8.3.27
+    // (ADR-0213); у «Провести» и «Вывести список…» сочетания нет.
+    CHECK_EQ(v8::formui::platformCommandShortcut(
+                 QStringLiteral("Form.Item.ПрочиеРасходы.StandardCommand.Add")),
+             QStringLiteral("Ins"));
+    CHECK_EQ(v8::formui::platformCommandShortcut(
+                 QStringLiteral("Form.Item.ПрочиеРасходы.StandardCommand.MoveUp")),
+             QStringLiteral("Ctrl+Shift+Up"));
+    CHECK_EQ(v8::formui::platformCommandShortcut(
+                 QStringLiteral("Form.Item.ПрочиеРасходы.StandardCommand.MoveDown")),
+             QStringLiteral("Ctrl+Shift+Down"));
+    CHECK_EQ(v8::formui::platformCommandShortcut(
+                 QStringLiteral("Form.Item.ПрочиеРасходы.StandardCommand.EndEdit")),
+             QStringLiteral("Shift+F2"));
+    CHECK(v8::formui::platformCommandShortcut(
+              QStringLiteral("Form.Item.ПрочиеРасходы.StandardCommand.Post"))
+              .isEmpty());
+    CHECK(v8::formui::platformCommandShortcut(QStringLiteral("Form.Command.РазбитьСтроку"))
+              .isEmpty());
+}
+
+V8_TEST(form_menu_hidden_commands_become_entries) {    // Спрятанные в «Еще» команды панели отдаются с подписями и пиктограммами:
     // из них строится меню у панели, которой платформа не достраивает состав
     // («Заполнить полученными авансами и билетами» панели таблицы, ADR-0150).
     ThemeGuard guard;

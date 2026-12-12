@@ -355,6 +355,31 @@ void paintGlyph(QPainter& painter, Glyph glyph, const QRectF& rect) {
         painter.setBrush(Qt::NoBrush);
         break;
     }
+    case Glyph::SortAsc:
+    case Glyph::SortDesc: {
+        // «Сортировать по возрастанию/убыванию» — буква со стрелкой вниз: у
+        // клиента 8.3.27 так нарисованы обе стандартные команды панели таблицы
+        // (ADR-0213).
+        const QColor ink(70, 110, 160);
+        QFont font = painter.font();
+        font.setPixelSize(std::max(6, int(std::lround(s * 0.5))));
+        font.setWeight(QFont::DemiBold);
+        painter.setFont(font);
+        painter.setPen(ink);
+        painter.drawText(QRectF(rect.left() + s * 0.04, rect.top() - s * 0.02, s * 0.56,
+                                s * 0.66),
+                         Qt::AlignCenter,
+                         glyph == Glyph::SortAsc ? QStringLiteral("А") : QStringLiteral("Я"));
+        const QPointF tip(rect.right() - s * 0.2, rect.bottom() - s * 0.06);
+        QPolygonF shaftArrow;
+        shaftArrow << QPointF(tip.x(), tip.y())
+                   << QPointF(tip.x() - s * 0.16, tip.y() - s * 0.22)
+                   << QPointF(tip.x() + s * 0.16, tip.y() - s * 0.22);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(ink);
+        painter.drawPolygon(shaftArrow);
+        break;
+    }
     case Glyph::None:
         break;
     }

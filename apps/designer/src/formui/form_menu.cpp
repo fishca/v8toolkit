@@ -52,59 +52,173 @@ QColor inkOnHighlight() {
                : style::kText;
 }
 
+/// Пункт меню с подписью, пиктограммой и (необязательными) сочетанием клавиш,
+/// видом подменю, выключенностью и разделителем группы перед пунктом.
+MenuItem makeItem(const char* title, Glyph glyph, const char* shortcut = nullptr,
+                  bool submenu = false, bool enabled = true,
+                  bool separatorBefore = false) {
+    MenuItem value;
+    value.title = QString::fromUtf8(title);
+    value.glyph = glyph;
+    if (shortcut != nullptr) {
+        value.shortcut = QString::fromUtf8(shortcut);
+    }
+    value.submenu = submenu;
+    value.enabled = enabled;
+    value.separatorBefore = separatorBefore;
+    return value;
+}
+
 } // namespace
 
 std::vector<MenuItem> standardPanelMenuItems() {
     // Состав, порядок, разделители и сочетания клавиш — снимок меню «Еще»
     // панели списка в окне клиента 8.3.27 при 100 % (ADR-0204, ADR-0212).
-    // Подпись поиска у платформы зависит от состояния: у клиента в снимке
-    // стоит «Найти: Дата - 02.10.2025» — последний поиск с датой.  В превью
-    // поиска нет, поэтому подпись без значения («Найти…»), как в списке команд
-    // ADR-0204.  Пиктограммы платформы растром не хранятся: пункты без значка
-    // палитры («Установить период…», «Отменить проведение», «Получить
-    // ссылку…», «Выбрать настройки…») остаются с пустой колонкой значка.
-    const auto item = [](const char* title, Glyph glyph, const char* shortcut = nullptr,
-                         bool submenu = false, bool enabled = true,
-                         bool separatorBefore = false) {
-        MenuItem value;
-        value.title = QString::fromUtf8(title);
-        value.glyph = glyph;
-        if (shortcut != nullptr) {
-            value.shortcut = QString::fromUtf8(shortcut);
-        }
-        value.submenu = submenu;
-        value.enabled = enabled;
-        value.separatorBefore = separatorBefore;
-        return value;
-    };
+    // Подпись поиска у платформы — «Найти: <значение поиска>», а без поиска
+    // «Найти: Сейчас нет текущего значения для поиска» (снято с меню панели
+    // таблицы, ADR-0213): поиска в превью нет, поэтому подпись без значения.
+    // Пиктограммы платформы растром не хранятся: пункты без значка палитры
+    // («Установить период…», «Отменить проведение», «Получить ссылку…»,
+    // «Выбрать настройки…») остаются с пустой колонкой значка.
     return {
-        item("Создать", Glyph::Create, "Ins"),
-        item("Скопировать", Glyph::Copy, "F9"),
-        item("Изменить", Glyph::Change, "F2"),
-        item("Пометить на удаление / Снять пометку", Glyph::Delete, "Del"),
-        item("Обновить", Glyph::Refresh, "F5"),
-        item("Установить период…", Glyph::None, nullptr, false, true, true),
-        item("Провести", Glyph::Post, nullptr, false, true, true),
-        item("Отменить проведение", Glyph::None),
-        item("Найти…", Glyph::Search, "Ctrl+Alt+F", false, true, true),
-        item("Расширенный поиск", Glyph::Filter, "Alt+F"),
+        makeItem("Создать", Glyph::Create, "Ins"),
+        makeItem("Скопировать", Glyph::Copy, "F9"),
+        makeItem("Изменить", Glyph::Change, "F2"),
+        makeItem("Пометить на удаление / Снять пометку", Glyph::Delete, "Del"),
+        makeItem("Обновить", Glyph::Refresh, "F5"),
+        makeItem("Установить период…", Glyph::None, nullptr, false, true, true),
+        makeItem("Провести", Glyph::Post, nullptr, false, true, true),
+        makeItem("Отменить проведение", Glyph::None),
+        makeItem("Найти: Сейчас нет текущего значения для поиска", Glyph::Search,
+                 "Ctrl+Alt+F", false, true, true),
+        makeItem("Расширенный поиск", Glyph::Filter, "Alt+F"),
         // «Отменить поиск» у клиента выключен, пока поиск не задан.
-        item("Отменить поиск", Glyph::Search, "Ctrl+Q", false, false),
-        item("Получить ссылку…", Glyph::None),
-        item("Настроить список…", Glyph::List, nullptr, false, true, true),
-        item("Выбрать настройки…", Glyph::None),
-        item("Сохранить настройки…", Glyph::Save),
-        item("Установить стандартные настройки", Glyph::None),
-        item("Вывести список…", Glyph::List, nullptr, false, true, true),
-        item("Создать на основании", Glyph::CreateBasedOn, nullptr, true),
-        item("Дополнительные сведения", Glyph::AdditionalInfo, nullptr, false, true, true),
-        item("ЭДО", Glyph::Edo, nullptr, true, true, true),
-        item("Печать", Glyph::Print, nullptr, true),
-        item("Отчеты", Glyph::List, nullptr, true),
-        item("Органайзер", Glyph::Organizer, nullptr, true),
-        item("Управление поиском", Glyph::Search, nullptr, true),
-        item("Справка", Glyph::Help, "F1"),
+        makeItem("Отменить поиск", Glyph::Search, "Ctrl+Q", false, false),
+        makeItem("Получить ссылку…", Glyph::None),
+        makeItem("Настроить список…", Glyph::List, nullptr, false, true, true),
+        makeItem("Выбрать настройки…", Glyph::None),
+        makeItem("Сохранить настройки…", Glyph::Save),
+        makeItem("Установить стандартные настройки", Glyph::None),
+        makeItem("Вывести список…", Glyph::List, nullptr, false, true, true),
+        makeItem("Создать на основании", Glyph::CreateBasedOn, nullptr, true),
+        makeItem("Дополнительные сведения", Glyph::AdditionalInfo, nullptr, false, true, true),
+        makeItem("ЭДО", Glyph::Edo, nullptr, true, true, true),
+        makeItem("Печать", Glyph::Print, nullptr, true),
+        makeItem("Отчеты", Glyph::List, nullptr, true),
+        makeItem("Органайзер", Glyph::Organizer, nullptr, true),
+        makeItem("Управление поиском", Glyph::Search, nullptr, true),
+        makeItem("Справка", Glyph::Help, "F1"),
     };
+}
+
+std::vector<MenuItem> standardFormPanelMenuLeading(bool document) {
+    // Снимок меню «Еще» панели формы документа авансового отчёта в окне
+    // клиента 8.3.27 при 100 % (ADR-0213).  Разделители — по строкам 93 и 127
+    // снимка: группы «Перечитать, Скопировать», «Пометить, Отменить
+    // проведение», «Показать в списке».  «Отменить проведение» есть только у
+    // документа: у справочника платформа такой команды в меню не выводит.
+    std::vector<MenuItem> items{
+        makeItem("Перечитать", Glyph::Refresh),
+        makeItem("Скопировать", Glyph::Copy),
+        makeItem("Пометить на удаление / Снять пометку", Glyph::Delete, nullptr, false,
+                 true, true),
+    };
+    if (document) {
+        items.push_back(makeItem("Отменить проведение", Glyph::Delete));
+    }
+    items.push_back(makeItem("Показать в списке", Glyph::List, nullptr, true, true, true));
+    return items;
+}
+
+std::vector<MenuItem> standardFormPanelMenuTrailing() {
+    // Хвост меню панели формы (ADR-0213): «Органайзер» и «Присоединить файлы»
+    // раскрываются подменю, «Изменить форму…» отделена разделителем — строки
+    // 499 и 563 снимка меню клиента.
+    return {
+        makeItem("Органайзер", Glyph::Organizer, nullptr, true),
+        makeItem("Изменить состав дополнительных реквизитов", Glyph::Change),
+        makeItem("Присоединить файлы", Glyph::None, nullptr, true, true, true),
+        makeItem("Файлы", Glyph::None),
+        makeItem("Изменить форму…", Glyph::Pencil, nullptr, false, true, true),
+        makeItem("Справка", Glyph::Help, "F1"),
+    };
+}
+
+std::vector<MenuItem> standardTableMenuItems() {
+    // Стандартные команды группы `<CommandSource>Item.<Таблица></CommandSource>`
+    // — меню «Еще» панели таблицы «Прочие расходы» в окне клиента 8.3.27 при
+    // 100 % (ADR-0213).  Разделители — по строкам 277 и 63 снимка: после
+    // команд редактирования и после поиска.  Подпись поиска — без значения:
+    // у клиента на новой форме так и написано.
+    return {
+        makeItem("Скопировать", Glyph::Copy, "F9", false, true, true),
+        makeItem("Изменить", Glyph::Change, "F2"),
+        makeItem("Удалить", Glyph::Delete, "Del"),
+        makeItem("Закончить редактирование", Glyph::Save, "Shift+F2"),
+        makeItem("Найти: Сейчас нет текущего значения для поиска", Glyph::None,
+                 "Ctrl+Alt+F"),
+        makeItem("Расширенный поиск", Glyph::Filter, "Alt+F"),
+        makeItem("Отменить поиск", Glyph::Search, "Ctrl+Q", false, false),
+        makeItem("Сортировать по возрастанию", Glyph::SortAsc, nullptr, false, true, true),
+        makeItem("Сортировать по убыванию", Glyph::SortDesc),
+        makeItem("Вывести список…", Glyph::List),
+    };
+}
+
+QString platformCommandShortcut(const QString& commandName) {
+    // Сочетания стандартных команд платформы — меню «Еще» панели таблицы
+    // (ADR-0213); у команд без сочетания («Провести», «Вывести список…»)
+    // колонка остаётся пустой.
+    const int marker = commandName.lastIndexOf(QStringLiteral("StandardCommand."));
+    if (marker < 0) {
+        return QString();
+    }
+    const QString tail = commandName.mid(marker + 16);
+    const int dot = tail.indexOf(QLatin1Char('.'));
+    const QString kind = dot < 0 ? tail : tail.left(dot);
+    if (kind == QStringLiteral("Add")) {
+        return QStringLiteral("Ins");
+    }
+    if (kind == QStringLiteral("Copy")) {
+        return QStringLiteral("F9");
+    }
+    if (kind == QStringLiteral("Change")) {
+        return QStringLiteral("F2");
+    }
+    if (kind == QStringLiteral("Delete")) {
+        return QStringLiteral("Del");
+    }
+    if (kind == QStringLiteral("EndEdit")) {
+        return QStringLiteral("Shift+F2");
+    }
+    if (kind == QStringLiteral("Find")) {
+        return QStringLiteral("Ctrl+Alt+F");
+    }
+    if (kind == QStringLiteral("AdvancedSearch")) {
+        return QStringLiteral("Alt+F");
+    }
+    if (kind == QStringLiteral("CancelSearch")) {
+        return QStringLiteral("Ctrl+Q");
+    }
+    if (kind == QStringLiteral("MoveUp")) {
+        return QStringLiteral("Ctrl+Shift+Up");
+    }
+    if (kind == QStringLiteral("MoveDown")) {
+        return QStringLiteral("Ctrl+Shift+Down");
+    }
+    if (kind == QStringLiteral("Refresh")) {
+        return QStringLiteral("F5");
+    }
+    if (kind == QStringLiteral("Write")) {
+        return QStringLiteral("Ctrl+S");
+    }
+    if (kind == QStringLiteral("WriteAndClose")) {
+        return QStringLiteral("Ctrl+Enter");
+    }
+    if (kind == QStringLiteral("Help")) {
+        return QStringLiteral("F1");
+    }
+    return QString();
 }
 
 MenuPopup::MenuPopup(QWidget* parent) : QWidget(parent, Qt::Popup) {

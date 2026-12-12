@@ -933,6 +933,12 @@ void applyTitlesFromSchema(Form* form) {
                     if (!schema.synonym.empty()) {
                         item.title = schema.synonym;
                     }
+                    // Сочетание клавиш у выгрузки записано у команды: меню
+                    // «Еще» показывает его справа от подписи кнопки
+                    // («Провести и закрыть» — Ctrl+Enter, ADR-0213).
+                    if (item.shortcut.empty() && !schema.shortcut.empty()) {
+                        item.shortcut = schema.shortcut;
+                    }
                     // Кнопка с `Representation=Picture` рисует картинку
                     // команды: собственной у неё нет.
                     if (item.picture.empty() && !schema.picture.empty() &&
@@ -1055,6 +1061,10 @@ bool parseFormXml(std::u16string_view xmlText, Form* form, std::u16string* error
             Command command;
             command.name = child->attributeValue(u"name");
             command.synonym = titleOf(child.get());
+            // Сочетание клавиш записано у команды, а не у кнопки: меню «Еще»
+            // показывает его справа от подписи («Записать» — Ctrl+S,
+            // «Провести и закрыть» — Ctrl+Enter, ADR-0213).
+            command.shortcut = elementText(child.get(), u"Shortcut");
             // `<Picture>` команды: кнопка с `Representation=Picture` рисует
             // её, хотя собственной картинки не хранит.
             if (const Node* picture = elementChild(child.get(), u"Picture")) {
