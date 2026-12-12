@@ -197,6 +197,11 @@ V8_TEST(form_menu_metrics_match_client_menu) {
     // Первая строка подсвечена жёлтым #FACC1F, как у платформы в момент
     // открытия меню.
     CHECK_EQ(image.pixelColor(menu.width() / 2, 10).name(), QStringLiteral("#facc1f"));
+    // Верхняя кромка полосы и столбец у рамки подсветкой не залиты: у клиента
+    // 8.3.27 подсветка — столбцы 2…494 и строки 2…30 меню 497 px (ADR-0213).
+    CHECK_EQ(image.pixelColor(menu.width() / 2, 1).name(), QStringLiteral("#ffffff"));
+    CHECK_EQ(image.pixelColor(1, 10).name(), QStringLiteral("#ffffff"));
+    CHECK_EQ(image.pixelColor(2, 10).name(), QStringLiteral("#facc1f"));
     // Вторая строка — белый фон: подсветка только у текущего пункта.
     CHECK_EQ(image.pixelColor(menu.width() / 2, 45).name(), QStringLiteral("#ffffff"));
 

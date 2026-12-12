@@ -405,7 +405,12 @@ void MenuPopup::paintEvent(QPaintEvent*) {
         }
         const bool highlighted = item.enabled && index == focus_;
         if (highlighted) {
-            painter.fillRect(rect, style::menuHighlight());
+            // Подсветка повторяет полосу пункта с полем: у клиента 8.3.27 она
+            // занимает столбцы 2…494 и строки 2…30 меню 497 px — 1 px от
+            // кромки по бокам и 1 px сверху, снизу — до линии следующей
+            // строки (ADR-0213).
+            painter.fillRect(QRect(2, rect.top() + 1, width() - 4, rect.height() - 1),
+                             style::menuHighlight());
         }
         const QColor ink = !item.enabled ? style::kDisabledText
                                          : (highlighted ? inkOnHighlight() : style::kText);
