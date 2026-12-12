@@ -305,8 +305,12 @@ bool isInvisibleGroup(const v8::form::Item& item) {
         item.groupKind == 8 || item.groupKind == 9) {
         return false;
     }
+    // Служебные дети (подсказка, контекстное меню) ничего не рисуют: в двоичной
+    // записи они лежат в дереве, и без этой проверки пустая «Дополнительные
+    // реквизиты» с одной подсказкой внутри занимала строку и зазор в 8 px, а в
+    // XML-выгрузке того же вида её нет (ADR-0207).
     for (const v8::form::Item& child : item.children) {
-        if (child.visible) {
+        if (child.visible && !v8::form::isServiceItem(child)) {
             return false;
         }
     }

@@ -374,73 +374,48 @@ StandardSubmenu standardSubmenuLook(const QString& title) {
     const QString caption = title.trimmed();
     if (caption == QStringLiteral("Создать на основании")) {
         // В окне платформы 8.3.27 это документ с зелёным плюсом и стрелкой, а
-        // не подпись: прежнее решение «подписью» было снято с собственного
-        // превью (ADR-0148).
+        // не подпись: запись формы объявляет `Representation=Picture`, у
+        // клиента кнопка занимает 472…513 (42 px).  Прежнее решение «подписью»
+        // было снято с собственного превью (ADR-0148, ADR-0207).
         look.known = true;
         look.glyph = Glyph::CreateBasedOn;
     } else if (caption == QStringLiteral("Отчеты") || caption == QStringLiteral("Отчёты")) {
-        // Платформа рисует «Отчеты» одной пиктограммой списка: у клиента
-        // 8.3.27 кнопка занимает 534…563 (29 px), хотя запись формы объявляет
-        // `PictureAndText`.  Соседние «ЭДО» (584…660) и «Печать» (670…760)
-        // стоят с подписью — значит представление задаёт платформа, а не
-        // запись (ADR-0163).
+        // Представление «Отчетов» задаёт запись формы: в форме документа она
+        // объявляет `PictureAndText`, и у клиента кнопка занимает 770…861
+        // (92 px, пиктограмма с подписью и стрелкой), в форме списка —
+        // `Picture`, и там она 42 px со стрелкой (ADR-0204, ADR-0207).
+        // Пиктограмма — картинка записи (`CommonPicture.Отчеты`).
         look.known = true;
         look.glyph = Glyph::List;
-        look.pictureOnly = true;
-        // Перед «Отчетами» платформа оставляет 20 px, а не 9: у клиента
-        // «Создать на основании» кончается на 513, «Отчеты» начинаются на 534
-        // (ADR-0164).
-        look.extraGapBefore = 11;
+        look.useRecordPicture = true;
+        look.extraGapBefore = 0;
     } else if (caption == QStringLiteral("ЭДО")) {
         // У «ЭДО» в записи формы картинки нет вовсе, а клиент рисует документ
         // со стрелками: пиктограмму даёт платформа, признак группы —
         // подпись «ЭДО» и меню электронного документооборота (ADR-0163).
         look.known = true;
         look.glyph = Glyph::Edo;
-        // 20 px от «Отчетов» (563 → 584), а до «Печати» — обычные 9 (660 →
-        // 670): «Печать» платформа ставит в ту же полосу (ADR-0164).
+        // 20 px от «Дополнительных сведений» (563 → 584), а до «Печати» —
+        // обычные 9 (660 → 670): «Печать» платформа ставит в ту же полосу
+        // (ADR-0204, ADR-0207).
         look.extraGapBefore = 11;
     } else if (caption == QStringLiteral("Заполнение") ||
                caption == QStringLiteral("Заполнить")) {
         // Подпись группы зависит от версии платформы, которая писала форму:
         // в двоичной форме 8.3.27 это «Заполнение», в XML-выгрузке БП —
-        // «Заполнить».  Вид группы платформа задаёт один и тот же — зелёный
-        // плюс (ADR-0139, ADR-0140).
+        // «Заполнить».  Тага `Representation` у неё нет, но платформа рисует
+        // её пиктограммой записи (`CommonPicture.ЗаполнитьФорму` — документ с
+        // часами) без подписи и со стрелкой: у клиента 871…912 (42 px,
+        // ADR-0207).
         look.known = true;
         look.glyph = Glyph::Create;
+        look.useRecordPicture = true;
+        look.pictureOnly = true;
     } else if (caption == QStringLiteral("Печать")) {
         look.known = true;
         look.glyph = Glyph::Print;
     }
     return look;
-}
-
-int standardSubmenuRank(const QString& title) {
-    // Порядок платформы в командной панели формы: собственные кнопки формы
-    // стоят первыми, затем стандартные группы.  Замер окна 8.3.27 при 100 %
-    // по панели авансового отчёта: «Создать на основании» 472…513, «Отчеты»
-    // 534…563, «ЭДО» 584…660, «Печать» 670…760 (ADR-0163).
-    const QString caption = title.trimmed();
-    if (caption == QStringLiteral("Создать на основании")) {
-        return 10;
-    }
-    if (caption == QStringLiteral("Отчеты") || caption == QStringLiteral("Отчёты")) {
-        return 30;
-    }
-    if (caption == QStringLiteral("ЭДО")) {
-        return 40;
-    }
-    if (caption == QStringLiteral("Печать")) {
-        return 50;
-    }
-    if (caption == QStringLiteral("Заполнение") || caption == QStringLiteral("Заполнить")) {
-        // Положение этой группы замером не подтверждено: в окне клиента её на
-        // панели нет — 128 px ширины ушли бы на свободное место, а кнопки не
-        // видно, то есть платформа её не выводит.  Поставлена последней, чтобы
-        // она уходила в «Еще» и состав панели совпадал с клиентом (ADR-0163).
-        return 60;
-    }
-    return kStandardSubmenuRankUnknown;
 }
 
 std::vector<StandardPanelCommand> standardPanelLeadingCommands(bool globalGroupDeclared) {

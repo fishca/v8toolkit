@@ -539,6 +539,15 @@ void applyObjectInfo(const ObjectInfo& info, Form* form);
 /// (замер ADR-0203).
 bool isDynamicListTable(const Form& form, const Item& table);
 
+/// Служебный узел формы: контекстное меню, расширенная подсказка, автоматическая
+/// командная панель и декорация без заголовка и картинки.  Платформа такие узлы
+/// в макете не рисует, а в дереве они только мешают.  XML-выгрузка не пишет их
+/// отдельными элементами меню и подсказки (`ContextMenu`, `ExtendedTooltip`), а
+/// двоичная запись держит их в дереве — поэтому правило общее для обоих
+/// разборов: без него пустая группа с одной подсказкой внутри занимает строку и
+/// зазор (ADR-0207).
+bool isServiceItem(const Item& item);
+
 /// Human-readable Russian names for the viewer tree.
 std::u16string itemTypeTitle(ItemType type);
 std::u16string fieldKindTitle(FieldKind kind);

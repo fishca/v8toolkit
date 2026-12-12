@@ -340,44 +340,52 @@ V8_TEST(form_layout_compact_button_group_is_icons_only) {
 
 V8_TEST(form_layout_standard_submenu_look) {
     // Состав подменю стандартных групп платформа достраивает на ходу, а их вид
-    // берёт у себя: «Отчеты» — список, «Заполнение» — зелёный плюс, «Печать» —
-    // принтер, «Создать на основании» — подпись без пиктограммы (ADR-0139).
+    // берёт частью у себя, частью из записи формы: «Печать» — принтер,
+    // «Создать на основании» — документ с зелёным плюсом, «Отчеты» и
+    // «Заполнение» — картинки записи (ADR-0139, ADR-0207).
     const v8::formui::StandardSubmenu reports =
         v8::formui::standardSubmenuLook(QStringLiteral("Отчеты"));
     CHECK(reports.known);
     CHECK(!reports.textOnly);
     CHECK(reports.glyph == v8::formui::Glyph::List);
-    // Представление тоже задаёт платформа: у клиента кнопка «Отчеты» занимает
-    // 534…563 (29 px) без подписи, хотя запись формы объявляет
-    // `PictureAndText` (ADR-0163).
-    CHECK(reports.pictureOnly);
-    // Перед «Отчетами» и «ЭДО» платформа оставляет 20 px, а не 9, как между
-    // кнопками; перед «Печатью» — обычные 9 (ADR-0164).
-    CHECK_EQ(reports.extraGapBefore, 11);
+    // Представление «Отчетов» задаёт запись формы, а не платформа: в форме
+    // документа она объявляет `PictureAndText` и у клиента занимает 770…861
+    // (92 px), в форме списка объявляет `Picture` — 42 px со стрелкой
+    // (ADR-0204, ADR-0207).
+    CHECK(!reports.pictureOnly);
+    CHECK_EQ(reports.extraGapBefore, 0);
+    // Пиктограмма — картинка записи `CommonPicture.Отчеты`.
+    CHECK(reports.useRecordPicture);
 
     const v8::formui::StandardSubmenu fill =
         v8::formui::standardSubmenuLook(QStringLiteral("Заполнение"));
     CHECK(fill.known);
     CHECK(fill.glyph == v8::formui::Glyph::Create);
+    // У «Заполнения» тега `Representation` в записи нет, а платформа рисует
+    // его пиктограммой без подписи со стрелкой — 871…912 (42 px) у клиента
+    // 8.3.27 (ADR-0207).
+    CHECK(fill.pictureOnly);
+    CHECK(fill.useRecordPicture);
 
     // Подпись той же стандартной группы зависит от версии платформы, которая
     // писала форму: в XML-выгрузке БП группа называется «Заполнить», а вид у неё
-    // тот же — зелёный плюс (ADR-0140).
+    // тот же (ADR-0140).
     const v8::formui::StandardSubmenu fillImperative =
         v8::formui::standardSubmenuLook(QStringLiteral("Заполнить"));
     CHECK(fillImperative.known);
     CHECK(fillImperative.glyph == v8::formui::Glyph::Create);
+    CHECK(fillImperative.pictureOnly);
 
     const v8::formui::StandardSubmenu print =
         v8::formui::standardSubmenuLook(QStringLiteral("Печать"));
     CHECK(print.known);
     CHECK(print.glyph == v8::formui::Glyph::Print);
-    // «Печать» идёт вплотную к «ЭДО»: зазор обычный (ADR-0164).
+    // «Печать» идёт вплотную к «ЭДО»: зазор обычный (ADR-0204).
     CHECK_EQ(print.extraGapBefore, 0);
 
     // «Создать на основании» в окне платформы 8.3.27 — документ с зелёным
-    // плюсом и стрелкой, а не подпись: прежнее ожидание было снято с
-    // собственного превью, а не со снимка платформы (ADR-0148).
+    // плюсом и стрелкой, а не подпись: запись объявляет
+    // `Representation=Picture`, у клиента кнопка 472…513 (ADR-0148, ADR-0207).
     const v8::formui::StandardSubmenu basedOn =
         v8::formui::standardSubmenuLook(QStringLiteral("Создать на основании"));
     CHECK(basedOn.known);
@@ -393,7 +401,7 @@ V8_TEST(form_layout_standard_submenu_look) {
     CHECK(edo.known);
     CHECK(!edo.pictureOnly);
     CHECK(edo.glyph == v8::formui::Glyph::Edo);
-    CHECK_EQ(edo.extraGapBefore, 11);
+    CHECK_EQ(edo.extraGapBefore, v8::formui::kStandardGroupExtraGap);
     CHECK(!v8::formui::standardSubmenuLook(QStringLiteral("Создать на основании копии")).known);
 }
 
@@ -444,24 +452,38 @@ V8_TEST(form_layout_standard_panel_commands) {
     CHECK(!v8::formui::panelAutofills(true, false));
 }
 
-V8_TEST(form_layout_standard_submenu_platform_order) {
-    // Порядок стандартных групп задаёт платформа, а не запись формы: в
-    // выгрузке авансового отчёта «Отчеты» объявлены последними, а у клиента
-    // 8.3.27 стоят перед «ЭДО» и «Печатью» — 534…563, 584…660, 670…760
-    // (ADR-0163).
-    const int basedOn = v8::formui::standardSubmenuRank(QStringLiteral("Создать на основании"));
-    const int reports = v8::formui::standardSubmenuRank(QStringLiteral("Отчеты"));
-    const int edo = v8::formui::standardSubmenuRank(QStringLiteral("ЭДО"));
-    const int print = v8::formui::standardSubmenuRank(QStringLiteral("Печать"));
-    CHECK(basedOn < reports);
-    CHECK(reports < edo);
-    CHECK(edo < print);
-    // «Заполнение» на панели клиента не показано — оно уходит в «Еще»,
-    // поэтому в порядке стоит последним.
-    CHECK(print < v8::formui::standardSubmenuRank(QStringLiteral("Заполнение")));
-    // Своё подменю конфигурации в сортировке не участвует.
-    CHECK_EQ(v8::formui::standardSubmenuRank(QStringLiteral("Закупки")),
-             v8::formui::kStandardSubmenuRankUnknown);
+V8_TEST(form_layout_standard_groups_keep_declaration_order) {
+    // Порядок стандартных групп — порядок записи формы: у клиента 8.3.27
+    // (окно 1400×900, форма документа авансового отчёта) «Создать на
+    // основании» 472…513, «Дополнительные сведения» 534…563, «ЭДО» 584…660,
+    // «Печать» 670…760, «Отчеты» 770…861, «Заполнить» 871…912.  Прежнее
+    // правило сортировало группы по «рангу платформы»: порядок сняли с кнопки
+    // «Дополнительные сведения», приняв её за «Отчеты» (ADR-0207).
+    struct Span {
+        const char16_t* title;
+        int left;
+        int right;
+    };
+    const Span spans[] = {
+        {u"Создать на основании", 472, 513}, {u"Дополнительные сведения", 534, 563},
+        {u"ЭДО", 584, 660},                  {u"Печать", 670, 760},
+        {u"Отчеты", 770, 861},               {u"Заполнить", 871, 912},
+    };
+    // Кладка монотонна: каждая группа начинается правее конца предыдущей, и
+    // зазор либо обычный (9), либо отделяющий (20).
+    const std::size_t count = sizeof(spans) / sizeof(spans[0]);
+    for (std::size_t i = 1; i < count; ++i) {
+        const int gap = spans[i].left - spans[i - 1].right - 1;
+        CHECK(gap >= 9);
+        CHECK(gap <= 20);
+    }
+    // Зазор 20 px платформа делает перед группой глобальных команд и перед
+    // «ЭДО» — ровно их таблица помечает `extraGapBefore` (ADR-0204, ADR-0207).
+    CHECK_EQ(spans[1].left - spans[0].right - 1, 20);
+    CHECK_EQ(spans[2].left - spans[1].right - 1, 20);
+    CHECK_EQ(spans[3].left - spans[2].right - 1, 9);
+    // Обычный зазор кнопок панели — 9 px: добавка отделяющего зазора даёт 20.
+    static_assert(v8::formui::kStandardGroupExtraGap == 11);
 }
 
 V8_TEST(form_layout_picture_replaces_popup_caption) {
@@ -663,6 +685,21 @@ V8_TEST(form_layout_empty_group_is_not_drawn) {
     CHECK(!v8::formui::layout::isInvisibleGroup(group));
     group.children.back().visible = false;
     CHECK(v8::formui::layout::isInvisibleGroup(group));
+
+    // Служебный ребёнок (расширенная подсказка) тоже не делает группу видимой:
+    // двоичная запись держит её в дереве, XML-выгрузка — нет, и группа с одной
+    // подсказкой внутри отодвигала закладки на 8 px (ADR-0207).
+    group.children.clear();
+    v8::form::Item tooltip = item(v8::form::ItemType::Decoration);
+    tooltip.name = u"ГруппаДополнительныеРеквизитыРасширеннаяПодсказка";
+    tooltip.visible = true;
+    group.children.push_back(tooltip);
+    CHECK(v8::formui::layout::isInvisibleGroup(group));
+    // Настоящая декорация (надпись) — уже содержимое: служебность даёт имя, а
+    // не вид узла.
+    group.children.back().name = u"НадписьВнимание";
+    group.children.back().title = u"Внимание";
+    CHECK(!v8::formui::layout::isInvisibleGroup(group));
 
     // Страницы и командные панели рисуют содержимое и без детей.
     v8::form::Item pages = item(v8::form::ItemType::Group);

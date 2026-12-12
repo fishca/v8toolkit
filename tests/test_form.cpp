@@ -2626,6 +2626,50 @@ V8_TEST(form_binary_dynamic_list_from_type_guid) {
     CHECK(form.items[0].children[2].dataPath.empty());
 }
 
+V8_TEST(form_binary_submenu_representation_codes) {
+    // У подменю платформа пишет картинку вместе с представлением группы:
+    // `{7, <картинка>, {0}, 2, N, …}`, где N — 0 `Text`, 1 `Picture`,
+    // 2 `PictureAndText`, 3 — тега `<Representation>` нет.  Сверено с выгрузкой
+    // той же формы «АвансовыйОтчет» (`ФормаДокумента`): «Создать на основании» —
+    // `Picture`, «Отчеты» — `PictureAndText`, «ЭДО», «Печать» и «Заполнение» —
+    // тега нет.  Прежняя таблица сдвигала значения на единицу: «Создать на
+    // основании» читалось подписью, и панель рисовала его в 183 px вместо 42
+    // (ADR-0207).
+    const std::u16string pictureGuid = u"2bce0d8a-0f1c-4a3e-9d5e-45a6c0d1e2f3";
+    const auto submenuWithPicture = [&](int representation) {
+        // {7, {4, 1, {0,GUID}, "", -1, -1, 0, 0, ""}, {0}, 2, N, 0, 0}
+        const std::u16string node =
+            u"{7,{4,1,{0," + pictureGuid + u"},\"\",-1,-1,0,0,\"\"},{0},2,"
+            + number(representation) + u",0,0}";
+        return groupItem(2, u"ПодменюПечать", 1, u"Печать", {node});
+    };
+    const std::vector<std::u16string> items = {
+        submenuWithPicture(0), submenuWithPicture(1), submenuWithPicture(2),
+        submenuWithPicture(3),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, {}),
+                    listSection(0, {}));
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK_EQ(form.items.size(), std::size_t{4});
+    if (form.items.size() != 4u) {
+        return;
+    }
+    CHECK_EQ(form.items[0].buttonRepresentation, u"Text");
+    CHECK_EQ(form.items[1].buttonRepresentation, u"Picture");
+    CHECK_EQ(form.items[2].buttonRepresentation, u"PictureAndText");
+    // Код 3 — представление по умолчанию: тега в выгрузке нет, и строка пуста.
+    CHECK(form.items[3].buttonRepresentation.empty());
+    // Картинка читается у всех четырёх: она лежит в том же узле, что и
+    // представление, и от него не зависит.
+    for (const v8::form::Item& item : form.items) {
+        CHECK_EQ(item.picture, u"CommonPicture." + pictureGuid);
+    }
+}
+
 V8_TEST(form_binary_tabular_column_paths_take_titles_from_object) {
     using v8::form::ItemType;
     using v8::form::ValueKind;
@@ -3094,9 +3138,9 @@ V8_TEST(form_binary_picture_and_representation) {
     // `{7,<картинка>,{0},2,<представление>,0,0,<цвет>,<цвет>}`: значение
     // `{-13}` — стандартная пиктограмма платформы, `{0,GUID}` — общая картинка
     // конфигурации, седьмое поле записи картинки — `LoadTransparent`.
-    // Представление: 1 — Text («Создать на основании»), 2 — Picture
-    // («Отчеты»), 3 — PictureAndText («Печать»).  Сверено на форме авансового
-    // отчёта базы УТ (ADR-0135).
+    // Представление: 0 — Text, 1 — Picture, 2 — PictureAndText, 3 — тега в
+    // выгрузке нет.  Сверено с выгрузкой той же формы авансового отчёта:
+    // «Печать» — без тега, «Создать на основании» — `Picture` (ADR-0207).
     const std::u16string printPicture =
         u"{7,{4,1,{-13},\"\",-1,-1,1,0,\"\"},{0},2,3,0,0,{3,4,{0}},{3,4,{0}}}";
     const std::u16string pictureGuid = std::u16string(kItemGuid);
@@ -3120,11 +3164,11 @@ V8_TEST(form_binary_picture_and_representation) {
         return;
     }
     CHECK_EQ(form.items[0].picture, u"StdPicture.Print");
-    CHECK_EQ(form.items[0].buttonRepresentation, u"PictureAndText");
+    CHECK(form.items[0].buttonRepresentation.empty());
     CHECK(form.items[0].pictureTransparent);
 
     CHECK_EQ(form.items[1].picture, u"CommonPicture." + pictureGuid);
-    CHECK_EQ(form.items[1].buttonRepresentation, u"Text");
+    CHECK_EQ(form.items[1].buttonRepresentation, u"Picture");
     CHECK(!form.items[1].pictureTransparent);
 
     // Имя общей картинки знает конфигурация: после подстановки пиктограмма

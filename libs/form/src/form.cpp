@@ -980,16 +980,19 @@ std::u16string pictureFromRecord(const TextNode& record) {
 }
 
 /// `Representation` узла картинки (`{7, <картинка>, {0}, 2, N, 0, 0, …}`):
-/// 1 — Text, 2 — Picture, 3 — PictureAndText.  У подменю платформа пишет
-/// картинку вместе с представлением, и «Печать» с «Заполнением» показываются
-/// пиктограммой, а «Создать на основании» (Text) — подписью.
+/// 0 — Text, 1 — Picture, 2 — PictureAndText, 3 — значение по умолчанию
+/// (`<Representation>` платформа не пишет).  Сверено с выгрузкой той же формы
+/// «АвансовыйОтчет» (`Form.xml`, `ФормаДокумента`): «Создать на основании» —
+/// `Picture` (1), «Отчеты» — `PictureAndText` (2), «ЭДО», «Печать» и
+/// «Заполнение» — тега нет (3, ADR-0207).  Прежняя таблица сдвигала значения на
+/// единицу, и подменю читались не теми (ADR-0207).
 std::u16string representationText(int code) {
     switch (code) {
-    case 1:
+    case 0:
         return u"Text";
-    case 2:
+    case 1:
         return u"Picture";
-    case 3:
+    case 2:
         return u"PictureAndText";
     default:
         return {};
@@ -2925,6 +2928,30 @@ bool isDynamicListTable(const Form& form, const Item& table) {
         return attribute.typeHint == u"cfg:DynamicList";
     }
     return false;
+}
+
+bool isServiceItem(const Item& item) {
+    if (item.type == ItemType::AutoCommandBar) {
+        return true;
+    }
+    if (item.type == ItemType::Group && item.groupKind == 8) {
+        return true;
+    }
+    if (item.name.find(u"КонтекстноеМеню") != std::u16string::npos) {
+        return true;
+    }
+    const auto endsWith = [](const std::u16string& text, std::u16string_view suffix) {
+        return text.size() >= suffix.size() &&
+               text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+    };
+    if (endsWith(item.name, u"РасширеннаяПодсказка") || endsWith(item.name, u"ExtendedTooltip")) {
+        return true;
+    }
+    // Декорация без подписи — обычно служебная запись («РасширеннаяПодсказка»
+    // подсказки поля), но у декорации-картинки подписи нет по природе: значок
+    // «Внимание», «Документ проведен» 1С рисует именно ею, и рисунок у него из
+    // конфигурации.  Такую декорацию показываем (ADR-0141).
+    return item.type == ItemType::Decoration && item.title.empty() && item.picture.empty();
 }
 
 } // namespace v8::form
