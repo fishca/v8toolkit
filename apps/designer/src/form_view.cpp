@@ -2948,17 +2948,18 @@ bool FormView::usesColumnCaption(const v8::form::Item& item) const {
 }
 
 bool FormView::isValueLabel(const v8::form::Item& item) const {
-    if (item.type != v8::form::ItemType::Field ||
-        item.fieldKind != v8::form::FieldKind::Label) {
+    // Правило «надпись без подписи» живёт в раскладке (ADR-0209): у поля без
+    // своего текста и с выключенным заголовком платформа выводит значение, а
+    // место отводит объявленной шириной.  Здесь к нему добавляется только
+    // проверка подписи, которую форма может вывести из синонима реквизита
+    // (`DataPath`) — раскладка описания объекта не видит.
+    if (!v8::formui::layout::isValueLabel(item)) {
         return false;
     }
-    // Подписи нет: либо `<TitleLocation>None</TitleLocation>`, либо заголовок
-    // формы пуст.  Имя у такой надписи тоже не задано — иначе это обычная
-    // подпись-ссылка («Состояние ЭДО»).
     const bool captionVisible = item.showTitle &&
                                 item.titleLocation != v8::form::TitleLocation::None &&
                                 !fieldCaption(form_, item).isEmpty();
-    return !captionVisible && item.title.empty() && item.synonym.empty();
+    return !captionVisible;
 }
 
 int FormView::captionColumnWidth(const std::vector<v8::form::Item>& items) const {
@@ -4460,7 +4461,8 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
         if (valueLabel) {
             // Объявленная ширина как есть: у поля ввода есть нижний предел
             // читаемой подписи, а надпись значения — место под значение, и 1С
-            // отводит ей ровно `Width` (у «Текущей валюты» 4 единицы — 37 px).
+            // отводит ей ровно `Width` (у «Текущей валюты» 4 единицы, но
+            // ширина надписи не опускается ниже 40 px — как у клиента).
             const int width = v8::formui::layout::fixedWidth(item);
             if (width > 0) {
                 label->setFixedWidth(width);

@@ -303,6 +303,25 @@ bool isRowNumberColumn(const v8::form::Item& column) {
     return dot != std::u16string::npos && column.dataPath.substr(dot + 1) == u"LineNumber";
 }
 
+bool isValueLabel(const v8::form::Item& item) {
+    if (item.type != v8::form::ItemType::Field ||
+        item.fieldKind != v8::form::FieldKind::Label) {
+        return false;
+    }
+    // Свой текст надписи (`<Title>`) — это и есть её содержимое: платформа
+    // выводит его вместо значения.
+    if (!item.title.empty()) {
+        return false;
+    }
+    // Заголовок выключен явно — подписи нет никогда, каким бы ни был синоним.
+    if (item.titleLocation == v8::form::TitleLocation::None) {
+        return true;
+    }
+    // Заголовок включён: подпись появится только из синонима, а без него
+    // надпись остаётся местом под значение.
+    return !(item.showTitle && !item.synonym.empty());
+}
+
 bool isInvisibleGroup(const v8::form::Item& item) {
     if (item.type != v8::form::ItemType::Group) {
         return false;

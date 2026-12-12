@@ -728,6 +728,38 @@ V8_TEST(form_layout_row_number_column_is_labelled_n) {
     CHECK(!v8::formui::layout::isRowNumberColumn(column));
 }
 
+V8_TEST(form_layout_value_label_ignores_synonym_when_title_is_none) {
+    // «ТекущаяВалюта1/2» подвала формы документа: в выгрузке это
+    // `<LabelField>` с `<TitleLocation>None</TitleLocation>` и шириной 4, в
+    // двоичной записи — поле с тем же заголовком, но путь `{1,{2}}`, откуда
+    // синоним реквизита формы приходит копией.  Синоним не превращает такую
+    // надпись в подпись: платформа выводит значением и отводит 37 px — без
+    // этого группа подвала была на 44 px уже клиентской (ADR-0209).
+    v8::form::Item label = item(v8::form::ItemType::Field);
+    label.fieldKind = v8::form::FieldKind::Label;
+    label.synonym = u"Текущая валюта";
+    label.titleLocation = v8::form::TitleLocation::None;
+    label.showTitle = false;
+    CHECK(v8::formui::layout::isValueLabel(label));
+
+    // Заголовок «Авто» с синонимом — обычная подпись, а не место под значение.
+    label.titleLocation = v8::form::TitleLocation::Auto;
+    label.showTitle = true;
+    CHECK(!v8::formui::layout::isValueLabel(label));
+
+    // Свой текст у надписи — это её содержимое.
+    label.title = u"Итого";
+    CHECK(!v8::formui::layout::isValueLabel(label));
+
+    // Поле ввода и декорация надписью значения не считаются.
+    v8::form::Item input = item(v8::form::ItemType::Field);
+    input.fieldKind = v8::form::FieldKind::Input;
+    input.titleLocation = v8::form::TitleLocation::None;
+    CHECK(!v8::formui::layout::isValueLabel(input));
+    v8::form::Item decoration = item(v8::form::ItemType::Decoration);
+    CHECK(!v8::formui::layout::isValueLabel(decoration));
+}
+
 V8_TEST(form_layout_date_auto_width_matches_client) {
     // Поле даты без объявленных размеров: у клиента 8.3.27 поле «от:»
     // преамбулы 101 px, кнопка календаря 22 px — 122 px вместе (ADR-0155).

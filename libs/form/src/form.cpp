@@ -1958,7 +1958,13 @@ Item parseItem(const TextNode& node) {
     // это те же узлы-поля внутри элемента-таблицы, поэтому отдельный вид
     // Column разбор не выдаёт: вид колонки определяется родителем.
     if (isGroupCode(item.typeCode)) {
-        item.type = ItemType::Group;
+        // Собственная командная панель формы записана группой со ссылкой
+        // `{-1, GUID}`: в XML-выгрузке это `<AutoCommandBar name=
+        // "ФормаКоманднаяПанель" id="-1">`, и платформа рисует её команды
+        // строкой листа без рамки самой панели.  Остальные группы — Group
+        // (замер формы документа «АвансовыйОтчет», ADR-0209).
+        item.type = referenceId(node.child(1)) == -1 ? ItemType::AutoCommandBar
+                                                    : ItemType::Group;
     } else if (isFieldCode(item.typeCode)) {
         item.type = ItemType::Field;
     } else if (isButtonCode(item.typeCode)) {
@@ -2008,7 +2014,10 @@ void markCommandBarButtons(std::vector<Item>* items, int parentGroupKind) {
             item.type == ItemType::Field && item.fieldKindCode <= 0) {
             item.type = ItemType::Button;
         }
-        const int groupKind = item.type == ItemType::Group ? item.groupKind : -1;
+        const int groupKind = (item.type == ItemType::Group ||
+                               item.type == ItemType::AutoCommandBar)
+                                  ? item.groupKind
+                                  : -1;
         markCommandBarButtons(&item.children, groupKind);
     }
 }

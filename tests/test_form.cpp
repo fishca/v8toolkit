@@ -380,7 +380,7 @@ std::u16string buildVersion4Form(std::u16string* module) {
         fieldItem(10, u"КолонкаНаименование", 2, u"Наименование", 1, true),
     };
     const std::vector<std::u16string> items = {
-        groupItem(0, u"ФормаКоманднаяПанель", 9, u"", {}),
+        groupItem(-1, u"ФормаКоманднаяПанель", 9, u"", {}),
         groupItem(1, u"ГруппаПоля", 5, u"Поля", usualGroupChildren,
                   layoutRecord(1, 1, 1, 1, 1, 1, 3)),
         groupItem(6, u"Страницы", 3, u"", pageChildren),
@@ -426,9 +426,12 @@ V8_TEST(form_parse_version4) {
     CHECK_EQ(form.moduleText, module);
     CHECK_EQ(form.items.size(), std::size_t{4});
 
-    // Автоматическая командная панель: группа вида 9 без элементов.
+    // Собственная командная панель формы: группа вида 9 со ссылкой `{-1,GUID}`.
+    // Платформа записывает так `<AutoCommandBar name="ФормаКоманднаяПанель"
+    // id="-1">` и рисует её команды строкой листа без рамки самой панели
+    // (ADR-0209).
     const v8::form::Item& autoBar = form.items[0];
-    CHECK_EQ(autoBar.type, v8::form::ItemType::Group);
+    CHECK_EQ(autoBar.type, v8::form::ItemType::AutoCommandBar);
     CHECK_EQ(autoBar.typeCode, 22);
     CHECK_EQ(autoBar.groupKind, 9);
     CHECK_EQ(autoBar.name, u"ФормаКоманднаяПанель");
@@ -516,6 +519,29 @@ V8_TEST(form_parse_version4) {
     CHECK_EQ(form.commands.size(), std::size_t{1});
     CHECK_EQ(form.commands[0].name, u"КомандаПервая");
     CHECK_EQ(form.commands[0].synonym, u"Первая");
+}
+
+V8_TEST(form_binary_command_bar_is_auto_command_bar_by_negative_id) {
+    // Вложенная командная панель (панель таблицы) — та же группа вида 9, но со
+    // своим номером: платформа записывает её `{22,{номер,GUID},…}` и выводит
+    // строкой листа, а панель самой формы — со ссылкой `{-1,GUID}` и без рамки
+    // (ADR-0209, замер формы документа «АвансовыйОтчет» УТ 11.5.22).
+    const std::vector<std::u16string> items = {
+        groupItem(-1, u"ФормаКоманднаяПанель", 9, u"", {}),
+        groupItem(1, u"ПанельТаблицы", 9, u"", {}),
+    };
+    const std::u16string text = formPayload(4, formHeader(u"", true, 1, items), u"",
+                                            listSection(0, {}), listSection(0, {}));
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(bomBytes(text), &form, &error));
+    CHECK_EQ(form.items.size(), std::size_t{2});
+    CHECK_EQ(form.items[0].type, v8::form::ItemType::AutoCommandBar);
+    CHECK_EQ(form.items[0].groupKind, 9);
+    CHECK_EQ(form.items[0].name, u"ФормаКоманднаяПанель");
+    CHECK_EQ(form.items[1].type, v8::form::ItemType::Group);
+    CHECK_EQ(form.items[1].groupKind, 9);
+    CHECK_EQ(form.items[1].name, u"ПанельТаблицы");
 }
 
 V8_TEST(form_parse_field_horizontal_align) {
