@@ -62,6 +62,14 @@ bool growsVertically(const v8::form::Item& item) {
     return hasGrowingTable(item);
 }
 
+bool usesMultiLineEditor(const v8::form::Item& item, v8::form::ValueKind kind,
+                         bool attributeMultiLine) {
+    if (!item.textEdit) {
+        return false;
+    }
+    return attributeMultiLine || kind == v8::form::ValueKind::UnlimitedString;
+}
+
 ScrollLayout scrollLayout(v8::form::ScrollPolicy policy) {
     // Замер клиента 8.3.27 (ADR-0199): политика решает две вещи — растягивать
     // ли элементы на свободную высоту и сжимать ли их, когда места не хватает.

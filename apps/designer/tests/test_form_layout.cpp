@@ -959,3 +959,30 @@ V8_TEST(form_layout_service_items_do_not_take_place) {
     group.groupKind = 5;
     CHECK(v8::formui::layout::isLayoutItem(group));
 }
+
+V8_TEST(form_text_edit_off_keeps_single_line_field) {
+    // «Вариант заполнения» обработки «Выгрузка базы товаров ВТСД» (УТ 11.5.22):
+    // реквизит формы — `xs:string` с `<v8:Length>0</v8:Length>`, а у поля стоят
+    // `<ListChoiceMode>true</ListChoiceMode>` и `<TextEdit>false</TextEdit>`.
+    // Платформа рисует однострочный список выбора 25 px, превью — многострочный
+    // редактор 85 px и сдвигало на 60 px всю страницу (ADR-0230).
+    v8::form::Item choice = item(v8::form::ItemType::Field);
+    choice.fieldKind = v8::form::FieldKind::Input;
+    choice.textEdit = false;
+    CHECK(!v8::formui::layout::usesMultiLineEditor(
+        choice, v8::form::ValueKind::UnlimitedString, false));
+
+    // Тот же реквизит без `<TextEdit>` — многострочный редактор: такие поля
+    // («Комментарий») платформа растягивает на 85 px.
+    choice.textEdit = true;
+    CHECK(v8::formui::layout::usesMultiLineEditor(
+        choice, v8::form::ValueKind::UnlimitedString, false));
+
+    // Ограниченная строка однострочная и при включённом TextEdit, если ни поле,
+    // ни реквизит не объявили многострочность.
+    CHECK(!v8::formui::layout::usesMultiLineEditor(choice, v8::form::ValueKind::String, false));
+
+    // `<MultiLine>true</MultiLine>` у поля или реквизита включает её и для
+    // ограниченной строки.
+    CHECK(v8::formui::layout::usesMultiLineEditor(choice, v8::form::ValueKind::String, true));
+}

@@ -701,6 +701,14 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
     }
     form_ = next;
     savedForm_ = next;
+    // Имена типов реквизитов формы (GUID → «СправочникСсылка.Валюты») владелец
+    // окна задаёт до загрузки формы, применить их можно только к загруженной:
+    // без этого шага реквизит-ссылка оставался без вида значения, и таблица
+    // поля-ссылки рисовалась текстом, а не ссылкой (ADR-0230).
+    if (typeNameResolver_) {
+        v8::form::applyAttributeTypeNames(typeNameResolver_, &form_);
+        savedForm_ = form_;
+    }
     title_ = title;
     elementName_ = elementName;
     selectedItem_ = nullptr;
@@ -899,6 +907,27 @@ QString FormView::formModelDump() const {
         int showTitle = 1;
         int titleLocation = 0;
         int representation = 0;
+        /// Вид значения поля так, как его видит отрисовка: у поля реквизита
+        /// формы тип лежит в `<Attributes>`, и без этого столбца расхождение
+        /// «строка неограниченной длины против строки» не видно в модели, а
+        /// проявляется только в раскладке (ADR-0230).
+        int valueKind = 0;
+        /// Вид значения из реквизитов самой формы — то, что сравнимо между
+        /// разборами (вид из метаданных объекта в выгрузке формы отсутствует).
+        int formKind = 0;
+        /// `<MultiLine>` и `<TextEdit>`: первый включает многострочный
+        /// редактор, второй его отменяет.
+        int multiLine = 0;
+        int textEdit = 1;
+        /// Объявленные размеры (`<Width>`/`<Height>`, -1 — не заданы) и
+        /// растяжение (`<HorizontalStretch>`/`<VerticalStretch>`: -1 —
+        /// тега нет, 0 — выключено, 1 — включено).  Это то, из чего раскладка
+        /// считает ширины и высоты, и без них расхождение «7 px против 1076»
+        /// видно только в таблице раскладки.
+        int width = -1;
+        int height = -1;
+        int hStretch = -1;
+        int vStretch = -1;
         int children = 0;
         int service = 0;
         QString title;
@@ -927,6 +956,14 @@ QString FormView::formModelDump() const {
             row.showTitle = item.showTitle ? 1 : 0;
             row.titleLocation = static_cast<int>(item.titleLocation);
             row.representation = static_cast<int>(item.representation);
+            row.valueKind = static_cast<int>(fieldValueKind(item));
+            row.formKind = static_cast<int>(formAttributeValueKind(item));
+            row.multiLine = item.multiLine ? 1 : 0;
+            row.textEdit = item.textEdit ? 1 : 0;
+            row.width = item.widthUnits;
+            row.height = item.heightUnits;
+            row.hStretch = item.hasHorizontalStretch ? (item.horizontalStretch ? 1 : 0) : -1;
+            row.vStretch = item.hasVerticalStretch ? (item.verticalStretch ? 1 : 0) : -1;
             row.children = int(item.children.size());
             row.service = isServiceItem(item) ? 1 : 0;
             row.title = toQString(item.title);
@@ -945,7 +982,9 @@ QString FormView::formModelDump() const {
     }
     QString text = QStringLiteral(
         "path\tname\tkind\ttype\tgroupKind\tfieldKind\tvisible\tshowTitle\t"
-        "titleLocation\trepresentation\tchildren\tservice\ttitle\tsynonym\t"
+        "titleLocation\trepresentation\tvalueKind\tformKind\tmultiLine\ttextEdit\t"
+        "width\theight\thStretch\tvStretch\t"
+        "children\tservice\ttitle\tsynonym\t"
         "caption\tdataPath\n");
     for (const Row& row : rows) {
         text += row.path + QLatin1Char('\t') + row.name + QLatin1Char('\t') + row.kind +
@@ -956,6 +995,14 @@ QString FormView::formModelDump() const {
                 QString::number(row.showTitle) + QLatin1Char('\t') +
                 QString::number(row.titleLocation) + QLatin1Char('\t') +
                 QString::number(row.representation) + QLatin1Char('\t') +
+                QString::number(row.valueKind) + QLatin1Char('\t') +
+                QString::number(row.formKind) + QLatin1Char('\t') +
+                QString::number(row.multiLine) + QLatin1Char('\t') +
+                QString::number(row.textEdit) + QLatin1Char('\t') +
+                QString::number(row.width) + QLatin1Char('\t') +
+                QString::number(row.height) + QLatin1Char('\t') +
+                QString::number(row.hStretch) + QLatin1Char('\t') +
+                QString::number(row.vStretch) + QLatin1Char('\t') +
                 QString::number(row.children) + QLatin1Char('\t') +
                 QString::number(row.service) + QLatin1Char('\t') + row.title +
                 QLatin1Char('\t') + row.synonym + QLatin1Char('\t') + row.caption +
@@ -3136,6 +3183,62 @@ int FormView::captionColumnWidth(const std::vector<v8::form::Item>& items) const
     return std::clamp(width, 0, 260);
 }
 
+const v8::form::Attribute* FormView::formAttributeAt(const v8::form::Item& item) const {
+    if (item.dataPath.empty()) {
+        return nullptr;
+    }
+    const std::u16string& path = item.dataPath;
+    // `Имя` — сам реквизит формы.
+    for (const v8::form::Attribute& attribute : form_.attributes) {
+        if (v8::base::equalsIgnoreCase(attribute.name, path)) {
+            return &attribute;
+        }
+    }
+    const std::size_t dot = path.find(u'.');
+    if (dot == std::u16string::npos) {
+        return nullptr;
+    }
+    // `Имя.Колонка` — колонка таблицы значений: искать её по последнему
+    // отрезку нельзя, «Данные» и «Пометка» есть у многих таблиц формы, и поле
+    // получало вид чужой колонки (ADR-0230).
+    const std::u16string head = path.substr(0, dot);
+    const std::u16string tail = path.substr(dot + 1);
+    bool headMatched = false;
+    for (const v8::form::Attribute& attribute : form_.attributes) {
+        if (!v8::base::equalsIgnoreCase(attribute.name, head)) {
+            continue;
+        }
+        headMatched = true;
+        for (const v8::form::Attribute& column : attribute.columns) {
+            if (v8::base::equalsIgnoreCase(column.name, tail)) {
+                return &column;
+            }
+        }
+        break;
+    }
+    // Корень пути — реквизит формы, а колонки с таким именем у него нет: тип
+    // колонки форма не объявляет (колонки динамического списка задаёт запрос, а
+    // не форма), и искать реквизит по последнему отрезку нельзя — у списка
+    // «Валюта» нашёлся бы одноимённый реквизит формы с чужим типом (ADR-0230).
+    if (headMatched) {
+        return nullptr;
+    }
+    // Путь реквизита объекта (`Объект.Реквизит`): реквизит формы с тем же именем
+    // берётся по последнему отрезку — так его находили до появления колонок.
+    const std::u16string key = path.substr(path.find_last_of(u'.') + 1);
+    for (const v8::form::Attribute& attribute : form_.attributes) {
+        if (v8::base::equalsIgnoreCase(attribute.name, key)) {
+            return &attribute;
+        }
+    }
+    return nullptr;
+}
+
+v8::form::ValueKind FormView::formAttributeValueKind(const v8::form::Item& item) const {
+    const v8::form::Attribute* attribute = formAttributeAt(item);
+    return attribute == nullptr ? v8::form::ValueKind::Unknown : attribute->kind;
+}
+
 v8::form::ValueKind FormView::fieldValueKind(const v8::form::Item& item) const {
     v8::form::ValueKind valueKind = item.valueKind;
     if (valueKind != v8::form::ValueKind::Unknown || item.dataPath.empty()) {
@@ -3144,37 +3247,27 @@ v8::form::ValueKind FormView::fieldValueKind(const v8::form::Item& item) const {
     // Вид значения может прийти из описания объекта (`applyObjectInfo`), а у
     // реквизитов самой формы («НачальныйОстатокПерерасход») тип записан в
     // `<Attributes>` формы: без него поля-итоги не получают числовой вид.
-    std::u16string key = item.dataPath;
-    const std::size_t dot = key.find_last_of(u'.');
-    if (dot != std::u16string::npos) {
-        key = key.substr(dot + 1);
-    }
-    for (const v8::form::Attribute& attribute : form_.attributes) {
-        if (v8::base::equalsIgnoreCase(attribute.name, key)) {
-            return attribute.kind;
-        }
-    }
-    return valueKind;
+    return formAttributeValueKind(item);
+}
+
+bool FormView::fieldUsesTextEdit(const v8::form::Item& item) const {
+    // `<TextEdit>false</TextEdit>` у самого поля отменяет многострочный
+    // редактор, даже если реквизит — строка неограниченной длины.  Так записано
+    // поле «Вариант заполнения» обработки «Выгрузка базы товаров ВТСД»:
+    // `<ListChoiceMode>true</ListChoiceMode>` и `<TextEdit>false</TextEdit>`,
+    // у клиента 1С это однострочный список выбора (ADR-0230).
+    return v8::formui::layout::usesMultiLineEditor(item, fieldValueKind(item),
+                                                   fieldMultiLine(item));
 }
 
 bool FormView::fieldMultiLine(const v8::form::Item& item) const {
     if (item.multiLine) {
         return true;
     }
-    if (item.dataPath.empty()) {
-        return false;
-    }
-    std::u16string key = item.dataPath;
-    const std::size_t dot = key.find_last_of(u'.');
-    if (dot != std::u16string::npos) {
-        key = key.substr(dot + 1);
-    }
-    for (const v8::form::Attribute& attribute : form_.attributes) {
-        if (v8::base::equalsIgnoreCase(attribute.name, key)) {
-            return attribute.multiLine;
-        }
-    }
-    return false;
+    // `<MultiLine>` реквизита формы или колонки таблицы значений: путь
+    // `Таблица.Колонка` разрешается через колонку, а не по последнему отрезку.
+    const v8::form::Attribute* attribute = formAttributeAt(item);
+    return attribute != nullptr && attribute->multiLine;
 }
 
 bool FormView::isDateField(const v8::form::Item& item) const {
@@ -3220,7 +3313,7 @@ int FormView::preferredEditorWidth(const v8::form::Item& item) const {
     default:
         break;
     }
-    if (fieldMultiLine(item) || kind == v8::form::ValueKind::UnlimitedString) {
+    if (fieldUsesTextEdit(item)) {
         return 240;
     }
     if (kind == v8::form::ValueKind::Date) {
@@ -4823,7 +4916,6 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     // тип записан в `<Attributes>` формы: без него поля-итоги не получают
     // числовой вид и не показывают «0», как в 1С.
     const v8::form::ValueKind valueKind = fieldValueKind(item);
-    const bool attributeMultiLine = fieldMultiLine(item);
     // Ширина контрола: объявленная в форме, урезанная остатком полосы значений
     // контейнера (у клиента правая колонка шапки оставила полю 161 px).
     const int controlWidth = fieldWidth(item);
@@ -4957,8 +5049,7 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
     case v8::form::FieldKind::Input:
     case v8::form::FieldKind::Unknown:
     default: {
-        const bool text = attributeMultiLine ||
-                          valueKind == v8::form::ValueKind::UnlimitedString;
+        const bool text = fieldUsesTextEdit(item);
         if (text) {
             auto* edit = new v8::formui::TextEdit(previewContent_);
             const int height = v8::formui::layout::multiLineFieldHeight(item);

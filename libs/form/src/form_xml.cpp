@@ -1,5 +1,7 @@
 #include "v8/form/form.h"
 
+#include "form_platform_columns.h"
+
 #include "v8/base/string_utils.h"
 #include "v8/xml/document.h"
 #include "v8/xml/node.h"
@@ -37,19 +39,40 @@ std::u16string elementText(const Node* parent, std::u16string_view localName) {
 /// заголовок надписи «Оплата:       <fontsize 6>  </>» и ссылку
 /// «<link ОтсканироватьОтгружаемуюПродукцию>Отсканировать алкогольную
 /// продукцию</>»: запись базы хранит только текст (ADR-0224).
+///
+/// Угловая скобка в самом тексте записывается дважды: `<b><<ДатаСервиса>></>`
+/// — это полужирное `<ДатаСервиса>`.  Двоичная запись той же надписи (форма
+/// списка «Справки СПАРК Риски») хранит `<ДатаСервиса>` без разметки, поэтому
+/// разбор выгрузки обязан снимать ровно одну скобку из пары: прежняя проверка
+/// «съедала» всё от `<` до ближайшего `>`, и в заголовке оставалось
+/// «… заканчивается > года.» (ADR-0230).
 std::u16string formattedTextToPlain(std::u16string_view markup) {
     std::u16string plain;
     plain.reserve(markup.size());
     for (std::size_t i = 0; i < markup.size(); ++i) {
-        if (markup[i] != u'<') {
-            plain += markup[i];
+        const char16_t ch = markup[i];
+        const bool doubled = i + 1 < markup.size() && markup[i + 1] == ch;
+        if ((ch == u'<' || ch == u'>') && doubled) {
+            plain += ch;
+            ++i;
             continue;
         }
+        if (ch != u'<') {
+            plain += ch;
+            continue;
+        }
+        // Тег начинается с латинской буквы или косой черты; всё остальное —
+        // текст (скобка в паре уже обработана выше).
         const std::size_t close = markup.find(u'>', i + 1);
-        if (close == std::u16string_view::npos) {
-            // Незакрытая угловая скобка — это текст, а не разметка.
-            plain.append(markup.substr(i));
-            break;
+        const bool tag =
+            close != std::u16string_view::npos && close > i + 1 &&
+            ((markup[i + 1] >= u'a' && markup[i + 1] <= u'z') ||
+             (markup[i + 1] >= u'A' && markup[i + 1] <= u'Z') ||
+             markup[i + 1] == u'/');
+        if (!tag) {
+            // Не тег: незакрытая угловая скобка остаётся текстом.
+            plain += ch;
+            continue;
         }
         i = close;
     }
@@ -845,6 +868,22 @@ Item parseItem(const Node* node) {
     return item;
 }
 
+/// Колонки платформенных реквизитов формы заполняются так же, как при разборе
+/// двоичной записи: состав задаёт платформа, и ни один формат не хранит имён
+/// (`v8:ValueListType` — `Value`/`Presentation`/`Check`, `v8:StandardPeriod` —
+/// `Variant`/`StartDate`/`EndDate`, `dcsset:SettingsComposer` —
+/// `UserSettings`).  Без этого поля выгрузки оставались без вида значения:
+/// пометка списка рисовалась бы текстовым полем вместо флажка (ADR-0230).
+void fillPlatformColumns(Attribute* attribute) {
+    if (attribute->typeHint == u"v8:ValueListType") {
+        detail::fillValueListColumns(attribute);
+    } else if (attribute->typeHint == u"v8:StandardPeriod") {
+        detail::fillStandardPeriodColumns(attribute);
+    } else if (attribute->typeHint == u"dcsset:SettingsComposer") {
+        detail::fillSettingsComposerColumns(attribute);
+    }
+}
+
 Attribute parseXmlAttribute(const Node* node) {
     Attribute attribute;
     attribute.name = node->attributeValue(u"name");
@@ -885,6 +924,9 @@ Attribute parseXmlAttribute(const Node* node) {
             }
         }
     }
+    // Колонки платформенного реквизита: разбор выгрузки ставит те же имена и
+    // виды, что и двоичная запись.
+    fillPlatformColumns(&attribute);
     return attribute;
 }
 

@@ -7,6 +7,8 @@
 
 #include "v8/form/form.h"
 
+#include "form_platform_columns.h"
+
 #include "v8/form/form_styles.h"
 #include "v8/base/string_utils.h"
 #include "v8/metadata/cf_text.h"
@@ -1745,8 +1747,16 @@ constexpr std::u16string_view kValueListTypeGuid =
     u"4772b3b4-f4a3-49c0-a1a5-8cb5961511a3";
 
 /// Вид значения по записи типа двоичной формы: `{"Pattern",{"N",10,4}}` —
-/// число, `{"S"}` — строка, `{"B"}` — булево, `{"D"}` — дата, `{"#",guid}` —
-/// ссылка или определяемый тип (без описания метаданных их не отличить).
+/// число, `{"S"}` — строка неограниченной длины, `{"S",12,1}` — строка с
+/// длиной, `{"B"}` — булево, `{"D"}` — дата, `{"#",guid}` — ссылка или
+/// определяемый тип (без описания метаданных их не отличить).
+///
+/// Квалификатор длины отличает ограниченную строку от неограниченной: у поля
+/// «Вариант заполнения» обработки «Выгрузка базы товаров ВТСД» запись типа —
+/// `{"S"}` без единого квалификатора, а выгрузка описывает его как
+/// `xs:string` с `<v8:Length>0</v8:Length>`.  Без этого различия разбор из базы
+/// считал поле обычной строкой, рисовал однострочный редактор высотой 25 px, а
+/// выгрузка — многострочный 85 px, и раскладка формы расходилась (ADR-0230).
 ValueKind typePatternKind(const TextNode* type) {
     if (type == nullptr || !type->isList() || type->children.size() < 2) {
         return ValueKind::Unknown;
@@ -1761,7 +1771,10 @@ ValueKind typePatternKind(const TextNode* type) {
     }
     const std::u16string code = letter->scalar();
     if (code == u"S") {
-        return ValueKind::String;
+        // `{"S"}` — длина не задана, то есть строка неограниченной длины;
+        // `{"S",<длина>,<допустимая длина>}` — строка с ограничением.
+        return parts->children.size() > 1 ? ValueKind::String
+                                          : ValueKind::UnlimitedString;
     }
     if (code == u"N") {
         return ValueKind::Number;
@@ -2587,9 +2600,11 @@ void applyFormAttribute(const Attribute& attribute, Item* item, bool withSynonym
     if (item->valueKind == ValueKind::Unknown) {
         item->valueKind = attribute.kind;
     }
-    if (attribute.multiLine || attribute.kind == ValueKind::UnlimitedString) {
-        item->multiLine = true;
-    }
+    // Многострочность в элемент не переносится: разбор выгрузки её тоже не
+    // ставит (`applyAttributeSynonym`), а отрисовка спрашивает реквизит сама
+    // (`fieldUsesTextEdit`).  Иначе поле «Вариант заполнения» из базы получало
+    // `multiLine=1` при выключенном `<TextEdit>` и расходилось с выгрузкой
+    // (ADR-0230).
 }
 
 /// Колонки таблицы значения: подписи, вид значения и путь данных.  Обход идёт
@@ -3582,72 +3597,6 @@ void readDynamicListFields(const TextNode& entry, Attribute* attribute) {
     }
 }
 
-/// Поля стандартного периода.  Реквизит формы такого типа не хранит колонок —
-/// их состав задаёт платформа, — а поле адресует часть периода номером:
-/// `ПериодДатаНачала` → `{2,{2},{1}}`, `ПериодДатаОкончания` → `{2,{2},{2}}`,
-/// `ПериодВариант` → `{2,{2},{0}}`.  Выгрузка пишет путь
-/// `Период.StartDate`, `Период.EndDate`, `Период.Variant`.  Номера измерены
-/// по форме «Подбора документов оснований» УТ 11.5.22; реквизит без полей
-/// остаётся без колонок (ADR-0220).
-void fillStandardPeriodColumns(Attribute* attribute) {
-    if (attribute == nullptr) {
-        return;
-    }
-    attribute->typeHint = u"v8:StandardPeriod";
-    constexpr std::u16string_view names[] = {u"Variant", u"StartDate", u"EndDate"};
-    for (int id = 0; id < static_cast<int>(std::size(names)); ++id) {
-        Attribute column;
-        column.id = id;
-        column.name = names[id];
-        attribute->columns.push_back(std::move(column));
-    }
-}
-
-/// Поля компоновщика настроек.  Как и у стандартного периода, состав полей
-/// задаёт платформа, а поле адресует настройку номером: элементу
-/// «КомпоновщикНастроекПользовательскиеНастройки» формы «Настройка отборов»
-/// соответствует путь `{2,{1},{1}}`, и выгрузка пишет
-/// `КомпоновщикНастроек.UserSettings`.  Из 20 путей с `SettingsComposer` в
-/// выгрузке УТ 11.5.22 девятнадцать ведут в `UserSettings`; номер снят
-/// замером (ADR-0227), остальные номера остаются без имён — путь тогда
-/// собирается без последнего отрезка.
-void fillSettingsComposerColumns(Attribute* attribute) {
-    if (attribute == nullptr) {
-        return;
-    }
-    attribute->typeHint = u"dcsset:SettingsComposer";
-    Attribute column;
-    column.id = 1;
-    column.name = u"UserSettings";
-    attribute->columns.push_back(std::move(column));
-}
-
-/// Колонки списка значений (`v8:ValueListType` выгрузки): состав задаёт
-/// платформа, а поле адресует колонку номером.  Номера сняты с двух форм, где
-/// поле привязано к колонке списка: «Выбор видов документов» обработки
-/// «Взаимодействие МП ЭПД» (`{2,{1},{2}}` — пометка, `{2,{1},{0}}` —
-/// значение) и «Настройка полей» отчёта «Поиск контрагентов» (`{2,{2},{2}}`
-/// — пометка, `{2,{2},{1}}` — представление); выгрузка пишет
-/// `Список.Check`, `Список.Value`, `Список.Presentation` (ADR-0229).
-void fillValueListColumns(Attribute* attribute) {
-    if (attribute == nullptr) {
-        return;
-    }
-    attribute->typeHint = u"v8:ValueListType";
-    constexpr std::pair<int, std::u16string_view> columns[] = {
-        {0, u"Value"}, {1, u"Presentation"}, {2, u"Check"}};
-    for (const auto& [id, name] : columns) {
-        Attribute column;
-        column.id = id;
-        column.name = std::u16string(name);
-        if (name == u"Check") {
-            // Колонка пометки — флажок: без вида значения ячейка рисовалась бы
-            // текстовой.
-            column.kind = ValueKind::Boolean;
-        }
-        attribute->columns.push_back(std::move(column));
-    }
-}
 bool looksLikeForm(std::span<const std::uint8_t> payload) {
     const std::optional<std::u16string> decoded = metadata::cf::decodeText(payload);
     if (!decoded.has_value()) {
@@ -3859,17 +3808,17 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
                 if (attribute.typeGuid == kStandardPeriodTypeGuid) {
                     // Стандартный период: состав полей задаёт платформа, в
                     // записи реквизита их нет (ADR-0220).
-                    fillStandardPeriodColumns(&attribute);
+                    detail::fillStandardPeriodColumns(&attribute);
                 }
                 if (attribute.typeGuid == kSettingsComposerTypeGuid) {
                     // Компоновщик настроек: поле адресует настройку номером,
                     // имени в записи формы нет (ADR-0227).
-                    fillSettingsComposerColumns(&attribute);
+                    detail::fillSettingsComposerColumns(&attribute);
                 }
                 if (attribute.typeGuid == kValueListTypeGuid) {
                     // Список значений: колонки «Значение», «Представление» и
                     // «Пометка» адресуются номерами (ADR-0229).
-                    fillValueListColumns(&attribute);
+                    detail::fillValueListColumns(&attribute);
                 }
                 // Колонки реквизита-таблицы значений: счётчик — тринадцатое
                 // поле записи, сами колонки идут следом.  Подписи колонок 1С

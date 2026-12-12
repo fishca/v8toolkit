@@ -329,8 +329,21 @@ private:
     bool isValueLabel(const v8::form::Item& item) const;
     /// Вид значения поля с учётом реквизитов формы — как в buildFieldWidget.
     v8::form::ValueKind fieldValueKind(const v8::form::Item& item) const;
-    /// Многострочное ли поле: `<MultiLine>` формы или реквизита.
+    /// Реквизит формы по пути данных: `Имя` — сам реквизит, `Имя.Колонка` —
+    /// колонка таблицы значений (путь объекта `Объект.Реквизит` ищется по
+    /// последнему отрезку).
+    const v8::form::Attribute* formAttributeAt(const v8::form::Item& item) const;
+    /// Вид значения, объявленный самой формой: реквизит формы или его колонка.
+    /// Модель формы сравнивается между разборами по этому виду: вид из
+    /// метаданных объекта в выгрузке формы отсутствует, и выгрузка его не
+    /// знает (ADR-0230).
+    v8::form::ValueKind formAttributeValueKind(const v8::form::Item& item) const;
+    /// Многострочное ли поле: `<MultiLine>` формы или реквизита и не
+    /// выключенное полевым `<TextEdit>false</TextEdit>`.
     bool fieldMultiLine(const v8::form::Item& item) const;
+    /// Многострочный редактор по виду значения и свойству поля: неограниченная
+    /// строка правится многострочно, если у поля не выключен `<TextEdit>`.
+    bool fieldUsesTextEdit(const v8::form::Item& item) const;
     /// Поле даты с кнопкой календаря: её ширина в 1С в объявленную не входит.
     bool isDateField(const v8::form::Item& item) const;
     /// Ширина редактора по объявленным размерам формы, px: `Width`/`MaxWidth`

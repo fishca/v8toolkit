@@ -105,6 +105,15 @@ bool stretchesVertically(const v8::form::Item& item);
 /// внутри панели итогов, а не растягивает подвал формы (см. hasGrowingTable).
 bool growsVertically(const v8::form::Item& item);
 
+/// Многострочный редактор поля: элемент или его реквизит объявили
+/// `<MultiLine>` либо значение — строка неограниченной длины, но только пока
+/// у самого поля не выключен `<TextEdit>`.  У «Варианта заполнения» обработки
+/// «Выгрузка базы товаров ВТСД» реквизит — `xs:string` с `<v8:Length>0`, а поле
+/// записано `<TextEdit>false</TextEdit>`: платформа рисует однострочный список
+/// выбора, а не многострочный редактор (ADR-0230).
+bool usesMultiLineEditor(const v8::form::Item& item, v8::form::ValueKind kind,
+                         bool attributeMultiLine);
+
 /// Как `<VerticalScroll>` формы влияет на раскладку.  Замер клиента 8.3.27
 /// (ADR-0199, форма обработки в окнах 800 и 420 px): `auto` и `use`
 /// растягивают элементы на свободную высоту и показывают полосу, когда

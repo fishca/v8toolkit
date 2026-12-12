@@ -6737,3 +6737,84 @@ V8_TEST(form_binary_standard_command_by_reference_guid) {
     CHECK_EQ(form.items[2].title, u"Справка");
     CHECK_EQ(form.items[3].title, u"Найти");
 }
+
+V8_TEST(form_binary_unlimited_string_form_attribute) {
+    // Запись типа реквизита формы отличает строку неограниченной длины от
+    // строки с длиной: `{"Pattern",{"S"}}` — без квалификатора (выгрузка:
+    // `xs:string` с `<v8:Length>0</v8:Length>`), `{"S",12,1}` — с длиной.
+    // Поле «Вариант заполнения» обработки «Выгрузка базы товаров ВТСД»
+    // записано ровно `{"S"}`; разбор из базы считал его обычной строкой и
+    // рисовал однострочное поле 25 px там, где выгрузка давала многострочное
+    // 85 px (ADR-0230).
+    const std::vector<std::u16string> attributes = {
+        attributeEntryWithType(1, u"ВариантЗаполнения", u"Вариант заполнения",
+                               u"{\"Pattern\",{\"S\"}}"),
+        attributeEntryWithType(2, u"Код", u"Код", u"{\"Pattern\",{\"S\",12,1}}"),
+    };
+    const std::vector<std::u16string> items = {
+        fieldItem(1, u"ВариантЗаполнения", 2, u"", 1, true, {}, u"{1,{1}}"),
+        fieldItem(2, u"Код", 2, u"", 1, true, {}, u"{1,{2}}"),
+    };
+    const std::u16string payload =
+        formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, attributes),
+                    listSection(0, {}));
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(utf8Bytes(payload), &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.attributes.size(), std::size_t{2});
+    if (form.attributes.size() != 2u || form.items.size() != 2u) {
+        return;
+    }
+    CHECK(form.attributes[0].kind == v8::form::ValueKind::UnlimitedString);
+    CHECK(form.attributes[1].kind == v8::form::ValueKind::String);
+    // Вид значения переносится в поле, многострочность — нет: её отрисовка
+    // спрашивает у реквизита, как и при разборе выгрузки.
+    CHECK(form.items[0].valueKind == v8::form::ValueKind::UnlimitedString);
+    CHECK(form.items[1].valueKind == v8::form::ValueKind::String);
+    CHECK(!form.items[0].multiLine);
+    CHECK_EQ(form.items[0].dataPath, u"ВариантЗаполнения");
+}
+
+V8_TEST(form_xml_formatted_title_unescapes_angle_brackets) {
+    // Форматированный заголовок пишет скобку самого текста дважды:
+    // `<b><<ДатаСервиса>></>` — это полужирное `<ДатаСервиса>`.  Так записана
+    // надпись «Срок действия 1СПАРК Риски заканчивается <ДатаСервиса> года.»
+    // формы списка «Справки СПАРК Риски», и двоичная запись той же формы
+    // хранит ровно этот текст.  Прежний разбор снимал всё от `<` до `>` и
+    // оставлял «… заканчивается > года.», из-за чего отличались и модель, и
+    // раскладка формы (ADR-0230).
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core">
+    <ChildItems>
+        <LabelDecoration name="ДекорацияТекстУведомления" id="96">
+            <Title formatted="true">
+                <v8:item>
+                    <v8:lang>ru</v8:lang>
+                    <v8:content>Срок действия 1СПАРК Риски заканчивается &lt;b&gt;&lt;&lt;ДатаСервиса&gt;&gt;&lt;/&gt; года.</v8:content>
+                </v8:item>
+            </Title>
+        </LabelDecoration>
+        <LabelDecoration name="ДекорацияСсылка" id="97">
+            <Title formatted="true">
+                <v8:item>
+                    <v8:lang>ru</v8:lang>
+                    <v8:content>&lt;link ОтсканироватьОтгружаемуюПродукцию&gt;Отсканировать алкогольную продукцию&lt;/&gt;</v8:content>
+                </v8:item>
+            </Title>
+        </LabelDecoration>
+    </ChildItems>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.items.size(), std::size_t{2});
+    if (form.items.size() != 2u) {
+        return;
+    }
+    CHECK_EQ(form.items[0].title,
+             u"Срок действия 1СПАРК Риски заканчивается <ДатаСервиса> года.");
+    CHECK_EQ(form.items[1].title, u"Отсканировать алкогольную продукцию");
+}

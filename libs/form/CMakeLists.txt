@@ -1,5 +1,6 @@
 add_library(v8_form STATIC
     src/form.cpp
+    src/form_platform_columns.cpp
     src/form_styles.cpp
     src/form_types.cpp
     src/form_xml.cpp
