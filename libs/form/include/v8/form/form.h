@@ -449,9 +449,10 @@ enum class ScrollPolicy {
 
 /// Слово выгрузки для значения `VerticalScroll` (замер ADR-0197).
 std::u16string scrollPolicyWord(ScrollPolicy value);
-/// Номер значения в поле 55 заголовка двоичной формы (замер ADR-0197).
+/// Код значения в блоке из 24 полей в конце заголовка двоичной формы
+/// (замер ADR-0198; пара полей — за 19 и за 9 до конца).
 int scrollPolicyCode(ScrollPolicy value);
-/// Значение по номеру поля 55; неизвестный номер — `Auto`.
+/// Значение по коду из этого блока; неизвестный номер — `Auto`.
 ScrollPolicy scrollPolicyFromCode(int code);
 /// Разбор слова выгрузки; неизвестное слово — ложь.
 bool scrollPolicyFromWord(std::u16string_view word, ScrollPolicy* value);
