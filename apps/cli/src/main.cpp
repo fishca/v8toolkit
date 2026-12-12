@@ -427,6 +427,10 @@ void printUsage() {
               u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events]");
     printLine(u"  v8tool form add-button <Form.xml> <id-родителя> <имя> "
               u"[--title текст] [--command команда] [--default]");
+    printLine(u"  v8tool form set-form <Form.xml> [--event Имя=Процедура] "
+              u"[--remove-event Имя] [--clear-events]");
+    printLine(u"                                                события самой формы "
+              u"в XML-выгрузке");
     printLine(u"  v8tool form create <выгрузка> <справочник> <имя> [--synonym текст]");
     printLine(u"  v8tool form create-db <база> <справочник> <имя> [--synonym текст] [--from форма] [--apply]");
     printLine(u"                                                без выгрузки и Конфигуратора: "
@@ -450,7 +454,12 @@ void printUsage() {
               u"[--pages-representation None|TabsOnTop|TabsOnBottom] "
               u"[--button-group-representation Auto|Compact] "
                    u"[--command-source None|Form|FormCommandPanelGlobalCommands|Item.<имя>] "
+                   u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events] "
                    u"[--apply]");
+    printLine(u"  v8tool form set-events-db <база> <справочник> <форма> "
+              u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events] [--apply]");
+    printLine(u"                                                события самой формы "
+              u"в CONFIGSAVE");
     printLine(u"  v8tool form add-group-db <база> <справочник> <форма> <группа> "
               u"[--title текст] [--orientation Vertical|Horizontal|AlwaysHorizontal|"
               u"HorizontalIfPossible] [--behavior Usual|Collapsible|PopUp] "
@@ -11331,6 +11340,7 @@ int runFormSetItemDb(const std::vector<std::string>& args,
                    u"[--pages-representation None|TabsOnTop|TabsOnBottom] "
                    u"[--button-group-representation Auto|Compact] "
                    u"[--command-source None|Form|FormCommandPanelGlobalCommands|Item.<имя>] "
+                   u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events] "
                    u"[--apply]");
         return 2;
     }
@@ -11366,11 +11376,40 @@ int runFormSetItemDb(const std::vector<std::string>& args,
             apply = true;
             continue;
         }
+        if (option == "--clear-events") {
+            draft.events.clear = true;
+            continue;
+        }
         if (i + 1 >= args.size()) {
             printError(u"Не хватает значения для " + v8::base::fromUtf8(option));
             return 2;
         }
         const std::string value = args[++i];
+        if (option == "--event") {
+            // `--event Имя=Процедура`: ставит или заменяет обработчик события
+            // элемента в двоичной форме (замер ADR-0192).
+            const std::size_t separator = value.find('=');
+            if (separator == std::string::npos || separator == 0 ||
+                separator + 1 >= value.size()) {
+                printError(u"Для --event ожидается Имя=Процедура, например "
+                           u"OnChange=НаименованиеПриИзменении");
+                return 2;
+            }
+            v8::metadata::FormEventBinding binding;
+            binding.name = v8::base::trim(v8::base::fromUtf8(value.substr(0, separator)));
+            binding.handler =
+                v8::base::trim(v8::base::fromUtf8(value.substr(separator + 1)));
+            if (binding.name.empty() || binding.handler.empty()) {
+                printError(u"Для --event ожидается Имя=Процедура");
+                return 2;
+            }
+            draft.events.set.push_back(std::move(binding));
+            continue;
+        }
+        if (option == "--remove-event") {
+            draft.events.remove.push_back(v8::base::trim(v8::base::fromUtf8(value)));
+            continue;
+        }
         if (option == "--title") {
             draft.title = v8::base::fromUtf8(value);
             draft.updateTitle = true;
@@ -11568,6 +11607,92 @@ int runFormSetItemDb(const std::vector<std::string>& args,
         v8::metadata::ApplyResult applied;
         if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
             printError(u"Элемент записан в CONFIGSAVE, но применить не удалось: " + error);
+            editor->discard();
+            return 1;
+        }
+        printField(u"Применено файлов:", u16Number(static_cast<std::uint32_t>(applied.filesApplied)));
+    }
+    if (!editor->save(&error)) {
+        printError(error);
+        return 1;
+    }
+    printField(u"UUID формы:", result.uuid);
+    printField(u"Состояние:", apply ? u"применена в CONFIG" : u"ожидает применения (CONFIGSAVE)");
+    return 0;
+}
+
+/// «v8tool form set-events-db»: обработчики событий самой формы прямо в базе.
+int runFormSetEventsDb(const std::vector<std::string>& args,
+                       const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 6 || paths.size() < 6) {
+        printError(u"Использование: v8tool form set-events-db <база> <справочник> "
+                   u"<форма> [--event Имя=Процедура] [--remove-event Имя] "
+                   u"[--clear-events] [--apply]");
+        return 2;
+    }
+    v8::metadata::FormEventsUpdate draft;
+    draft.catalog = v8::base::fromUtf8(args[4]);
+    draft.form = v8::base::fromUtf8(args[5]);
+    bool apply = false;
+    for (std::size_t i = 6; i < args.size(); ++i) {
+        const std::string& option = args[i];
+        if (option == "--apply") {
+            apply = true;
+            continue;
+        }
+        if (option == "--clear-events") {
+            draft.events.clear = true;
+            continue;
+        }
+        if (i + 1 >= args.size()) {
+            printError(u"Не хватает значения для " + v8::base::fromUtf8(option));
+            return 2;
+        }
+        const std::string value = args[++i];
+        if (option == "--event") {
+            const std::size_t separator = value.find('=');
+            if (separator == std::string::npos || separator == 0 ||
+                separator + 1 >= value.size()) {
+                printError(u"Для --event ожидается Имя=Процедура, например "
+                           u"OnCreateAtServer=ПриСозданииНаСервере");
+                return 2;
+            }
+            v8::metadata::FormEventBinding binding;
+            binding.name = v8::base::trim(v8::base::fromUtf8(value.substr(0, separator)));
+            binding.handler =
+                v8::base::trim(v8::base::fromUtf8(value.substr(separator + 1)));
+            if (binding.name.empty() || binding.handler.empty()) {
+                printError(u"Для --event ожидается Имя=Процедура");
+                return 2;
+            }
+            draft.events.set.push_back(std::move(binding));
+            continue;
+        }
+        if (option == "--remove-event") {
+            draft.events.remove.push_back(v8::base::trim(v8::base::fromUtf8(value)));
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(option));
+        return 2;
+    }
+    v8::storage::WriteOptions options;
+    std::u16string error;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(paths[3], options, &error);
+    if (editor == nullptr) {
+        printError(error);
+        return 1;
+    }
+    v8::metadata::FormWriteResult result;
+    if (!v8::metadata::updateFormEvents(*editor, draft, &result, &error)) {
+        printError(error);
+        editor->discard();
+        return 1;
+    }
+    if (apply) {
+        v8::metadata::ApplyResult applied;
+        if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &error)) {
+            printError(u"События записаны в CONFIGSAVE, но применить не удалось: " + error);
             editor->discard();
             return 1;
         }
@@ -12800,6 +12925,79 @@ int runFormSet(const std::vector<std::string>& args,
     return 0;
 }
 
+/// «v8tool form set-form»: обработчики событий самой формы в XML-выгрузке
+/// (`<Events>` рядом с `<AutoCommandBar>`).  Двоичную форму правит
+/// `form set-events-db`; здесь тот же набор обработчиков, но в тексте выгрузки.
+int runFormSetForm(const std::vector<std::string>& args,
+                   const std::vector<std::filesystem::path>& paths) {
+    if (args.size() < 4 || paths.size() < 4) {
+        printError(u"Использование: v8tool form set-form <Form.xml> "
+                   u"[--event Имя=Процедура] [--remove-event Имя] [--clear-events]");
+        return 2;
+    }
+    std::vector<v8::form::EventBinding> events;
+    std::vector<std::u16string> removeEvents;
+    bool clearEvents = false;
+    bool changed = false;
+    for (std::size_t i = 4; i < args.size(); ++i) {
+        const std::string& option = args[i];
+        if (option == "--clear-events") {
+            clearEvents = true;
+            changed = true;
+            continue;
+        }
+        if (i + 1 >= args.size()) {
+            printError(u"Не хватает значения для " + v8::base::fromUtf8(option));
+            return 2;
+        }
+        const std::string value = args[++i];
+        if (option == "--event") {
+            const std::size_t separator = value.find('=');
+            if (separator == std::string::npos || separator == 0 ||
+                separator + 1 >= value.size()) {
+                printError(u"Для --event ожидается Имя=Процедура, например "
+                           u"OnCreateAtServer=ПриСозданииНаСервере");
+                return 2;
+            }
+            v8::form::EventBinding binding;
+            binding.name = v8::base::trim(v8::base::fromUtf8(value.substr(0, separator)));
+            binding.handler =
+                v8::base::trim(v8::base::fromUtf8(value.substr(separator + 1)));
+            if (binding.name.empty() || binding.handler.empty()) {
+                printError(u"Для --event ожидается Имя=Процедура");
+                return 2;
+            }
+            events.push_back(std::move(binding));
+            changed = true;
+            continue;
+        }
+        if (option == "--remove-event") {
+            removeEvents.push_back(v8::base::trim(v8::base::fromUtf8(value)));
+            changed = true;
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(option));
+        return 2;
+    }
+    if (!changed) {
+        printError(u"Не указаны изменения событий формы: нужен --event, "
+                   u"--remove-event или --clear-events");
+        return 2;
+    }
+    v8::form::FormSaveResult formResult;
+    if (!v8::form::saveFormEvents(paths[3], events, removeEvents, clearEvents,
+                                  &formResult)) {
+        printError(u"Не удалось сохранить Form.xml: " +
+                   v8::base::fromUtf8(formResult.error));
+        return 1;
+    }
+    printField(u"Сохранено:", paths[3].u16string());
+    if (!formResult.backup.empty()) {
+        printField(u"Резервная копия:", v8::base::fromUtf8(formResult.backup));
+    }
+    return 0;
+}
+
 int runCli(const std::vector<std::string>& args, const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 2) {
         printUsage();
@@ -12867,6 +13065,9 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
         if (args.size() >= 3 && args[2] == "set-item-db") {
             return runFormSetItemDb(args, paths);
         }
+        if (args.size() >= 3 && args[2] == "set-events-db") {
+            return runFormSetEventsDb(args, paths);
+        }
         if (args.size() >= 3 && args[2] == "add-group-db") {
             return runFormAddGroupDb(args, paths);
         }
@@ -12905,6 +13106,9 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
         }
         if (args.size() >= 3 && args[2] == "add-button") {
             return runFormAddButton(args, paths);
+        }
+        if (args.size() >= 4 && args[2] == "set-form") {
+            return runFormSetForm(args, paths);
         }
         if (args.size() < 4 || args[2] != "set") {
             printError(u"Использование: v8tool form set <Form.xml> <id> "

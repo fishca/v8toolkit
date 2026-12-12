@@ -5506,6 +5506,188 @@ std::vector<std::size_t> localizedSlotsAfterName(const TextNode& item) {
     return slots;
 }
 
+/// Вид элемента в таблице GUID-ов событий (`InputField`, `LabelDecoration`,
+/// `Pages`, `Table`) — тот же тег, что в `Form.xml`.  Пусто — у вида события
+/// не измерены: кнопки вызывают команды, а у обычной группы, страницы и
+/// группы кнопок событий в корпусе УТ 11.5.22 нет (замер ADR-0191).
+std::u16string formItemEventTag(const TextNode& item) {
+    if (item.children.empty() || !item.children[0].isInteger()) {
+        return {};
+    }
+    const std::int64_t code = item.children[0].toInteger();
+    if (code == 37) {
+        // Вид поля — шестое поле записи (то же, по которому ищется место шрифта).
+        if (item.children.size() <= 5 || !item.children[5].isInteger()) {
+            return {};
+        }
+        switch (static_cast<int>(item.children[5].toInteger())) {
+        case 1:
+            return u"LabelField";
+        case 2:
+            return u"InputField";
+        case 3:
+            return u"CheckBoxField";
+        case 4:
+            return u"PictureField";
+        case 5:
+            return u"RadioButtonField";
+        case 6:
+            return u"SpreadSheetDocumentField";
+        case 7:
+            return u"TextDocumentField";
+        case 8:
+            return u"CalendarField";
+        case 9:
+            return u"ProgressBarField";
+        case 10:
+            return u"TrackBarField";
+        case 11:
+            return u"ChartField";
+        case 14:
+            return u"GraphicalSchemaField";
+        case 15:
+            return u"HTMLDocumentField";
+        case 17:
+            return u"FormattedDocumentField";
+        case 19:
+            return u"PlannerField";
+        case 20:
+            return u"PDFDocumentField";
+        default:
+            return {};
+        }
+    }
+    if (code == 12) {
+        // Подвид декорации — поле перед именем: 1 — картинка, иначе надпись.
+        const bool picture = item.children.size() > 5 && item.children[5].isInteger() &&
+                             item.children[5].toInteger() == 1;
+        return picture ? u"PictureDecoration" : u"LabelDecoration";
+    }
+    if (code == 22) {
+        // Вид группы: события есть только у группы страниц (`OnCurrentPageChange`).
+        const bool pages = item.children.size() > 5 && item.children[5].isInteger() &&
+                           item.children[5].toInteger() == 3;
+        return pages ? u"Pages" : std::u16string();
+    }
+    if (code >= 48 && code <= 55) {
+        return u"Table";
+    }
+    return {};
+}
+
+/// Заменяет запись набора обработчиков по месту: `{n,(GUID,"обработчик")×n,
+/// 1,0,(GUID,0,1)×n}`.  Пустой набор даёт `{0,1,0}` — так платформа пишет
+/// элемент без событий.
+void storeFormEventRecord(TextNode& node, const v8::metadata::FormEventSlot& slot,
+                          const std::vector<v8::metadata::FormEventBinding>& events,
+                          const std::u16string& tag, bool documentForm) {
+    TextNode record =
+        v8::metadata::makeFormEventRecord(events, tag, documentForm, nullptr);
+    TextNode& container = slot.container == v8::metadata::FormEventSlot::npos
+                              ? node
+                              : node.children[slot.container];
+    container.children[slot.record] = std::move(record);
+}
+
+/// Правка набора обработчиков элемента или самой формы (замер ADR-0192).
+/// Набор раскладывается по записям так же, как у платформы: `OnChange` — в
+/// прямой записи узла (у поля ввода поле 40), остальные события — в записи
+/// узла расположения.  Если запись одна (надпись, таблица, страница, события
+/// самой формы), в неё идёт весь набор.  Прочие найденные записи очищаются,
+/// иначе чтение увидело бы обработчик дважды.
+bool patchFormEvents(TextNode& node, const v8::metadata::FormEventEdit& edit,
+                     const std::u16string& tag, bool documentForm,
+                     std::u16string* error) {
+    std::vector<v8::metadata::FormEventBinding> current;
+    v8::metadata::readFormEvents(node, &current);
+    const std::vector<v8::metadata::FormEventBinding> updated =
+        v8::metadata::applyFormEventEdit(current, edit);
+    // Обработчик без GUID-а не пишется вовсе: 1С отбросила бы его при загрузке
+    // молча, а пользователь считал бы событие привязанным.
+    for (const v8::metadata::FormEventBinding& binding : updated) {
+        if (v8::metadata::formEventGuid(tag, binding.name, documentForm).empty()) {
+            setError(error, u"Событие «" + binding.name + u"» у вида " + tag +
+                                u" не измерено: правка не записана");
+            return false;
+        }
+    }
+    const std::vector<v8::metadata::FormEventSlot> slots =
+        v8::metadata::formEventSlots(node);
+    // Из найденных записей предпочитаем заполненную: пустая `{0,1,0}` могла бы
+    // оказаться записью другого блока того же вида, а набор с обработчиками —
+    // только у настоящей записи события.
+    const auto recordCount = [&node](const v8::metadata::FormEventSlot& slot) {
+        const TextNode& container = slot.container == v8::metadata::FormEventSlot::npos
+                                        ? node
+                                        : node.children[slot.container];
+        if (slot.record >= container.children.size()) {
+            return std::int64_t{0};
+        }
+        const TextNode& record = container.children[slot.record];
+        if (record.children.empty() || !record.children[0].isInteger()) {
+            return std::int64_t{0};
+        }
+        return record.children[0].toInteger();
+    };
+    std::ptrdiff_t direct = -1;
+    std::ptrdiff_t nested = -1;
+    std::ptrdiff_t directEmpty = -1;
+    std::ptrdiff_t nestedEmpty = -1;
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+        const bool isDirect = slots[i].container == v8::metadata::FormEventSlot::npos;
+        const bool filled = recordCount(slots[i]) > 0;
+        std::ptrdiff_t& pick = isDirect ? direct : nested;
+        std::ptrdiff_t& empty = isDirect ? directEmpty : nestedEmpty;
+        if (filled && pick < 0) {
+            pick = static_cast<std::ptrdiff_t>(i);
+        } else if (!filled && empty < 0) {
+            empty = static_cast<std::ptrdiff_t>(i);
+        }
+    }
+    if (direct < 0) {
+        direct = directEmpty;
+    }
+    if (nested < 0) {
+        nested = nestedEmpty;
+    }
+    if (direct < 0 && nested < 0) {
+        setError(error, u"У элемента нет записи набора обработчиков: место событий "
+                        u"этого вида не измерено");
+        return false;
+    }
+    std::vector<v8::metadata::FormEventBinding> inDirect;
+    std::vector<v8::metadata::FormEventBinding> inNested;
+    if (direct >= 0 && nested >= 0) {
+        for (const v8::metadata::FormEventBinding& binding : updated) {
+            if (binding.name == u"OnChange") {
+                inDirect.push_back(binding);
+            } else {
+                inNested.push_back(binding);
+            }
+        }
+    } else if (direct >= 0) {
+        inDirect = updated;
+    } else {
+        inNested = updated;
+    }
+    if (direct >= 0) {
+        storeFormEventRecord(node, slots[static_cast<std::size_t>(direct)], inDirect,
+                             tag, documentForm);
+    }
+    if (nested >= 0) {
+        storeFormEventRecord(node, slots[static_cast<std::size_t>(nested)], inNested,
+                             tag, documentForm);
+    }
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+        if (static_cast<std::ptrdiff_t>(i) == direct ||
+            static_cast<std::ptrdiff_t>(i) == nested) {
+            continue;
+        }
+        storeFormEventRecord(node, slots[i], {}, tag, documentForm);
+    }
+    return true;
+}
+
 } // namespace
 
 /// Название первого свойства из набора обычной группы, которое у этого вида
@@ -5989,9 +6171,23 @@ bool updateFormItem(DatabaseEditor& editor, const FormItemUpdate& draft,
         !draft.titleFont.write && !draft.font.write && !draft.updateShortcut && !draft.updateFormat &&
         !draft.updateCurrentRowUse && !draft.updateTitleDataPath &&
         !draft.updatePagesRepresentation && !draft.updateButtonGroupRepresentation &&
-        !draft.updateCommandSource) {
+        !draft.updateCommandSource && draft.events.empty()) {
         setError(error, u"Не указаны изменения элемента формы");
         return false;
+    }
+
+    if (!draft.events.empty()) {
+        const std::u16string tag = formItemEventTag(*item);
+        if (tag.empty()) {
+            setError(error, u"У элемента «" + itemWanted +
+                                u"» события не измерены: вид записи не поддержан "
+                                u"(кнопки, обычные группы и страницы событий не имеют)");
+            return false;
+        }
+        if (!patchFormEvents(*item, draft.events, tag,
+                             ownerKind == FormOwnerKind::Document, error)) {
+            return false;
+        }
     }
 
     const std::vector<std::uint8_t> payload = encodePayload(serializeTextNode(targetRoot));
@@ -6834,6 +7030,50 @@ bool writeFormPayload(DatabaseEditor& editor, const std::vector<FileRow>& staged
 }
 
 } // namespace
+
+bool updateFormEvents(DatabaseEditor& editor, const FormEventsUpdate& draft,
+                      FormWriteResult* result, std::u16string* error) {
+    if (result != nullptr) {
+        *result = FormWriteResult{};
+    }
+    const std::u16string owner = v8::base::trim(draft.catalog);
+    const std::u16string formWanted = v8::base::trim(draft.form);
+    if (formWanted.empty()) {
+        setError(error, u"Не задано имя формы");
+        return false;
+    }
+    if (draft.events.empty()) {
+        setError(error, u"Не указаны изменения событий формы: нужен --event, "
+                        u"--remove-event или --clear-events");
+        return false;
+    }
+    std::vector<FileRow> stagedRows;
+    std::vector<FileRow> rows;
+    std::size_t payloadIndex = 0;
+    std::u16string formUuid;
+    TextNode root;
+    std::u16string ownerText;
+    FormOwnerKind ownerKind = FormOwnerKind::None;
+    if (!readFormPayloadForWrite(editor, owner, formWanted, &stagedRows, &rows,
+                                 &payloadIndex, &formUuid, &root, error, &ownerText,
+                                 &ownerKind)) {
+        return false;
+    }
+    TextNode* header = root.child(1);
+    if (header == nullptr || !header->isList()) {
+        setError(error, u"В форме «" + formWanted + u"» нет заголовка");
+        return false;
+    }
+    // События самой формы лежат в записи набора среди полей заголовка; у форм
+    // документов `BeforeWrite` и `BeforeWriteAtServer` платформа пишет
+    // GUID-ами варианта документа (замер ADR-0191).
+    if (!patchFormEvents(*header, draft.events, u"Form",
+                         ownerKind == FormOwnerKind::Document, error)) {
+        return false;
+    }
+    return writeFormPayload(editor, stagedRows, rows, payloadIndex, root, formUuid,
+                            result, error);
+}
 
 bool addFormButton(DatabaseEditor& editor, const FormButtonDraft& draft, FormWriteResult* result,
                    std::u16string* error) {

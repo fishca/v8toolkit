@@ -358,6 +358,69 @@ void readFormEvents(const cf::TextNode& node, std::vector<FormEventBinding>* out
     collectEvents(node, 0, out);
 }
 
+std::vector<FormEventSlot> formEventSlots(const cf::TextNode& item) {
+    std::vector<FormEventSlot> slots;
+    // Сначала записи прямых полей узла: у поля ввода это `OnChange` (поле 40).
+    for (std::size_t i = 0; i < item.children.size(); ++i) {
+        const cf::TextNode& child = item.children[i];
+        if (child.isList() && strictEventRecord(child)) {
+            slots.push_back(FormEventSlot{FormEventSlot::npos, i});
+        }
+    }
+    // Затем записи узла расположения — на один уровень вглубь и без захода в
+    // вложенные элементы: у контекстного меню и расширенной подсказки свои
+    // наборы того же вида (то же правило, что у чтения).
+    for (std::size_t i = 0; i < item.children.size(); ++i) {
+        const cf::TextNode& child = item.children[i];
+        if (!child.isList() || strictEventRecord(child) || isElementNode(child)) {
+            continue;
+        }
+        for (std::size_t j = 0; j < child.children.size(); ++j) {
+            const cf::TextNode& nested = child.children[j];
+            if (!nested.isList() || !strictEventRecord(nested) || isElementNode(nested)) {
+                continue;
+            }
+            slots.push_back(FormEventSlot{i, j});
+        }
+    }
+    return slots;
+}
+
+std::vector<FormEventBinding> applyFormEventEdit(
+    const std::vector<FormEventBinding>& current, const FormEventEdit& edit) {
+    std::vector<FormEventBinding> result;
+    if (!edit.clear) {
+        for (const FormEventBinding& binding : current) {
+            bool removed = false;
+            for (const std::u16string& name : edit.remove) {
+                if (name == binding.name) {
+                    removed = true;
+                    break;
+                }
+            }
+            if (!removed) {
+                result.push_back(binding);
+            }
+        }
+    }
+    // `set` заменяет обработчик с тем же именем события на месте, а новое
+    // событие дописывается в конец — порядок платформы сохраняется.
+    for (const FormEventBinding& binding : edit.set) {
+        bool replaced = false;
+        for (FormEventBinding& existing : result) {
+            if (existing.name == binding.name) {
+                existing.handler = binding.handler;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) {
+            result.push_back(binding);
+        }
+    }
+    return result;
+}
+
 cf::TextNode makeFormEventRecord(const std::vector<FormEventBinding>& events,
                                  std::u16string_view tag, bool documentForm,
                                  int* skipped) {

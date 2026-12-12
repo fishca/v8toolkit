@@ -1364,6 +1364,254 @@ V8_TEST(metadata_group_properties_reject_unmeasured_values) {
     }
 }
 
+/// Запись элемента формы в payload по имени: у узла поля (код 37) имя — шестое
+/// поле, в отличие от групп (`findFormItemRecord` смотрит код 22).
+const v8::metadata::cf::TextNode* findFieldFormRecord(
+    const v8::metadata::cf::TextNode& node, std::u16string_view name) {
+    if (node.isList() && node.children.size() > 6 && node.children[0].scalar() == u"37" &&
+        node.children[6].isString() && node.children[6].scalar() == name) {
+        return &node;
+    }
+    for (const v8::metadata::cf::TextNode& child : node.children) {
+        if (const v8::metadata::cf::TextNode* found = findFieldFormRecord(child, name);
+            found != nullptr) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+/// Запись обработчиков в двоичной форме (`form set-item-db --event`, замер
+/// ADR-0192): `OnChange` — в поле 40 узла элемента, выбор — в запись узла
+/// расположения `.39.36`; снятие возвращает запись `{0,1,0}`, а обработчики
+/// соседних событий на месте.
+V8_TEST(metadata_form_item_events_in_place) {
+    TempFile file("form-item-events");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+        v8::metadata::FormFieldDraft field;
+        field.catalog = u"Справочник1";
+        field.form = u"Цель";
+        field.name = u"Код";
+        CHECK(v8::metadata::addFormField(*editor, field, &form, &error));
+
+        v8::metadata::FormItemUpdate update;
+        update.catalog = u"Справочник1";
+        update.form = u"Цель";
+        update.name = u"Код";
+        update.events.set.push_back({u"OnChange", u"КодПриИзменении"});
+        update.events.set.push_back({u"StartChoice", u"КодНачалоВыбора"});
+        CHECK(v8::metadata::updateFormItem(*editor, update, &form, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        v8::metadata::cf::TextNode root;
+        CHECK(parseStagedFormText(rows, form.uuid, &root, &error));
+        const v8::metadata::cf::TextNode* field = findFieldFormRecord(root, u"Код");
+        CHECK(field != nullptr);
+        if (field == nullptr || field->children.size() <= 40) {
+            return;
+        }
+        // `OnChange` — прямой потомок узла, поле 40.
+        const v8::metadata::cf::TextNode& direct = field->children[40];
+        CHECK(v8::metadata::isFormEventRecord(direct));
+        CHECK_EQ(direct.children.size(), 8u);
+        if (direct.children.size() == 8u) {
+            CHECK_EQ(direct.children[2].value, u"КодПриИзменении");
+        }
+        // Выбор — в записи узла расположения `.39.36`.
+        CHECK(field->children[39].isList());
+        CHECK(field->children[39].children.size() > 36);
+        const v8::metadata::cf::TextNode& nested = field->children[39].children[36];
+        CHECK(v8::metadata::isFormEventRecord(nested));
+        CHECK_EQ(nested.children.size(), 8u);
+        if (nested.children.size() == 8u) {
+            CHECK_EQ(nested.children[2].value, u"КодНачалоВыбора");
+        }
+        std::vector<v8::metadata::FormEventBinding> events;
+        v8::metadata::readFormEvents(*field, &events);
+        CHECK_EQ(events.size(), 2u);
+    }
+    // Снятие одного события оставляет другое: `OnChange` возвращается к
+    // `{0,1,0}`, а выбор остаётся.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormItemUpdate update;
+        update.catalog = u"Справочник1";
+        update.form = u"Цель";
+        update.name = u"Код";
+        update.events.remove.push_back(u"OnChange");
+        CHECK(v8::metadata::updateFormItem(*editor, update, &form, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        v8::metadata::cf::TextNode root;
+        CHECK(parseStagedFormText(rows, form.uuid, &root, &error));
+        const v8::metadata::cf::TextNode* field = findFieldFormRecord(root, u"Код");
+        CHECK(field != nullptr);
+        if (field == nullptr || field->children.size() <= 40) {
+            return;
+        }
+        CHECK_EQ(field->children[40].children.size(), 3u);
+        CHECK_EQ(field->children[40].children[0].toInteger(), 0);
+        CHECK(field->children[39].children.size() > 36);
+        CHECK_EQ(field->children[39].children[36].children.size(), 8u);
+        std::vector<v8::metadata::FormEventBinding> events;
+        v8::metadata::readFormEvents(*field, &events);
+        CHECK_EQ(events.size(), 1u);
+        if (events.size() == 1u) {
+            CHECK_EQ(events[0].name, u"StartChoice");
+            CHECK_EQ(events[0].handler, u"КодНачалоВыбора");
+        }
+    }
+    // Неизмеренное событие отклоняется целиком: база остаётся прежней, а
+    // обработчик не теряется молча.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormItemUpdate update;
+        update.catalog = u"Справочник1";
+        update.form = u"Цель";
+        update.name = u"Код";
+        update.events.set.push_back({u"НетТакогоСобытия", u"Обработчик"});
+        CHECK(!v8::metadata::updateFormItem(*editor, update, &form, &error));
+        CHECK(error.find(u"не измерено") != std::u16string::npos);
+        editor->discard();
+    }
+}
+
+/// События самой формы в двоичной записи (`form set-events-db`, замер
+/// ADR-0192): запись набора лежит среди полей заголовка и заменяется целиком.
+V8_TEST(metadata_form_events_in_place) {
+    TempFile file("form-events");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+
+        v8::metadata::FormEventsUpdate update;
+        update.catalog = u"Справочник1";
+        update.form = u"Цель";
+        update.events.set.push_back({u"OnCreateAtServer", u"ПриСозданииНаСервере"});
+        update.events.set.push_back({u"BeforeWrite", u"ПередЗаписью"});
+        CHECK(v8::metadata::updateFormEvents(*editor, update, &form, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        v8::metadata::cf::TextNode root;
+        CHECK(parseStagedFormText(rows, form.uuid, &root, &error));
+        CHECK(root.children.size() > 1);
+        if (root.children.size() <= 1) {
+            return;
+        }
+        const v8::metadata::cf::TextNode& header = root.children[1];
+        std::vector<v8::metadata::FormEventBinding> events;
+        v8::metadata::readFormEvents(header, &events);
+        CHECK_EQ(events.size(), 2u);
+        if (events.size() == 2u) {
+            CHECK_EQ(events[0].name, u"OnCreateAtServer");
+            CHECK_EQ(events[0].handler, u"ПриСозданииНаСервере");
+            // У формы справочника `BeforeWrite` — GUID-ом не-документного
+            // варианта (9cc34712…, замер ADR-0191).
+            CHECK_EQ(events[1].name, u"BeforeWrite");
+            CHECK_EQ(events[1].handler, u"ПередЗаписью");
+        }
+    }
+    // Снятие: запись снова `{0,1,0}` и обработчиков нет.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormEventsUpdate update;
+        update.catalog = u"Справочник1";
+        update.form = u"Цель";
+        update.events.clear = true;
+        CHECK(v8::metadata::updateFormEvents(*editor, update, &form, &error));
+        CHECK(editor->save(&error));
+    }
+    {
+        const std::unique_ptr<v8::storage::Database> database =
+            v8::storage::Database::open(file.path(), &error);
+        CHECK(database != nullptr);
+        const v8::storage::Table* staged = database->findTable(u"CONFIGSAVE");
+        CHECK(staged != nullptr);
+        std::vector<FileRecord> rows;
+        CHECK(readFiles(*staged, rows, &error));
+        v8::metadata::cf::TextNode root;
+        CHECK(parseStagedFormText(rows, form.uuid, &root, &error));
+        CHECK(root.children.size() > 1);
+        if (root.children.size() <= 1) {
+            return;
+        }
+        std::vector<v8::metadata::FormEventBinding> events;
+        v8::metadata::readFormEvents(root.children[1], &events);
+        CHECK(events.empty());
+    }
+}
+
 V8_TEST(metadata_add_button_to_form_without_platform) {
     TempFile file("add-button");
     CHECK(file.write(v8test::buildConfigDatabase()));

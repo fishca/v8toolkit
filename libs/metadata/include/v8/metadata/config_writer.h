@@ -10,6 +10,7 @@
 
 #include "v8/storage/database_writer.h"
 #include "v8/metadata/cf_configuration.h"
+#include "v8/metadata/form_events.h"
 
 namespace v8::metadata {
 
@@ -1827,10 +1828,35 @@ struct FormItemUpdate {
     /// `{2,…}` поля 20 — ссылка `{номер, GUID коллекции}`.
     bool updateCommandSource = false;
     std::u16string commandSource;
+    /// Обработчики событий элемента (замер ADR-0191): `set` ставит или
+    /// заменяет обработчик по имени события, `remove` снимает, `clear` снимает
+    /// все.  Запись набора раскладывается по двум местам, как у платформы:
+    /// `OnChange` — в поле 40 узла элемента, остальные события — в запись узла
+    /// расположения (замер ADR-0192).  У вида элемента, для которого GUID-ы
+    /// событий не измерены (кнопки, обычные группы, страницы), правка
+    /// отклоняется, а не пишется наугад.
+    v8::metadata::FormEventEdit events;
 };
 
 bool updateFormItem(v8::storage::DatabaseEditor& editor, const FormItemUpdate& draft,
                     FormWriteResult* result, std::u16string* error);
+
+
+/// Правка обработчиков событий самой формы (`<Events>` рядом с
+/// `<AutoCommandBar>`): `set` ставит или заменяет, `remove` снимает по имени,
+/// `clear` снимает все.  Запись ищется среди полей заголовка формы по форме
+/// `{n,(GUID,"процедура")×n,1,0,…}` и заменяется целиком; у форм документов
+/// `BeforeWrite`/`BeforeWriteAtServer` пишутся платформенными GUID-ами
+/// варианта документа (замер ADR-0191, ADR-0192).
+struct FormEventsUpdate {
+    std::u16string catalog;
+    std::u16string form;
+    v8::metadata::FormEventEdit events;
+};
+
+bool updateFormEvents(v8::storage::DatabaseEditor& editor,
+                      const FormEventsUpdate& draft, FormWriteResult* result,
+                      std::u16string* error);
 
 
 /// Создание обычной группы в форме без Конфигуратора.  Запись группы — шаблон,

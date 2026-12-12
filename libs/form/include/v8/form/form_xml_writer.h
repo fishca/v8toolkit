@@ -183,6 +183,18 @@ bool saveFormItemProperties(const std::filesystem::path& path,
                             const FormItemEdit& edit,
                             FormSaveResult* result = nullptr);
 
+/// Записывает `<Events>` самой формы (`form set-form --event/--remove-event/
+/// --clear-events`): обработчики ставятся, заменяются по имени события и
+/// снимаются, пустой итоговый список удаляет блок.  Блок встаёт между
+/// `<AutoCommandBar>` и `<ChildItems>` — на месте платформы (замер ADR-0191).
+/// Так события правятся в XML-выгрузке; двоичную форму правит
+/// `form set-events-db`.
+bool saveFormEvents(const std::filesystem::path& path,
+                    const std::vector<EventBinding>& events,
+                    const std::vector<std::u16string>& removeEvents,
+                    bool clearEvents,
+                    FormSaveResult* result = nullptr);
+
 /// Добавляет `InputField` в `<ChildItems>` родительской группы/страницы.
 /// `id` нового элемента подбирается как максимальный числовой id + 1.
 bool addInputField(const std::filesystem::path& path,

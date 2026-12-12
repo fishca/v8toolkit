@@ -3637,6 +3637,108 @@ V8_TEST(form_events_record_shape) {
              u"fe115cc8-9e33-4684-a166-bd5136fe7a9f");
 }
 
+V8_TEST(form_event_slots_split_item_and_layout) {
+    // Места записей набора у поля ввода (замер ADR-0192): `OnChange` — прямой
+    // потомок узла элемента (поле 40), выбор и очистка — в узле расположения
+    // `.39.36`.  Писатель находит оба места по форме записи, а не по номеру
+    // поля, поэтому вид поля ему знать не нужно.
+    const std::u16string changeRecord = eventRecord({
+        {u"fe115cc8-9e33-4684-a166-bd5136fe7a9f", u"СтатусПриИзменении"},
+    });
+    const std::u16string layoutRecord = [&] {
+        std::vector<std::u16string> slots(66, u"0");
+        slots[0] = u"36";
+        slots[1] = u"{3,0}";
+        slots[36] = eventRecord({
+            {u"1960479b-4d89-4eba-8b39-0aa802020558", u"ОрганизацияНачалоВыбора"},
+        });
+        return joinSlots(slots);
+    }();
+    const std::u16string field =
+        fieldItem(1, u"Статус", 2, u"Статус", 1, true, {}, {},
+                  {layoutRecord, changeRecord});
+    v8::metadata::cf::TextNode item;
+    v8::metadata::cf::TextError parseError;
+    CHECK(v8::metadata::cf::parseText(field, item, &parseError));
+    const std::vector<v8::metadata::FormEventSlot> slots =
+        v8::metadata::formEventSlots(item);
+    CHECK_EQ(slots.size(), 2u);
+    if (slots.size() != 2u) {
+        return;
+    }
+    CHECK(slots[0].container == v8::metadata::FormEventSlot::npos);
+    CHECK_EQ(slots[0].record, 45u);
+    // В этой сборке узла расположения `{36,…}` записан сразу за полями
+    // элемента (сорок пятое поле), у платформенной формы он стоит на 39-м.
+    CHECK_EQ(slots[1].container, 44u);
+    CHECK_EQ(slots[1].record, 36u);
+}
+
+V8_TEST(form_event_slots_skip_nested_elements) {
+    // У контекстного меню и расширенной подсказки свои наборы того же вида,
+    // но обработчики принадлежат им, а не родителю (правило чтения ADR-0191).
+    const std::u16string menuRecord = eventRecord({
+        {u"eba5f295-c611-4dd9-84b5-22911ad60c53", u"МенюНажатие"},
+    });
+    const std::u16string menu = u"{22," + itemRef(2) +
+                                u",0,0,0,8,\"СтатусКонтекстноеМеню\",{1,0},{1,0},0,1,0,0,"
+                                u"0,2,2,{3,4,{0}},{7,3,0,1,100},{0,0,0},1," +
+                                menuRecord + u"}";
+    const std::u16string field = fieldItem(1, u"Статус", 2, u"Статус", 1, true, {}, {},
+                                           {menu});
+    v8::metadata::cf::TextNode item;
+    v8::metadata::cf::TextError parseError;
+    CHECK(v8::metadata::cf::parseText(field, item, &parseError));
+    // Вложенный элемент — не место набора родителя: своих записей у поля нет.
+    CHECK(v8::metadata::formEventSlots(item).empty());
+    std::vector<v8::metadata::FormEventBinding> events;
+    v8::metadata::readFormEvents(item, &events);
+    CHECK(events.empty());
+}
+
+V8_TEST(form_event_edit_set_remove_clear) {
+    // Правка набора: `set` заменяет по имени события или дописывает в конец,
+    // `remove` снимает перечисленные, `clear` снимает все; порядок платформы
+    // сохраняется (ADR-0192).
+    const std::vector<v8::metadata::FormEventBinding> current = {
+        {u"OnChange", u"СтароеПриИзменении"},
+        {u"StartChoice", u"СтарыйВыбор"},
+    };
+    v8::metadata::FormEventEdit edit;
+    edit.set.push_back({u"StartChoice", u"НовыйВыбор"});
+    edit.set.push_back({u"Clearing", u"Очистка"});
+    std::vector<v8::metadata::FormEventBinding> updated =
+        v8::metadata::applyFormEventEdit(current, edit);
+    CHECK_EQ(updated.size(), 3u);
+    if (updated.size() == 3u) {
+        CHECK_EQ(updated[0].name, u"OnChange");
+        CHECK_EQ(updated[0].handler, u"СтароеПриИзменении");
+        CHECK_EQ(updated[1].name, u"StartChoice");
+        CHECK_EQ(updated[1].handler, u"НовыйВыбор");
+        CHECK_EQ(updated[2].name, u"Clearing");
+        CHECK_EQ(updated[2].handler, u"Очистка");
+    }
+    edit.remove.push_back(u"OnChange");
+    updated = v8::metadata::applyFormEventEdit(current, edit);
+    CHECK_EQ(updated.size(), 2u);
+    if (updated.size() == 2u) {
+        CHECK_EQ(updated[0].name, u"StartChoice");
+        CHECK_EQ(updated[1].name, u"Clearing");
+    }
+    edit.clear = true;
+    updated = v8::metadata::applyFormEventEdit(current, edit);
+    CHECK_EQ(updated.size(), 2u);
+    if (updated.size() == 2u) {
+        CHECK_EQ(updated[0].name, u"StartChoice");
+        CHECK_EQ(updated[1].name, u"Clearing");
+    }
+    // Пустой набор даёт запись платформы `{0,1,0}`.
+    const v8::metadata::cf::TextNode empty =
+        v8::metadata::makeFormEventRecord({}, u"InputField", false, nullptr);
+    CHECK(v8::metadata::isFormEventRecord(empty));
+    CHECK_EQ(empty.children.size(), 3u);
+}
+
 V8_TEST(form_xml_reads_events) {
     // `<Events>` XML-выгрузки: имя события платформы и процедура модуля — у
     // элемента и у самой формы (замер ADR-0191).
@@ -3785,6 +3887,87 @@ V8_TEST(form_xml_writes_events) {
     for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
         if (entry.path().filename().string().find(
                 "v8_form_writer_events_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+}
+
+V8_TEST(form_xml_writes_form_events) {
+    // `<Events>` самой формы (`form set-form --event`): блок встаёт между
+    // `<AutoCommandBar>` и `<ChildItems>` — на месте платформы (ADR-0191),
+    // обработчики добавляются и снимаются, пустой список удаляет блок.
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / "v8_form_writer_form_events_test.xml";
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find(
+                "v8_form_writer_form_events_test.xml.bak-") == 0) {
+            std::filesystem::remove(entry.path());
+        }
+    }
+    const std::string xml =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\"\n"
+        "      xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+        "  <AutoCommandBar name=\"ФормаКоманднаяПанель\" id=\"-1\">\n"
+        "    <Autofill>false</Autofill>\n"
+        "  </AutoCommandBar>\n"
+        "  <ChildItems>\n"
+        "    <InputField name=\"Статус\" id=\"5\"/>\n"
+        "  </ChildItems>\n"
+        "</Form>\n";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write(xml.data(), static_cast<std::streamsize>(xml.size()));
+    }
+    auto readBack = [&path] {
+        std::ifstream input(path, std::ios::binary);
+        const std::string saved((std::istreambuf_iterator<char>(input)),
+                                std::istreambuf_iterator<char>());
+        input.close();
+        return saved;
+    };
+
+    v8::form::FormSaveResult result;
+    CHECK(v8::form::saveFormEvents(path, {{u"OnCreateAtServer", u"ПриСозданииНаСервере"}},
+                                   {}, false, &result));
+    CHECK(result.ok);
+    std::string saved = readBack();
+    CHECK(saved.find("<Event name=\"OnCreateAtServer\">ПриСозданииНаСервере</Event>")
+          != std::string::npos);
+    // Блок — после командной панели и до элементов.
+    CHECK(saved.find("</AutoCommandBar>") < saved.find("<Events>"));
+    CHECK(saved.find("<Events>") < saved.find("<ChildItems>"));
+
+    // Второй обработчик дописывается, замена идёт по имени события.
+    CHECK(v8::form::saveFormEvents(path, {{u"BeforeWrite", u"ПередЗаписью"}}, {}, false,
+                                   &result));
+    saved = readBack();
+    CHECK(saved.find("<Event name=\"BeforeWrite\">ПередЗаписью</Event>")
+          != std::string::npos);
+    CHECK(saved.find("<Event name=\"OnCreateAtServer\">ПриСозданииНаСервере</Event>")
+          != std::string::npos);
+    CHECK(v8::form::saveFormEvents(path, {{u"BeforeWrite", u"ДругойОбработчик"}}, {},
+                                   false, &result));
+    saved = readBack();
+    CHECK(saved.find("<Event name=\"BeforeWrite\">ДругойОбработчик</Event>")
+          != std::string::npos);
+    CHECK(saved.find("ПередЗаписью") == std::string::npos);
+
+    // Снятие одного обработчика и всего блока.
+    CHECK(v8::form::saveFormEvents(path, {}, {u"BeforeWrite"}, false, &result));
+    saved = readBack();
+    CHECK(saved.find("BeforeWrite") == std::string::npos);
+    CHECK(saved.find("OnCreateAtServer") != std::string::npos);
+    CHECK(v8::form::saveFormEvents(path, {}, {}, true, &result));
+    saved = readBack();
+    CHECK(saved.find("<Events>") == std::string::npos);
+    CHECK(saved.find("\n\n") == std::string::npos);
+
+    std::filesystem::remove(path);
+    for (const auto& entry : std::filesystem::directory_iterator(path.parent_path())) {
+        if (entry.path().filename().string().find(
+                "v8_form_writer_form_events_test.xml.bak-") == 0) {
             std::filesystem::remove(entry.path());
         }
     }

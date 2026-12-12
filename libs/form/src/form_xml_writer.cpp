@@ -553,14 +553,16 @@ std::u16string indentStepOf(Node& node, const std::u16string& childIndent) {
     return u"\t";
 }
 
-/// `<Events>` элемента: обработчики добавляются, заменяются по имени и
-/// снимаются; блок встаёт перед `<ChildItems>` — там его держит платформа
-/// (`<ContextMenu>`, `<ExtendedTooltip>`, `<Events>`), а пустой список удаляет
-/// блок.  Отступ берётся у соседних строк, иначе выгрузка перестаёт быть
-/// построчной (замер ADR-0191).
-void writeEvents(Node& item, const FormItemEdit& edit) {
+/// `<Events>` элемента или самой формы: обработчики добавляются, заменяются по
+/// имени и снимаются; блок встаёт перед `<ChildItems>` — там его держит
+/// платформа и у элемента (`<ContextMenu>`, `<ExtendedTooltip>`, `<Events>`), и
+/// у формы (после `<AutoCommandBar>`), а пустой список удаляет блок.  Отступ
+/// берётся у соседних строк, иначе выгрузка перестаёт быть построчной (замер
+/// ADR-0191).
+void writeEvents(Node& item, const std::vector<EventBinding>& events,
+                 const std::vector<std::u16string>& removeEvents, bool clearEvents) {
     std::vector<EventBinding> merged;
-    if (!edit.clearEvents) {
+    if (!clearEvents) {
         if (const Node* existing = item.childLocal(u"Events")) {
             for (const auto& child : existing->children()) {
                 if (child->kind() != NodeKind::Element ||
@@ -576,14 +578,14 @@ void writeEvents(Node& item, const FormItemEdit& edit) {
             }
         }
     }
-    for (const std::u16string& name : edit.removeEvents) {
+    for (const std::u16string& name : removeEvents) {
         merged.erase(std::remove_if(merged.begin(), merged.end(),
                                     [&name](const EventBinding& binding) {
                                         return v8::base::equalsIgnoreCase(binding.name, name);
                                     }),
                      merged.end());
     }
-    for (const EventBinding& binding : edit.events) {
+    for (const EventBinding& binding : events) {
         if (binding.name.empty() || binding.handler.empty()) {
             continue;
         }
@@ -631,8 +633,15 @@ void writeEvents(Node& item, const FormItemEdit& edit) {
         }
     }
     auto indentNode = [](const std::u16string& value) {
+        // Свежий текстовый узел сериализуется с экранированием, и CR из CRLF
+        // файла вышел бы как `&#13;` (при следующем разборе — тот же CR, но
+        // править выгрузку глазами неприятно).  Вставленные строки пишем с LF:
+        // XML допускает оба перевода строки, а платформа при своей выгрузке
+        // снова пишет CRLF.
+        std::u16string text = value;
+        text.erase(std::remove(text.begin(), text.end(), u'\r'), text.end());
         auto node = std::make_unique<Node>(NodeKind::Text);
-        node->setValue(value);
+        node->setValue(std::move(text));
         return node;
     };
     item.insertChild(at, indentNode(lineIndent));
@@ -938,7 +947,7 @@ bool saveFormItemProperties(const std::filesystem::path& path,
     // Обработчики событий `<Events>` — замер 8.3.27 (ADR-0191): добавление,
     // замена по имени события, снятие одного или всех; пустой итог удаляет блок.
     if (edit.updateEvents) {
-        writeEvents(*item, edit);
+        writeEvents(*item, edit.events, edit.removeEvents, edit.clearEvents);
     }
 
     if (edit.updateWidth) {
@@ -960,6 +969,30 @@ bool saveFormItemProperties(const std::filesystem::path& path,
         }
     }
 
+    return saveDocument(path, document, out);
+}
+
+bool saveFormEvents(const std::filesystem::path& path,
+                    const std::vector<EventBinding>& events,
+                    const std::vector<std::u16string>& removeEvents,
+                    bool clearEvents,
+                    FormSaveResult* result) {
+    FormSaveResult local;
+    FormSaveResult* out = result != nullptr ? result : &local;
+    *out = FormSaveResult();
+
+    v8::xml::XmlDocument document;
+    if (!readDocument(path, &document, out)) {
+        return false;
+    }
+    Node* root = document.documentElement();
+    if (root == nullptr || root->localName() != u"Form") {
+        out->error = "в файле нет корневого элемента Form";
+        return false;
+    }
+    // Блок событий формы стоит между `<AutoCommandBar>` и `<ChildItems>`;
+    // `writeEvents` ставит его перед `<ChildItems>` — то же место (ADR-0191).
+    writeEvents(*root, events, removeEvents, clearEvents);
     return saveDocument(path, document, out);
 }
 
