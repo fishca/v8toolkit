@@ -3843,6 +3843,67 @@ V8_TEST(form_event_slots_skip_nested_elements) {
     CHECK(events.empty());
 }
 
+V8_TEST(form_event_slots_table) {
+    // У таблицы запись набора одна и лежит прямым потомком узла — сразу за
+    // маркером `{"U"}`, четырнадцатым полем до конца заголовка (замер
+    // ADR-0201: «Итоги по валютам» — пустая `{0,1,0}`, «Оплата поставщикам» —
+    // с двумя обработчиками).  Вложенное контекстное меню со своим набором
+    // местом набора таблицы не считается.
+    std::vector<std::u16string> fields(60, u"0");
+    fields[0] = u"55";
+    fields[1] = itemRef(1);
+    fields[5] = u"Список";
+    fields[11] = u"{1,{16}}";
+    // Похожие тройки рядом: нули и одиночная строка — не записи набора.
+    fields[51] = u"{0,0,0}";
+    fields[56] = u"{\"U\"}";
+    fields[57] = eventRecord({});
+    fields[58] = u"{0}";
+    fields[59] = u"1";
+    const std::u16string menu = u"{22," + itemRef(2) +
+                                u",0,0,0,8,\"СписокКонтекстноеМеню\",{1,0},{1,0},0,1,0,0,"
+                                u"0,2,2,{3,4,{0}},{7,3,0,1,100},{0,0,0},1," +
+                                eventRecord({{u"eba5f295-c611-4dd9-84b5-22911ad60c53",
+                                              u"МенюНажатие"}}) +
+                                u"}";
+    fields.push_back(menu);
+    v8::metadata::cf::TextNode item;
+    v8::metadata::cf::TextError parseError;
+    CHECK(v8::metadata::cf::parseText(joinSlots(fields), item, &parseError));
+    // Место набора у таблицы — прямой потомок узла, а не запись расположения.
+    const std::vector<v8::metadata::FormEventSlot> slots =
+        v8::metadata::formEventSlots(item);
+    CHECK_EQ(slots.size(), 1u);
+    if (slots.size() != 1u) {
+        return;
+    }
+    CHECK(slots[0].container == v8::metadata::FormEventSlot::npos);
+    CHECK_EQ(slots[0].record, 57u);
+    // Пустая запись — это набор без обработчиков, а не «нет места набора»:
+    // писатель находит её и заполняет на месте.
+    CHECK(v8::metadata::isFormEventRecord(item.children[57]));
+    CHECK_EQ(item.children[58].children.size(), 1u);
+    std::vector<v8::metadata::FormEventBinding> empty;
+    v8::metadata::readFormEvents(item, &empty);
+    CHECK(empty.empty());
+    // Заполненная запись — обработчики в порядке платформы.
+    fields[57] = eventRecord({{u"01d80ddd-dce5-4db3-beb5-f63c97cb05b9",
+                               u"СписокПриОкончанииРедактирования"},
+                              {u"de65638d-a806-4a76-bc10-f62bbc86e0e7", u"СписокПослеУдаления"}});
+    v8::metadata::cf::TextNode filled;
+    CHECK(v8::metadata::cf::parseText(joinSlots(fields), filled, &parseError));
+    CHECK_EQ(v8::metadata::formEventSlots(filled).size(), 1u);
+    std::vector<v8::metadata::FormEventBinding> events;
+    v8::metadata::readFormEvents(filled, &events);
+    CHECK_EQ(events.size(), 2u);
+    if (events.size() == 2u) {
+        CHECK_EQ(events[0].name, u"OnEditEnd");
+        CHECK_EQ(events[0].handler, u"СписокПриОкончанииРедактирования");
+        CHECK_EQ(events[1].name, u"AfterDeleteRow");
+        CHECK_EQ(events[1].handler, u"СписокПослеУдаления");
+    }
+}
+
 V8_TEST(form_event_edit_set_remove_clear) {
     // Правка набора: `set` заменяет по имени события или дописывает в конец,
     // `remove` снимает перечисленные, `clear` снимает все; порядок платформы
