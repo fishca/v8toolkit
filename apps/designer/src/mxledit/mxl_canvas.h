@@ -179,7 +179,8 @@ public:
     /// Вставить картинку: байты добавляются в таблицу картинок макета, а по
     /// выделению ставится рисунок вида «картинка».  `pictureSize` — 0 реальный
     /// размер, 1 растянуть.  Одно действие отмены на обе правки.
-    void insertPicture(const QByteArray& data, int pictureSize, const QString& sourceName);
+    void insertPicture(const QByteArray& pictureData, int pictureSize,
+                       const QString& sourceName);
     /// Удалить выбранный рисунок (Delete при выбранном рисунке).
     void removeSelectedDrawing();
 

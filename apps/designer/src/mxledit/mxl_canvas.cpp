@@ -1126,12 +1126,12 @@ void MxlEditCanvas::insertDrawing(const v8::mxl::Drawing& drawing) {
     viewport()->update();
 }
 
-void MxlEditCanvas::insertPicture(const QByteArray& data, int pictureSize,
+void MxlEditCanvas::insertPicture(const QByteArray& pictureData, int pictureSize,
                                   const QString& sourceName) {
-    if (host_ == nullptr || !layout_.valid() || data.isEmpty()) {
+    if (host_ == nullptr || !layout_.valid() || pictureData.isEmpty()) {
         return;
     }
-    std::vector<std::uint8_t> bytes(data.begin(), data.end());
+    std::vector<std::uint8_t> bytes(pictureData.begin(), pictureData.end());
     const v8::mxl::CellAddress from{selection_.top, selection_.left};
     const v8::mxl::CellAddress to{selection_.bottom, selection_.right};
     if (!runEditHere(
