@@ -84,11 +84,14 @@ signals:
 
 
 private:
+    /// Пересобирает строки вкладок на месте.  Сами страницы создаются один раз
+    /// в конструкторе: вкладка «События» → «Основные» не должна попасть на
+    /// страницу, которую уже уничтожили вместе со стеком QTabWidget.
     void rebuild();
-    /// Снимает и удаляет страницы вкладок: `QTabWidget::clear()` снимает их,
-    /// но оставляет скрытыми детьми (ADR-0195).
-    void clearTabs();
+    /// Очищает строки всех страниц: объекта нет, показывать нечего.
+    void clearRows();
     QTreeWidget* createPropertyTree(QWidget* parent);
+    QTreeWidget* createEventsTree(QWidget* parent);
     QWidget* makeEditor(const ObjectInspectorProperty& property, QTreeWidget* parent);
     QWidget* makeEventHandlerEditor(const ObjectInspectorEvent& event, QTreeWidget* parent);
     void applyFilter(const QString& text);
@@ -99,6 +102,8 @@ private:
     QLineEdit* filter_ = nullptr;
     QTabWidget* tabs_ = nullptr;
     QVector<QTreeWidget*> propertyTrees_;
+    /// У страницы есть свойства текущего объекта: вкладка видна и без фильтра.
+    QVector<bool> pageHasProperties_;
     QTreeWidget* events_ = nullptr;
     QPushButton* saveButton_ = nullptr;
     QPushButton* revertButton_ = nullptr;

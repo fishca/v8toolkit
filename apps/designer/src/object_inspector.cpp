@@ -92,6 +92,21 @@ ObjectInspector::ObjectInspector(QWidget* parent) : QWidget(parent) {
     tabs_->setElideMode(Qt::ElideRight);
     layout->addWidget(tabs_, 1);
 
+    // Страницы вкладок создаются один раз и живут столько же, сколько
+    // инспектор: при смене объекта меняются только строки.  Удалять страницы
+    // и строить их заново нельзя — QTabWidget хранит страницы в собственном
+    // стеке, и уничтоженная страница, оставшаяся текущей, роняет приложение
+    // при первом же переключении вкладки (ADR-0195).
+    for (const QString& page : pageOrder()) {
+        QTreeWidget* tree = createPropertyTree(tabs_);
+        propertyTrees_.push_back(tree);
+        tabs_->addTab(tree, tabLabelFor(page));
+        tabs_->setTabToolTip(tabs_->count() - 1, page);
+    }
+    events_ = createEventsTree(tabs_);
+    tabs_->addTab(events_, QStringLiteral("События"));
+    pageHasProperties_ = QVector<bool>(propertyTrees_.size(), false);
+
     status_ = v8::shell::label(QString(), v8::shell::LabelRole::Hint, this);
     status_->setObjectName(QStringLiteral("objectInspectorStatus"));
     status_->setWordWrap(true);
@@ -140,7 +155,9 @@ void ObjectInspector::setObject(const QString& name, const QString& kind,
     rebuild();
     if (!previousTab.isEmpty()) {
         for (int i = 0; i < tabs_->count(); ++i) {
-            if (tabs_->tabText(i) == previousTab) {
+            // Вкладки без свойств у нового объекта скрыты: останавливаться на
+            // них нельзя, иначе панель показывает пустую страницу.
+            if (tabs_->tabText(i) == previousTab && tabs_->isTabVisible(i)) {
                 tabs_->setCurrentIndex(i);
                 break;
             }
@@ -164,9 +181,11 @@ void ObjectInspector::clearObject() {
     revertButton_->setEnabled(false);
     tabs_->setEnabled(false);
     filter_->setEnabled(false);
-    clearTabs();
-    propertyTrees_.clear();
-    events_ = nullptr;
+    clearRows();
+    // Объекта нет — нет и вкладок: страницы остаются живыми, но невидимыми.
+    for (int i = 0; i < tabs_->count(); ++i) {
+        tabs_->setTabVisible(i, false);
+    }
 }
 
 void ObjectInspector::setDirty(bool dirty) {
@@ -213,63 +232,62 @@ QTreeWidget* ObjectInspector::createPropertyTree(QWidget* parent) {
     return tree;
 }
 
-void ObjectInspector::clearTabs() {
-    // `QTabWidget::clear()` снимает страницы, но не удаляет их: без удаления
-    // каждый выбор элемента оставлял бы в инспекторе скрытое дерево свойств и
-    // скрытую вкладку событий (и `findChild` в smoke-прогонах находил бы
-    // старую).  Страницы удаляются сразу — пересборка идёт из выбора в дереве
-    // или из сохранения формы, а не из сигнала самих страниц.
-    while (tabs_->count() > 0) {
-        QWidget* page = tabs_->widget(0);
-        tabs_->removeTab(0);
-        delete page;
+QTreeWidget* ObjectInspector::createEventsTree(QWidget* parent) {
+    auto* tree = new QTreeWidget(parent);
+    tree->setObjectName(QStringLiteral("objectInspectorEvents"));
+    tree->setColumnCount(2);
+    tree->setHeaderLabels({QStringLiteral("Событие"), QStringLiteral("Обработчик")});
+    tree->setRootIsDecorated(false);
+    tree->setIndentation(0);
+    tree->setAlternatingRowColors(false);
+    tree->setSelectionMode(QAbstractItemView::SingleSelection);
+    tree->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    tree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    tree->header()->setStretchLastSection(true);
+    return tree;
+}
+
+void ObjectInspector::clearRows() {
+    const bool wasUpdating = updating_;
+    updating_ = true;
+    for (QTreeWidget* tree : propertyTrees_) {
+        if (tree != nullptr) {
+            tree->clear();
+        }
     }
+    if (events_ != nullptr) {
+        events_->clear();
+    }
+    pageHasProperties_ = QVector<bool>(propertyTrees_.size(), false);
+    updating_ = wasUpdating;
 }
 
 void ObjectInspector::rebuild() {
     updating_ = true;
-    clearTabs();
-    propertyTrees_.clear();
-    events_ = nullptr;
+    clearRows();
 
-    if (!propertiesData_.isEmpty()) {
-        for (const QString& page : pageOrder()) {
-            QVector<ObjectInspectorProperty> pageProperties;
-            for (const ObjectInspectorProperty& property : propertiesData_) {
-                if (pageFor(property.category) == page) {
-                    pageProperties.push_back(property);
-                }
-            }
-            if (pageProperties.isEmpty()) {
+    for (int pageIndex = 0; pageIndex < propertyTrees_.size(); ++pageIndex) {
+        const QString& page = pageOrder().at(pageIndex);
+        QTreeWidget* tree = propertyTrees_.at(pageIndex);
+        bool hasProperties = false;
+        for (const ObjectInspectorProperty& property : propertiesData_) {
+            if (pageFor(property.category) != page) {
                 continue;
             }
-            QTreeWidget* tree = createPropertyTree(tabs_);
-            propertyTrees_.push_back(tree);
-            for (const ObjectInspectorProperty& property : pageProperties) {
-                auto* row = new QTreeWidgetItem(tree);
-                row->setText(0, property.label);
-                row->setData(0, kKeyRole, property.key);
-                row->setToolTip(0, property.description);
-                row->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
-                tree->setItemWidget(row, 1, makeEditor(property, tree));
-            }
+            hasProperties = true;
+            auto* row = new QTreeWidgetItem(tree);
+            row->setText(0, property.label);
+            row->setData(0, kKeyRole, property.key);
+            row->setToolTip(0, property.description);
+            row->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+            tree->setItemWidget(row, 1, makeEditor(property, tree));
+        }
+        pageHasProperties_[pageIndex] = hasProperties;
+        if (hasProperties) {
             tree->expandAll();
-            tabs_->addTab(tree, tabLabelFor(page));
-            tabs_->setTabToolTip(tabs_->count() - 1, page);
         }
     }
 
-    events_ = new QTreeWidget(tabs_);
-    events_->setObjectName(QStringLiteral("objectInspectorEvents"));
-    events_->setColumnCount(2);
-    events_->setHeaderLabels({QStringLiteral("Событие"), QStringLiteral("Обработчик")});
-    events_->setRootIsDecorated(false);
-    events_->setIndentation(0);
-    events_->setAlternatingRowColors(false);
-    events_->setSelectionMode(QAbstractItemView::SingleSelection);
-    events_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    events_->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    events_->header()->setStretchLastSection(true);
     if (eventsData_.isEmpty()) {
         auto* empty = new QTreeWidgetItem(events_);
         empty->setText(0, QStringLiteral("Событий нет"));
@@ -284,8 +302,14 @@ void ObjectInspector::rebuild() {
         }
         events_->expandAll();
     }
-    tabs_->addTab(events_, QStringLiteral("События"));
     updating_ = false;
+
+    // Видимость вкладок: страница без свойств у этого объекта скрыта, как и
+    // страница, которую прячет фильтр.  «События» видна всегда.
+    applyFilter(filter_->text());
+    if (tabs_->count() > 0) {
+        tabs_->setTabVisible(tabs_->count() - 1, true);
+    }
 }
 
 QWidget* ObjectInspector::makeEventHandlerEditor(const ObjectInspectorEvent& event,
@@ -401,7 +425,8 @@ QWidget* ObjectInspector::makeEditor(const ObjectInspectorProperty& property,
 
 void ObjectInspector::applyFilter(const QString& text) {
     const QString needle = text.trimmed();
-    for (QTreeWidget* tree : propertyTrees_) {
+    for (int pageIndex = 0; pageIndex < propertyTrees_.size(); ++pageIndex) {
+        QTreeWidget* tree = propertyTrees_.at(pageIndex);
         if (tree == nullptr) {
             continue;
         }
@@ -419,9 +444,13 @@ void ObjectInspector::applyFilter(const QString& text) {
                 ++visible;
             }
         }
+        // Вкладка видна, когда у страницы есть свойства текущего объекта и
+        // фильтр оставил хотя бы одну строку: страница без свойств не должна
+        // появляться даже с пустым фильтром.
+        const bool hasProperties = pageHasProperties_.value(pageIndex, false);
         const int index = tabs_->indexOf(tree);
         if (index >= 0) {
-            tabs_->setTabVisible(index, visible > 0 || needle.isEmpty());
+            tabs_->setTabVisible(index, hasProperties && (needle.isEmpty() || visible > 0));
         }
     }
     // Вкладка «События» фильтруется по имени события и имени обработчика: в
