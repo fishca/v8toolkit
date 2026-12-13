@@ -210,11 +210,24 @@ V8_TEST(form_menu_metrics_match_client_menu) {
     CHECK_EQ(image.pixelColor(1, 153).name(), QStringLiteral("#ffffff"));
 
     // Подпись начинается на 46 px: раньше этого столбца на строке «Создать»
-    // чернил нет (там пиктограмма), а после — есть.
+    // чернил нет (там пиктограмма), а после — есть.  Чернила ищем по всему
+    // поясу строки, а не по одной линии y = 10: левый край «С» — дуга, и на
+    // верхней линии глифа он стоит на несколько пикселей правее начала
+    // начертания.  На Linux Arial подменяется метрическим клоном (Liberation
+    // Sans), и срез по одной линии выходил за допуск +6, хотя подпись стояла
+    // на месте (CI, прогон 49028441799).
+    const QRect firstItem = menu.itemRect(0);
     int firstInk = image.width();
     for (int x = v8::formui::style::kMenuTextLeft; x < image.width(); ++x) {
-        const QColor pixel = image.pixelColor(x, 10);
-        if (pixel.red() < 120 && pixel.green() < 120 && pixel.blue() < 120) {
+        bool inked = false;
+        for (int y = firstItem.top(); y <= firstItem.bottom(); ++y) {
+            const QColor pixel = image.pixelColor(x, y);
+            if (pixel.red() < 120 && pixel.green() < 120 && pixel.blue() < 120) {
+                inked = true;
+                break;
+            }
+        }
+        if (inked) {
             firstInk = x;
             break;
         }
