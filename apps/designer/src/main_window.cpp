@@ -794,6 +794,14 @@ void MainWindow::buildMenu() {
     createAction->setShortcut(QKeySequence::New);
     connect(createAction, &QAction::triggered, this, [this] { createDatabase(); });
     fileMenu->addSeparator();
+    QAction* newProcessingAction =
+        fileMenu->addAction(QStringLiteral("Создать внешнюю обработку…"));
+    newProcessingAction->setObjectName(QStringLiteral("newExternalProcessingAction"));
+    connect(newProcessingAction, &QAction::triggered, this, [this] { newExternalObject(false); });
+    QAction* newReportAction = fileMenu->addAction(QStringLiteral("Создать внешний отчёт…"));
+    newReportAction->setObjectName(QStringLiteral("newExternalReportAction"));
+    connect(newReportAction, &QAction::triggered, this, [this] { newExternalObject(true); });
+    fileMenu->addSeparator();
     QAction* exitAction = fileMenu->addAction(QStringLiteral("Выход"));
     connect(exitAction, &QAction::triggered, this, &QWidget::close);
 
@@ -1777,7 +1785,8 @@ void MainWindow::populateEmptyTree() {
     root->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Root));
     root->setToolTip(0, QStringLiteral("Конфигурация не открыта\n"
                                        "Файл → Открыть файл базы 1CD… (Ctrl+O)\n"
-                                       "Файл → Создать базу… (Ctrl+N)"));
+                                       "Файл → Создать базу… (Ctrl+N)\n"
+                                       "Файл → Создать внешнюю обработку… / внешний отчёт…"));
     QFont rootFont = root->font(0);
     rootFont.setBold(true);
     root->setFont(0, rootFont);
@@ -1888,6 +1897,136 @@ void MainWindow::createDatabase() {
     appendOutput(QStringLiteral("Создана пустая база: %1").arg(databasePath));
     statusBar()->showMessage(QStringLiteral("База создана: %1").arg(folder), 5000);
     openPath(databasePath, FailureReport::Dialog);
+}
+
+namespace {
+
+QString externalObjectKindTitle(bool report) {
+    return report ? QStringLiteral("Внешний отчёт") : QStringLiteral("Внешняя обработка");
+}
+
+QString externalObjectSuffix(bool report) {
+    return report ? QStringLiteral(".erf") : QStringLiteral(".epf");
+}
+
+/// Имя объекта по имени выбранного файла: 1С не допускает пробелы и знаки
+/// препинания в имени, поэтому заменяем их подчёркиванием и не начинаем с
+/// цифры.  Если от имени файла ничего не осталось, даём имя по умолчанию.
+QString externalObjectDefaultName(const QString& path, bool report) {
+    const QString base = QFileInfo(path).completeBaseName();
+    QString name;
+    name.reserve(base.size());
+    for (qsizetype i = 0; i < base.size(); ++i) {
+        const QChar ch = base.at(i);
+        if (ch.isLetter() || ch == QLatin1Char('_') || (i > 0 && ch.isDigit())) {
+            name.append(ch);
+        } else if (i == 0 && ch.isDigit()) {
+            name.append(QLatin1Char('_'));
+            name.append(ch);
+        } else {
+            name.append(QLatin1Char('_'));
+        }
+    }
+    if (name.isEmpty()) {
+        name = report ? QStringLiteral("ВнешнийОтчет1") : QStringLiteral("ВнешняяОбработка1");
+    }
+    if (name.size() > 80) {
+        name.truncate(80);
+    }
+    return name;
+}
+
+} // namespace
+
+bool MainWindow::newExternalObject(bool report) {
+    const QString suffix = externalObjectSuffix(report);
+    QString directory = cfPath_.isEmpty() ? QDir::currentPath()
+                                           : QFileInfo(cfPath_).absolutePath();
+    const QString defaultName =
+        report ? QStringLiteral("ВнешнийОтчет1") : QStringLiteral("ВнешняяОбработка1");
+    const QString path = QFileDialog::getSaveFileName(
+        this, report ? QStringLiteral("Создать внешний отчёт")
+                     : QStringLiteral("Создать внешнюю обработку"),
+        QDir(directory).filePath(defaultName + suffix),
+        QStringLiteral("%1 1С (*%2);;Все файлы (*)")
+            .arg(externalObjectKindTitle(report), suffix));
+    if (path.isEmpty()) {
+        return false;
+    }
+
+    QString target = path;
+    if (!target.endsWith(suffix, Qt::CaseInsensitive)) {
+        if (QFileInfo(target).suffix().isEmpty()) {
+            target += suffix;
+        } else {
+            QMessageBox::warning(
+                this, QStringLiteral("Неверное расширение"),
+                QStringLiteral("Для внешнего объекта нужен файл с расширением %1.").arg(suffix));
+            return false;
+        }
+    }
+    if (QFileInfo::exists(target)) {
+        QMessageBox::warning(
+            this, QStringLiteral("Файл уже существует"),
+            QStringLiteral("Файл уже существует:\n%1\n\nСуществующий файл не перезаписывается.")
+                .arg(target));
+        return false;
+    }
+
+    const QString defaultObjectName = externalObjectDefaultName(target, report);
+    ExternalObjectDialog dialog(externalObjectKindTitle(report).toLower(), defaultObjectName,
+                                defaultObjectName, QString(), this, true);
+    dialog.setWindowTitle(report ? QStringLiteral("Новый внешний отчёт")
+                                 : QStringLiteral("Новая внешняя обработка"));
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    return createExternalObjectFile(target, report, dialog.name(), dialog.synonym(),
+                                    dialog.comment(), true);
+}
+
+bool MainWindow::createExternalObjectFile(const QString& path, bool report, const QString& name,
+                                         const QString& synonym, const QString& comment,
+                                         bool interactive) {
+    v8::metadata::cf::ExternalObjectInfo created;
+    std::u16string failure;
+    const v8::metadata::cf::ExternalKind kind =
+        report ? v8::metadata::cf::ExternalKind::Report
+               : v8::metadata::cf::ExternalKind::DataProcessor;
+    if (!v8::metadata::cf::createExternalObject(
+            std::filesystem::path(path.toStdU16String()), kind, name.toStdU16String(),
+            synonym.toStdU16String(), comment.toStdU16String(), &created, &failure)) {
+        const QString message = toQString(failure);
+        qWarning("v8designer: внешний объект не создан: %s", qUtf8Printable(message));
+        appendOutput(message);
+        showMessagesDock();
+        statusBar()->showMessage(
+            QStringLiteral("Внешний объект не создан: %1").arg(message));
+        if (interactive) {
+            QMessageBox::warning(this, report ? QStringLiteral("Внешний отчёт не создан")
+                                              : QStringLiteral("Внешняя обработка не создана"),
+                                 message);
+        }
+        return false;
+    }
+
+    // Файл создан с нуля: его можно сразу открыть, чтобы меню объекта было
+    // доступно без отдельного «Открыть файл базы».  openPath перечитывает
+    // дерево и очищает «Сообщения», поэтому итог пишем после него.
+    if (!openPath(path, interactive ? FailureReport::Dialog : FailureReport::Output)) {
+        qWarning("v8designer: файл %s создан, но не открыт", qUtf8Printable(path));
+        appendOutput(QStringLiteral("Файл создан, но не открыт: %1").arg(path));
+        showMessagesDock();
+        return false;
+    }
+    appendOutput(report ? QStringLiteral("Внешний отчёт создан: %1").arg(path)
+                        : QStringLiteral("Внешняя обработка создана: %1").arg(path));
+    selectTreeNode(toQString(created.name));
+    statusBar()->showMessage(
+        report ? QStringLiteral("Внешний отчёт создан: %1").arg(QFileInfo(path).fileName())
+               : QStringLiteral("Внешняя обработка создана: %1")
+                     .arg(QFileInfo(path).fileName()));
+    return true;
 }
 
 bool MainWindow::openFile(const QString& path) {
@@ -2540,6 +2679,9 @@ void MainWindow::showEmptyConfigurationProperties() {
     addRow(QStringLiteral("Объектов"), QStringLiteral("0"));
     addRow(QStringLiteral("Открыть"), QStringLiteral("Файл → Открыть файл базы 1CD… (Ctrl+O)"));
     addRow(QStringLiteral("Создать"), QStringLiteral("Файл → Создать базу… (Ctrl+N)"));
+    addRow(QStringLiteral("Внешняя обработка"),
+           QStringLiteral("Файл → Создать внешнюю обработку…"));
+    addRow(QStringLiteral("Внешний отчёт"), QStringLiteral("Файл → Создать внешний отчёт…"));
 }
 
 void MainWindow::showEmptyTreeProperties(QTreeWidgetItem* item) {

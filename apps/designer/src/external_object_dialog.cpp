@@ -10,9 +10,10 @@
 
 ExternalObjectDialog::ExternalObjectDialog(const QString& kindTitle, const QString& name,
                                            const QString& synonym, const QString& comment,
-                                           QWidget* parent)
+                                           QWidget* parent, bool creating)
     : QDialog(parent) {
-    setWindowTitle(QStringLiteral("Свойства: %1").arg(kindTitle));
+    setWindowTitle(creating ? QStringLiteral("Создание: %1").arg(kindTitle)
+                            : QStringLiteral("Свойства: %1").arg(kindTitle));
     auto* layout = new QVBoxLayout(this);
     auto* form = new QFormLayout();
 
@@ -26,13 +27,17 @@ ExternalObjectDialog::ExternalObjectDialog(const QString& kindTitle, const QStri
     layout->addLayout(form);
 
     auto* hint =
-        new QLabel(QStringLiteral("Свойства записываются прямо в файл внешнего объекта."), this);
+        new QLabel(creating
+                       ? QStringLiteral("Свойства будут записаны прямо в новый файл внешнего объекта.")
+                       : QStringLiteral("Свойства записываются прямо в файл внешнего объекта."),
+                   this);
     hint->setObjectName(QStringLiteral("contentHint"));
     hint->setWordWrap(true);
     layout->addWidget(hint);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
-    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Записать"));
+    buttons->button(QDialogButtonBox::Ok)
+        ->setText(creating ? QStringLiteral("Создать") : QStringLiteral("Записать"));
     buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("Отмена"));
     connect(buttons, &QDialogButtonBox::accepted, this, [this] { accept(); });
     connect(buttons, &QDialogButtonBox::rejected, this, [this] { reject(); });

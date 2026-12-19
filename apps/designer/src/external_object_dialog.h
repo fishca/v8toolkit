@@ -11,8 +11,10 @@ class QPlainTextEdit;
 /// Остальные свойства объекта (реквизиты, формы, макеты) правятся отдельно.
 class ExternalObjectDialog final : public QDialog {
 public:
+    /// `creating` заменяет подписи на «Создать» и подсказку о новом файле.
     ExternalObjectDialog(const QString& kindTitle, const QString& name, const QString& synonym,
-                         const QString& comment, QWidget* parent = nullptr);
+                         const QString& comment, QWidget* parent = nullptr,
+                         bool creating = false);
 
     QString name() const;
     QString synonym() const;

@@ -183,6 +183,14 @@ public:
     /// Открывает пустую форму в конструкторе.  Используется меню и
     /// `--new-form` для smoke-прогонов.
     void newForm();
+    /// «Файл → Создать внешнюю обработку…» / «…внешний отчёт…»: спрашивает
+    /// путь и свойства, создаёт контейнер и открывает его в окне.
+    bool newExternalObject(bool report);
+    /// Тот же путь записи без диалогов для `--new-external`: создаёт `.epf`
+    /// (`report == false`) или `.erf`, перечитывает дерево и пишет сообщение.
+    bool createExternalObjectFile(const QString& path, bool report, const QString& name,
+                                  const QString& synonym, const QString& comment,
+                                  bool interactive = false);
 
     /// Создаёт справочник в открытой файловой базе и перестраивает дерево
     /// (ADR-0032).  Диалоги задаёт `interactive`: пункт контекстного меню

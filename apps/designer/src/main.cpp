@@ -400,6 +400,10 @@ int main(int argc, char** argv) {
         if (argument == QStringLiteral("--smoke-test")) {
             continue;
         }
+        if (argument == QStringLiteral("--new-external")) {
+            i += 2;
+            continue;
+        }
         if (argument == QStringLiteral("--add-module")) {
             i += 1;
             continue;
@@ -418,6 +422,18 @@ int main(int argc, char** argv) {
     // путём, что и Ctrl+S на вкладке модуля (ADR-0040).
     const int setModuleIndex = arguments.indexOf(QStringLiteral("--set-module"));
     bool catalogFailed = false;
+    // `--new-external <файл.epf|.erf> <имя>` создаёт файл тем же путём, что и
+    // пункты «Файл → Создать внешнюю обработку…» / «…внешний отчёт…», но без
+    // диалогов.  Вид определяется расширением, как у `v8tool ext new`.
+    const int newExternalIndex = arguments.indexOf(QStringLiteral("--new-external"));
+    if (newExternalIndex >= 0 && newExternalIndex + 2 < arguments.size()) {
+        const QString path = arguments.at(newExternalIndex + 1);
+        if (!window.createExternalObjectFile(
+                path, path.endsWith(QStringLiteral(".erf"), Qt::CaseInsensitive),
+                arguments.at(newExternalIndex + 2), QString(), QString(), false)) {
+            catalogFailed = true;
+        }
+    }
     if (setModuleIndex >= 0 && setModuleIndex + 3 < arguments.size()) {
         catalogFailed = !window.saveModuleFile(arguments.at(setModuleIndex + 1),
                                                arguments.at(setModuleIndex + 2),
@@ -1632,6 +1648,13 @@ int main(int argc, char** argv) {
             if (!commandMenu) {
                 qWarning("v8designer: в главном меню нет пункта «Конфигуратор»");
             }
+            const bool externalCreateMenu =
+                window.findChild<QAction*>(QStringLiteral("newExternalProcessingAction")) !=
+                    nullptr &&
+                window.findChild<QAction*>(QStringLiteral("newExternalReportAction")) != nullptr;
+            if (!externalCreateMenu) {
+                qWarning("v8designer: в меню «Файл» нет создания внешней обработки/отчёта");
+            }
             // Qt 6.11 ставит редактор ячейки по рамке
             // subElementRect(SE_ItemViewItemText), а Qlementine для ячейки без
             // текста возвращала пустую рамку — ровно так выглядит ячейка под
@@ -1658,7 +1681,7 @@ int main(int argc, char** argv) {
                 qWarning("v8designer: редактор в ячейке дерева схлопнулся в ноль");
             }
             application.exit(catalogFailed || !styleSheetFree || !qlementine || !commandMenu ||
-                                     !cellEditorSized
+                                     !externalCreateMenu || !cellEditorSized
                                  ? 1
                                  : 0);
         });
