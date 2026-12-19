@@ -9,6 +9,7 @@ add_executable(v8_tests
     test_metadata_cf.cpp
     test_metadata_edt.cpp
     test_metadata_config_writer.cpp
+    test_external_object.cpp
     test_form.cpp
     test_formdesign.cpp
     test_mxl.cpp

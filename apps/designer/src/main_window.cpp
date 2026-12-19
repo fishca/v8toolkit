@@ -71,6 +71,7 @@
 #include "object_dialog.h"
 #include "session_parameter_dialog.h"
 #include "catalog_edit.h"
+#include "external_object_dialog.h"
 #include "catalog_attribute_dialog.h"
 #include "catalog_edit_dialog.h"
 #include "document_area.h"
@@ -100,6 +101,7 @@
 #include "v8/form/form_dump_create.h"
 #include "v8/form/form_styles.h"
 #include "v8/metadata/config_writer.h"
+#include "v8/metadata/external_object.h"
 #include "v8/metadata/object_kinds.h"
 #include "v8/metadata/object_templates.h"
 #include "v8/metadata/platform_cache.h"
@@ -3596,11 +3598,14 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
     const bool isFilterCriterion = object.typeTitle == u"Критерий отбора";
     const bool isEventSubscription = object.typeTitle == u"Подписка на событие";
     const bool isScheduledJob = object.typeTitle == u"Регламентное задание";
+    const bool isExternal =
+        configuration.kind == v8::metadata::cf::ConfigurationKind::ExternalProcessing ||
+        configuration.kind == v8::metadata::cf::ConfigurationKind::ExternalReport;
     const v8::metadata::ObjectKindInfo* genericKind =
         v8::metadata::findObjectKind(object.typeTitle);
     if (modules.empty() && !opensBody && !isCatalog && !isSessionParameter &&
         !isCommonAttribute && !isExchangePlan && !isFilterCriterion && !isEventSubscription &&
-        !isScheduledJob && genericKind == nullptr) {
+        !isScheduledJob && !isExternal && genericKind == nullptr) {
         return;
     }
 
@@ -3719,7 +3724,7 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         }
     }
     // Объект вида из общего движка: подписи пунктов тоже из реестра (ADR-0103).
-    if (genericKind != nullptr) {
+    if (!isExternal && genericKind != nullptr) {
         QAction* properties = menu.addAction(toQString(genericKind->editActionTitle));
         connect(properties, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             editGenericObject(categoryIndex, objectIndex, true);
@@ -3762,6 +3767,31 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                 addDocumentJournalColumn(categoryIndex, objectIndex, true);
             });
         }
+        if (!modules.empty()) {
+            menu.addSeparator();
+        }
+    }
+    if (isExternal) {
+        const QString kindTitle = object.typeTitle == u"Отчет"
+                                      ? QStringLiteral("внешнего отчёта")
+                                      : QStringLiteral("внешней обработки");
+        QAction* properties =
+            menu.addAction(QStringLiteral("Свойства %1…").arg(kindTitle));
+        connect(properties, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            editExternalObject(categoryIndex, objectIndex, true);
+        });
+        QAction* addAttribute = menu.addAction(QStringLiteral("Добавить реквизит…"));
+        connect(addAttribute, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            addExternalAttribute(categoryIndex, objectIndex, true);
+        });
+        QAction* addTabular = menu.addAction(QStringLiteral("Добавить табличную часть…"));
+        connect(addTabular, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            addExternalTabularSection(categoryIndex, objectIndex, true);
+        });
+        QAction* addForm = menu.addAction(QStringLiteral("Создать форму в файле…"));
+        connect(addForm, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            addExternalForm(categoryIndex, objectIndex, true);
+        });
         if (!modules.empty()) {
             menu.addSeparator();
         }
@@ -6935,7 +6965,7 @@ void MainWindow::addCatalogFromTree() {
         QMessageBox::information(
             this, QStringLiteral("Добавить справочник"),
             QStringLiteral("Запись пока поддерживается только для файловой базы 1CD.\n\n"
-                           "Открыто: %1\nКонтейнеры конфигурации (.cf, .cfe, .epf) "
+                           "Открыто: %1\nКонтейнеры конфигурации (.cf, .cfe) "
                            "остаются только для чтения (ADR-0032).")
                 .arg(QFileInfo(cfPath_).fileName()));
         return;
@@ -7335,7 +7365,7 @@ bool MainWindow::editCatalog(int categoryIndex, int objectIndex, bool interactiv
         QMessageBox::information(
             this, QStringLiteral("Свойства справочника"),
             QStringLiteral("Запись поддерживается только для файловой базы 1CD.\n\n"
-                           "Открыто: %1\nКонтейнеры конфигурации (.cf, .cfe, .epf) "
+                           "Открыто: %1\nКонтейнеры конфигурации (.cf, .cfe) "
                            "остаются только для чтения (ADR-0032).")
                 .arg(QFileInfo(cfPath_).fileName()));
         return false;
@@ -11350,8 +11380,19 @@ void MainWindow::openObjectModule(int categoryIndex, int objectIndex, int module
     // видов объектов нет ни измеренного формата записи, ни проверки.
     CatalogModuleBinding binding;
     bool editable = false;
+    const v8::metadata::cf::ConfigurationKind configurationKind =
+        cfReader_->configuration().kind;
+    if (configurationKind == v8::metadata::cf::ConfigurationKind::ExternalProcessing ||
+        configurationKind == v8::metadata::cf::ConfigurationKind::ExternalReport) {
+        // У внешней обработки/отчёта один модуль объекта; он лежит в том же
+        // контейнере .epf/.erf и правится без 1CD (ADR-0235).
+        binding.externalModule = true;
+        binding.objectName = object.name;
+        editable = true;
+    }
     const CfCatalog::CategoryInfo* categoryInfo = CfCatalog::category(toQString(category.guid));
-    if (categoryInfo != nullptr && categoryInfo->typeTitle == QStringLiteral("Справочник")) {
+    if (!binding.externalModule && categoryInfo != nullptr &&
+        categoryInfo->typeTitle == QStringLiteral("Справочник")) {
         if (module.title == u"Модуль объекта") {
             binding.kind = v8::metadata::CatalogModuleKind::Object;
             editable = true;
@@ -11360,7 +11401,7 @@ void MainWindow::openObjectModule(int categoryIndex, int objectIndex, int module
             editable = true;
         }
         binding.objectName = object.name;
-    } else if (object.typeTitle == u"Общий модуль") {
+    } else if (!binding.externalModule && object.typeTitle == u"Общий модуль") {
         // У общего модуля единственный модуль; пишется updateCommonModule.
         binding.commonModule = true;
         binding.objectName = object.name;
@@ -11393,10 +11434,15 @@ void MainWindow::openModuleTab(const QString& title, const QString& elementName,
                             .arg(elementName);
     QString hint;
     if (binding != nullptr) {
-        hint = elementName.isEmpty()
-                   ? QStringLiteral("Правка: Ctrl+S создаст конфигурацию и запишет модуль")
-                   : QStringLiteral("Правка: Ctrl+S сохраняет модуль в базу (элемент %1)")
-                         .arg(elementName);
+        if (binding->externalModule) {
+            hint = QStringLiteral("Правка: Ctrl+S сохраняет модуль в файл (элемент %1)")
+                       .arg(elementName);
+        } else {
+            hint = elementName.isEmpty()
+                       ? QStringLiteral("Правка: Ctrl+S создаст конфигурацию и запишет модуль")
+                       : QStringLiteral("Правка: Ctrl+S сохраняет модуль в базу (элемент %1)")
+                             .arg(elementName);
+        }
     } else {
         hint = hintText;
     }
@@ -11492,6 +11538,13 @@ bool MainWindow::saveModuleFile(const QString& object, const QString& kindName,
     binding.kind = kindName == QStringLiteral("manager")
                        ? v8::metadata::CatalogModuleKind::Manager
                        : v8::metadata::CatalogModuleKind::Object;
+    if (cfReader_ != nullptr &&
+        (cfReader_->configuration().kind ==
+             v8::metadata::cf::ConfigurationKind::ExternalProcessing ||
+         cfReader_->configuration().kind ==
+             v8::metadata::cf::ConfigurationKind::ExternalReport)) {
+        binding.externalModule = true;
+    }
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly)) {
         statusBar()->showMessage(QStringLiteral("Не удалось открыть файл: ") + filePath);
@@ -11515,6 +11568,20 @@ bool MainWindow::writeCatalogModule(const CatalogModuleBinding& binding, const Q
     // Reader держит файл открытым на чтение, а запись заменяет его целиком —
     // как и у правки справочника, файл освобождается до записи (ADR-0024).
     cfReader_.reset();
+    if (binding.externalModule) {
+        std::u16string failure;
+        const std::filesystem::path path(cfPath_.toStdU16String());
+        if (!v8::metadata::cf::writeExternalModule(path, text.toStdU16String(), &failure)) {
+            reloadConfigurationSilently();
+            if (error != nullptr) {
+                *error = toQString(failure);
+            }
+            return false;
+        }
+        reloadConfigurationSilently();
+        statusBar()->showMessage(QStringLiteral("Модуль сохранён в файл: %1").arg(cfPath_));
+        return true;
+    }
     v8::storage::WriteOptions options;
     std::u16string failure;
     const std::unique_ptr<v8::storage::DatabaseEditor> database =
@@ -11787,6 +11854,241 @@ bool MainWindow::writeAttributeChange(bool add, const QString& catalog,
                    "Нажмите «Обновить БД» — конфигуратор применит её сам, без 1С.")
                    .arg(toQString(result.name), toQString(result.typeText));
     Q_UNUSED(catalog);
+    return true;
+}
+
+bool MainWindow::editExternalObject(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (configuration.kind != v8::metadata::cf::ConfigurationKind::ExternalProcessing &&
+        configuration.kind != v8::metadata::cf::ConfigurationKind::ExternalReport) {
+        return false;
+    }
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object = category.objects[objectIndex];
+    const QString kindTitle =
+        toQString(std::u16string(v8::metadata::cf::externalKindTitle(
+            configuration.kind == v8::metadata::cf::ConfigurationKind::ExternalReport
+                ? v8::metadata::cf::ExternalKind::Report
+                : v8::metadata::cf::ExternalKind::DataProcessor)));
+    ExternalObjectDialog dialog(kindTitle, toQString(object.name), toQString(object.synonym),
+                                toQString(object.comment), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    if (dialog.name().isEmpty()) {
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Имя объекта"),
+                                 QStringLiteral("Имя не может быть пустым."));
+        }
+        return false;
+    }
+    v8::metadata::cf::ExternalObjectUpdate update;
+    update.name = dialog.name().toStdU16String();
+    update.synonym = dialog.synonym().toStdU16String();
+    update.comment = dialog.comment().toStdU16String();
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool written =
+        v8::metadata::cf::updateExternalObject(path, update, nullptr, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Внешний объект не сохранён"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    appendOutput(QStringLiteral("Свойства внешнего объекта сохранены: %1").arg(dialog.name()));
+    statusBar()->showMessage(QStringLiteral("Внешний объект сохранён в файл"));
+    return true;
+}
+
+namespace {
+
+std::optional<v8::metadata::cf::ExternalValueKind> externalValueKind(
+    v8::metadata::AttributeKind kind) {
+    switch (kind) {
+    case v8::metadata::AttributeKind::String:
+        return v8::metadata::cf::ExternalValueKind::String;
+    case v8::metadata::AttributeKind::Number:
+        return v8::metadata::cf::ExternalValueKind::Number;
+    case v8::metadata::AttributeKind::Date:
+        return v8::metadata::cf::ExternalValueKind::Date;
+    case v8::metadata::AttributeKind::Boolean:
+        return v8::metadata::cf::ExternalValueKind::Boolean;
+    case v8::metadata::AttributeKind::Reference:
+    default:
+        return std::nullopt;
+    }
+}
+
+} // namespace
+
+bool MainWindow::addExternalAttribute(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (configuration.kind != v8::metadata::cf::ConfigurationKind::ExternalProcessing &&
+        configuration.kind != v8::metadata::cf::ConfigurationKind::ExternalReport) {
+        return false;
+    }
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    v8::metadata::cf::Category& category = configuration.categories[categoryIndex];
+    if (objectIndex < 0 || objectIndex >= static_cast<int>(category.objects.size())) {
+        return false;
+    }
+    const QString kindTitle =
+        toQString(std::u16string(v8::metadata::cf::externalKindTitle(
+            configuration.kind == v8::metadata::cf::ConfigurationKind::ExternalReport
+                ? v8::metadata::cf::ExternalKind::Report
+                : v8::metadata::cf::ExternalKind::DataProcessor)));
+    CatalogAttributeDialog dialog(this);
+    dialog.setExternalObjectMode(kindTitle);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    const std::optional<v8::metadata::cf::ExternalValueKind> kind =
+        externalValueKind(dialog.kind());
+    if (!kind.has_value()) {
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит"),
+                                 QStringLiteral("Этот тип реквизита не поддерживается для "
+                                                "внешнего объекта."));
+        }
+        return false;
+    }
+    v8::metadata::cf::ExternalAttributeDraft draft;
+    draft.name = dialog.name().toStdU16String();
+    draft.synonym = dialog.synonym().toStdU16String();
+    draft.comment = dialog.comment().toStdU16String();
+    draft.kind = *kind;
+    draft.length = static_cast<std::uint32_t>(dialog.length());
+    draft.digits = static_cast<std::uint32_t>(dialog.digits());
+    draft.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::cf::ExternalAttributeInfo result;
+    const bool written =
+        v8::metadata::cf::addExternalAttribute(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит не записан"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    appendOutput(QStringLiteral("Реквизит добавлен: %1 — %2")
+                     .arg(toQString(result.name), toQString(result.typeText)));
+    statusBar()->showMessage(QStringLiteral("Реквизит записан в файл"));
+    return true;
+}
+
+bool MainWindow::addExternalTabularSection(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (configuration.kind != v8::metadata::cf::ConfigurationKind::ExternalProcessing &&
+        configuration.kind != v8::metadata::cf::ConfigurationKind::ExternalReport) {
+        return false;
+    }
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    if (objectIndex < 0 ||
+        objectIndex >= static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+        return false;
+    }
+    bool accepted = false;
+    const QString name = QInputDialog::getText(
+                             this, QStringLiteral("Новая табличная часть"), QStringLiteral("Имя:"),
+                             QLineEdit::Normal, QString(), &accepted)
+                             .trimmed();
+    if (!accepted || name.isEmpty()) {
+        return false;
+    }
+    v8::metadata::cf::ExternalTabularSectionDraft draft;
+    draft.name = name.toStdU16String();
+    draft.synonym = draft.name;
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool written =
+        v8::metadata::cf::addExternalTabularSection(path, draft, nullptr, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Табличная часть не записана"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    appendOutput(QStringLiteral("Табличная часть добавлена: %1").arg(name));
+    statusBar()->showMessage(QStringLiteral("Табличная часть записана в файл"));
+    return true;
+}
+
+bool MainWindow::addExternalForm(int categoryIndex, int objectIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (configuration.kind != v8::metadata::cf::ConfigurationKind::ExternalProcessing &&
+        configuration.kind != v8::metadata::cf::ConfigurationKind::ExternalReport) {
+        return false;
+    }
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(configuration.categories.size())) {
+        return false;
+    }
+    if (objectIndex < 0 ||
+        objectIndex >= static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+        return false;
+    }
+    bool accepted = false;
+    const QString name = QInputDialog::getText(
+                             this, QStringLiteral("Новая форма"), QStringLiteral("Имя:"),
+                             QLineEdit::Normal, QStringLiteral("Форма"), &accepted)
+                             .trimmed();
+    if (!accepted || name.isEmpty()) {
+        return false;
+    }
+    v8::metadata::cf::ExternalFormDraft draft;
+    draft.name = name.toStdU16String();
+    draft.synonym = draft.name;
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::cf::ExternalFormInfo result;
+    const bool written = v8::metadata::cf::addExternalForm(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Форма не записана"), toQString(failure));
+        }
+        return false;
+    }
+    appendOutput(QStringLiteral("Форма добавлена: %1 [%2]")
+                     .arg(toQString(result.name), toQString(result.uuid)));
+    statusBar()->showMessage(QStringLiteral("Форма записана в файл"));
     return true;
 }
 

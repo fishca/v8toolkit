@@ -31,6 +31,7 @@
 #include "v8/metadata/cf_text.h"
 #include "v8/metadata/edt_project.h"
 #include "v8/metadata/config_writer.h"
+#include "v8/metadata/external_object.h"
 #include "v8/metadata/object_kinds.h"
 #include "v8/metadata/object_templates.h"
 #include "v8/metadata/platform_cache.h"
@@ -408,6 +409,21 @@ void printUsage() {
               u"реквизита формы");
     printLine(u"  v8tool cf mxl <файл.cf|.1CD> <объект>       макеты объекта или сводка MXL");
     printLine(u"                                                (--template <имя|GUID>)");
+    printLine(u"  v8tool ext info <файл.epf|.erf>             свойства внешнего объекта");
+    printLine(u"  v8tool ext new <файл.epf|.erf> <имя>        создать внешнюю обработку");
+    printLine(u"                                                или отчёт (--synonym, --comment)");
+    printLine(u"  v8tool ext set <файл> [--name имя] [--synonym текст] [--comment текст]");
+    printLine(u"  v8tool ext attr add|set|remove <файл> <имя>  реквизиты объекта");
+    printLine(u"                                                (--type string|number|date|boolean, "
+              u"--length, --digits, --fraction)");
+    printLine(u"  v8tool ext tab add|set|remove <файл> <имя>  табличные части");
+    printLine(u"  v8tool ext tab-attr add|set|remove <файл> <табличная часть> <имя>");
+    printLine(u"  v8tool ext form add|set|remove <файл> <имя>  управляемые формы "
+              u"(--synonym, --comment)");
+    printLine(u"  v8tool ext template add|set|remove <файл> <имя>  макеты объекта "
+              u"(--type, --file <тело>)");
+    printLine(u"  v8tool ext module get|set <файл> [<файл.bsl>]  модуль объекта "
+              u"(--out <файл> для get)");
     printLine(u"  v8tool mxl <файл.mxl>                       сводка отдельного табличного "
               u"документа");
     printLine(u"  v8tool mxl summary|new|set|format|merge|    сборка и правка макета "
@@ -13535,6 +13551,881 @@ int runFormSetHeaderDb(const std::vector<std::string>& args,
     return 0;
 }
 
+bool takeExternalOption(const std::vector<std::string>& args, std::size_t& i, const char* name,
+                        std::string* value, bool* matched) {
+    *matched = false;
+    const std::string option(name);
+    const std::string& argument = args[i];
+    if (argument == option) {
+        *matched = true;
+        if (i + 1 >= args.size()) {
+            value->clear();
+            return false;
+        }
+        *value = args[++i];
+        return true;
+    }
+    if (argument.size() > option.size() && argument.compare(0, option.size(), option) == 0 &&
+        argument[option.size()] == '=') {
+        *matched = true;
+        *value = argument.substr(option.size() + 1);
+        return true;
+    }
+    return false;
+}
+
+bool parseExternalValueKind(const std::string& text,
+                            v8::metadata::cf::ExternalValueKind* kind) {
+    const std::string name = v8::base::toUtf8(v8::base::foldCase(v8::base::fromUtf8(text)));
+    if (name == "string" || name == "str" || name == "строка") {
+        *kind = v8::metadata::cf::ExternalValueKind::String;
+        return true;
+    }
+    if (name == "number" || name == "num" || name == "число") {
+        *kind = v8::metadata::cf::ExternalValueKind::Number;
+        return true;
+    }
+    if (name == "date" || name == "дата") {
+        *kind = v8::metadata::cf::ExternalValueKind::Date;
+        return true;
+    }
+    if (name == "boolean" || name == "bool" || name == "булево") {
+        *kind = v8::metadata::cf::ExternalValueKind::Boolean;
+        return true;
+    }
+    return false;
+}
+
+bool parseExternalUint32(const std::string& text, std::uint32_t* value) {
+    std::uint64_t parsed = 0;
+    if (!parseCount(text, parsed) || parsed > 0xffffffffULL) {
+        return false;
+    }
+    *value = static_cast<std::uint32_t>(parsed);
+    return true;
+}
+
+void printExternalAttribute(const v8::metadata::cf::ExternalAttributeInfo& attribute,
+                            const std::u16string& indent) {
+    std::u16string line = indent + attribute.name + u" — " + attribute.typeText;
+    if (!attribute.synonym.empty() && attribute.synonym != attribute.name) {
+        line += u" («" + attribute.synonym + u"»)";
+    }
+    if (!attribute.comment.empty()) {
+        line += u" # " + attribute.comment;
+    }
+    line += u"  [" + attribute.uuid + u"]";
+    printLine(line);
+}
+
+void printExternalInfo(const v8::metadata::cf::ExternalObjectInfo& info) {
+    printLine(u"Внешний объект: " + std::u16string(v8::metadata::cf::externalKindTitle(info.kind)));
+    printLine(u"Имя:        " + info.name);
+    if (!info.synonym.empty()) {
+        printLine(u"Синоним:    " + info.synonym);
+    }
+    if (!info.comment.empty()) {
+        printLine(u"Комментарий: " + info.comment);
+    }
+    printLine(u"GUID:       " + info.objectUuid);
+    printLine(u"Обёртка:    " + info.rootUuid);
+    printLine(u"Реквизиты:  " + u16Number(static_cast<std::uint64_t>(info.attributes.size())));
+    for (const v8::metadata::cf::ExternalAttributeInfo& attribute : info.attributes) {
+        printExternalAttribute(attribute, u"  ");
+    }
+    printLine(u"Табличные части: " +
+              u16Number(static_cast<std::uint64_t>(info.tabularSections.size())));
+    for (const v8::metadata::cf::ExternalTabularSectionInfo& section : info.tabularSections) {
+        std::u16string line = u"  " + section.name;
+        if (!section.synonym.empty() && section.synonym != section.name) {
+            line += u" («" + section.synonym + u"»)";
+        }
+        line += u"  [" + section.uuid + u"], реквизитов: " +
+                u16Number(static_cast<std::uint64_t>(section.attributes.size()));
+        printLine(line);
+        for (const v8::metadata::cf::ExternalAttributeInfo& attribute : section.attributes) {
+            printExternalAttribute(attribute, u"    ");
+        }
+    }
+}
+
+struct ExternalFieldOptions {
+    std::optional<std::u16string> newName;
+    std::optional<std::u16string> synonym;
+    std::optional<std::u16string> comment;
+    std::optional<v8::metadata::cf::ExternalValueKind> kind;
+    std::optional<std::uint32_t> length;
+    std::optional<std::uint32_t> digits;
+    std::optional<std::uint32_t> fraction;
+    bool any() const {
+        return newName.has_value() || synonym.has_value() || comment.has_value() ||
+               kind.has_value() || length.has_value() || digits.has_value() ||
+               fraction.has_value();
+    }
+    bool anyType() const {
+        return kind.has_value() || length.has_value() || digits.has_value() ||
+               fraction.has_value();
+    }
+};
+
+bool parseExternalFieldOption(const std::vector<std::string>& args, std::size_t& i,
+                               ExternalFieldOptions* options, bool* matched, bool* ok) {
+    std::string value;
+    *matched = false;
+    *ok = true;
+    if (takeExternalOption(args, i, "--new-name", &value, matched)) {
+        options->newName = v8::base::fromUtf8(value);
+        return true;
+    }
+    if (*matched) {
+        *ok = false;
+        return true;
+    }
+    if (takeExternalOption(args, i, "--synonym", &value, matched)) {
+        options->synonym = v8::base::fromUtf8(value);
+        return true;
+    }
+    if (*matched) {
+        *ok = false;
+        return true;
+    }
+    if (takeExternalOption(args, i, "--comment", &value, matched)) {
+        options->comment = v8::base::fromUtf8(value);
+        return true;
+    }
+    if (*matched) {
+        *ok = false;
+        return true;
+    }
+    if (takeExternalOption(args, i, "--type", &value, matched)) {
+        v8::metadata::cf::ExternalValueKind kind = v8::metadata::cf::ExternalValueKind::String;
+        if (!parseExternalValueKind(value, &kind)) {
+            printError(u"Неизвестный тип реквизита: " + v8::base::fromUtf8(value));
+            *ok = false;
+            return true;
+        }
+        options->kind = kind;
+        return true;
+    }
+    if (*matched) {
+        *ok = false;
+        return true;
+    }
+    const char* countOptions[] = {"--length", "--digits", "--fraction"};
+    std::optional<std::uint32_t>* targets[] = {&options->length, &options->digits,
+                                               &options->fraction};
+    for (std::size_t k = 0; k < 3; ++k) {
+        if (takeExternalOption(args, i, countOptions[k], &value, matched)) {
+            std::uint32_t number = 0;
+            if (!parseExternalUint32(value, &number)) {
+                printError(u"Неверное число в параметре " + v8::base::fromUtf8(countOptions[k]));
+                *ok = false;
+                return true;
+            }
+            *targets[k] = number;
+            return true;
+        }
+        if (*matched) {
+            *ok = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+int runExternal(const std::vector<std::string>& args) {
+    if (args.size() < 3) {
+        printError(u"Использование: v8tool ext info|new|set|attr|tab|tab-attr|module …");
+        return 2;
+    }
+    const std::string& action = args[2];
+    if (action == "info") {
+        if (args.size() != 4) {
+            printError(u"Использование: v8tool ext info <файл.epf|.erf>");
+            return 2;
+        }
+        v8::metadata::cf::ExternalObjectInfo info;
+        std::u16string error;
+        if (!v8::metadata::cf::readExternalObject(
+                std::filesystem::path(v8::base::fromUtf8(args[3])), &info, &error)) {
+            printError(error);
+            return 1;
+        }
+        printExternalInfo(info);
+        return 0;
+    }
+    if (action == "new") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool ext new <файл.epf|.erf> <имя> "
+                       u"[--synonym текст] [--comment текст]");
+            return 2;
+        }
+        const std::filesystem::path path(v8::base::fromUtf8(args[3]));
+        const std::u16string extension = v8::base::foldCase(path.extension().u16string());
+        v8::metadata::cf::ExternalKind kind = v8::metadata::cf::ExternalKind::DataProcessor;
+        if (extension == u".erf") {
+            kind = v8::metadata::cf::ExternalKind::Report;
+        } else if (extension != u".epf") {
+            printError(u"Нужен файл с расширением .epf (обработка) или .erf (отчёт)");
+            return 2;
+        }
+        std::u16string synonym;
+        std::u16string comment;
+        for (std::size_t i = 5; i < args.size(); ++i) {
+            std::string value;
+            bool matched = false;
+            if (takeExternalOption(args, i, "--synonym", &value, &matched)) {
+                synonym = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --synonym");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--comment", &value, &matched)) {
+                comment = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --comment");
+                return 2;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+        std::u16string error;
+        v8::metadata::cf::ExternalObjectInfo info;
+        if (!v8::metadata::cf::createExternalObject(path, kind,
+                                                     v8::base::fromUtf8(args[4]), synonym,
+                                                     comment, &info, &error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Создан внешний объект: " + info.name + u" [" + info.objectUuid + u"]");
+        return 0;
+    }
+    if (action == "set") {
+        if (args.size() < 4) {
+            printError(u"Использование: v8tool ext set <файл> [--name имя] "
+                       u"[--synonym текст] [--comment текст]");
+            return 2;
+        }
+        v8::metadata::cf::ExternalObjectUpdate update;
+        for (std::size_t i = 4; i < args.size(); ++i) {
+            std::string value;
+            bool matched = false;
+            if (takeExternalOption(args, i, "--name", &value, &matched)) {
+                update.name = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --name");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--synonym", &value, &matched)) {
+                update.synonym = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --synonym");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--comment", &value, &matched)) {
+                update.comment = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --comment");
+                return 2;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+        if (!update.name.has_value() && !update.synonym.has_value() &&
+            !update.comment.has_value()) {
+            printError(u"Не указано, что менять: --name, --synonym или --comment");
+            return 2;
+        }
+        std::u16string error;
+        v8::metadata::cf::ExternalObjectInfo info;
+        if (!v8::metadata::cf::updateExternalObject(
+                std::filesystem::path(v8::base::fromUtf8(args[3])), update, &info, &error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Сохранено: " + info.name);
+        return 0;
+    }
+    if (action == "attr" || action == "tab" || action == "tab-attr") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool ext " + v8::base::fromUtf8(action) +
+                       u" add|set|remove <файл> <имя> …");
+            return 2;
+        }
+        const std::string& operation = args[3];
+        const std::filesystem::path path(v8::base::fromUtf8(args[4]));
+        std::u16string error;
+        if (action == "attr") {
+            if (operation == "remove") {
+                if (args.size() != 6) {
+                    printError(u"Использование: v8tool ext attr remove <файл> <имя>");
+                    return 2;
+                }
+                if (!v8::metadata::cf::removeExternalAttribute(
+                        path, v8::base::fromUtf8(args[5]), &error)) {
+                    printError(error);
+                    return 1;
+                }
+                printLine(u"Реквизит удалён: " + v8::base::fromUtf8(args[5]));
+                return 0;
+            }
+            if (operation != "add" && operation != "set") {
+                printError(u"Неизвестная операция: " + v8::base::fromUtf8(operation));
+                return 2;
+            }
+            ExternalFieldOptions options;
+            for (std::size_t i = 6; i < args.size(); ++i) {
+                bool matched = false;
+                bool ok = true;
+                if (parseExternalFieldOption(args, i, &options, &matched, &ok)) {
+                    if (!ok) {
+                        return 2;
+                    }
+                    continue;
+                }
+                if (!matched) {
+                    printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                    return 2;
+                }
+            }
+            if (operation == "add") {
+                if (options.newName.has_value()) {
+                    printError(u"Для добавления имя задаётся позиционно, а не --new-name");
+                    return 2;
+                }
+                v8::metadata::cf::ExternalAttributeDraft draft;
+                draft.name = v8::base::fromUtf8(args[5]);
+                draft.synonym = options.synonym.value_or(u"");
+                draft.comment = options.comment.value_or(u"");
+                draft.kind = options.kind.value_or(v8::metadata::cf::ExternalValueKind::String);
+                draft.length = options.length.value_or(20);
+                draft.digits = options.digits.value_or(10);
+                draft.fraction = options.fraction.value_or(2);
+                v8::metadata::cf::ExternalAttributeInfo result;
+                if (!v8::metadata::cf::addExternalAttribute(path, draft, &result, &error)) {
+                    printError(error);
+                    return 1;
+                }
+                printLine(u"Реквизит добавлен: " + result.name + u" — " + result.typeText);
+                return 0;
+            }
+            v8::metadata::cf::ExternalAttributeUpdate update;
+            update.name = v8::base::fromUtf8(args[5]);
+            update.newName = options.newName;
+            update.synonym = options.synonym;
+            update.comment = options.comment;
+            update.kind = options.kind;
+            update.length = options.length;
+            update.digits = options.digits;
+            update.fraction = options.fraction;
+            if (!update.newName.has_value() && !update.synonym.has_value() &&
+                !update.comment.has_value() && !update.kind.has_value() &&
+                !update.length.has_value() && !update.digits.has_value() &&
+                !update.fraction.has_value()) {
+                printError(u"Не указано, что менять у реквизита");
+                return 2;
+            }
+            v8::metadata::cf::ExternalAttributeInfo result;
+            if (!v8::metadata::cf::updateExternalAttribute(path, update, &result, &error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"Реквизит сохранён: " + result.name);
+            return 0;
+        }
+        if (action == "tab") {
+            if (operation == "remove") {
+                if (args.size() != 6) {
+                    printError(u"Использование: v8tool ext tab remove <файл> <имя>");
+                    return 2;
+                }
+                if (!v8::metadata::cf::removeExternalTabularSection(
+                        path, v8::base::fromUtf8(args[5]), &error)) {
+                    printError(error);
+                    return 1;
+                }
+                printLine(u"Табличная часть удалена: " + v8::base::fromUtf8(args[5]));
+                return 0;
+            }
+            if (operation != "add" && operation != "set") {
+                printError(u"Неизвестная операция: " + v8::base::fromUtf8(operation));
+                return 2;
+            }
+            std::optional<std::u16string> newName;
+            std::optional<std::u16string> synonym;
+            std::optional<std::u16string> comment;
+            for (std::size_t i = 6; i < args.size(); ++i) {
+                std::string value;
+                bool matched = false;
+                if (takeExternalOption(args, i, "--new-name", &value, &matched)) {
+                    newName = v8::base::fromUtf8(value);
+                    continue;
+                }
+                if (matched) {
+                    printError(u"Не указано значение --new-name");
+                    return 2;
+                }
+                if (takeExternalOption(args, i, "--synonym", &value, &matched)) {
+                    synonym = v8::base::fromUtf8(value);
+                    continue;
+                }
+                if (matched) {
+                    printError(u"Не указано значение --synonym");
+                    return 2;
+                }
+                if (takeExternalOption(args, i, "--comment", &value, &matched)) {
+                    comment = v8::base::fromUtf8(value);
+                    continue;
+                }
+                if (matched) {
+                    printError(u"Не указано значение --comment");
+                    return 2;
+                }
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+            if (operation == "add") {
+                v8::metadata::cf::ExternalTabularSectionDraft draft;
+                draft.name = v8::base::fromUtf8(args[5]);
+                draft.synonym = synonym.value_or(u"");
+                draft.comment = comment.value_or(u"");
+                if (!v8::metadata::cf::addExternalTabularSection(path, draft, nullptr, &error)) {
+                    printError(error);
+                    return 1;
+                }
+                printLine(u"Табличная часть добавлена: " + draft.name);
+                return 0;
+            }
+            v8::metadata::cf::ExternalTabularSectionUpdate update;
+            update.name = v8::base::fromUtf8(args[5]);
+            update.newName = newName;
+            update.synonym = synonym;
+            update.comment = comment;
+            if (!update.newName.has_value() && !update.synonym.has_value() &&
+                !update.comment.has_value()) {
+                printError(u"Не указано, что менять у табличной части");
+                return 2;
+            }
+            if (!v8::metadata::cf::updateExternalTabularSection(path, update, nullptr, &error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"Табличная часть сохранена: " + v8::base::fromUtf8(args[5]));
+            return 0;
+        }
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool ext tab-attr <операция> <файл> "
+                       u"<табличная часть> <имя> …");
+            return 2;
+        }
+        const std::u16string tabular = v8::base::fromUtf8(args[5]);
+        const std::string& name = args[6];
+        if (operation == "remove") {
+            if (args.size() != 7) {
+                printError(u"Использование: v8tool ext tab-attr remove <файл> "
+                           u"<табличная часть> <имя>");
+                return 2;
+            }
+            if (!v8::metadata::cf::removeExternalTabularAttribute(
+                    path, tabular, v8::base::fromUtf8(name), &error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"Реквизит табличной части удалён: " + v8::base::fromUtf8(name));
+            return 0;
+        }
+        if (operation != "add" && operation != "set") {
+            printError(u"Неизвестная операция: " + v8::base::fromUtf8(operation));
+            return 2;
+        }
+        ExternalFieldOptions options;
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            bool matched = false;
+            bool ok = true;
+            if (parseExternalFieldOption(args, i, &options, &matched, &ok)) {
+                if (!ok) {
+                    return 2;
+                }
+                continue;
+            }
+            if (!matched) {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        if (operation == "add") {
+            if (options.newName.has_value()) {
+                printError(u"Для добавления имя задаётся позиционно, а не --new-name");
+                return 2;
+            }
+            v8::metadata::cf::ExternalTabularAttributeDraft draft;
+            draft.tabular = tabular;
+            draft.name = v8::base::fromUtf8(name);
+            draft.synonym = options.synonym.value_or(u"");
+            draft.comment = options.comment.value_or(u"");
+            draft.kind = options.kind.value_or(v8::metadata::cf::ExternalValueKind::String);
+            draft.length = options.length.value_or(20);
+            draft.digits = options.digits.value_or(10);
+            draft.fraction = options.fraction.value_or(2);
+            v8::metadata::cf::ExternalAttributeInfo result;
+            if (!v8::metadata::cf::addExternalTabularAttribute(path, draft, &result, &error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"Реквизит табличной части добавлен: " + result.name + u" — " +
+                      result.typeText);
+            return 0;
+        }
+        v8::metadata::cf::ExternalTabularAttributeUpdate update;
+        update.tabular = tabular;
+        update.name = v8::base::fromUtf8(name);
+        update.newName = options.newName;
+        update.synonym = options.synonym;
+        update.comment = options.comment;
+        update.kind = options.kind;
+        update.length = options.length;
+        update.digits = options.digits;
+        update.fraction = options.fraction;
+        if (!update.newName.has_value() && !update.synonym.has_value() &&
+            !update.comment.has_value() && !update.kind.has_value() &&
+            !update.length.has_value() && !update.digits.has_value() &&
+            !update.fraction.has_value()) {
+            printError(u"Не указано, что менять у реквизита табличной части");
+            return 2;
+        }
+        v8::metadata::cf::ExternalAttributeInfo result;
+        if (!v8::metadata::cf::updateExternalTabularAttribute(path, update, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Реквизит табличной части сохранён: " + result.name);
+        return 0;
+    }
+    if (action == "form") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool ext form add|set|remove <файл> <имя> …");
+            return 2;
+        }
+        const std::string& operation = args[3];
+        const std::filesystem::path path(v8::base::fromUtf8(args[4]));
+        const std::u16string name = v8::base::fromUtf8(args[5]);
+        std::u16string error;
+        if (operation == "remove") {
+            if (args.size() != 6) {
+                printError(u"Использование: v8tool ext form remove <файл> <имя>");
+                return 2;
+            }
+            if (!v8::metadata::cf::removeExternalForm(path, name, &error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"Форма удалена: " + name);
+            return 0;
+        }
+        if (operation != "add" && operation != "set") {
+            printError(u"Неизвестная операция: " + v8::base::fromUtf8(operation));
+            return 2;
+        }
+        std::optional<std::u16string> newName;
+        std::optional<std::u16string> synonym;
+        std::optional<std::u16string> comment;
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            std::string value;
+            bool matched = false;
+            if (takeExternalOption(args, i, "--new-name", &value, &matched)) {
+                newName = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --new-name");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--synonym", &value, &matched)) {
+                synonym = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --synonym");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--comment", &value, &matched)) {
+                comment = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --comment");
+                return 2;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+        if (operation == "add") {
+            v8::metadata::cf::ExternalFormDraft draft;
+            draft.name = name;
+            draft.synonym = synonym.value_or(u"");
+            draft.comment = comment.value_or(u"");
+            v8::metadata::cf::ExternalFormInfo result;
+            if (!v8::metadata::cf::addExternalForm(path, draft, &result, &error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"Форма добавлена: " + result.name + u" [" + result.uuid + u"]");
+            return 0;
+        }
+        v8::metadata::cf::ExternalFormUpdate update;
+        update.name = name;
+        update.newName = newName;
+        update.synonym = synonym;
+        update.comment = comment;
+        if (!update.newName.has_value() && !update.synonym.has_value() &&
+            !update.comment.has_value()) {
+            printError(u"Не указано, что менять у формы");
+            return 2;
+        }
+        if (!v8::metadata::cf::updateExternalForm(path, update, nullptr, &error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Форма сохранена: " + newName.value_or(name));
+        return 0;
+    }
+    if (action == "template") {
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool ext template add|set|remove <файл> <имя> …");
+            return 2;
+        }
+        const std::string& operation = args[3];
+        const std::filesystem::path path(v8::base::fromUtf8(args[4]));
+        const std::u16string name = v8::base::fromUtf8(args[5]);
+        std::u16string error;
+        if (operation == "remove") {
+            if (args.size() != 6) {
+                printError(u"Использование: v8tool ext template remove <файл> <имя>");
+                return 2;
+            }
+            if (!v8::metadata::cf::removeExternalTemplate(path, name, &error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"Макет удалён: " + name);
+            return 0;
+        }
+        if (operation != "add" && operation != "set") {
+            printError(u"Неизвестная операция: " + v8::base::fromUtf8(operation));
+            return 2;
+        }
+        std::optional<std::u16string> newName;
+        std::optional<std::u16string> synonym;
+        std::optional<std::u16string> comment;
+        std::optional<v8::metadata::cf::ExternalTemplateKind> kind;
+        std::vector<std::uint8_t> body;
+        bool haveBody = false;
+        for (std::size_t i = 6; i < args.size(); ++i) {
+            std::string value;
+            bool matched = false;
+            if (takeExternalOption(args, i, "--new-name", &value, &matched)) {
+                newName = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --new-name");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--synonym", &value, &matched)) {
+                synonym = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --synonym");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--comment", &value, &matched)) {
+                comment = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --comment");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--type", &value, &matched)) {
+                const std::string type =
+                    v8::base::toUtf8(v8::base::foldCase(v8::base::fromUtf8(value)));
+                if (type == "spreadsheet" || type == "spreadsheetdocument" || type == "mxl") {
+                    kind = v8::metadata::cf::ExternalTemplateKind::SpreadsheetDocument;
+                } else if (type == "text" || type == "textdocument") {
+                    kind = v8::metadata::cf::ExternalTemplateKind::TextDocument;
+                } else if (type == "dcs" || type == "datacompositionschema") {
+                    kind = v8::metadata::cf::ExternalTemplateKind::DataCompositionSchema;
+                } else if (type == "html" || type == "htmldocument") {
+                    kind = v8::metadata::cf::ExternalTemplateKind::HTMLDocument;
+                } else if (type == "active" || type == "activedocument") {
+                    kind = v8::metadata::cf::ExternalTemplateKind::ActiveDocument;
+                } else if (type == "graphic" || type == "graphicalschema") {
+                    kind = v8::metadata::cf::ExternalTemplateKind::GraphicalSchema;
+                } else {
+                    printError(u"Неизвестный тип макета: " + v8::base::fromUtf8(value));
+                    return 2;
+                }
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --type");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--file", &value, &matched)) {
+                std::ifstream source(std::filesystem::path(v8::base::fromUtf8(value)),
+                                     std::ios::binary);
+                if (!source) {
+                    printError(u"Не удалось открыть тело макета: " + v8::base::fromUtf8(value));
+                    return 1;
+                }
+                body.assign(std::istreambuf_iterator<char>(source),
+                            std::istreambuf_iterator<char>());
+                haveBody = true;
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --file");
+                return 2;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+        if (operation == "add") {
+            v8::metadata::cf::ExternalTemplateDraft draft;
+            draft.name = name;
+            draft.synonym = synonym.value_or(u"");
+            draft.comment = comment.value_or(u"");
+            draft.kind =
+                kind.value_or(v8::metadata::cf::ExternalTemplateKind::SpreadsheetDocument);
+            draft.body = std::move(body);
+            v8::metadata::cf::ExternalTemplateInfo result;
+            if (!v8::metadata::cf::addExternalTemplate(path, draft, &result, &error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"Макет добавлен: " + result.name + u" — " +
+                      std::u16string(v8::metadata::cf::externalTemplateKindName(result.kind)) +
+                      u" [" + result.uuid + u"]");
+            return 0;
+        }
+        v8::metadata::cf::ExternalTemplateUpdate update;
+        update.name = name;
+        update.newName = newName;
+        update.synonym = synonym;
+        update.comment = comment;
+        update.body = std::move(body);
+        if (!update.newName.has_value() && !update.synonym.has_value() &&
+            !update.comment.has_value() && update.body.empty() && !haveBody) {
+            printError(u"Не указано, что менять у макета");
+            return 2;
+        }
+        if (!v8::metadata::cf::updateExternalTemplate(path, update, nullptr, &error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Макет сохранён: " + newName.value_or(name));
+        return 0;
+    }
+    if (action == "module") {
+        if (args.size() < 4) {
+            printError(u"Использование: v8tool ext module get <файл> [--out <файл>] | "
+                       u"set <файл> <файл.bsl>");
+            return 2;
+        }
+        const std::string& operation = args[3];
+        if (operation == "get") {
+            if (args.size() < 5) {
+                printError(u"Использование: v8tool ext module get <файл> [--out <файл>]");
+                return 2;
+            }
+            const std::filesystem::path path(v8::base::fromUtf8(args[4]));
+            std::filesystem::path output;
+            for (std::size_t i = 5; i < args.size(); ++i) {
+                std::string value;
+                bool matched = false;
+                if (takeExternalOption(args, i, "--out", &value, &matched)) {
+                    output = std::filesystem::path(v8::base::fromUtf8(value));
+                    continue;
+                }
+                if (matched) {
+                    printError(u"Не указано значение --out");
+                    return 2;
+                }
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+            std::u16string text;
+            bool present = false;
+            std::u16string error;
+            if (!v8::metadata::cf::readExternalModule(path, &text, &present, &error)) {
+                printError(error);
+                return 1;
+            }
+            if (!present) {
+                printLine(u"Модуль объекта не заполнен");
+            }
+            if (!output.empty()) {
+                std::vector<std::uint8_t> bytes;
+                const std::string utf8 = v8::base::toUtf8(text);
+                bytes.assign(utf8.begin(), utf8.end());
+                if (!writeBytes(output, bytes, &error)) {
+                    printError(error);
+                    return 1;
+                }
+                printLine(u"Модуль выгружен: " + output.u16string());
+                return 0;
+            }
+            if (!text.empty()) {
+                printLine(text);
+            }
+            return 0;
+        }
+        if (operation == "set") {
+            if (args.size() != 6) {
+                printError(u"Использование: v8tool ext module set <файл> <файл.bsl>");
+                return 2;
+            }
+            std::ifstream source(std::filesystem::path(v8::base::fromUtf8(args[5])),
+                                 std::ios::binary);
+            if (!source) {
+                printError(u"Не удалось открыть файл модуля: " + v8::base::fromUtf8(args[5]));
+                return 1;
+            }
+            std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(source)),
+                                            std::istreambuf_iterator<char>());
+            std::u16string text;
+            if (!v8::metadata::cf::decodeText(bytes, nullptr).has_value()) {
+                printError(u"Не удалось определить кодировку файла модуля");
+                return 1;
+            }
+            text = *v8::metadata::cf::decodeText(bytes, nullptr);
+            std::u16string error;
+            if (!v8::metadata::cf::writeExternalModule(
+                    std::filesystem::path(v8::base::fromUtf8(args[4])), text, &error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"Модуль объекта сохранён");
+            return 0;
+        }
+        printError(u"Неизвестная операция модуля: " + v8::base::fromUtf8(operation));
+        return 2;
+    }
+    printError(u"Неизвестная команда ext: " + v8::base::fromUtf8(action));
+    return 2;
+}
+
 int runCli(const std::vector<std::string>& args, const std::vector<std::filesystem::path>& paths) {
     if (args.size() < 2) {
         printUsage();
@@ -13557,6 +14448,9 @@ int runCli(const std::vector<std::string>& args, const std::vector<std::filesyst
     }
     if (command == "cf") {
         return runCf(args, paths);
+    }
+    if (command == "ext") {
+        return runExternal(args);
     }
     if (command == "inspect") {
         if (args.size() < 3 || paths.size() < 3) {

@@ -133,6 +133,8 @@ qt_add_executable(v8designer
     src/catalog_edit.h
     src/catalog_edit_dialog.cpp
     src/catalog_edit_dialog.h
+    src/external_object_dialog.cpp
+    src/external_object_dialog.h
     src/cf_catalog.cpp
     src/cf_catalog.h
     src/common_module_dialog.h

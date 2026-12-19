@@ -964,7 +964,17 @@ std::vector<ObjectModule> Reader::objectModules(const Object& object) const {
     if (slots.empty()) {
         return modules;
     }
-    const std::u16string& prefix = object.elementName.empty() ? object.guid : object.elementName;
+    // An external object is wrapped into a container file named after the
+    // wrapper's GUID: `root` points at that wrapper, while the module and every
+    // reference inside the wrapper use the contained object's GUID.  For a
+    // configuration object both identifiers coincide; for `.epf`/`.erf` they
+    // do not, and looking under `elementName` finds no module (ADR-0235).
+    const bool external = configuration_.kind == ConfigurationKind::ExternalProcessing ||
+                          configuration_.kind == ConfigurationKind::ExternalReport;
+    const std::u16string& prefix = external
+                                       ? object.guid
+                                       : (object.elementName.empty() ? object.guid
+                                                                      : object.elementName);
     if (prefix.empty()) {
         return modules;
     }
@@ -972,6 +982,12 @@ std::vector<ObjectModule> Reader::objectModules(const Object& object) const {
     modules.reserve(slots.size());
     for (const ObjectModuleSlot& slot : slots) {
         if (slot.number < 0) {
+            continue;
+        }
+        // An external report/processor has no manager: the XML dump keeps only
+        // Ext/ObjectModule.bsl.  The category table is shared with the
+        // configuration object, so filter the manager slot here.
+        if (external && slot.number != 0) {
             continue;
         }
         ObjectModule module;

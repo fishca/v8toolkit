@@ -7,6 +7,8 @@
 #include "v8/metadata/config_writer.h"
 
 class QComboBox;
+class QFormLayout;
+class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QSpinBox;
@@ -24,6 +26,9 @@ public:
 
     /// Список справочников для типа «Ссылка».
     void setReferenceTargets(const QStringList& names);
+    /// Режим внешнего объекта: без ссылок на объекты конфигурации и с
+    /// подсказкой о записи прямо в файл (.epf/.erf, ADR-0235).
+    void setExternalObjectMode(const QString& kindTitle);
 
     QString name() const;
     QString synonym() const;
@@ -40,6 +45,8 @@ private:
 
     QLineEdit* name_ = nullptr;
     QComboBox* kind_ = nullptr;
+    QFormLayout* form_ = nullptr;
+    QLabel* hint_ = nullptr;
     QComboBox* target_ = nullptr;
     QSpinBox* length_ = nullptr;
     QSpinBox* digits_ = nullptr;

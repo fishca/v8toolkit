@@ -12,6 +12,7 @@ add_library(v8_metadata STATIC
     src/form_events.cpp
     src/event_subscriptions.inc
     src/db_schema.cpp
+    src/external_object.cpp
     src/platform_cache.cpp
     src/configuration.cpp
     src/edt_project.cpp
@@ -25,4 +26,3 @@ target_include_directories(v8_metadata PUBLIC
     $<INSTALL_INTERFACE:include>)
 
 target_link_libraries(v8_metadata PUBLIC v8::base v8::storage v8::xml)
-

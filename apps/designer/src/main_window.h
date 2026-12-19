@@ -201,6 +201,12 @@ public:
     /// конфигурацию и перечитывание дерева (ADR-0041).
     bool addCatalogAttribute(int categoryIndex, int objectIndex, bool interactive);
     bool addTabularSection(int categoryIndex, int objectIndex, bool interactive);
+    /// Правка внешнего объекта (.epf/.erf): свойства, реквизит или табличная
+    /// часть пишутся прямо в контейнер (ADR-0235).
+    bool editExternalObject(int categoryIndex, int objectIndex, bool interactive);
+    bool addExternalAttribute(int categoryIndex, int objectIndex, bool interactive);
+    bool addExternalTabularSection(int categoryIndex, int objectIndex, bool interactive);
+    bool addExternalForm(int categoryIndex, int objectIndex, bool interactive);
     bool removeTabularSection(int categoryIndex, int objectIndex, int sectionIndex,
                               bool interactive);
     bool addTabularSectionAttribute(int categoryIndex, int objectIndex, int sectionIndex,
@@ -731,6 +737,8 @@ private:
         bool rootModule = false;
         /// Модуль команды плана обмена: пишется updateExchangePlanCommandModule.
         bool commandModule = false;
+        /// Модуль внешней обработки/отчёта: пишется в контейнер .epf/.erf.
+        bool externalModule = false;
         std::u16string planName;
         std::u16string commandName;
         v8::metadata::cf::RootModuleKind rootKind =

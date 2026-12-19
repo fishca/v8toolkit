@@ -1,0 +1,2038 @@
+#include "v8/metadata/external_object.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <initializer_list>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "v8/base/guid.h"
+#include "v8/base/string_utils.h"
+#include "v8/metadata/cf_configuration.h"
+#include "v8/metadata/cf_text.h"
+#include "v8/storage/container.h"
+#include "v8/storage/container_writer.h"
+#include "v8/storage/inflate.h"
+
+#include "form_empty_template.h"
+
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
+namespace v8::metadata::cf {
+namespace {
+
+constexpr char16_t kZeroGuid[] = u"00000000-0000-0000-0000-000000000000";
+
+// Descriptor/collection identifiers of external objects.  They are distinct
+// from the configuration objects of the same kind and live in the wrapper
+// element named by `root` (ADR-0029, ADR-0235).
+constexpr char16_t kProcessingClass[] = u"c3831ec8-d8d5-4f93-8a22-f9bfae07327f";
+constexpr char16_t kReportClass[] = u"e41aff26-25cf-4bb6-b6c1-3f478a75f374";
+constexpr char16_t kProcessingTemplates[] = u"3daea016-69b7-4ed4-9453-127911372fe6";
+constexpr char16_t kProcessingTabular[] = u"2bcef0d1-0981-11d6-b9b8-0050bae0a95d";
+constexpr char16_t kProcessingForms[] = u"d5b0e5ed-256d-401c-9c36-f630cafd8a62";
+constexpr char16_t kProcessingAttributes[] = u"ec6bb5e5-b7a8-4d75-bec9-658107a699cf";
+constexpr char16_t kProcessingTabularAttributes[] = u"5d24a9d1-098e-11d6-b9b8-0050bae0a95d";
+constexpr char16_t kReportAttributes[] = u"7e7123e0-29e2-11d6-a3c7-0050bae0a776";
+constexpr char16_t kReportForms[] = u"a3b368c0-29e2-11d6-a3c7-0050bae0a776";
+constexpr char16_t kReportTabular[] = u"b077d780-29e2-11d6-a3c7-0050bae0a776";
+constexpr char16_t kReportTabularAttributes[] = u"c339c860-29e2-11d6-a3c7-0050bae0a776";
+
+constexpr char16_t kVersionsFile[] = u"versions";
+constexpr char16_t kRootFile[] = u"root";
+constexpr char16_t kModuleInfoElement[] = u"info";
+constexpr char16_t kModuleTextElement[] = u"text";
+constexpr char16_t kModuleInfoDefault[] = u"{3,1,0,\"\",0}";
+
+void setError(std::u16string* error, std::u16string text) {
+    if (error != nullptr) {
+        *error = std::move(text);
+    }
+}
+
+std::u16string numberText(std::uint64_t value) {
+    const std::string text = std::to_string(value);
+    return std::u16string(text.begin(), text.end());
+}
+
+TextNode tokenNode(std::u16string_view value) {
+    TextNode node;
+    node.kind = TextNode::Kind::Value;
+    node.value = std::u16string(value);
+    return node;
+}
+
+TextNode tokenNode(std::uint64_t value) {
+    return tokenNode(numberText(value));
+}
+
+TextNode stringNode(std::u16string_view value) {
+    TextNode node;
+    node.kind = TextNode::Kind::String;
+    node.value = std::u16string(value);
+    return node;
+}
+
+TextNode listNode(std::initializer_list<TextNode> items) {
+    TextNode node;
+    node.kind = TextNode::Kind::List;
+    node.children.assign(items);
+    return node;
+}
+
+TextNode listNode(const std::vector<TextNode>& items) {
+    TextNode node;
+    node.kind = TextNode::Kind::List;
+    node.children = items;
+    return node;
+}
+
+TextNode emptyList() {
+    TextNode node;
+    node.kind = TextNode::Kind::List;
+    return node;
+}
+
+std::u16string lower(std::u16string_view text) {
+    return v8::base::foldCase(text);
+}
+
+bool sameText(std::u16string_view left, std::u16string_view right) {
+    return v8::base::equalsIgnoreCase(left, right);
+}
+
+bool isGuidEqual(const TextNode& node, std::u16string_view guid) {
+    return node.isGuid() && sameText(node.normalizedGuid(), guid);
+}
+
+TextNode synonymNode(std::u16string_view synonym, bool forceNonEmpty = false) {
+    if (synonym.empty() && !forceNonEmpty) {
+        return listNode({tokenNode(u"0")});
+    }
+    return listNode({tokenNode(u"1"), stringNode(u"ru"), stringNode(synonym)});
+}
+
+std::u16string synonymText(const TextNode& node) {
+    if (!node.isList()) {
+        return u"";
+    }
+    for (std::size_t i = 1; i + 1 < node.children.size(); i += 2) {
+        if (node.children[i].isString() && sameText(node.children[i].value, u"ru")) {
+            return node.children[i + 1].scalar();
+        }
+    }
+    return u"";
+}
+
+void setSynonym(TextNode& node, std::u16string_view synonym) {
+    if (!node.isList() || node.children.size() < 3 || !node.children[0].isInteger()) {
+        node = synonymNode(synonym);
+        return;
+    }
+    std::int64_t count = node.children[0].toInteger();
+    if (count < 0 || static_cast<std::size_t>(count) * 2 + 1 != node.children.size()) {
+        node = synonymNode(synonym);
+        return;
+    }
+    for (std::size_t i = 1; i + 1 < node.children.size(); i += 2) {
+        if (node.children[i].isString() && sameText(node.children[i].value, u"ru")) {
+            node.children[i + 1] = stringNode(synonym);
+            return;
+        }
+    }
+    if (synonym.empty()) {
+        node = synonymNode(synonym);
+        return;
+    }
+    node.children.push_back(stringNode(u"ru"));
+    node.children.push_back(stringNode(synonym));
+    node.children[0] = tokenNode(static_cast<std::uint64_t>(count + 1));
+}
+
+TextNode descriptorNode(std::u16string_view objectUuid, std::u16string_view name,
+                        std::u16string_view synonym, std::u16string_view comment) {
+    return listNode({
+        tokenNode(u"3"),
+        listNode({tokenNode(u"1"), tokenNode(u"0"), tokenNode(objectUuid)}),
+        stringNode(name),
+        synonymNode(synonym),
+        stringNode(comment),
+        tokenNode(u"0"),
+        tokenNode(u"0"),
+        tokenNode(kZeroGuid),
+        tokenNode(u"0"),
+    });
+}
+
+TextNode patternNode(ExternalValueKind kind, std::uint32_t length, std::uint32_t digits,
+                     std::uint32_t fraction) {
+    switch (kind) {
+    case ExternalValueKind::Number:
+        return listNode(
+            {stringNode(u"N"), tokenNode(digits), tokenNode(fraction), tokenNode(u"0")});
+    case ExternalValueKind::Date:
+        return listNode({stringNode(u"D")});
+    case ExternalValueKind::Boolean:
+        return listNode({stringNode(u"B")});
+    case ExternalValueKind::String:
+    default:
+        if (length == 0) {
+            return listNode({stringNode(u"S")});
+        }
+        return listNode({stringNode(u"S"), tokenNode(length), tokenNode(u"1")});
+    }
+}
+
+TextNode attributeItemNode(const TextNode& descriptor, const TextNode& pattern, bool tabular) {
+    // The property record `{27,{2,<descriptor>,{"Pattern",<type>}},…}` is the
+    // universal 1.5 layout.  A tabular column ends with the empty fill value
+    // `{"U"}`; an object attribute carries `{"S",""}` there (measurement:
+    // external processing generated by 8.3.27, ADR-0235).
+    TextNode fields = listNode({
+        tokenNode(u"2"),
+        descriptor,
+        listNode({stringNode(u"Pattern"), pattern}),
+    });
+    TextNode record = listNode({
+        tokenNode(u"27"),
+        fields,
+        tokenNode(u"0"),
+        listNode({tokenNode(u"0")}),
+        listNode({tokenNode(u"0")}),
+        tokenNode(u"0"),
+        stringNode(u""),
+        tokenNode(u"0"),
+        listNode({stringNode(u"U")}),
+        listNode({stringNode(u"U")}),
+        tokenNode(u"0"),
+        tokenNode(kZeroGuid),
+        tokenNode(u"2"),
+        tokenNode(u"0"),
+        listNode({tokenNode(u"5006"), tokenNode(u"0")}),
+        listNode({tokenNode(u"3"), tokenNode(u"0"), tokenNode(u"0")}),
+        listNode({tokenNode(u"0"), tokenNode(u"0")}),
+        tokenNode(u"0"),
+        listNode({tokenNode(u"0")}),
+        tabular ? listNode({stringNode(u"U")}) : listNode({stringNode(u"S"), stringNode(u"")}),
+        tokenNode(u"0"),
+        tokenNode(u"0"),
+        tokenNode(u"0"),
+    });
+    return listNode({
+        listNode({tokenNode(u"0"), record}),
+        tokenNode(u"0"),
+    });
+}
+
+TextNode tabularSectionNode(std::u16string_view uuid, std::u16string_view name,
+                            std::u16string_view synonym, std::u16string_view comment,
+                            std::u16string_view tabularAttributesGuid) {
+    TextNode traits = listNode({
+        tokenNode(u"11"),
+        tokenNode(v8::base::Guid::generate().toString()),
+        tokenNode(v8::base::Guid::generate().toString()),
+        tokenNode(v8::base::Guid::generate().toString()),
+        tokenNode(v8::base::Guid::generate().toString()),
+        listNode({tokenNode(u"0"), descriptorNode(uuid, name, synonym, comment)}),
+        tokenNode(u"0"),
+        listNode({tokenNode(u"0")}),
+        listNode({tokenNode(u"0")}),
+    });
+    TextNode columns = listNode({tokenNode(tabularAttributesGuid), tokenNode(u"0")});
+    return listNode({
+        listNode({tokenNode(u"0"), traits}),
+        tokenNode(u"1"),
+        columns,
+    });
+}
+
+TextNode* findDescriptor(TextNode& node, std::u16string_view guid) {
+    if (!node.isList()) {
+        return nullptr;
+    }
+    if (node.children.size() >= 5 && node.children[0].isInteger() && node.children[1].isList() &&
+        node.children[1].children.size() == 3 && node.children[1].children[2].isGuid() &&
+        sameText(node.children[1].children[2].normalizedGuid(), guid)) {
+        return &node;
+    }
+    for (TextNode& child : node.children) {
+        if (TextNode* found = findDescriptor(child, guid)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+TextNode* findCollection(TextNode& node, std::u16string_view guid) {
+    if (!node.isList()) {
+        return nullptr;
+    }
+    if (!node.children.empty() && node.children[0].isGuid() &&
+        sameText(node.children[0].normalizedGuid(), guid) && node.children.size() >= 2 &&
+        node.children[1].isInteger()) {
+        return &node;
+    }
+    for (TextNode& child : node.children) {
+        if (TextNode* found = findCollection(child, guid)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+TextNode* attributeDescriptor(TextNode& item) {
+    if (!item.isList() || item.children.size() < 2 || !item.children[0].isList() ||
+        item.children[0].children.size() < 2 || !item.children[0].children[1].isList()) {
+        return nullptr;
+    }
+    TextNode& record = item.children[0].children[1];
+    if (record.children.size() < 23 || !record.children[1].isList()) {
+        return nullptr;
+    }
+    TextNode& fields = record.children[1];
+    if (fields.children.size() < 3 || !fields.children[1].isList() ||
+        fields.children[1].children.size() < 5 || !fields.children[2].isList() ||
+        fields.children[2].children.size() < 2) {
+        return nullptr;
+    }
+    return &fields.children[1];
+}
+
+TextNode* attributePattern(TextNode& item) {
+    if (!item.isList() || item.children.size() < 2 || !item.children[0].isList() ||
+        item.children[0].children.size() < 2 || !item.children[0].children[1].isList()) {
+        return nullptr;
+    }
+    TextNode& record = item.children[0].children[1];
+    if (record.children.size() < 3 || !record.children[1].isList() ||
+        record.children[1].children.size() < 3 || !record.children[1].children[2].isList() ||
+        record.children[1].children[2].children.size() < 2) {
+        return nullptr;
+    }
+    return &record.children[1].children[2].children[1];
+}
+
+std::optional<ExternalValueKind> valueKindFromPattern(const TextNode& pattern) {
+    if (!pattern.isList() || pattern.children.empty() || !pattern.children[0].isString()) {
+        return std::nullopt;
+    }
+    const std::u16string& tag = pattern.children[0].value;
+    if (tag == u"S") {
+        return ExternalValueKind::String;
+    }
+    if (tag == u"N") {
+        return ExternalValueKind::Number;
+    }
+    if (tag == u"D") {
+        return ExternalValueKind::Date;
+    }
+    if (tag == u"B") {
+        return ExternalValueKind::Boolean;
+    }
+    return std::nullopt;
+}
+
+std::optional<ExternalAttributeInfo> attributeInfo(TextNode& item) {
+    TextNode* descriptor = attributeDescriptor(item);
+    TextNode* pattern = attributePattern(item);
+    if (descriptor == nullptr || pattern == nullptr) {
+        return std::nullopt;
+    }
+    const std::optional<ExternalValueKind> kind = valueKindFromPattern(*pattern);
+    if (!kind.has_value()) {
+        return std::nullopt;
+    }
+    ExternalAttributeInfo info;
+    info.uuid = descriptor->children[1].children[2].scalar();
+    info.name = descriptor->children[2].scalar();
+    info.synonym = synonymText(descriptor->children[3]);
+    info.comment = descriptor->children[4].scalar();
+    info.kind = *kind;
+    if (*kind == ExternalValueKind::String) {
+        info.length = pattern->children.size() >= 2
+                          ? static_cast<std::uint32_t>(pattern->children[1].toInteger())
+                          : 0;
+    } else if (*kind == ExternalValueKind::Number) {
+        info.digits = pattern->children.size() >= 2
+                          ? static_cast<std::uint32_t>(pattern->children[1].toInteger())
+                          : 0;
+        info.fraction = pattern->children.size() >= 3
+                            ? static_cast<std::uint32_t>(pattern->children[2].toInteger())
+                            : 0;
+    }
+    info.typeText = externalValueTypeText(info.kind, info.length, info.digits, info.fraction);
+    return info;
+}
+
+std::u16string attributeName(const TextNode& item) {
+    if (!item.isList() || item.children.empty() || !item.children[0].isList() ||
+        item.children[0].children.size() < 2 || !item.children[0].children[1].isList()) {
+        return {};
+    }
+    const TextNode& record = item.children[0].children[1];
+    if (record.children.size() < 2 || !record.children[1].isList() ||
+        record.children[1].children.size() < 2 || !record.children[1].children[1].isList()) {
+        return {};
+    }
+    const TextNode& descriptor = record.children[1].children[1];
+    if (descriptor.children.size() < 5) {
+        return {};
+    }
+    return descriptor.children[2].scalar();
+}
+
+TextNode* tabularDescriptor(TextNode& item) {
+    if (!item.isList() || item.children.size() < 3 || !item.children[0].isList() ||
+        item.children[0].children.size() < 2 || !item.children[0].children[1].isList()) {
+        return nullptr;
+    }
+    TextNode& record = item.children[0].children[1];
+    if (record.children.size() < 6 || !record.children[5].isList() ||
+        record.children[5].children.size() < 2 || !record.children[5].children[1].isList() ||
+        record.children[5].children[1].children.size() < 5) {
+        return nullptr;
+    }
+    return &record.children[5].children[1];
+}
+
+TextNode* tabularAttributes(TextNode& item) {
+    if (!item.isList() || item.children.size() < 3 || !item.children[2].isList()) {
+        return nullptr;
+    }
+    return &item.children[2];
+}
+
+std::u16string tabularName(const TextNode& item) {
+    TextNode* descriptor = tabularDescriptor(const_cast<TextNode&>(item));
+    return descriptor == nullptr ? std::u16string() : descriptor->children[2].scalar();
+}
+
+struct Element {
+    std::u16string name;
+    std::vector<std::uint8_t> payload;
+};
+
+struct Document {
+    ExternalKind kind = ExternalKind::DataProcessor;
+    std::filesystem::path path;
+    std::vector<Element> elements;
+    std::u16string rootUuid;
+    std::u16string objectUuid;
+    TextNode wrapper;
+    bool format15 = true;
+};
+
+bool equalsName(std::u16string_view left, std::u16string_view right) {
+    return v8::base::equalsIgnoreCase(left, right);
+}
+
+Element* findElement(std::vector<Element>& elements, std::u16string_view name) {
+    for (Element& element : elements) {
+        if (equalsName(element.name, name)) {
+            return &element;
+        }
+    }
+    return nullptr;
+}
+
+const Element* findElement(const std::vector<Element>& elements, std::u16string_view name) {
+    for (const Element& element : elements) {
+        if (equalsName(element.name, name)) {
+            return &element;
+        }
+    }
+    return nullptr;
+}
+
+std::vector<std::uint8_t> textBytes(std::u16string_view text) {
+    std::vector<std::uint8_t> out{0xEF, 0xBB, 0xBF};
+    const std::string utf8 = v8::base::toUtf8(text);
+    out.insert(out.end(), utf8.begin(), utf8.end());
+    return out;
+}
+
+std::optional<std::u16string> decodeElement(const std::vector<std::uint8_t>& payload,
+                                            std::u16string* error) {
+    std::u16string decodingError;
+    std::optional<std::u16string> text = decodeText(payload, &decodingError);
+    if (!text.has_value()) {
+        setError(error, u"Не удалось определить кодировку текста 1C" +
+                            (decodingError.empty() ? std::u16string() : u": " + decodingError));
+    }
+    return text;
+}
+
+bool parseDocumentText(std::u16string_view text, TextNode* node, std::u16string* error) {
+    TextError textError;
+    if (!parseText(text, *node, &textError)) {
+        setError(error, u"Не удалось разобрать текст 1C: " + textError.toString());
+        return false;
+    }
+    return true;
+}
+
+bool loadDocument(const std::filesystem::path& path, Document* document, std::u16string* error) {
+    const std::unique_ptr<Reader> reader = Reader::open(path, error);
+    if (reader == nullptr) {
+        return false;
+    }
+    const Configuration& configuration = reader->configuration();
+    switch (configuration.kind) {
+    case ConfigurationKind::ExternalProcessing:
+        document->kind = ExternalKind::DataProcessor;
+        break;
+    case ConfigurationKind::ExternalReport:
+        document->kind = ExternalKind::Report;
+        break;
+    default:
+        setError(error, u"Файл не является внешней обработкой или внешним отчётом");
+        return false;
+    }
+    if (configuration.categories.empty() || configuration.categories[0].objects.empty()) {
+        setError(error, u"Во внешнем объекте нет корневого описателя");
+        return false;
+    }
+    const Object& object = configuration.categories[0].objects[0];
+    document->objectUuid = object.guid;
+    document->rootUuid = object.elementName.empty() ? object.guid : object.elementName;
+    document->path = path;
+
+    const std::unique_ptr<storage::Container> container = storage::Container::open(path, error);
+    if (container == nullptr) {
+        return false;
+    }
+    document->format15 = container->info().format == storage::ContainerFormat::Format15;
+    document->elements.clear();
+    document->elements.reserve(container->elements().size());
+    for (const storage::ContainerElement& element : container->elements()) {
+        Element copy;
+        copy.name = element.name;
+        if (!container->readPayload(element, copy.payload, nullptr, error)) {
+            return false;
+        }
+        document->elements.push_back(std::move(copy));
+    }
+
+    const Element* rootElement = findElement(document->elements, kRootFile);
+    if (rootElement == nullptr) {
+        setError(error, u"В контейнере нет элемента «root»");
+        return false;
+    }
+    const std::optional<std::u16string> rootText = decodeElement(rootElement->payload, error);
+    if (!rootText.has_value()) {
+        return false;
+    }
+    TextNode rootNode;
+    if (!parseDocumentText(*rootText, &rootNode, error) || rootNode.children.size() < 2) {
+        if (error != nullptr && error->empty()) {
+            setError(error, u"Файл root не содержит идентификатор корневого объекта");
+        }
+        return false;
+    }
+    document->rootUuid = rootNode.children[1].scalar();
+    const Element* wrapperElement = findElement(document->elements, document->rootUuid);
+    if (wrapperElement == nullptr) {
+        setError(error, u"В контейнере нет корневого элемента " + document->rootUuid);
+        return false;
+    }
+    const std::optional<std::u16string> wrapperText = decodeElement(wrapperElement->payload, error);
+    if (!wrapperText.has_value()) {
+        return false;
+    }
+    if (!parseDocumentText(*wrapperText, &document->wrapper, error)) {
+        return false;
+    }
+    if (findDescriptor(document->wrapper, document->objectUuid) == nullptr) {
+        setError(error, u"В описателе внешнего объекта не найден GUID " + document->objectUuid);
+        return false;
+    }
+    return true;
+}
+
+std::u16string buildVersionsText(const std::vector<Element>& elements, std::u16string* error) {
+    std::size_t versionsCount = 0;
+    for (const Element& element : elements) {
+        if (equalsName(element.name, kVersionsFile)) {
+            ++versionsCount;
+        }
+    }
+    if (versionsCount == 0) {
+        setError(error, u"В контейнере нет файла versions");
+        return {};
+    }
+    std::u16string result = u"{1," + numberText(elements.size() + 1) + u",\"\",";
+    for (const Element& element : elements) {
+        if (!equalsName(element.name, kVersionsFile) && element.name.empty()) {
+            continue;
+        }
+        std::u16string escaped = element.name;
+        std::size_t quote = 0;
+        while ((quote = escaped.find(u"\"", quote)) != std::u16string::npos) {
+            escaped.replace(quote, 1, u"\"\"");
+            quote += 2;
+        }
+        result += v8::base::Guid::generate().toString();
+        result += u",\"" + escaped + u"\",";
+    }
+    result += v8::base::Guid::generate().toString();
+    result += u"}";
+    return result;
+}
+
+bool saveDocument(Document& document, std::u16string* error) {
+    if (!document.format15) {
+        setError(error, u"Запись внешних объектов в контейнере 1.6 пока не поддерживается");
+        return false;
+    }
+    const std::u16string wrapperText = serializeText1C(document.wrapper);
+    Element* wrapperElement = findElement(document.elements, document.rootUuid);
+    if (wrapperElement == nullptr) {
+        setError(error, u"Не найден корневой элемент " + document.rootUuid);
+        return false;
+    }
+    wrapperElement->payload = textBytes(wrapperText);
+
+    Element* versions = findElement(document.elements, kVersionsFile);
+    if (versions == nullptr) {
+        Element created;
+        created.name = kVersionsFile;
+        document.elements.push_back(std::move(created));
+        versions = &document.elements.back();
+    }
+    const std::u16string versionsText = buildVersionsText(document.elements, error);
+    if (versionsText.empty()) {
+        return false;
+    }
+    versions->payload = textBytes(versionsText);
+
+    std::vector<storage::ContainerWriteElement> elements;
+    elements.reserve(document.elements.size());
+    for (const Element& element : document.elements) {
+        storage::ContainerWriteElement item;
+        item.name = element.name;
+        item.payload = element.payload;
+        item.compress = true;
+        elements.push_back(std::move(item));
+    }
+    std::u16string containerError;
+    const std::vector<std::uint8_t> bytes =
+        storage::buildContainer(storage::ContainerFormat::Format15, elements, &containerError);
+    if (bytes.empty()) {
+        setError(error, u"Не удалось собрать контейнер: " + containerError);
+        return false;
+    }
+
+    std::filesystem::path temporary = document.path;
+    temporary += ".v8toolkit-tmp";
+    {
+        std::ofstream stream(temporary, std::ios::binary | std::ios::trunc);
+        if (!stream) {
+            setError(error, u"Не удалось открыть временный файл: " + temporary.u16string());
+            return false;
+        }
+        stream.write(reinterpret_cast<const char*>(bytes.data()),
+                     static_cast<std::streamsize>(bytes.size()));
+        if (!stream) {
+            setError(error, u"Не удалось записать временный файл: " + temporary.u16string());
+            return false;
+        }
+    }
+#if defined(_WIN32)
+    if (::MoveFileExW(temporary.c_str(), document.path.c_str(),
+                      MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) == FALSE) {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        setError(error, u"Не удалось заменить файл: " + document.path.u16string());
+        return false;
+    }
+#else
+    std::error_code code;
+    std::filesystem::rename(temporary, document.path, code);
+    if (code) {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        setError(error, u"Не удалось заменить файл: " + document.path.u16string());
+        return false;
+    }
+#endif
+    return true;
+}
+
+ExternalTabularSectionInfo tabularSectionInfo(TextNode& item) {
+    ExternalTabularSectionInfo info;
+    TextNode* descriptor = tabularDescriptor(item);
+    if (descriptor != nullptr) {
+        info.uuid = descriptor->children[1].children[2].scalar();
+        info.name = descriptor->children[2].scalar();
+        info.synonym = synonymText(descriptor->children[3]);
+        info.comment = descriptor->children[4].scalar();
+    }
+    TextNode* columns = tabularAttributes(item);
+    if (columns != nullptr) {
+        for (std::size_t i = 2; i < columns->children.size(); ++i) {
+            if (std::optional<ExternalAttributeInfo> column = attributeInfo(columns->children[i])) {
+                info.attributes.push_back(std::move(*column));
+            }
+        }
+    }
+    return info;
+}
+
+void fillObjectInfo(Document& document, TextNode& wrapper, ExternalObjectInfo* result) {
+    if (result == nullptr) {
+        return;
+    }
+    *result = ExternalObjectInfo{};
+    result->kind = document.kind;
+    result->rootUuid = document.rootUuid;
+    result->objectUuid = document.objectUuid;
+    TextNode* descriptor = findDescriptor(wrapper, document.objectUuid);
+    if (descriptor != nullptr) {
+        result->name = descriptor->children[2].scalar();
+        result->synonym = synonymText(descriptor->children[3]);
+        result->comment = descriptor->children[4].scalar();
+    }
+    const std::u16string attributeGuid =
+        document.kind == ExternalKind::Report ? kReportAttributes : kProcessingAttributes;
+    const std::u16string tabularGuid =
+        document.kind == ExternalKind::Report ? kReportTabular : kProcessingTabular;
+    if (TextNode* collection = findCollection(wrapper, attributeGuid)) {
+        for (std::size_t i = 2; i < collection->children.size(); ++i) {
+            if (std::optional<ExternalAttributeInfo> attribute =
+                    attributeInfo(collection->children[i])) {
+                result->attributes.push_back(std::move(*attribute));
+            }
+        }
+    }
+    if (TextNode* collection = findCollection(wrapper, tabularGuid)) {
+        for (std::size_t i = 2; i < collection->children.size(); ++i) {
+            result->tabularSections.push_back(tabularSectionInfo(collection->children[i]));
+        }
+    }
+}
+
+std::u16string attributeCollectionGuid(ExternalKind kind) {
+    return kind == ExternalKind::Report ? std::u16string(kReportAttributes)
+                                        : std::u16string(kProcessingAttributes);
+}
+
+std::u16string tabularCollectionGuid(ExternalKind kind) {
+    return kind == ExternalKind::Report ? std::u16string(kReportTabular)
+                                        : std::u16string(kProcessingTabular);
+}
+
+std::u16string tabularAttributesGuid(ExternalKind kind) {
+    return kind == ExternalKind::Report ? std::u16string(kReportTabularAttributes)
+                                        : std::u16string(kProcessingTabularAttributes);
+}
+
+bool isValidIdentifier(std::u16string_view name) {
+    if (name.empty() || name.size() > 80) {
+        return false;
+    }
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        const char16_t ch = name[i];
+        if (ch >= 0x80) {
+            continue;
+        }
+        const bool letter = (ch >= u'a' && ch <= u'z') || (ch >= u'A' && ch <= u'Z');
+        const bool digit = ch >= u'0' && ch <= u'9';
+        if (!letter && !digit && ch != u'_') {
+            return false;
+        }
+        if (i == 0 && digit) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool checkIdentifier(std::u16string_view name, std::u16string_view kind, std::u16string* error) {
+    if (!isValidIdentifier(name)) {
+        setError(error, u"Недопустимое имя " + std::u16string(kind) + u": «" +
+                            std::u16string(name) +
+                            u"» (разрешены буквы, цифры и _, первым символом не цифра)");
+        return false;
+    }
+    return true;
+}
+
+bool noUpdate(const ExternalAttributeUpdate& update) {
+    return !update.newName.has_value() && !update.synonym.has_value() &&
+           !update.comment.has_value() && !update.kind.has_value() && !update.length.has_value() &&
+           !update.digits.has_value() && !update.fraction.has_value();
+}
+
+bool applyAttributeUpdate(TextNode& item, const ExternalAttributeUpdate& update,
+                          std::u16string* error, ExternalAttributeInfo* result) {
+    std::optional<ExternalAttributeInfo> before = attributeInfo(item);
+    if (!before.has_value()) {
+        setError(error, u"Реквизит имеет неподдерживаемый тип");
+        return false;
+    }
+    TextNode* descriptor = attributeDescriptor(item);
+    TextNode* pattern = attributePattern(item);
+    if (descriptor == nullptr || pattern == nullptr) {
+        setError(error, u"Не удалось разобрать реквизит");
+        return false;
+    }
+    ExternalAttributeInfo next = *before;
+    if (update.newName.has_value()) {
+        const std::u16string name = v8::base::trim(*update.newName);
+        if (!isValidIdentifier(name)) {
+            setError(error, u"Недопустимое имя реквизита: «" + name + u"»");
+            return false;
+        }
+        next.name = name;
+    }
+    if (update.synonym.has_value()) {
+        next.synonym = *update.synonym;
+    }
+    if (update.comment.has_value()) {
+        next.comment = *update.comment;
+    }
+    if (update.kind.has_value()) {
+        next.kind = *update.kind;
+    }
+    if (update.length.has_value()) {
+        next.length = *update.length;
+    }
+    if (update.digits.has_value()) {
+        next.digits = *update.digits;
+    }
+    if (update.fraction.has_value()) {
+        next.fraction = *update.fraction;
+    }
+    if (next.kind == ExternalValueKind::Number &&
+        (next.digits == 0 || next.fraction > next.digits)) {
+        setError(error, u"Недопустимая разрядность числа");
+        return false;
+    }
+    descriptor->children[2] = stringNode(next.name);
+    if (update.synonym.has_value()) {
+        setSynonym(descriptor->children[3], next.synonym);
+    }
+    if (update.comment.has_value()) {
+        descriptor->children[4] = stringNode(next.comment);
+    }
+    *pattern = patternNode(next.kind, next.length, next.digits, next.fraction);
+    next.typeText = externalValueTypeText(next.kind, next.length, next.digits, next.fraction);
+    if (result != nullptr) {
+        *result = std::move(next);
+    }
+    return true;
+}
+
+} // namespace
+
+std::u16string_view externalKindTitle(ExternalKind kind) {
+    return kind == ExternalKind::Report ? u"Внешний отчет" : u"Внешняя обработка";
+}
+
+std::u16string externalValueTypeText(ExternalValueKind kind, std::uint32_t length,
+                                     std::uint32_t digits, std::uint32_t fraction) {
+    switch (kind) {
+    case ExternalValueKind::Number:
+        return u"Число(" + numberText(digits) + u"," + numberText(fraction) + u")";
+    case ExternalValueKind::Date:
+        return u"Дата";
+    case ExternalValueKind::Boolean:
+        return u"Булево";
+    case ExternalValueKind::String:
+    default:
+        return u"Строка(" + numberText(length) + u")";
+    }
+}
+
+bool readExternalObject(const std::filesystem::path& path, ExternalObjectInfo* result,
+                        std::u16string* error) {
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    fillObjectInfo(document, document.wrapper, result);
+    return true;
+}
+
+bool createExternalObject(const std::filesystem::path& path, ExternalKind kind,
+                          std::u16string_view nameIn, std::u16string_view synonym,
+                          std::u16string_view comment, ExternalObjectInfo* result,
+                          std::u16string* error) {
+    std::error_code existsError;
+    if (std::filesystem::exists(path, existsError)) {
+        setError(error, u"Файл уже существует: " + path.u16string());
+        return false;
+    }
+    const std::u16string name = v8::base::trim(nameIn);
+    if (!checkIdentifier(name, u"внешнего объекта", error)) {
+        return false;
+    }
+    const std::u16string extension = lower(path.extension().u16string());
+    if ((kind == ExternalKind::DataProcessor && extension != u".epf") ||
+        (kind == ExternalKind::Report && extension != u".erf")) {
+        setError(error, kind == ExternalKind::DataProcessor
+                            ? u"Для внешней обработки нужен файл с расширением .epf"
+                            : u"Для внешнего отчёта нужен файл с расширением .erf");
+        return false;
+    }
+
+    const std::u16string wrapperUuid = v8::base::Guid::generate().toString();
+    const std::u16string objectUuid = v8::base::Guid::generate().toString();
+    const std::u16string typeId = v8::base::Guid::generate().toString();
+    const std::u16string valueId = v8::base::Guid::generate().toString();
+    const bool report = kind == ExternalKind::Report;
+
+    const std::u16string classGuid = report ? kReportClass : kProcessingClass;
+    const std::u16string attributesGuid = report ? kReportAttributes : kProcessingAttributes;
+    const std::u16string tabularGuid = report ? kReportTabular : kProcessingTabular;
+    const std::u16string formsGuid = report ? kReportForms : kProcessingForms;
+
+    TextNode descriptor = descriptorNode(objectUuid, name, synonym, comment);
+    TextNode descriptorHolder = listNode({tokenNode(u"0"), descriptor});
+    std::vector<TextNode> typeChildren = {
+        tokenNode(u"4"),
+        tokenNode(typeId),
+        tokenNode(valueId),
+        descriptorHolder,
+    };
+    if (report) {
+        for (int i = 0; i < 6; ++i) {
+            typeChildren.push_back(tokenNode(kZeroGuid));
+        }
+        typeChildren.push_back(stringNode(u""));
+        for (int i = 0; i < 2; ++i) {
+            typeChildren.push_back(tokenNode(kZeroGuid));
+        }
+    } else {
+        typeChildren.push_back(tokenNode(kZeroGuid));
+        typeChildren.push_back(stringNode(u""));
+        typeChildren.push_back(tokenNode(kZeroGuid));
+    }
+    TextNode typeInfo = listNode(typeChildren);
+
+    TextNode body = listNode({
+        tokenNode(u"1"),
+        typeInfo,
+        tokenNode(u"4"),
+        listNode({tokenNode(kProcessingTemplates), tokenNode(u"0")}),
+        listNode({tokenNode(attributesGuid), tokenNode(u"0")}),
+        listNode({tokenNode(formsGuid), tokenNode(u"0")}),
+        listNode({tokenNode(tabularGuid), tokenNode(u"0")}),
+    });
+    TextNode wrapper = listNode({
+        tokenNode(u"1"),
+        listNode({tokenNode(wrapperUuid)}),
+        tokenNode(u"1"),
+        listNode({tokenNode(classGuid), body}),
+    });
+
+    Document document;
+    document.kind = kind;
+    document.path = path;
+    document.rootUuid = wrapperUuid;
+    document.objectUuid = objectUuid;
+    document.wrapper = std::move(wrapper);
+    document.elements.push_back(Element{wrapperUuid, textBytes(serializeText1C(document.wrapper))});
+    document.elements.push_back(Element{kRootFile, textBytes(u"{2," + wrapperUuid + u",}")});
+    document.elements.push_back(
+        Element{u"copyinfo", textBytes(u"{4,\r\n{0},\r\n{0},\r\n{0},\r\n{0,0},\r\n{0}\r\n}")});
+    document.elements.push_back(
+        Element{u"version", textBytes(u"{\r\n{216,0,\r\n{80327,0}\r\n}\r\n}")});
+    document.elements.push_back(Element{kVersionsFile, {}});
+    if (!saveDocument(document, error)) {
+        return false;
+    }
+    return readExternalObject(path, result, error);
+}
+
+bool updateExternalObject(const std::filesystem::path& path, const ExternalObjectUpdate& update,
+                          ExternalObjectInfo* result, std::u16string* error) {
+    if (!update.name.has_value() && !update.synonym.has_value() && !update.comment.has_value()) {
+        setError(error, u"Не указано, что менять: имя, синоним или комментарий");
+        return false;
+    }
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    TextNode* descriptor = findDescriptor(document.wrapper, document.objectUuid);
+    if (descriptor == nullptr) {
+        setError(error, u"Внешний объект не найден в описателе");
+        return false;
+    }
+    if (update.name.has_value()) {
+        const std::u16string name = v8::base::trim(*update.name);
+        if (!checkIdentifier(name, u"внешнего объекта", error)) {
+            return false;
+        }
+        descriptor->children[2] = stringNode(name);
+    }
+    if (update.synonym.has_value()) {
+        setSynonym(descriptor->children[3], *update.synonym);
+    }
+    if (update.comment.has_value()) {
+        descriptor->children[4] = stringNode(*update.comment);
+    }
+    if (!saveDocument(document, error)) {
+        return false;
+    }
+    return readExternalObject(path, result, error);
+}
+
+bool addExternalAttribute(const std::filesystem::path& path, const ExternalAttributeDraft& draft,
+                          ExternalAttributeInfo* result, std::u16string* error) {
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    const std::u16string name = v8::base::trim(draft.name);
+    if (!checkIdentifier(name, u"реквизита", error)) {
+        return false;
+    }
+    if (draft.kind == ExternalValueKind::Number &&
+        (draft.digits == 0 || draft.fraction > draft.digits)) {
+        setError(error, u"Недопустимая разрядность числа");
+        return false;
+    }
+    TextNode* collection = findCollection(document.wrapper, attributeCollectionGuid(document.kind));
+    if (collection == nullptr) {
+        setError(error, u"В описателе нет коллекции реквизитов");
+        return false;
+    }
+    for (std::size_t i = 2; i < collection->children.size(); ++i) {
+        if (sameText(attributeName(collection->children[i]), name)) {
+            setError(error, u"Реквизит «" + name + u"» уже есть");
+            return false;
+        }
+    }
+    ExternalAttributeInfo info;
+    info.uuid = v8::base::Guid::generate().toString();
+    info.name = name;
+    info.synonym = draft.synonym;
+    info.comment = draft.comment;
+    info.kind = draft.kind;
+    info.length = draft.length;
+    info.digits = draft.digits;
+    info.fraction = draft.fraction;
+    info.typeText = externalValueTypeText(info.kind, info.length, info.digits, info.fraction);
+    collection->children.push_back(
+        attributeItemNode(descriptorNode(info.uuid, info.name, info.synonym, info.comment),
+                          patternNode(info.kind, info.length, info.digits, info.fraction), false));
+    collection->children[1] = tokenNode(collection->children.size() - 2);
+    if (!saveDocument(document, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        *result = std::move(info);
+    }
+    return true;
+}
+
+bool updateExternalAttribute(const std::filesystem::path& path,
+                             const ExternalAttributeUpdate& update, ExternalAttributeInfo* result,
+                             std::u16string* error) {
+    const std::u16string name = v8::base::trim(update.name);
+    if (name.empty()) {
+        setError(error, u"Не указано имя реквизита");
+        return false;
+    }
+    if (noUpdate(update)) {
+        setError(error, u"Не указано, что менять у реквизита");
+        return false;
+    }
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    TextNode* collection = findCollection(document.wrapper, attributeCollectionGuid(document.kind));
+    if (collection == nullptr) {
+        setError(error, u"В описателе нет коллекции реквизитов");
+        return false;
+    }
+    TextNode* found = nullptr;
+    for (std::size_t i = 2; i < collection->children.size(); ++i) {
+        if (sameText(attributeName(collection->children[i]), name)) {
+            found = &collection->children[i];
+            break;
+        }
+    }
+    if (found == nullptr) {
+        setError(error, u"Реквизит «" + name + u"» не найден");
+        return false;
+    }
+    if (update.newName.has_value()) {
+        const std::u16string newName = v8::base::trim(*update.newName);
+        if (!checkIdentifier(newName, u"реквизита", error)) {
+            return false;
+        }
+        for (std::size_t i = 2; i < collection->children.size(); ++i) {
+            if (&collection->children[i] != found &&
+                sameText(attributeName(collection->children[i]), newName)) {
+                setError(error, u"Реквизит «" + newName + u"» уже есть");
+                return false;
+            }
+        }
+    }
+    if (!applyAttributeUpdate(*found, update, error, result)) {
+        return false;
+    }
+    return saveDocument(document, error);
+}
+
+bool removeExternalAttribute(const std::filesystem::path& path, std::u16string_view nameIn,
+                             std::u16string* error) {
+    const std::u16string name = v8::base::trim(nameIn);
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    TextNode* collection = findCollection(document.wrapper, attributeCollectionGuid(document.kind));
+    if (collection == nullptr) {
+        setError(error, u"В описателе нет коллекции реквизитов");
+        return false;
+    }
+    for (std::size_t i = 2; i < collection->children.size(); ++i) {
+        if (sameText(attributeName(collection->children[i]), name)) {
+            collection->children.erase(collection->children.begin() +
+                                       static_cast<std::ptrdiff_t>(i));
+            collection->children[1] = tokenNode(collection->children.size() - 2);
+            return saveDocument(document, error);
+        }
+    }
+    setError(error, u"Реквизит «" + name + u"» не найден");
+    return false;
+}
+
+bool addExternalTabularSection(const std::filesystem::path& path,
+                               const ExternalTabularSectionDraft& draft,
+                               ExternalTabularSectionInfo* result, std::u16string* error) {
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    const std::u16string name = v8::base::trim(draft.name);
+    if (!checkIdentifier(name, u"табличной части", error)) {
+        return false;
+    }
+    TextNode* collection = findCollection(document.wrapper, tabularCollectionGuid(document.kind));
+    if (collection == nullptr) {
+        setError(error, u"В описателе нет коллекции табличных частей");
+        return false;
+    }
+    for (std::size_t i = 2; i < collection->children.size(); ++i) {
+        if (sameText(tabularName(collection->children[i]), name)) {
+            setError(error, u"Табличная часть «" + name + u"» уже есть");
+            return false;
+        }
+    }
+    ExternalTabularSectionInfo info;
+    info.uuid = v8::base::Guid::generate().toString();
+    info.name = name;
+    info.synonym = draft.synonym;
+    info.comment = draft.comment;
+    collection->children.push_back(tabularSectionNode(
+        info.uuid, info.name, info.synonym, info.comment, tabularAttributesGuid(document.kind)));
+    collection->children[1] = tokenNode(collection->children.size() - 2);
+    if (!saveDocument(document, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        *result = std::move(info);
+    }
+    return true;
+}
+
+bool updateExternalTabularSection(const std::filesystem::path& path,
+                                  const ExternalTabularSectionUpdate& update,
+                                  ExternalTabularSectionInfo* result, std::u16string* error) {
+    const std::u16string name = v8::base::trim(update.name);
+    if (name.empty()) {
+        setError(error, u"Не указано имя табличной части");
+        return false;
+    }
+    if (!update.newName.has_value() && !update.synonym.has_value() && !update.comment.has_value()) {
+        setError(error, u"Не указано, что менять у табличной части");
+        return false;
+    }
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    TextNode* collection = findCollection(document.wrapper, tabularCollectionGuid(document.kind));
+    if (collection == nullptr) {
+        setError(error, u"В описателе нет коллекции табличных частей");
+        return false;
+    }
+    for (std::size_t i = 2; i < collection->children.size(); ++i) {
+        TextNode& item = collection->children[i];
+        if (!sameText(tabularName(item), name)) {
+            continue;
+        }
+        TextNode* descriptor = tabularDescriptor(item);
+        if (descriptor == nullptr) {
+            setError(error, u"Не удалось разобрать табличную часть «" + name + u"»");
+            return false;
+        }
+        if (update.newName.has_value()) {
+            const std::u16string newName = v8::base::trim(*update.newName);
+            if (!checkIdentifier(newName, u"табличной части", error)) {
+                return false;
+            }
+            for (std::size_t j = 2; j < collection->children.size(); ++j) {
+                if (j != i && sameText(tabularName(collection->children[j]), newName)) {
+                    setError(error, u"Табличная часть «" + newName + u"» уже есть");
+                    return false;
+                }
+            }
+            descriptor->children[2] = stringNode(newName);
+        }
+        if (update.synonym.has_value()) {
+            setSynonym(descriptor->children[3], *update.synonym);
+        }
+        if (update.comment.has_value()) {
+            descriptor->children[4] = stringNode(*update.comment);
+        }
+        if (!saveDocument(document, error)) {
+            return false;
+        }
+        if (result != nullptr) {
+            *result = tabularSectionInfo(item);
+        }
+        return true;
+    }
+    setError(error, u"Табличная часть «" + name + u"» не найдена");
+    return false;
+}
+
+bool removeExternalTabularSection(const std::filesystem::path& path, std::u16string_view nameIn,
+                                  std::u16string* error) {
+    const std::u16string name = v8::base::trim(nameIn);
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    TextNode* collection = findCollection(document.wrapper, tabularCollectionGuid(document.kind));
+    if (collection == nullptr) {
+        setError(error, u"В описателе нет коллекции табличных частей");
+        return false;
+    }
+    for (std::size_t i = 2; i < collection->children.size(); ++i) {
+        if (sameText(tabularName(collection->children[i]), name)) {
+            collection->children.erase(collection->children.begin() +
+                                       static_cast<std::ptrdiff_t>(i));
+            collection->children[1] = tokenNode(collection->children.size() - 2);
+            return saveDocument(document, error);
+        }
+    }
+    setError(error, u"Табличная часть «" + name + u"» не найдена");
+    return false;
+}
+
+bool addExternalTabularAttribute(const std::filesystem::path& path,
+                                 const ExternalTabularAttributeDraft& draft,
+                                 ExternalAttributeInfo* result, std::u16string* error) {
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    const std::u16string tabularNameWanted = v8::base::trim(draft.tabular);
+    const std::u16string name = v8::base::trim(draft.name);
+    if (!checkIdentifier(name, u"реквизита табличной части", error)) {
+        return false;
+    }
+    if (draft.kind == ExternalValueKind::Number &&
+        (draft.digits == 0 || draft.fraction > draft.digits)) {
+        setError(error, u"Недопустимая разрядность числа");
+        return false;
+    }
+    TextNode* collection = findCollection(document.wrapper, tabularCollectionGuid(document.kind));
+    if (collection == nullptr) {
+        setError(error, u"В описателе нет коллекции табличных частей");
+        return false;
+    }
+    for (std::size_t i = 2; i < collection->children.size(); ++i) {
+        TextNode& section = collection->children[i];
+        if (!sameText(tabularName(section), tabularNameWanted)) {
+            continue;
+        }
+        TextNode* columns = tabularAttributes(section);
+        if (columns == nullptr) {
+            setError(error, u"У табличной части нет коллекции реквизитов");
+            return false;
+        }
+        for (std::size_t j = 2; j < columns->children.size(); ++j) {
+            if (sameText(attributeName(columns->children[j]), name)) {
+                setError(error, u"Реквизит «" + name + u"» уже есть в табличной части");
+                return false;
+            }
+        }
+        ExternalAttributeInfo info;
+        info.uuid = v8::base::Guid::generate().toString();
+        info.name = name;
+        info.synonym = draft.synonym;
+        info.comment = draft.comment;
+        info.kind = draft.kind;
+        info.length = draft.length;
+        info.digits = draft.digits;
+        info.fraction = draft.fraction;
+        info.typeText = externalValueTypeText(info.kind, info.length, info.digits, info.fraction);
+        columns->children.push_back(attributeItemNode(
+            descriptorNode(info.uuid, info.name, info.synonym, info.comment),
+            patternNode(info.kind, info.length, info.digits, info.fraction), true));
+        columns->children[1] = tokenNode(columns->children.size() - 2);
+        if (!saveDocument(document, error)) {
+            return false;
+        }
+        if (result != nullptr) {
+            *result = std::move(info);
+        }
+        return true;
+    }
+    setError(error, u"Табличная часть «" + tabularNameWanted + u"» не найдена");
+    return false;
+}
+
+bool updateExternalTabularAttribute(const std::filesystem::path& path,
+                                    const ExternalTabularAttributeUpdate& update,
+                                    ExternalAttributeInfo* result, std::u16string* error) {
+    const std::u16string tabularNameWanted = v8::base::trim(update.tabular);
+    const std::u16string name = v8::base::trim(update.name);
+    if (name.empty()) {
+        setError(error, u"Не указано имя реквизита");
+        return false;
+    }
+    if (noUpdate(update)) {
+        setError(error, u"Не указано, что менять у реквизита");
+        return false;
+    }
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    TextNode* collection = findCollection(document.wrapper, tabularCollectionGuid(document.kind));
+    if (collection == nullptr) {
+        setError(error, u"В описателе нет коллекции табличных частей");
+        return false;
+    }
+    for (std::size_t i = 2; i < collection->children.size(); ++i) {
+        TextNode& section = collection->children[i];
+        if (!sameText(tabularName(section), tabularNameWanted)) {
+            continue;
+        }
+        TextNode* columns = tabularAttributes(section);
+        if (columns == nullptr) {
+            setError(error, u"У табличной части нет коллекции реквизитов");
+            return false;
+        }
+        TextNode* found = nullptr;
+        for (std::size_t j = 2; j < columns->children.size(); ++j) {
+            if (sameText(attributeName(columns->children[j]), name)) {
+                found = &columns->children[j];
+                break;
+            }
+        }
+        if (found == nullptr) {
+            setError(error, u"Реквизит «" + name + u"» не найден в табличной части");
+            return false;
+        }
+        if (update.newName.has_value()) {
+            const std::u16string newName = v8::base::trim(*update.newName);
+            if (!checkIdentifier(newName, u"реквизита табличной части", error)) {
+                return false;
+            }
+            for (std::size_t j = 2; j < columns->children.size(); ++j) {
+                if (&columns->children[j] != found &&
+                    sameText(attributeName(columns->children[j]), newName)) {
+                    setError(error, u"Реквизит «" + newName + u"» уже есть в табличной части");
+                    return false;
+                }
+            }
+        }
+        if (!applyAttributeUpdate(*found, update, error, result)) {
+            return false;
+        }
+        return saveDocument(document, error);
+    }
+    setError(error, u"Табличная часть «" + tabularNameWanted + u"» не найдена");
+    return false;
+}
+
+bool removeExternalTabularAttribute(const std::filesystem::path& path,
+                                    std::u16string_view tabularNameIn, std::u16string_view nameIn,
+                                    std::u16string* error) {
+    const std::u16string tabularNameWanted = v8::base::trim(tabularNameIn);
+    const std::u16string name = v8::base::trim(nameIn);
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    TextNode* collection = findCollection(document.wrapper, tabularCollectionGuid(document.kind));
+    if (collection == nullptr) {
+        setError(error, u"В описателе нет коллекции табличных частей");
+        return false;
+    }
+    for (std::size_t i = 2; i < collection->children.size(); ++i) {
+        TextNode& section = collection->children[i];
+        if (!sameText(tabularName(section), tabularNameWanted)) {
+            continue;
+        }
+        TextNode* columns = tabularAttributes(section);
+        if (columns == nullptr) {
+            setError(error, u"У табличной части нет коллекции реквизитов");
+            return false;
+        }
+        for (std::size_t j = 2; j < columns->children.size(); ++j) {
+            if (sameText(attributeName(columns->children[j]), name)) {
+                columns->children.erase(columns->children.begin() + static_cast<std::ptrdiff_t>(j));
+                columns->children[1] = tokenNode(columns->children.size() - 2);
+                return saveDocument(document, error);
+            }
+        }
+        setError(error, u"Реквизит «" + name + u"» не найден в табличной части");
+        return false;
+    }
+    setError(error, u"Табличная часть «" + tabularNameWanted + u"» не найдена");
+    return false;
+}
+
+namespace {
+
+std::u16string formCollectionGuid(ExternalKind kind) {
+    return kind == ExternalKind::Report ? std::u16string(kReportForms)
+                                        : std::u16string(kProcessingForms);
+}
+
+TextNode* typeInfoNode(TextNode& wrapper) {
+    if (!wrapper.isList() || wrapper.children.size() < 4 || !wrapper.children[3].isList() ||
+        wrapper.children[3].children.size() < 2 || !wrapper.children[3].children[1].isList() ||
+        wrapper.children[3].children[1].children.size() < 2 ||
+        !wrapper.children[3].children[1].children[1].isList()) {
+        return nullptr;
+    }
+    return &wrapper.children[3].children[1].children[1];
+}
+
+bool formDescriptorFromElement(const Element& element, std::u16string_view uuid, TextNode* node,
+                               std::u16string* error) {
+    const std::optional<std::u16string> text = decodeElement(element.payload, error);
+    if (!text.has_value()) {
+        return false;
+    }
+    if (!parseDocumentText(*text, node, error)) {
+        return false;
+    }
+    return findDescriptor(*node, uuid) != nullptr;
+}
+
+std::optional<std::u16string> formUuidByName(Document& document, std::u16string_view name,
+                                             std::u16string* error) {
+    TextNode* collection = findCollection(document.wrapper, formCollectionGuid(document.kind));
+    if (collection == nullptr) {
+        setError(error, u"В описателе нет коллекции форм");
+        return std::nullopt;
+    }
+    for (std::size_t i = 2; i < collection->children.size(); ++i) {
+        const std::u16string uuid = collection->children[i].scalar();
+        const Element* element = findElement(document.elements, uuid);
+        if (element == nullptr) {
+            continue;
+        }
+        TextNode node;
+        if (!formDescriptorFromElement(*element, uuid, &node, nullptr)) {
+            continue;
+        }
+        TextNode* descriptor = findDescriptor(node, uuid);
+        if (descriptor != nullptr && sameText(descriptor->children[2].scalar(), name)) {
+            return uuid;
+        }
+    }
+    return std::nullopt;
+}
+
+TextNode formDescriptorNode(std::u16string_view uuid, std::u16string_view name,
+                            std::u16string_view synonym, std::u16string_view comment) {
+    const TextNode usage = listNode({
+        tokenNode(u"2"),
+        listNode({stringNode(u"#"), tokenNode(u"1708fdaa-cbce-4289-b373-07a5a74bee91"),
+                  tokenNode(u"1")}),
+        listNode({stringNode(u"#"), tokenNode(u"1708fdaa-cbce-4289-b373-07a5a74bee91"),
+                  tokenNode(u"2")}),
+    });
+    const TextNode properties = listNode({
+        tokenNode(u"13"),
+        descriptorNode(uuid, name, synonym, comment),
+        tokenNode(u"0"),
+        tokenNode(u"1"),
+        usage,
+    });
+    return listNode({
+        tokenNode(u"1"),
+        listNode({
+            tokenNode(u"1"),
+            listNode({
+                tokenNode(u"0"),
+                properties,
+                listNode({tokenNode(u"0")}),
+            }),
+        }),
+        tokenNode(u"0"),
+    });
+}
+
+std::vector<std::uint8_t> emptyExternalFormPayload(const std::u16string& typeUuid,
+                                                   std::u16string* error) {
+    std::vector<std::uint8_t> payload(std::begin(detail::kEmptyFormPayload),
+                                      std::end(detail::kEmptyFormPayload));
+    const std::string placeholder = detail::kCatalogObjectTypePlaceholder;
+    const std::string replacement = v8::base::toUtf8(typeUuid);
+    if (replacement.size() != placeholder.size()) {
+        setError(error, u"UUID типа объекта имеет неверную длину");
+        return {};
+    }
+    const auto found =
+        std::search(payload.begin(), payload.end(), placeholder.begin(), placeholder.end());
+    if (found == payload.end()) {
+        setError(error, u"В шаблоне пустой формы нет UUID типа объекта");
+        return {};
+    }
+    std::copy(replacement.begin(), replacement.end(), found);
+    return payload;
+}
+
+bool zeroOrEmptyGuid(const TextNode& node) {
+    return node.isEmpty() || sameText(node.scalar(), kZeroGuid);
+}
+
+} // namespace
+
+bool addExternalForm(const std::filesystem::path& path, const ExternalFormDraft& draft,
+                     ExternalFormInfo* result, std::u16string* error) {
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    const std::u16string name = v8::base::trim(draft.name);
+    if (!checkIdentifier(name, u"формы", error)) {
+        return false;
+    }
+    TextNode* collection = findCollection(document.wrapper, formCollectionGuid(document.kind));
+    if (collection == nullptr) {
+        setError(error, u"В описателе нет коллекции форм");
+        return false;
+    }
+    if (formUuidByName(document, name, nullptr).has_value()) {
+        setError(error, u"Форма «" + name + u"» уже есть");
+        return false;
+    }
+    TextNode* typeInfo = typeInfoNode(document.wrapper);
+    if (typeInfo == nullptr || typeInfo->children.size() < 4) {
+        setError(error, u"Не удалось определить тип внешнего объекта для формы");
+        return false;
+    }
+    const std::u16string typeId = typeInfo->children[1].scalar();
+    if (typeId.empty()) {
+        setError(error, u"У внешнего объекта нет UUID типа");
+        return false;
+    }
+    ExternalFormInfo info;
+    info.uuid = v8::base::Guid::generate().toString();
+    info.name = name;
+    info.synonym = draft.synonym;
+    info.comment = draft.comment;
+    const std::vector<std::uint8_t> payload = emptyExternalFormPayload(typeId, error);
+    if (payload.empty()) {
+        return false;
+    }
+    const TextNode descriptor =
+        formDescriptorNode(info.uuid, info.name, info.synonym, info.comment);
+    const std::u16string descriptorText = serializeText1C(descriptor);
+
+    const std::size_t oldCount = collection->children.size() - 2;
+    collection->children.push_back(tokenNode(info.uuid));
+    collection->children[1] = tokenNode(collection->children.size() - 2);
+    if (oldCount == 0 && typeInfo->children.size() > 4 && zeroOrEmptyGuid(typeInfo->children[4])) {
+        typeInfo->children[4] = tokenNode(info.uuid);
+    }
+    document.elements.push_back(Element{info.uuid, textBytes(descriptorText)});
+    document.elements.push_back(Element{info.uuid + u".0", payload});
+    if (!saveDocument(document, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        *result = std::move(info);
+    }
+    return true;
+}
+
+bool updateExternalForm(const std::filesystem::path& path, const ExternalFormUpdate& update,
+                        ExternalFormInfo* result, std::u16string* error) {
+    const std::u16string oldName = v8::base::trim(update.name);
+    if (oldName.empty() || (!update.newName.has_value() && !update.synonym.has_value() &&
+                            !update.comment.has_value())) {
+        setError(error, u"Не указано, что менять у формы");
+        return false;
+    }
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    const std::optional<std::u16string> uuid = formUuidByName(document, oldName, error);
+    if (!uuid.has_value()) {
+        setError(error, u"Форма «" + oldName + u"» не найдена");
+        return false;
+    }
+    const std::u16string newName =
+        update.newName.has_value() ? v8::base::trim(*update.newName) : oldName;
+    if (!checkIdentifier(newName, u"формы", error)) {
+        return false;
+    }
+    if (newName != oldName && formUuidByName(document, newName, nullptr).has_value()) {
+        setError(error, u"Форма «" + newName + u"» уже есть");
+        return false;
+    }
+    Element* element = findElement(document.elements, *uuid);
+    if (element == nullptr) {
+        setError(error, u"В контейнере нет описателя формы " + *uuid);
+        return false;
+    }
+    TextNode node;
+    if (!formDescriptorFromElement(*element, *uuid, &node, error)) {
+        setError(error, u"Не удалось разобрать описатель формы «" + oldName + u"»");
+        return false;
+    }
+    TextNode* descriptor = findDescriptor(node, *uuid);
+    if (descriptor == nullptr) {
+        setError(error, u"Не удалось найти описатель формы «" + oldName + u"»");
+        return false;
+    }
+    descriptor->children[2] = stringNode(newName);
+    if (update.synonym.has_value()) {
+        setSynonym(descriptor->children[3], *update.synonym);
+    }
+    if (update.comment.has_value()) {
+        descriptor->children[4] = stringNode(*update.comment);
+    }
+    element->payload = textBytes(serializeText1C(node));
+    if (!saveDocument(document, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->uuid = *uuid;
+        result->name = newName;
+        result->synonym =
+            update.synonym.has_value() ? *update.synonym : synonymText(descriptor->children[3]);
+        result->comment = descriptor->children[4].scalar();
+    }
+    return true;
+}
+
+bool removeExternalForm(const std::filesystem::path& path, std::u16string_view nameIn,
+                        std::u16string* error) {
+    const std::u16string name = v8::base::trim(nameIn);
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    const std::optional<std::u16string> uuid = formUuidByName(document, name, error);
+    if (!uuid.has_value()) {
+        setError(error, u"Форма «" + name + u"» не найдена");
+        return false;
+    }
+    TextNode* collection = findCollection(document.wrapper, formCollectionGuid(document.kind));
+    if (collection == nullptr) {
+        setError(error, u"В описателе нет коллекции форм");
+        return false;
+    }
+    for (std::size_t i = 2; i < collection->children.size(); ++i) {
+        if (sameText(collection->children[i].scalar(), *uuid)) {
+            collection->children.erase(collection->children.begin() +
+                                       static_cast<std::ptrdiff_t>(i));
+            collection->children[1] = tokenNode(collection->children.size() - 2);
+            break;
+        }
+    }
+    TextNode* typeInfo = typeInfoNode(document.wrapper);
+    if (typeInfo != nullptr && typeInfo->children.size() > 4 &&
+        sameText(typeInfo->children[4].scalar(), *uuid)) {
+        typeInfo->children[4] = tokenNode(kZeroGuid);
+    }
+    document.elements.erase(std::remove_if(document.elements.begin(), document.elements.end(),
+                                           [&](const Element& element) {
+                                               return sameText(element.name, *uuid) ||
+                                                      sameText(element.name, *uuid + u".0");
+                                           }),
+                            document.elements.end());
+    return saveDocument(document, error);
+}
+
+namespace {
+
+std::uint64_t templateKindCode(ExternalTemplateKind kind) {
+    switch (kind) {
+    case ExternalTemplateKind::SpreadsheetDocument:
+        return 0;
+    case ExternalTemplateKind::ActiveDocument:
+        return 2;
+    case ExternalTemplateKind::HTMLDocument:
+        return 3;
+    case ExternalTemplateKind::TextDocument:
+        return 4;
+    case ExternalTemplateKind::GraphicalSchema:
+        return 5;
+    case ExternalTemplateKind::DataCompositionSchema:
+        return 6;
+    }
+    return 0;
+}
+
+std::optional<ExternalTemplateKind> templateKindFromCode(std::int64_t code) {
+    switch (code) {
+    case 0:
+        return ExternalTemplateKind::SpreadsheetDocument;
+    case 2:
+        return ExternalTemplateKind::ActiveDocument;
+    case 3:
+        return ExternalTemplateKind::HTMLDocument;
+    case 4:
+        return ExternalTemplateKind::TextDocument;
+    case 5:
+        return ExternalTemplateKind::GraphicalSchema;
+    case 6:
+        return ExternalTemplateKind::DataCompositionSchema;
+    default:
+        return std::nullopt;
+    }
+}
+
+bool templateDescriptorFromElement(const Element& element, std::u16string_view uuid, TextNode* node,
+                                   std::u16string* error) {
+    const std::optional<std::u16string> text = decodeElement(element.payload, error);
+    if (!text.has_value()) {
+        return false;
+    }
+    if (!parseDocumentText(*text, node, error)) {
+        return false;
+    }
+    return findDescriptor(*node, uuid) != nullptr;
+}
+
+std::optional<std::u16string> templateUuidByName(Document& document, std::u16string_view name,
+                                                 std::u16string* error) {
+    TextNode* collection = findCollection(document.wrapper, kProcessingTemplates);
+    if (collection == nullptr) {
+        setError(error, u"В описателе нет коллекции макетов");
+        return std::nullopt;
+    }
+    for (std::size_t i = 2; i < collection->children.size(); ++i) {
+        const std::u16string uuid = collection->children[i].scalar();
+        const Element* element = findElement(document.elements, uuid);
+        if (element == nullptr) {
+            continue;
+        }
+        TextNode node;
+        if (!templateDescriptorFromElement(*element, uuid, &node, nullptr)) {
+            continue;
+        }
+        TextNode* descriptor = findDescriptor(node, uuid);
+        if (descriptor != nullptr && sameText(descriptor->children[2].scalar(), name)) {
+            return uuid;
+        }
+    }
+    return std::nullopt;
+}
+
+TextNode templateDescriptorNode(std::u16string_view uuid, std::u16string_view name,
+                                std::u16string_view synonym, std::u16string_view comment,
+                                ExternalTemplateKind kind) {
+    return listNode({
+        tokenNode(u"1"),
+        listNode({
+            tokenNode(u"2"),
+            tokenNode(templateKindCode(kind)),
+            descriptorNode(uuid, name, synonym, comment),
+        }),
+        tokenNode(u"0"),
+    });
+}
+
+ExternalTemplateInfo templateInfo(const TextNode& node, const std::u16string& uuid) {
+    ExternalTemplateInfo info;
+    info.uuid = uuid;
+    TextNode* descriptor = findDescriptor(const_cast<TextNode&>(node), uuid);
+    if (descriptor != nullptr) {
+        info.name = descriptor->children[2].scalar();
+        info.synonym = synonymText(descriptor->children[3]);
+        info.comment = descriptor->children[4].scalar();
+    }
+    if (node.isList() && node.children.size() > 1 && node.children[1].isList() &&
+        node.children[1].children.size() > 1) {
+        if (const std::optional<ExternalTemplateKind> kind =
+                templateKindFromCode(node.children[1].children[1].toInteger())) {
+            info.kind = *kind;
+        }
+    }
+    return info;
+}
+
+} // namespace
+
+std::u16string_view externalTemplateKindName(ExternalTemplateKind kind) {
+    switch (kind) {
+    case ExternalTemplateKind::SpreadsheetDocument:
+        return u"SpreadsheetDocument";
+    case ExternalTemplateKind::ActiveDocument:
+        return u"ActiveDocument";
+    case ExternalTemplateKind::HTMLDocument:
+        return u"HTMLDocument";
+    case ExternalTemplateKind::TextDocument:
+        return u"TextDocument";
+    case ExternalTemplateKind::GraphicalSchema:
+        return u"GraphicalSchema";
+    case ExternalTemplateKind::DataCompositionSchema:
+        return u"DataCompositionSchema";
+    }
+    return u"SpreadsheetDocument";
+}
+
+bool addExternalTemplate(const std::filesystem::path& path, const ExternalTemplateDraft& draft,
+                         ExternalTemplateInfo* result, std::u16string* error) {
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    const std::u16string name = v8::base::trim(draft.name);
+    if (!checkIdentifier(name, u"макета", error)) {
+        return false;
+    }
+    TextNode* collection = findCollection(document.wrapper, kProcessingTemplates);
+    if (collection == nullptr) {
+        setError(error, u"В описателе нет коллекции макетов");
+        return false;
+    }
+    if (templateUuidByName(document, name, nullptr).has_value()) {
+        setError(error, u"Макет «" + name + u"» уже есть");
+        return false;
+    }
+    ExternalTemplateInfo info;
+    info.uuid = v8::base::Guid::generate().toString();
+    info.name = name;
+    info.synonym = draft.synonym;
+    info.comment = draft.comment;
+    info.kind = draft.kind;
+    collection->children.push_back(tokenNode(info.uuid));
+    collection->children[1] = tokenNode(collection->children.size() - 2);
+    const TextNode node =
+        templateDescriptorNode(info.uuid, info.name, info.synonym, info.comment, info.kind);
+    document.elements.push_back(Element{info.uuid, textBytes(serializeText1C(node))});
+    if (!draft.body.empty()) {
+        document.elements.push_back(Element{info.uuid + u".0", draft.body});
+    }
+    if (!saveDocument(document, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        *result = std::move(info);
+    }
+    return true;
+}
+
+bool updateExternalTemplate(const std::filesystem::path& path, const ExternalTemplateUpdate& update,
+                            ExternalTemplateInfo* result, std::u16string* error) {
+    const std::u16string oldName = v8::base::trim(update.name);
+    if (oldName.empty() || (!update.newName.has_value() && !update.synonym.has_value() &&
+                            !update.comment.has_value() && update.body.empty())) {
+        setError(error, u"Не указано, что менять у макета");
+        return false;
+    }
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    const std::optional<std::u16string> uuid = templateUuidByName(document, oldName, error);
+    if (!uuid.has_value()) {
+        setError(error, u"Макет «" + oldName + u"» не найден");
+        return false;
+    }
+    const std::u16string newName =
+        update.newName.has_value() ? v8::base::trim(*update.newName) : oldName;
+    if (!checkIdentifier(newName, u"макета", error)) {
+        return false;
+    }
+    if (newName != oldName && templateUuidByName(document, newName, nullptr).has_value()) {
+        setError(error, u"Макет «" + newName + u"» уже есть");
+        return false;
+    }
+    Element* element = findElement(document.elements, *uuid);
+    if (element == nullptr) {
+        setError(error, u"В контейнере нет описателя макета " + *uuid);
+        return false;
+    }
+    TextNode node;
+    if (!templateDescriptorFromElement(*element, *uuid, &node, error)) {
+        setError(error, u"Не удалось разобрать описатель макета «" + oldName + u"»");
+        return false;
+    }
+    TextNode* descriptor = findDescriptor(node, *uuid);
+    if (descriptor == nullptr) {
+        setError(error, u"Не удалось найти описатель макета «" + oldName + u"»");
+        return false;
+    }
+    descriptor->children[2] = stringNode(newName);
+    if (update.synonym.has_value()) {
+        setSynonym(descriptor->children[3], *update.synonym);
+    }
+    if (update.comment.has_value()) {
+        descriptor->children[4] = stringNode(*update.comment);
+    }
+    element->payload = textBytes(serializeText1C(node));
+    if (!update.body.empty()) {
+        Element* body = findElement(document.elements, *uuid + u".0");
+        if (body != nullptr) {
+            body->payload = update.body;
+        } else {
+            document.elements.push_back(Element{*uuid + u".0", update.body});
+        }
+    }
+    if (!saveDocument(document, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        *result = templateInfo(node, *uuid);
+        result->name = newName;
+        result->synonym =
+            update.synonym.has_value() ? *update.synonym : synonymText(descriptor->children[3]);
+        result->comment = descriptor->children[4].scalar();
+    }
+    return true;
+}
+
+bool removeExternalTemplate(const std::filesystem::path& path, std::u16string_view nameIn,
+                            std::u16string* error) {
+    const std::u16string name = v8::base::trim(nameIn);
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    const std::optional<std::u16string> uuid = templateUuidByName(document, name, error);
+    if (!uuid.has_value()) {
+        setError(error, u"Макет «" + name + u"» не найден");
+        return false;
+    }
+    TextNode* collection = findCollection(document.wrapper, kProcessingTemplates);
+    if (collection == nullptr) {
+        setError(error, u"В описателе нет коллекции макетов");
+        return false;
+    }
+    for (std::size_t i = 2; i < collection->children.size(); ++i) {
+        if (sameText(collection->children[i].scalar(), *uuid)) {
+            collection->children.erase(collection->children.begin() +
+                                       static_cast<std::ptrdiff_t>(i));
+            collection->children[1] = tokenNode(collection->children.size() - 2);
+            break;
+        }
+    }
+    document.elements.erase(std::remove_if(document.elements.begin(), document.elements.end(),
+                                           [&](const Element& element) {
+                                               return sameText(element.name, *uuid) ||
+                                                      sameText(element.name, *uuid + u".0");
+                                           }),
+                            document.elements.end());
+    return saveDocument(document, error);
+}
+
+bool readExternalModule(const std::filesystem::path& path, std::u16string* text, bool* present,
+                        std::u16string* error) {
+    const std::unique_ptr<Reader> reader = Reader::open(path, error);
+    if (reader == nullptr) {
+        return false;
+    }
+    const Configuration& configuration = reader->configuration();
+    if (configuration.kind != ConfigurationKind::ExternalProcessing &&
+        configuration.kind != ConfigurationKind::ExternalReport) {
+        setError(error, u"Файл не является внешней обработкой или внешним отчётом");
+        return false;
+    }
+    if (configuration.categories.empty() || configuration.categories[0].objects.empty()) {
+        setError(error, u"Во внешнем объекте нет корневого описателя");
+        return false;
+    }
+    const Object& object = configuration.categories[0].objects[0];
+    const std::vector<ObjectModule> modules = reader->objectModules(object);
+    if (text != nullptr) {
+        text->clear();
+    }
+    if (present != nullptr) {
+        *present = false;
+    }
+    if (modules.empty()) {
+        return true;
+    }
+    if (text != nullptr) {
+        *text = modules.front().text;
+    }
+    if (present != nullptr) {
+        *present = modules.front().present;
+    }
+    return true;
+}
+
+bool writeExternalModule(const std::filesystem::path& path, std::u16string_view text,
+                         std::u16string* error) {
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    if (!document.format15) {
+        setError(error, u"Запись внешних объектов в контейнере 1.6 пока не поддерживается");
+        return false;
+    }
+    const std::u16string moduleName = document.objectUuid + u".0";
+    std::vector<std::uint8_t> info = textBytes(kModuleInfoDefault);
+    Element* existing = findElement(document.elements, moduleName);
+    if (existing != nullptr && storage::Container::looksLikeContainer(existing->payload)) {
+        std::vector<std::uint8_t> bytes = existing->payload;
+        const std::unique_ptr<storage::Container> nested =
+            storage::Container::fromBytes(std::move(bytes), nullptr);
+        if (nested != nullptr) {
+            const storage::ContainerElement* infoElement = nested->find(kModuleInfoElement);
+            if (infoElement != nullptr) {
+                std::vector<std::uint8_t> readInfo;
+                if (nested->readPayload(*infoElement, readInfo, nullptr, nullptr) ||
+                    nested->readData(*infoElement, readInfo, nullptr)) {
+                    if (!readInfo.empty()) {
+                        info = std::move(readInfo);
+                    }
+                }
+            }
+        }
+    }
+    std::vector<storage::ContainerWriteElement> nestedElements;
+    nestedElements.push_back(
+        storage::ContainerWriteElement{std::u16string(kModuleInfoElement), info, false});
+    nestedElements.push_back(
+        storage::ContainerWriteElement{std::u16string(kModuleTextElement), textBytes(text), false});
+    std::u16string moduleError;
+    const std::vector<std::uint8_t> moduleBytes =
+        storage::buildContainer(storage::ContainerFormat::Format15, nestedElements, &moduleError);
+    if (moduleBytes.empty()) {
+        setError(error, u"Не удалось собрать контейнер модуля: " + moduleError);
+        return false;
+    }
+    if (existing != nullptr) {
+        existing->payload = moduleBytes;
+    } else {
+        document.elements.push_back(Element{moduleName, moduleBytes});
+    }
+    return saveDocument(document, error);
+}
+
+} // namespace v8::metadata::cf

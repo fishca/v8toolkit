@@ -18,11 +18,11 @@ using v8::metadata::AttributeKind;
 CatalogAttributeDialog::CatalogAttributeDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(QStringLiteral("Реквизит справочника"));
     auto* layout = new QVBoxLayout(this);
-    auto* form = new QFormLayout();
+    form_ = new QFormLayout();
 
     name_ = new QLineEdit(this);
     name_->setPlaceholderText(QStringLiteral("Например, Артикул"));
-    form->addRow(QStringLiteral("Имя"), name_);
+    form_->addRow(QStringLiteral("Имя"), name_);
 
     kind_ = new QComboBox(this);
     kind_->addItem(QStringLiteral("Строка"), static_cast<int>(AttributeKind::String));
@@ -30,45 +30,45 @@ CatalogAttributeDialog::CatalogAttributeDialog(QWidget* parent) : QDialog(parent
     kind_->addItem(QStringLiteral("Дата"), static_cast<int>(AttributeKind::Date));
     kind_->addItem(QStringLiteral("Булево"), static_cast<int>(AttributeKind::Boolean));
     kind_->addItem(QStringLiteral("Ссылка"), static_cast<int>(AttributeKind::Reference));
-    form->addRow(QStringLiteral("Тип"), kind_);
+    form_->addRow(QStringLiteral("Тип"), kind_);
 
     target_ = new QComboBox(this);
     target_->setEnabled(false);
-    form->addRow(QStringLiteral("Справочник"), target_);
+    form_->addRow(QStringLiteral("Справочник"), target_);
 
     length_ = new QSpinBox(this);
     length_->setRange(1, 1024);
     length_->setValue(20);
-    form->addRow(QStringLiteral("Длина строки"), length_);
+    form_->addRow(QStringLiteral("Длина строки"), length_);
 
     digits_ = new QSpinBox(this);
     digits_->setRange(1, 38);
     digits_->setValue(10);
-    form->addRow(QStringLiteral("Всего цифр"), digits_);
+    form_->addRow(QStringLiteral("Всего цифр"), digits_);
 
     fraction_ = new QSpinBox(this);
     fraction_->setRange(0, 37);
     fraction_->setValue(2);
-    form->addRow(QStringLiteral("Дробная часть"), fraction_);
+    form_->addRow(QStringLiteral("Дробная часть"), fraction_);
 
     synonym_ = new QLineEdit(this);
     synonym_->setPlaceholderText(QStringLiteral("Как реквизит называется в интерфейсе"));
-    form->addRow(QStringLiteral("Синоним"), synonym_);
+    form_->addRow(QStringLiteral("Синоним"), synonym_);
 
     comment_ = new QPlainTextEdit(this);
     comment_->setFixedHeight(56);
-    form->addRow(QStringLiteral("Комментарий"), comment_);
+    form_->addRow(QStringLiteral("Комментарий"), comment_);
 
-    layout->addLayout(form);
-    auto* hint = v8::shell::label(
+    layout->addLayout(form_);
+    hint_ = v8::shell::label(
         QStringLiteral("Реквизит меняет таблицу справочника, поэтому правка пишется в "
                        "неприменённую конфигурацию. Нажмите «Обновить БД» — конфигуратор "
                        "применит её сам, без установленной 1С."),
         v8::shell::LabelRole::Hint, this);
-    hint->setObjectName(QStringLiteral("contentHint"));
-    hint->setWordWrap(true);
-    hint->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    layout->addWidget(hint);
+    hint_->setObjectName(QStringLiteral("contentHint"));
+    hint_->setWordWrap(true);
+    hint_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(hint_);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Записать"));
@@ -100,6 +100,18 @@ void CatalogAttributeDialog::setReferenceTargets(const QStringList& names) {
     if (!current.isEmpty()) {
         target_->setCurrentText(current);
     }
+}
+
+void CatalogAttributeDialog::setExternalObjectMode(const QString& kindTitle) {
+    setWindowTitle(QStringLiteral("Реквизит: %1").arg(kindTitle));
+    const int reference = kind_->findData(static_cast<int>(AttributeKind::Reference));
+    if (reference >= 0) {
+        kind_->removeItem(reference);
+    }
+    form_->setRowVisible(target_, false);
+    hint_->setText(QStringLiteral("Реквизит внешнего объекта пишется прямо в файл "
+                                  ".epf/.erf без преобразования конфигурации."));
+    updateTypeFields();
 }
 
 void CatalogAttributeDialog::setExisting(const QString& name, AttributeKind kind, int length,

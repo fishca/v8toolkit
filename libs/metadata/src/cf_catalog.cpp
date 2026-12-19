@@ -115,6 +115,9 @@ const TableGuidDefinition kSectionTableGuids[] = {
     // элемент ТЧ так же, как у документов, но своей таблицей — `c339c860`.
     // Замер: отчёт «НаличиеСчетовФактур» УТ 11.5.22, ТЧ «ДополнительныеПоля»
     // (`{0,{11,…}},"1",{c339c860…,2,…}`, ADR-0229).
+    {u"7e7123e0-29e2-11d6-a3c7-0050bae0a776", SectionKind::Attributes},
+    {u"a3b368c0-29e2-11d6-a3c7-0050bae0a776", SectionKind::Forms},
+    {u"b077d780-29e2-11d6-a3c7-0050bae0a776", SectionKind::TabularSections},
     {u"c339c860-29e2-11d6-a3c7-0050bae0a776", SectionKind::TabularAttributes},
 
     // Documents (format 1.6).
