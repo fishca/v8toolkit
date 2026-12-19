@@ -1936,6 +1936,11 @@ QString externalObjectDefaultName(const QString& path, bool report) {
     return name;
 }
 
+bool isExternalConfiguration(const v8::metadata::cf::Configuration& configuration) {
+    return configuration.kind == v8::metadata::cf::ConfigurationKind::ExternalProcessing ||
+           configuration.kind == v8::metadata::cf::ConfigurationKind::ExternalReport;
+}
+
 } // namespace
 
 bool MainWindow::newExternalObject(bool report) {
@@ -3013,6 +3018,52 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         return;
     }
 
+    // Реквизит табличной части внешнего объекта.  Ветки ниже разбирают
+    // реквизит как объектный или справочный, поэтому внешний узел нужно
+    // отличить до них — иначе меню добавления реквизита ТЧ не появляется.
+    if (kind == static_cast<int>(TreeNodeKind::Attribute) && cfReader_ != nullptr) {
+        const QVariant categoryData = item->data(0, CategoryIndexRole);
+        const QVariant objectData = item->data(0, ObjectIndexRole);
+        const QVariant sectionData = item->data(0, SectionIndexRole);
+        const QVariant entryData = item->data(0, EntryIndexRole);
+        if (categoryData.isValid() && objectData.isValid() && sectionData.isValid() &&
+            entryData.isValid()) {
+            v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+            const int categoryIndex = categoryData.toInt();
+            const int objectIndex = objectData.toInt();
+            if (isExternalConfiguration(configuration) && categoryIndex >= 0 &&
+                categoryIndex < static_cast<int>(configuration.categories.size()) &&
+                objectIndex >= 0 &&
+                objectIndex < static_cast<int>(
+                                  configuration.categories[categoryIndex].objects.size())) {
+                v8::metadata::cf::Object& object =
+                    configuration.categories[categoryIndex].objects[objectIndex];
+                const int sectionIndex = sectionData.toInt();
+                if (sectionIndex >= 0 &&
+                    sectionIndex < static_cast<int>(object.sections.size()) &&
+                    object.sections[sectionIndex].kind ==
+                        v8::metadata::cf::SectionKind::TabularSections) {
+                    const int entryIndex = entryData.toInt();
+                    if (entryIndex >= 0 &&
+                        entryIndex < static_cast<int>(
+                                         object.sections[sectionIndex].entries.size()) &&
+                        !item->data(0, ChildEntryIndexRole).isValid()) {
+                        QMenu menu(this);
+                        QAction* add = menu.addAction(
+                            QStringLiteral("Добавить реквизит ТЧ…"));
+                        connect(add, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex, entryIndex] {
+                                    addExternalTabularAttribute(
+                                        categoryIndex, objectIndex, entryIndex, true);
+                                });
+                        menu.exec(tree_->viewport()->mapToGlobal(anchor));
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
     if (kind == static_cast<int>(TreeNodeKind::Attribute)) {
         // Форма и макет открываются своим действием, как в конфигураторе 1С:
         // двойной клик тоже работает, но пункт меню делает это очевидным.
@@ -3054,6 +3105,16 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
             // ADR-0165).  Поля формы документа пока не редактируются — как и у
             // формы плана.
             const int formIndex = entryData.toInt();
+            if (section.kind == v8::metadata::cf::SectionKind::Forms &&
+                isExternalConfiguration(configuration) && formIndex >= 0 &&
+                formIndex < static_cast<int>(section.entries.size())) {
+                const QString formName = toQString(section.entries[formIndex].name);
+                menu.addSeparator();
+                QAction* addAttribute =
+                    menu.addAction(QStringLiteral("Добавить реквизит формы…"));
+                connect(addAttribute, &QAction::triggered, this,
+                        [this, formName] { addExternalFormAttribute(formName); });
+            }
             if (section.kind == v8::metadata::cf::SectionKind::Forms && formIndex >= 0 &&
                 formIndex < static_cast<int>(section.entries.size()) &&
                 (object.typeTitle == u"Документ" || object.typeTitle == u"План обмена")) {
@@ -3933,6 +3994,10 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         QAction* addForm = menu.addAction(QStringLiteral("Создать форму в файле…"));
         connect(addForm, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
             addExternalForm(categoryIndex, objectIndex, true);
+        });
+        QAction* addTemplate = menu.addAction(QStringLiteral("Добавить макет…"));
+        connect(addTemplate, &QAction::triggered, this, [this, categoryIndex, objectIndex] {
+            addExternalTemplateFromTree(categoryIndex, objectIndex);
         });
         if (!modules.empty()) {
             menu.addSeparator();
@@ -5195,6 +5260,10 @@ void MainWindow::addObjectTemplateFromTree(int categoryIndex, int objectIndex) {
     if (!v8::metadata::isTemplateOwnerKind(object.typeTitle)) {
         return;
     }
+    if (isExternalConfiguration(configuration)) {
+        addExternalTemplateFromTree(categoryIndex, objectIndex);
+        return;
+    }
     TemplateDialog dialog(this);
     if (dialog.exec() != QDialog::Accepted) {
         return;
@@ -5284,6 +5353,29 @@ void MainWindow::addObjectTemplateFromTree(int categoryIndex, int objectIndex) {
 
 void MainWindow::deleteObjectTemplateFromTree(const QString& kind, const QString& objectName,
                                               const QString& templateName) {
+    if (cfReader_ != nullptr && isExternalConfiguration(cfReader_->configuration())) {
+        if (QMessageBox::question(
+                this, QStringLiteral("Удалить макет"),
+                QStringLiteral("Удалить макет «%1» у объекта «%2» из файла .epf/.erf?")
+                    .arg(templateName, objectName)) != QMessageBox::Yes) {
+            return;
+        }
+        const std::filesystem::path path(cfPath_.toStdU16String());
+        cfReader_.reset();
+        std::u16string failure;
+        const bool removed = v8::metadata::cf::removeExternalTemplate(
+            path, templateName.toStdU16String(), &failure);
+        reloadConfigurationSilently();
+        if (!removed) {
+            appendOutput(toQString(failure));
+            QMessageBox::warning(this, QStringLiteral("Удалить макет"), toQString(failure));
+            return;
+        }
+        appendOutput(
+            QStringLiteral("Макет «%1» удалён у объекта «%2»").arg(templateName, objectName));
+        statusBar()->showMessage(QStringLiteral("Макет удалён из файла"));
+        return;
+    }
     if (QMessageBox::question(
             this, QStringLiteral("Удалить макет"),
             QStringLiteral("Удалить макет «%1» у объекта «%2»?\n\n"
@@ -7406,6 +7498,7 @@ void MainWindow::openCfEntry(QTreeWidgetItem* item) {
             ref.kind = object.typeTitle;
             ref.ownerName = object.name;
             ref.name = entry.name;
+            ref.external = isExternalConfiguration(configuration);
         }
         openTemplateTab(title, key, payload, ref);
     }
@@ -7932,6 +8025,7 @@ bool MainWindow::openContentByName(const QString& objectQuery, const QString& en
             ref.kind = object->typeTitle;
             ref.ownerName = object->name;
             ref.name = entry->name;
+            ref.external = isExternalConfiguration(cfReader_->configuration());
         }
         openTemplateTab(title, key, payload, ref);
     }
@@ -10955,6 +11049,10 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
     if (objectInfo != nullptr) {
         view->setObjectInfo(*objectInfo);
     }
+    if (cfReader_ != nullptr && isExternalConfiguration(cfReader_->configuration()) &&
+        !formName.isEmpty()) {
+        view->setAddAttributeHandler([this, formName] { addExternalFormAttribute(formName); });
+    }
     view->setStyleNames(styleNames_);
     // Пиктограммы команд — растром из payload общих картинок базы (ADR-0136).
     view->setPictureResolver([this](const std::u16string& reference) {
@@ -11055,14 +11153,19 @@ void MainWindow::openTemplateTab(const QString& title, const QString& elementNam
         statusBar()->showMessage(QStringLiteral("Открыт: ") + title);
         return;
     }
-    // Правка в базу возможна только у файловой базы: `.cf`/`.cfe` не пишутся
-    // (ADR-0008 п.2), а у общего макета и макета объекта тело лежит в `CONFIG`.
+    // У файловой базы тело лежит в CONFIG/CONFIGSAVE; у внешнего объекта
+    // макет лежит отдельным элементом контейнера и пишется в .epf/.erf.
+    // `.cf`/`.cfe` по-прежнему только читаются (ADR-0008 п.2).
     const std::filesystem::path database =
         CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
-    const bool editable = ref.valid() && !database.empty();
+    const bool editable = ref.valid() && (ref.external || !database.empty());
     const bool isMxl = v8::mxl::looksLikeMxl(payload);
 
-    if (editable && (isMxl || payload.empty())) {
+    // У внешнего объекта пустое тело не говорит о виде макета: текстовый
+    // документ без тела — не табличный. В редактор MXL открываем только
+    // распознанный MXL; созданный из конфигуратора табличный документ имеет
+    // непустой платформенный заголовок.
+    if (editable && (isMxl || (!ref.external && payload.empty()))) {
         auto* editor = new v8::mxledit::MxlEditor(tabs_);
         if (!payload.empty()) {
             QString error;
@@ -11092,7 +11195,7 @@ void MainWindow::openTemplateTab(const QString& title, const QString& elementNam
         });
         addMxlEditorTab(editor, elementName);
         statusBar()->showMessage(
-            QStringLiteral("Открыт на правку макет из базы: %1").arg(title));
+            QStringLiteral("Открыт на правку макет: %1").arg(title));
         return;
     }
 
@@ -11172,8 +11275,7 @@ bool MainWindow::saveBaseTemplate(v8::mxledit::MxlEditor* editor, bool interacti
         }
         QMessageBox::warning(
             this, QStringLiteral("Макет не записан"),
-            QStringLiteral("Документ не прошёл проверку целостности, поэтому в базу не "
-                           "записан:\n\n%1")
+            QStringLiteral("Документ не прошёл проверку целостности, поэтому не записан:\n\n%1")
                 .arg(details));
         return false;
     }
@@ -11185,7 +11287,7 @@ bool MainWindow::saveBaseTemplate(v8::mxledit::MxlEditor* editor, bool interacti
         appendOutput(toQString(failure));
         QMessageBox::warning(this, QStringLiteral("Макет не записан"),
                              QStringLiteral("Написанный макет не читается обратно так же, как "
-                                            "открыт: запись в базу отменена."));
+                                            "открыт: запись отменена."));
         return false;
     }
 
@@ -11193,27 +11295,62 @@ bool MainWindow::saveBaseTemplate(v8::mxledit::MxlEditor* editor, bool interacti
         const QString ownerText =
             ref.common ? QStringLiteral("Общий макет")
                        : QStringLiteral("%1.%2").arg(toQString(ref.kind), toQString(ref.ownerName));
-        QMessageBox box(
-            QMessageBox::Question, QStringLiteral("Записать макет в базу"),
-            QStringLiteral("Макет «%1» будет записан в базу %2.\n\n"
+        const QString target = ref.external
+                                   ? QStringLiteral("файл %1").arg(QFileInfo(cfPath_).fileName())
+                                   : QStringLiteral("базу %1").arg(QFileInfo(cfPath_).fileName());
+        QString confirmation =
+            QStringLiteral("Макет «%1» будет записан в %2.\n\n"
                            "Владелец: %3\n"
                            "Размер: %4 × %5\n"
-                           "Областей: %6, объединений: %7\n\n"
-                           "Перед записью создаётся резервная копия файла базы.")
-                .arg(toQString(ref.name), QFileInfo(cfPath_).fileName(), ownerText)
+                           "Областей: %6, объединений: %7")
+                .arg(toQString(ref.name), target, ownerText)
                 .arg(document.rowCount())
                 .arg(document.maxColumn() + 1)
                 .arg(static_cast<qulonglong>(document.namedAreas.size()))
-                .arg(static_cast<qulonglong>(document.merges.size())),
-            QMessageBox::NoButton, this);
-        QAbstractButton* write = box.addButton(QStringLiteral("Записать в базу"),
-                                               QMessageBox::AcceptRole);
+                .arg(static_cast<qulonglong>(document.merges.size()));
+        if (!ref.external) {
+            confirmation += QStringLiteral("\n\nПеред записью создаётся резервная копия файла базы.");
+        }
+        QMessageBox box(QMessageBox::Question,
+                        ref.external ? QStringLiteral("Записать макет в файл")
+                                     : QStringLiteral("Записать макет в базу"),
+                        confirmation, QMessageBox::NoButton, this);
+        QAbstractButton* write =
+            box.addButton(ref.external ? QStringLiteral("Записать в файл")
+                                       : QStringLiteral("Записать в базу"),
+                          QMessageBox::AcceptRole);
         box.addButton(QMessageBox::Cancel);
         box.setDefaultButton(qobject_cast<QPushButton*>(write));
         box.exec();
         if (box.clickedButton() != write) {
             return false;
         }
+    }
+
+    if (ref.external) {
+        // Reader держит файл открытым, а updateExternalTemplate заменяет его
+        // целиком: освобождаем чтение до записи и перечитываем после неё.
+        cfReader_.reset();
+        QGuiApplication::setOverrideCursor(Qt::WaitCursor);
+        v8::metadata::cf::ExternalTemplateUpdate update;
+        update.name = ref.name;
+        update.body = bytes;
+        const bool written = v8::metadata::cf::updateExternalTemplate(
+            std::filesystem::path(cfPath_.toStdU16String()), update, nullptr, &failure);
+        QGuiApplication::restoreOverrideCursor();
+        reloadConfigurationSilently();
+        if (!written) {
+            appendOutput(toQString(failure));
+            QMessageBox::warning(this, QStringLiteral("Макет не записан"), toQString(failure));
+            return false;
+        }
+        editor->markSavedBytes(std::move(bytes));
+        appendOutput(QStringLiteral("Макет «%1» записан в файл %2 (областей: %3).")
+                         .arg(toQString(ref.name), QFileInfo(cfPath_).fileName())
+                         .arg(static_cast<qulonglong>(document.namedAreas.size())));
+        statusBar()->showMessage(
+            QStringLiteral("Макет «%1» записан в файл").arg(toQString(ref.name)), 6000);
+        return true;
     }
 
     const std::filesystem::path database =
@@ -12232,6 +12369,220 @@ bool MainWindow::addExternalForm(int categoryIndex, int objectIndex, bool intera
                      .arg(toQString(result.name), toQString(result.uuid)));
     statusBar()->showMessage(QStringLiteral("Форма записана в файл"));
     return true;
+}
+
+bool MainWindow::addExternalTabularAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                              bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (!isExternalConfiguration(configuration) || categoryIndex < 0 ||
+        categoryIndex >= static_cast<int>(configuration.categories.size()) ||
+        objectIndex < 0 ||
+        objectIndex >= static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Object& object =
+        configuration.categories[categoryIndex].objects[objectIndex];
+    const v8::metadata::cf::Section* tabular =
+        object.section(v8::metadata::cf::SectionKind::TabularSections);
+    if (tabular == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(tabular->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& selected = tabular->entries[entryIndex];
+    const QString tabularName = toQString(selected.name);
+    const QString kindTitle =
+        toQString(std::u16string(v8::metadata::cf::externalKindTitle(
+            configuration.kind == v8::metadata::cf::ConfigurationKind::ExternalReport
+                ? v8::metadata::cf::ExternalKind::Report
+                : v8::metadata::cf::ExternalKind::DataProcessor)));
+    CatalogAttributeDialog dialog(this);
+    dialog.setExternalTabularAttributeMode(kindTitle, tabularName);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    const std::optional<v8::metadata::cf::ExternalValueKind> kind =
+        externalValueKind(dialog.kind());
+    if (!kind.has_value()) {
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит табличной части"),
+                                 QStringLiteral("Этот тип реквизита не поддерживается."));
+        }
+        return false;
+    }
+    v8::metadata::cf::ExternalTabularAttributeDraft draft;
+    draft.tabular = selected.name;
+    draft.name = dialog.name().toStdU16String();
+    draft.synonym = dialog.synonym().toStdU16String();
+    draft.comment = dialog.comment().toStdU16String();
+    draft.kind = *kind;
+    draft.length = static_cast<std::uint32_t>(dialog.length());
+    draft.digits = static_cast<std::uint32_t>(dialog.digits());
+    draft.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::cf::ExternalAttributeInfo result;
+    const bool written =
+        v8::metadata::cf::addExternalTabularAttribute(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит ТЧ не записан"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    appendOutput(QStringLiteral("Реквизит табличной части добавлен: %1 — %2")
+                     .arg(toQString(result.name), toQString(result.typeText)));
+    statusBar()->showMessage(QStringLiteral("Реквизит табличной части записан в файл"));
+    return true;
+}
+
+bool MainWindow::addExternalFormAttribute(const QString& formName) {
+    if (cfReader_ == nullptr || formName.isEmpty()) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (!isExternalConfiguration(configuration)) {
+        return false;
+    }
+    CatalogAttributeDialog dialog(this);
+    dialog.setExternalFormAttributeMode(formName);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    const std::optional<v8::metadata::cf::ExternalValueKind> kind =
+        externalValueKind(dialog.kind());
+    if (!kind.has_value()) {
+        QMessageBox::warning(this, QStringLiteral("Реквизит формы"),
+                             QStringLiteral("Этот тип реквизита не поддерживается."));
+        return false;
+    }
+    v8::metadata::cf::ExternalFormAttributeDraft draft;
+    draft.form = formName.toStdU16String();
+    draft.name = dialog.name().toStdU16String();
+    draft.synonym = dialog.synonym().toStdU16String();
+    draft.kind = *kind;
+    draft.length = static_cast<std::uint32_t>(dialog.length());
+    draft.digits = static_cast<std::uint32_t>(dialog.digits());
+    draft.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::cf::ExternalFormAttributeInfo result;
+    const bool written =
+        v8::metadata::cf::addExternalFormAttribute(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        QMessageBox::warning(this, QStringLiteral("Реквизит формы не записан"),
+                             toQString(failure));
+        return false;
+    }
+    // Открытая вкладка формы остаётся жить в contentTabs_: перечитываем её
+    // payload и снова применяем модель, чтобы строка появилась в «Реквизитах».
+    refreshOpenFormView(result.formUuid, formName, QString());
+    appendOutput(QStringLiteral("Реквизит формы добавлен: %1 — %2")
+                     .arg(toQString(result.name), toQString(result.typeText)));
+    statusBar()->showMessage(QStringLiteral("Реквизит формы записан в файл"));
+    return true;
+}
+
+void MainWindow::addExternalTemplateFromTree(int categoryIndex, int objectIndex) {
+    if (cfReader_ == nullptr) {
+        return;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (!isExternalConfiguration(configuration) || categoryIndex < 0 ||
+        categoryIndex >= static_cast<int>(configuration.categories.size()) ||
+        objectIndex < 0 ||
+        objectIndex >= static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+        return;
+    }
+    const v8::metadata::cf::Object& object =
+        configuration.categories[categoryIndex].objects[objectIndex];
+    if (!v8::metadata::isTemplateOwnerKind(object.typeTitle)) {
+        return;
+    }
+    const std::u16string ownerKind = object.typeTitle;
+    const std::u16string ownerName = object.name;
+
+    TemplateDialog dialog(this);
+    dialog.setExternalObjectMode();
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const TemplateForm form = dialog.form();
+    if (form.name.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Новый макет"),
+                             QStringLiteral("Укажите имя макета"));
+        return;
+    }
+    v8::metadata::cf::ExternalTemplateKind kind;
+    if (form.type == QStringLiteral("SpreadsheetDocument")) {
+        kind = v8::metadata::cf::ExternalTemplateKind::SpreadsheetDocument;
+    } else if (form.type == QStringLiteral("TextDocument")) {
+        kind = v8::metadata::cf::ExternalTemplateKind::TextDocument;
+    } else if (form.type == QStringLiteral("DataCompositionSchema")) {
+        kind = v8::metadata::cf::ExternalTemplateKind::DataCompositionSchema;
+    } else {
+        QMessageBox::warning(this, QStringLiteral("Новый макет"),
+                             QStringLiteral("Этот вид макета не поддерживается для "
+                                            "внешнего объекта."));
+        return;
+    }
+    std::vector<std::uint8_t> body;
+    if (kind == v8::metadata::cf::ExternalTemplateKind::SpreadsheetDocument) {
+        v8::mxl::EditSession session;
+        std::u16string creationError;
+        if (!v8::mxl::EditSession::createEmpty(0, 0, &session, &creationError) ||
+            !session.toBytes(&body, &creationError)) {
+            appendOutput(toQString(creationError));
+            QMessageBox::warning(this, QStringLiteral("Новый макет"),
+                                 toQString(creationError));
+            return;
+        }
+    }
+    v8::metadata::cf::ExternalTemplateDraft draft;
+    draft.name = form.name.toStdU16String();
+    draft.synonym = form.synonym.toStdU16String();
+    draft.comment = form.comment.toStdU16String();
+    draft.kind = kind;
+    draft.body = body;
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::cf::ExternalTemplateInfo result;
+    const bool written =
+        v8::metadata::cf::addExternalTemplate(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        QMessageBox::warning(this, QStringLiteral("Новый макет"), toQString(failure));
+        return;
+    }
+    appendOutput(QStringLiteral("Создан макет %1.%2 «%3» (%4).")
+                     .arg(toQString(ownerKind), toQString(ownerName), toQString(result.name),
+                          form.type));
+    if (kind != v8::metadata::cf::ExternalTemplateKind::SpreadsheetDocument) {
+        statusBar()->showMessage(
+            QStringLiteral("Макет «%1» создан: тело типа %2 правится вне конфигуратора")
+                .arg(toQString(result.name), form.type),
+            6000);
+        return;
+    }
+    BaseTemplateRef ref;
+    ref.kind = ownerKind;
+    ref.ownerName = ownerName;
+    ref.name = result.name;
+    ref.external = true;
+    const QString title = toQString(result.name);
+    const QString elementName = toQString(v8::metadata::cf::referencePayloadName(result.uuid));
+    openTemplateTab(title, elementName, body, ref);
 }
 
 bool MainWindow::addCatalogAttribute(int categoryIndex, int objectIndex, bool interactive) {

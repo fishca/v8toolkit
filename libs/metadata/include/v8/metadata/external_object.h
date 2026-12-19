@@ -122,6 +122,30 @@ struct ExternalFormUpdate {
     std::optional<std::u16string> comment;
 };
 
+/// A form attribute of an external object.  The binary form stores the
+/// attribute number, name, title and type; this is the editable subset.
+struct ExternalFormAttributeDraft {
+    std::u16string form;
+    std::u16string name;
+    std::u16string synonym;
+    ExternalValueKind kind = ExternalValueKind::String;
+    std::uint32_t length = 20;
+    std::uint32_t digits = 10;
+    std::uint32_t fraction = 2;
+};
+
+struct ExternalFormAttributeInfo {
+    std::u16string formUuid;
+    std::uint32_t id = 0;
+    std::u16string name;
+    std::u16string synonym;
+    ExternalValueKind kind = ExternalValueKind::String;
+    std::uint32_t length = 20;
+    std::uint32_t digits = 10;
+    std::uint32_t fraction = 2;
+    std::u16string typeText;
+};
+
 struct ExternalObjectInfo {
     ExternalKind kind = ExternalKind::DataProcessor;
     std::u16string rootUuid;   ///< wrapper descriptor named by `root`
@@ -200,6 +224,13 @@ bool updateExternalForm(const std::filesystem::path& path, const ExternalFormUpd
                         ExternalFormInfo* result = nullptr, std::u16string* error = nullptr);
 bool removeExternalForm(const std::filesystem::path& path, std::u16string_view name,
                         std::u16string* error = nullptr);
+/// Adds a form attribute of a primitive type to a managed form.  The form is
+/// addressed by name; the attribute gets the next free numeric identifier and
+/// is inserted into the binary form before its trailing service collections.
+bool addExternalFormAttribute(const std::filesystem::path& path,
+                              const ExternalFormAttributeDraft& draft,
+                              ExternalFormAttributeInfo* result = nullptr,
+                              std::u16string* error = nullptr);
 
 /// Template types of an external object.  The numeric codes are the platform
 /// values of the descriptor (`0` — spreadsheet document, `6` — data

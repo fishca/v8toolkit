@@ -4,6 +4,7 @@
 #include <QString>
 
 class QComboBox;
+class QLabel;
 class QLineEdit;
 
 /// Поля диалога нового макета: имя, синоним, комментарий и тип платформы.
@@ -25,10 +26,14 @@ public:
 
     void setValues(const TemplateForm& form);
     TemplateForm form() const;
+    /// Внешний объект не умеет хранить двоичные данные макетом: этот пункт
+    /// списка типов убирается.  Остальные типы пишутся в .epf/.erf как есть.
+    void setExternalObjectMode();
 
 private:
     QLineEdit* name_ = nullptr;
     QLineEdit* synonym_ = nullptr;
     QLineEdit* comment_ = nullptr;
     QComboBox* type_ = nullptr;
+    QLabel* hint_ = nullptr;
 };

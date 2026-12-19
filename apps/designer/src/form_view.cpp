@@ -662,6 +662,19 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     attributes_->verticalHeader()->setVisible(false);
     attributes_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     attributesLayout->addWidget(attributes_);
+    auto* attributesButtons = new QHBoxLayout();
+    addAttributeButton_ =
+        new QPushButton(QStringLiteral("Добавить реквизит…"), attributesPage);
+    addAttributeButton_->setObjectName(QStringLiteral("addFormAttributeButton"));
+    addAttributeButton_->setVisible(false);
+    attributesButtons->addWidget(addAttributeButton_);
+    attributesButtons->addStretch(1);
+    attributesLayout->addLayout(attributesButtons);
+    connect(addAttributeButton_, &QPushButton::clicked, this, [this] {
+        if (addAttributeHandler_ != nullptr) {
+            addAttributeHandler_();
+        }
+    });
     tabs_->addTab(attributesPage, QStringLiteral("Реквизиты"));
 
     auto* commandsPage = new QWidget(tabs_);
@@ -2357,6 +2370,13 @@ bool FormView::reloadFromXml(const QString& selectName) {
 
 void FormView::setAddFieldHandler(std::function<void(const QString&)> handler) {
     addFieldHandler_ = std::move(handler);
+}
+
+void FormView::setAddAttributeHandler(std::function<void()> handler) {
+    addAttributeHandler_ = std::move(handler);
+    if (addAttributeButton_ != nullptr) {
+        addAttributeButton_->setVisible(addAttributeHandler_ != nullptr);
+    }
 }
 
 void FormView::setAddGroupHandler(std::function<void(const QString&)> handler) {

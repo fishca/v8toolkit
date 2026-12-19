@@ -159,6 +159,9 @@ public:
     /// в бинарный payload, а не в несуществующий Form.xml.  Обработчик
     /// получает имя выбранной группы и вызывается вместо XML-редактора.
     void setAddFieldHandler(std::function<void(const QString&)> handler);
+    /// Добавление реквизита формы внешнего объекта: кнопка на вкладке
+    /// «Реквизиты» показывает обработчик только тогда, когда запись возможна.
+    void setAddAttributeHandler(std::function<void()> handler);
 
     /// То же для кнопки «Группа…»: у формы из базы группа пишется в её
     /// бинарный payload тем же писателем, что у справочника (ADR-0067).
@@ -435,6 +438,8 @@ private:
     QWidget* inspector_ = nullptr;
     ObjectInspector* objectInspector_ = nullptr;
     QPushButton* saveXmlButton_ = nullptr;
+    QPushButton* addAttributeButton_ = nullptr;
+    std::function<void()> addAttributeHandler_;
     std::function<void(const QString&)> addFieldHandler_;
     std::function<void(const QString&)> addGroupHandler_;
     std::function<void(const NewButton&)> addButtonHandler_;

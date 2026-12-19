@@ -2,6 +2,7 @@
 #include <string>
 
 #include "test_framework.h"
+#include "v8/form/form.h"
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/external_object.h"
 
@@ -331,5 +332,106 @@ V8_TEST(external_create_rejects_existing_file_and_bad_names) {
                                                   v8::metadata::cf::ExternalKind::DataProcessor,
                                                   u"ДругоеИмя", u"", u"", nullptr, &error));
     CHECK(!error.empty());
+    removeExternalTestFile(path);
+}
+
+V8_TEST(external_form_attributes_add_roundtrip) {
+    const std::filesystem::path path = externalTestPath("v8_external_form_attrs_test.epf");
+    std::u16string error;
+    CHECK(v8::metadata::cf::createExternalObject(
+        path, v8::metadata::cf::ExternalKind::DataProcessor, u"ФорменнаяОбработка", u"", u"",
+        nullptr, &error));
+    v8::metadata::cf::ExternalFormDraft formDraft;
+    formDraft.name = u"Форма";
+    formDraft.synonym = u"Основная форма";
+    v8::metadata::cf::ExternalFormInfo formInfo;
+    CHECK(v8::metadata::cf::addExternalForm(path, formDraft, &formInfo, &error));
+
+    v8::metadata::cf::ExternalFormAttributeDraft stringDraft;
+    stringDraft.form = u"Форма";
+    stringDraft.name = u"Заголовок";
+    stringDraft.synonym = u"Заголовок отчёта";
+    stringDraft.kind = v8::metadata::cf::ExternalValueKind::String;
+    stringDraft.length = 40;
+    v8::metadata::cf::ExternalFormAttributeInfo stringInfo;
+    CHECK(v8::metadata::cf::addExternalFormAttribute(
+        path, stringDraft, &stringInfo, &error));
+    CHECK_EQ(stringInfo.formUuid, formInfo.uuid);
+    CHECK_EQ(stringInfo.id, std::uint32_t{2});
+    CHECK_EQ(stringInfo.typeText, u"Строка(40)");
+
+    v8::metadata::cf::ExternalFormAttributeDraft numberDraft;
+    numberDraft.form = u"Форма";
+    numberDraft.name = u"Количество";
+    numberDraft.kind = v8::metadata::cf::ExternalValueKind::Number;
+    numberDraft.digits = 12;
+    numberDraft.fraction = 3;
+    CHECK(v8::metadata::cf::addExternalFormAttribute(path, numberDraft, nullptr, &error));
+
+    v8::metadata::cf::ExternalFormAttributeDraft dateDraft;
+    dateDraft.form = u"Форма";
+    dateDraft.name = u"ДатаНачала";
+    dateDraft.kind = v8::metadata::cf::ExternalValueKind::Date;
+    CHECK(v8::metadata::cf::addExternalFormAttribute(path, dateDraft, nullptr, &error));
+
+    v8::metadata::cf::ExternalFormAttributeDraft boolDraft;
+    boolDraft.form = u"Форма";
+    boolDraft.name = u"Печатать";
+    boolDraft.synonym = u"Печатать сразу";
+    boolDraft.kind = v8::metadata::cf::ExternalValueKind::Boolean;
+    v8::metadata::cf::ExternalFormAttributeInfo boolInfo;
+    CHECK(v8::metadata::cf::addExternalFormAttribute(path, boolDraft, &boolInfo, &error));
+    CHECK_EQ(boolInfo.id, std::uint32_t{5});
+
+    CHECK(!v8::metadata::cf::addExternalFormAttribute(path, stringDraft, nullptr, &error));
+    CHECK(!error.empty());
+    v8::metadata::cf::ExternalFormAttributeDraft badNumber;
+    badNumber.form = u"Форма";
+    badNumber.name = u"ПлохоеЧисло";
+    badNumber.kind = v8::metadata::cf::ExternalValueKind::Number;
+    badNumber.digits = 2;
+    badNumber.fraction = 3;
+    CHECK(!v8::metadata::cf::addExternalFormAttribute(path, badNumber, nullptr, &error));
+    v8::metadata::cf::ExternalFormAttributeDraft missingForm;
+    missingForm.form = u"НетТакойФормы";
+    missingForm.name = u"Реквизит";
+    CHECK(!v8::metadata::cf::addExternalFormAttribute(path, missingForm, nullptr, &error));
+
+    const auto reader = v8::metadata::cf::Reader::open(path, &error);
+    CHECK(reader != nullptr);
+    if (reader != nullptr) {
+        v8::metadata::cf::Object* object = onlyObject(reader->configuration());
+        CHECK(object != nullptr);
+        if (object != nullptr) {
+            CHECK(reader->loadSections(*object));
+            const v8::metadata::cf::Section* forms =
+                object->section(v8::metadata::cf::SectionKind::Forms);
+            CHECK(forms != nullptr && forms->entries.size() == 1);
+            if (forms != nullptr && !forms->entries.empty()) {
+                std::vector<std::uint8_t> payload;
+                CHECK(reader->readElementPayload(
+                    forms->entries[0].guid + u".0", &payload, &error));
+                v8::form::Form form;
+                CHECK(v8::form::parseForm(payload, &form, &error));
+                CHECK_EQ(form.attributes.size(), std::size_t{5});
+                if (form.attributes.size() == 5) {
+                    CHECK_EQ(form.attributes[1].id, 2);
+                    CHECK_EQ(form.attributes[1].name, u"Заголовок");
+                    CHECK_EQ(form.attributes[1].synonym, u"Заголовок отчёта");
+                    CHECK(form.attributes[1].kind == v8::form::ValueKind::String);
+                    CHECK_EQ(form.attributes[2].id, 3);
+                    CHECK_EQ(form.attributes[2].name, u"Количество");
+                    CHECK(form.attributes[2].kind == v8::form::ValueKind::Number);
+                    CHECK_EQ(form.attributes[3].id, 4);
+                    CHECK_EQ(form.attributes[3].name, u"ДатаНачала");
+                    CHECK(form.attributes[3].kind == v8::form::ValueKind::Date);
+                    CHECK_EQ(form.attributes[4].id, 5);
+                    CHECK_EQ(form.attributes[4].name, u"Печатать");
+                    CHECK_EQ(form.attributes[4].synonym, u"Печатать сразу");
+                    CHECK(form.attributes[4].kind == v8::form::ValueKind::Boolean);
+                }
+            }
+        }
+    }
     removeExternalTestFile(path);
 }

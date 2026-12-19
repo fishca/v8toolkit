@@ -420,6 +420,9 @@ void printUsage() {
     printLine(u"  v8tool ext tab-attr add|set|remove <файл> <табличная часть> <имя>");
     printLine(u"  v8tool ext form add|set|remove <файл> <имя>  управляемые формы "
               u"(--synonym, --comment)");
+    printLine(u"  v8tool ext form-attr add <файл> <форма> <имя>  реквизит управляемой формы");
+    printLine(u"                                                (--type string|number|date|boolean, "
+              u"--length, --digits, --fraction)");
     printLine(u"  v8tool ext template add|set|remove <файл> <имя>  макеты объекта "
               u"(--type, --file <тело>)");
     printLine(u"  v8tool ext module get|set <файл> [<файл.bsl>]  модуль объекта "
@@ -13735,7 +13738,8 @@ bool parseExternalFieldOption(const std::vector<std::string>& args, std::size_t&
 
 int runExternal(const std::vector<std::string>& args) {
     if (args.size() < 3) {
-        printError(u"Использование: v8tool ext info|new|set|attr|tab|tab-attr|module …");
+        printError(u"Использование: v8tool ext "
+                   u"info|new|set|attr|tab|tab-attr|form|form-attr|template|module …");
         return 2;
     }
     const std::string& action = args[2];
@@ -14197,6 +14201,57 @@ int runExternal(const std::vector<std::string>& args) {
             return 1;
         }
         printLine(u"Форма сохранена: " + newName.value_or(name));
+        return 0;
+    }
+    if (action == "form-attr") {
+        if (args.size() < 7 || args[3] != "add") {
+            printError(u"Использование: v8tool ext form-attr add <файл> <форма> <имя> "
+                       u"[--type string|number|date|boolean] [--length N] [--digits N] "
+                       u"[--fraction N] [--synonym текст]");
+            return 2;
+        }
+        const std::filesystem::path path(v8::base::fromUtf8(args[4]));
+        const std::u16string form = v8::base::fromUtf8(args[5]);
+        const std::u16string name = v8::base::fromUtf8(args[6]);
+        ExternalFieldOptions options;
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            bool matched = false;
+            bool ok = true;
+            if (parseExternalFieldOption(args, i, &options, &matched, &ok)) {
+                if (!ok) {
+                    return 2;
+                }
+                continue;
+            }
+            if (!matched) {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+        }
+        if (options.newName.has_value()) {
+            printError(u"Для добавления имя задаётся позиционно, а не --new-name");
+            return 2;
+        }
+        if (options.comment.has_value()) {
+            printError(u"У реквизита формы нет комментария");
+            return 2;
+        }
+        v8::metadata::cf::ExternalFormAttributeDraft draft;
+        draft.form = form;
+        draft.name = name;
+        draft.synonym = options.synonym.value_or(u"");
+        draft.kind = options.kind.value_or(v8::metadata::cf::ExternalValueKind::String);
+        draft.length = options.length.value_or(20);
+        draft.digits = options.digits.value_or(10);
+        draft.fraction = options.fraction.value_or(2);
+        std::u16string error;
+        v8::metadata::cf::ExternalFormAttributeInfo result;
+        if (!v8::metadata::cf::addExternalFormAttribute(path, draft, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Реквизит формы добавлен: " + result.name + u" — " + result.typeText +
+                  u" [id " + u16Number(result.id) + u"]");
         return 0;
     }
     if (action == "template") {

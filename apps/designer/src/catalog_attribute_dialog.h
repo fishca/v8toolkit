@@ -29,6 +29,13 @@ public:
     /// Режим внешнего объекта: без ссылок на объекты конфигурации и с
     /// подсказкой о записи прямо в файл (.epf/.erf, ADR-0235).
     void setExternalObjectMode(const QString& kindTitle);
+    /// Реквизит табличной части внешнего объекта: тот же режим без ссылок,
+    /// но заголовок и подсказка называют выбранную табличную часть.
+    void setExternalTabularAttributeMode(const QString& kindTitle,
+                                         const QString& tabularName);
+    /// Реквизит управляемой формы внешнего объекта.  Комментария у записи
+    /// реквизита формы нет, поэтому соответствующее поле не показывается.
+    void setExternalFormAttributeMode(const QString& formName);
 
     QString name() const;
     QString synonym() const;

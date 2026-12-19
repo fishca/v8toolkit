@@ -28,13 +28,13 @@ TemplateDialog::TemplateDialog(QWidget* parent) : QDialog(parent) {
     fields->addRow(QStringLiteral("Комментарий:"), comment_);
     fields->addRow(QStringLiteral("Тип:"), type_);
     layout->addLayout(fields);
-    auto* hint = v8::shell::hintLabel(
+    hint_ = v8::shell::hintLabel(
         QStringLiteral("Табличный документ открывается в редакторе макета, остальные типы "
                        "хранят тело как есть: текст, двоичные данные и схему компоновки "
                        "конфигуратор показывает без правки."),
         this);
-    hint->setWordWrap(true);
-    layout->addWidget(hint);
+    hint_->setWordWrap(true);
+    layout->addWidget(hint_);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -58,4 +58,16 @@ TemplateForm TemplateDialog::form() const {
     result.comment = comment_->text();
     result.type = type_->currentData().toString();
     return result;
+}
+
+void TemplateDialog::setExternalObjectMode() {
+    const int binary = type_->findData(QStringLiteral("BinaryData"));
+    if (binary >= 0) {
+        type_->removeItem(binary);
+    }
+    if (hint_ != nullptr) {
+        hint_->setText(QStringLiteral("Табличный документ открывается в редакторе макета. "
+                                      "Текстовый документ и схема компоновки сохраняются в "
+                                      "файл без правки тела."));
+    }
 }

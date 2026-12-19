@@ -114,6 +114,27 @@ void CatalogAttributeDialog::setExternalObjectMode(const QString& kindTitle) {
     updateTypeFields();
 }
 
+void CatalogAttributeDialog::setExternalTabularAttributeMode(const QString& kindTitle,
+                                                              const QString& tabularName) {
+    setExternalObjectMode(kindTitle);
+    setWindowTitle(QStringLiteral("Реквизит табличной части: %1").arg(tabularName));
+    hint_->setText(QStringLiteral("Реквизит табличной части внешнего объекта пишется прямо в "
+                                  "файл .epf/.erf без преобразования конфигурации."));
+}
+
+void CatalogAttributeDialog::setExternalFormAttributeMode(const QString& formName) {
+    setWindowTitle(QStringLiteral("Реквизит формы: %1").arg(formName));
+    const int reference = kind_->findData(static_cast<int>(AttributeKind::Reference));
+    if (reference >= 0) {
+        kind_->removeItem(reference);
+    }
+    form_->setRowVisible(target_, false);
+    form_->setRowVisible(comment_, false);
+    hint_->setText(QStringLiteral("Реквизит формы пишется прямо в управляемую форму файла "
+                                  ".epf/.erf."));
+    updateTypeFields();
+}
+
 void CatalogAttributeDialog::setExisting(const QString& name, AttributeKind kind, int length,
                                          int digits, int fraction, const QString& synonym,
                                          const QString& comment, const QString& referenceName) {

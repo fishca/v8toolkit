@@ -50,6 +50,9 @@ struct BaseTemplateRef {
     std::u16string ownerName; ///< имя объекта-владельца; у общего макета пусто
     std::u16string name;      ///< имя макета
     bool common = false;
+    /// Макет внешнего объекта (.epf/.erf): пишется обратно в контейнер, а не
+    /// в таблицы CONFIG/CONFIGSAVE файловой базы.
+    bool external = false;
 
     bool valid() const {
         return common || !kind.empty();
@@ -215,6 +218,15 @@ public:
     bool addExternalAttribute(int categoryIndex, int objectIndex, bool interactive);
     bool addExternalTabularSection(int categoryIndex, int objectIndex, bool interactive);
     bool addExternalForm(int categoryIndex, int objectIndex, bool interactive);
+    /// Реквизит ТЧ внешнего объекта: имя ТЧ берётся из выбранного узла.
+    bool addExternalTabularAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                     bool interactive);
+    /// Реквизит управляемой формы внешнего объекта пишется прямо в payload
+    /// формы и перечитывает уже открытую вкладку.
+    bool addExternalFormAttribute(const QString& formName);
+    /// Макет внешнего объекта: пустой MXL или макет без тела; создаётся тем же
+    /// диалогом, что и макет объекта файловой базы.
+    void addExternalTemplateFromTree(int categoryIndex, int objectIndex);
     bool removeTabularSection(int categoryIndex, int objectIndex, int sectionIndex,
                               bool interactive);
     bool addTabularSectionAttribute(int categoryIndex, int objectIndex, int sectionIndex,
