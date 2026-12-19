@@ -206,8 +206,9 @@ int main(int argc, char** argv) {
         });
     }
 
-    // First non-option argument is the file to open, so the designer can be
-    // started as `v8designer base.1CD` from a shell or a file manager.
+    // Первый аргумент, не являющийся опцией, — это файл, который нужно открыть; 
+    // таким образом, дизайнер можно запустить из командной оболочки или файлового менеджера 
+    // командой `v8designer base.1CD`.    
     QString startupFile;
     for (int i = 1; i < arguments.size(); ++i) {
         const QString& argument = arguments.at(i);
@@ -1606,8 +1607,7 @@ int main(int argc, char** argv) {
             // таблицу стилей» заметят только глазами по снимку.
             const bool styleSheetFree = qApp->styleSheet().isEmpty();
 #ifdef V8_WITH_QLEMENTINE
-            const bool qlementine = v8::shell::currentInterfaceStyle() ==
-                                    QStringLiteral("qlementine");
+            const bool qlementine = v8::shell::currentInterfaceStyle() == QStringLiteral("qlementine");
 #else
             const bool qlementine = true;
 #endif
@@ -1615,8 +1615,7 @@ int main(int argc, char** argv) {
                 qWarning("v8designer: у приложения непустая таблица стилей");
             }
             if (!qlementine) {
-                qWarning("v8designer: стиль %s вместо Qlementine",
-                         qUtf8Printable(v8::shell::currentInterfaceStyle()));
+                qWarning("v8designer: стиль %s вместо Qlementine", qUtf8Printable(v8::shell::currentInterfaceStyle()));
             }
             // Оболочка без шапки и командной панели (ADR-0169): команды окна
             // живут в пункте меню «Конфигуратор», там же пункт темы, который

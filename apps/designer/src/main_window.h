@@ -736,8 +736,9 @@ private:
         v8::metadata::cf::RootModuleKind rootKind =
             v8::metadata::cf::RootModuleKind::ManagedApplication;
     };
-    /// Creates (or activates) the tab of a module; `elementName` identifies it,
-    /// so the same module never opens twice.  `tabKey` заменяет имя элемента в
+    /// Создает (или активирует) вкладку модуля; параметр `elementName` служит идентификатором, 
+    /// благодаря чему один и тот же модуль никогда не открывается дважды.
+    /// `tabKey` заменяет имя элемента в
     /// качестве ключа вкладки, когда имени ещё нет: у пустой базы корневой
     /// модуль получает имя только при сохранении (ADR-0085).
     void openModuleTab(const QString& title, const QString& elementName, const QString& text,
@@ -821,11 +822,11 @@ private:
     QWidget* outputTab_ = nullptr;
     std::vector<v8::metadata::cf::RootModule> rootModules_;
     bool rootModulesLoaded_ = false;
-    /// Module element (`<guid>.0`, …) → tab, so that opening the same module
-    /// twice selects the tab instead of creating a duplicate.
+    /// Элемент модуля (`<guid>.0`, …) → вкладка: при повторном открытии того же модуля 
+    /// происходит переход к уже существующей вкладке, а не создание дубликата.    
     QHash<QString, QWidget*> moduleTabs_;
-    /// Content tabs of forms and templates, keyed by the element name
-    /// (`<guid>.0`), so the same form never opens twice.
+    /// Вкладки с формами и шаблонами, идентифицируемые по имени элемента (`<guid>.0`), 
+    /// благодаря чему одна и та же форма никогда не открывается дважды.
     QHash<QString, QWidget*> contentTabs_;
     /// Картинки формы по ссылке: повторный разбор формы не должен заново
     /// читать payload картинки из базы.
@@ -848,7 +849,8 @@ private:
     QHash<QWidget*, QPlainTextEdit*> moduleTabEditors_;
     QHash<QWidget*, CatalogModuleBinding> moduleBindings_;
     QHash<QWidget*, bool> moduleDirty_;
-    /// Last selected module tab: keeps «Выполнить» on the module the user
-    /// opened even after the result switched the view to «Сообщения».
+    /// Последняя выбранная вкладка модуля: сохраняет состояние «Выполнить» для модуля, 
+    /// открытого пользователем, даже если после получения результата представление 
+    /// переключается на вкладку «Сообщения».    
     QWidget* lastModuleTab_ = nullptr;
 };

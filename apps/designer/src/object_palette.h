@@ -9,10 +9,11 @@ class QListWidget;
 class QStackedWidget;
 class QTableWidget;
 
-/// Read-only property palette of a metadata object, laid out like the 1C
-/// configurator: the list of sections on the left, the properties of the
-/// selected section on the right (ADR-0018).  The data comes from
-/// v8::metadata::cf::buildObjectView, so the widget never reads files itself.
+/// Палитра свойств объекта метаданных, доступная только для чтения и оформленная по 
+/// аналогии с конфигуратором «1С»: слева — список разделов, справа — свойства выбранного 
+/// раздела (ADR-0018). 
+/// Данные поступают из `v8::metadata::cf::buildObjectView`, поэтому сам виджет не выполняет чтение файлов.
+
 class ObjectPalette : public QWidget {
 public:
     explicit ObjectPalette(QWidget* parent = nullptr);

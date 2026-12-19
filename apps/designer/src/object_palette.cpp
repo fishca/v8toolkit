@@ -32,11 +32,8 @@ ObjectPalette::ObjectPalette(QWidget* parent) : QWidget(parent) {
 
     // Виджет пока только читает: редактирование появится на следующем этапе,
     // и подпись честно говорит, что поля неактивны (ADR-0018).
-    badge_ = v8::shell::label(QStringLiteral("режим просмотра"), v8::shell::LabelRole::Hint,
-                             this);
-    badge_->setToolTip(
-        QStringLiteral("Свойства объекта пока читаются только для просмотра.\n"
-                       "Редактирование и сохранение в базу появятся на следующем этапе."));
+    badge_ = v8::shell::label(QStringLiteral("режим просмотра"), v8::shell::LabelRole::Hint, this);
+    badge_->setToolTip(QStringLiteral("Свойства объекта пока читаются только для просмотра.\n" "Редактирование и сохранение в базу появятся на следующем этапе."));
 
     header->addWidget(title_);
     header->addStretch();
