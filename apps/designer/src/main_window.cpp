@@ -12455,6 +12455,7 @@ bool MainWindow::addExternalFormAttribute(const QString& formName) {
     if (dialog.exec() != QDialog::Accepted) {
         return false;
     }
+    const bool createField = dialog.addField();
     const std::optional<v8::metadata::cf::ExternalValueKind> kind =
         externalValueKind(dialog.kind());
     if (!kind.has_value()) {
@@ -12476,6 +12477,20 @@ bool MainWindow::addExternalFormAttribute(const QString& formName) {
     v8::metadata::cf::ExternalFormAttributeInfo result;
     const bool written =
         v8::metadata::cf::addExternalFormAttribute(path, draft, &result, &failure);
+    bool fieldWritten = true;
+    std::u16string fieldName;
+    if (written && createField) {
+        failure.clear();
+        v8::metadata::cf::ExternalFormFieldDraft fieldDraft;
+        fieldDraft.form = formName.toStdU16String();
+        fieldDraft.attribute = result.name;
+        v8::metadata::cf::ExternalFormFieldInfo fieldResult;
+        fieldWritten = v8::metadata::cf::addExternalFormField(path, fieldDraft, &fieldResult,
+                                                              &failure);
+        if (fieldWritten) {
+            fieldName = fieldResult.name;
+        }
+    }
     reloadConfigurationSilently();
     if (!written) {
         appendOutput(toQString(failure));
@@ -12483,11 +12498,43 @@ bool MainWindow::addExternalFormAttribute(const QString& formName) {
                              toQString(failure));
         return false;
     }
+    if (!fieldWritten) {
+        refreshOpenFormView(result.formUuid, formName, QString());
+        appendOutput(QStringLiteral("Реквизит формы добавлен: %1 — %2")
+                         .arg(toQString(result.name), toQString(result.typeText)));
+        appendOutput(QStringLiteral("Поле ввода не создано: %1").arg(toQString(failure)));
+        QMessageBox::warning(this, QStringLiteral("Поле ввода не создано"),
+                             QStringLiteral("Реквизит формы записан, но поле ввода создать "
+                                            "не удалось:\n\n%1")
+                                 .arg(toQString(failure)));
+        if (FormView* view =
+                dynamic_cast<FormView*>(contentTabs_.value(
+                    toQString(result.formUuid) + QStringLiteral(".0")))) {
+            view->showAttributesTab();
+        }
+        return true;
+    }
     // Открытая вкладка формы остаётся жить в contentTabs_: перечитываем её
     // payload и снова применяем модель, чтобы строка появилась в «Реквизитах».
-    refreshOpenFormView(result.formUuid, formName, QString());
+    refreshOpenFormView(result.formUuid, formName, toQString(fieldName));
+    FormView* view = dynamic_cast<FormView*>(
+        contentTabs_.value(toQString(result.formUuid) + QStringLiteral(".0")));
+    if (view != nullptr) {
+        if (fieldName.empty()) {
+            view->showAttributesTab();
+        } else {
+            // Реквизит добавлен вместе с полем: показываем само поле, а не
+            // только строку в таблице реквизитов.
+            view->showFormTab();
+            view->selectFormItem(toQString(fieldName));
+        }
+    }
+    updateDocumentPanels();
     appendOutput(QStringLiteral("Реквизит формы добавлен: %1 — %2")
                      .arg(toQString(result.name), toQString(result.typeText)));
+    if (!fieldName.empty()) {
+        appendOutput(QStringLiteral("Поле ввода добавлено: %1").arg(toQString(fieldName)));
+    }
     statusBar()->showMessage(QStringLiteral("Реквизит формы записан в файл"));
     return true;
 }

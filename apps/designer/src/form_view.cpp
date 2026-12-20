@@ -838,6 +838,18 @@ void FormView::selectFormPage(int index) {
     }
 }
 
+void FormView::showFormTab() {
+    if (tabs_ != nullptr) {
+        tabs_->setCurrentIndex(0);
+    }
+}
+
+void FormView::showAttributesTab() {
+    if (tabs_ != nullptr) {
+        tabs_->setCurrentIndex(1);
+    }
+}
+
 QPixmap FormView::grabPreview() const {
     if (previewContent_ == nullptr) {
         return QPixmap();

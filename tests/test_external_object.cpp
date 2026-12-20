@@ -383,6 +383,34 @@ V8_TEST(external_form_attributes_add_roundtrip) {
     CHECK(v8::metadata::cf::addExternalFormAttribute(path, boolDraft, &boolInfo, &error));
     CHECK_EQ(boolInfo.id, std::uint32_t{5});
 
+    v8::metadata::cf::ExternalFormFieldDraft titleField;
+    titleField.form = u"Форма";
+    titleField.attribute = u"Заголовок";
+    v8::metadata::cf::ExternalFormFieldInfo titleFieldInfo;
+    CHECK(v8::metadata::cf::addExternalFormField(path, titleField, &titleFieldInfo, &error));
+    CHECK_EQ(titleFieldInfo.name, u"ПолеЗаголовок");
+    CHECK_EQ(titleFieldInfo.attribute, u"Заголовок");
+    CHECK_EQ(titleFieldInfo.title, u"Заголовок отчёта");
+
+    v8::metadata::cf::ExternalFormFieldDraft numberField;
+    numberField.form = u"Форма";
+    numberField.attribute = u"Количество";
+    numberField.name = u"КоличествоПоле";
+    numberField.title = u"Сколько";
+    CHECK(v8::metadata::cf::addExternalFormField(path, numberField, nullptr, &error));
+
+    v8::metadata::cf::ExternalFormFieldDraft duplicateField;
+    duplicateField.form = u"Форма";
+    duplicateField.attribute = u"Заголовок";
+    duplicateField.name = u"ПолеЗаголовок";
+    CHECK(!v8::metadata::cf::addExternalFormField(path, duplicateField, nullptr, &error));
+    CHECK(!error.empty());
+    v8::metadata::cf::ExternalFormFieldDraft missingField;
+    missingField.form = u"Форма";
+    missingField.attribute = u"НетРеквизита";
+    CHECK(!v8::metadata::cf::addExternalFormField(path, missingField, nullptr, &error));
+    CHECK(!error.empty());
+
     CHECK(!v8::metadata::cf::addExternalFormAttribute(path, stringDraft, nullptr, &error));
     CHECK(!error.empty());
     v8::metadata::cf::ExternalFormAttributeDraft badNumber;
@@ -414,6 +442,25 @@ V8_TEST(external_form_attributes_add_roundtrip) {
                 v8::form::Form form;
                 CHECK(v8::form::parseForm(payload, &form, &error));
                 CHECK_EQ(form.attributes.size(), std::size_t{5});
+                CHECK_EQ(form.items.size(), std::size_t{4});
+                if (form.items.size() == 4) {
+                    CHECK(form.items[0].type == v8::form::ItemType::AutoCommandBar);
+                    CHECK(form.items[0].name == u"ФормаКоманднаяПанель");
+                    CHECK(form.items[1].type == v8::form::ItemType::Field);
+                    CHECK_EQ(form.items[1].name, u"ПолеЗаголовок");
+                    CHECK_EQ(form.items[1].attributeId, 2);
+                    CHECK_EQ(form.items[1].dataPath, u"Заголовок");
+                    CHECK_EQ(form.items[1].title, u"Заголовок отчёта");
+                    CHECK(form.items[1].valueKind == v8::form::ValueKind::String);
+                    CHECK(form.items[2].type == v8::form::ItemType::Field);
+                    CHECK_EQ(form.items[2].name, u"КоличествоПоле");
+                    CHECK_EQ(form.items[2].attributeId, 3);
+                    CHECK_EQ(form.items[2].dataPath, u"Количество");
+                    CHECK_EQ(form.items[2].title, u"Сколько");
+                    CHECK(form.items[2].valueKind == v8::form::ValueKind::Number);
+                    CHECK(form.items[3].type == v8::form::ItemType::Group);
+                    CHECK(form.items[3].name == u"Основная");
+                }
                 if (form.attributes.size() == 5) {
                     CHECK_EQ(form.attributes[1].id, 2);
                     CHECK_EQ(form.attributes[1].name, u"Заголовок");

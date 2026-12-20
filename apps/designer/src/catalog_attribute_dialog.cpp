@@ -1,5 +1,6 @@
 #include "catalog_attribute_dialog.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -54,6 +55,12 @@ CatalogAttributeDialog::CatalogAttributeDialog(QWidget* parent) : QDialog(parent
     synonym_ = new QLineEdit(this);
     synonym_->setPlaceholderText(QStringLiteral("Как реквизит называется в интерфейсе"));
     form_->addRow(QStringLiteral("Синоним"), synonym_);
+
+    addField_ = new QCheckBox(QStringLiteral("Добавить поле ввода на форму"), this);
+    addField_->setObjectName(QStringLiteral("addExternalFormFieldCheck"));
+    addField_->setChecked(true);
+    form_->addRow(QString(), addField_);
+    form_->setRowVisible(addField_, false);
 
     comment_ = new QPlainTextEdit(this);
     comment_->setFixedHeight(56);
@@ -130,8 +137,10 @@ void CatalogAttributeDialog::setExternalFormAttributeMode(const QString& formNam
     }
     form_->setRowVisible(target_, false);
     form_->setRowVisible(comment_, false);
+    form_->setRowVisible(addField_, true);
     hint_->setText(QStringLiteral("Реквизит формы пишется прямо в управляемую форму файла "
-                                  ".epf/.erf."));
+                                  ".epf/.erf. Вместе с ним можно сразу создать поле ввода, "
+                                  "привязанное к этому реквизиту."));
     updateTypeFields();
 }
 
@@ -188,6 +197,10 @@ int CatalogAttributeDialog::fraction() const {
 
 QString CatalogAttributeDialog::referenceName() const {
     return target_->currentText().trimmed();
+}
+
+bool CatalogAttributeDialog::addField() const {
+    return addField_ != nullptr && addField_->isChecked();
 }
 
 void CatalogAttributeDialog::accept() {

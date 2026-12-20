@@ -6,6 +6,7 @@
 
 #include "v8/metadata/config_writer.h"
 
+class QCheckBox;
 class QComboBox;
 class QFormLayout;
 class QLabel;
@@ -36,6 +37,9 @@ public:
     /// Реквизит управляемой формы внешнего объекта.  Комментария у записи
     /// реквизита формы нет, поэтому соответствующее поле не показывается.
     void setExternalFormAttributeMode(const QString& formName);
+    /// Создавать ли поле ввода на форме вместе с реквизитом.  Есть только в
+    /// режиме реквизита формы; по умолчанию включено.
+    bool addField() const;
 
     QString name() const;
     QString synonym() const;
@@ -59,5 +63,6 @@ private:
     QSpinBox* digits_ = nullptr;
     QSpinBox* fraction_ = nullptr;
     QLineEdit* synonym_ = nullptr;
+    QCheckBox* addField_ = nullptr;
     QPlainTextEdit* comment_ = nullptr;
 };

@@ -22,6 +22,7 @@
 #include "v8/storage/inflate.h"
 
 #include "form_empty_template.h"
+#include "form_field_template.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -1750,6 +1751,77 @@ std::int64_t formAttributeId(const TextNode& record) {
     return reference->isInteger() ? reference->toInteger() : -1;
 }
 
+bool isFormItemNode(const TextNode& node) {
+    if (!node.isList() || node.children.size() < 7 || !node.children[0].isInteger() ||
+        !node.children[1].isList() || node.children[1].children.size() < 2 ||
+        !node.children[1].children[0].isInteger() ||
+        !node.children[1].children[1].isGuid()) {
+        return false;
+    }
+    return node.children[6].isString();
+}
+
+const TextNode* findFormItemByName(const TextNode& node, std::u16string_view name) {
+    if (isFormItemNode(node) && sameText(node.children[6].scalar(), name)) {
+        return &node;
+    }
+    for (const TextNode& child : node.children) {
+        const TextNode* found = findFormItemByName(child, name);
+        if (found != nullptr) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+/// The same ID sweep as for database forms: tooltips and context menus carry
+/// their own numbered reference in `.1`, so looking only at item nodes would
+/// reuse an occupied number (ADR-0177).
+void collectFormItemIds(const TextNode& node, std::int64_t* maximum) {
+    if (node.isList() && node.children.size() > 1 && node.children[0].isInteger() &&
+        node.children[1].isList() && !node.children[1].children.empty() &&
+        node.children[1].children[0].isInteger()) {
+        const std::int64_t id = node.children[1].children[0].toInteger();
+        if (id > *maximum) {
+            *maximum = id;
+        }
+    }
+    for (const TextNode& child : node.children) {
+        collectFormItemIds(child, maximum);
+    }
+}
+
+std::optional<std::size_t> formGroupIndex(const TextNode& header, std::u16string_view name) {
+    for (std::size_t i = 0; i < header.children.size(); ++i) {
+        const TextNode& child = header.children[i];
+        if (isFormItemNode(child) && child.children[0].scalar() == u"22" &&
+            child.children[6].scalar() == name) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
+std::u16string formAttributeSynonym(const TextNode& record) {
+    if (record.children.size() <= 4 || !record.children[4].isList()) {
+        return {};
+    }
+    const TextNode& title = record.children[4];
+    for (const TextNode& entry : title.children) {
+        if (entry.isList() && entry.children.size() >= 2 &&
+            entry.children[0].isString() &&
+            sameText(entry.children[0].scalar(), u"ru")) {
+            return entry.children[1].scalar();
+        }
+    }
+    return {};
+}
+
+TextNode inputFieldTitle(std::u16string_view title) {
+    return listNode(
+        {tokenNode(u"1"), tokenNode(u"1"), listNode({stringNode(u"ru"), stringNode(title)})});
+}
+
 } // namespace
 
 bool addExternalFormAttribute(const std::filesystem::path& path,
@@ -1846,6 +1918,180 @@ bool addExternalFormAttribute(const std::filesystem::path& path,
         result->fraction = draft.fraction;
         result->typeText =
             externalValueTypeText(draft.kind, draft.length, draft.digits, draft.fraction);
+    }
+    return true;
+}
+
+bool addExternalFormField(const std::filesystem::path& path,
+                          const ExternalFormFieldDraft& draft,
+                          ExternalFormFieldInfo* result, std::u16string* error) {
+    if (result != nullptr) {
+        *result = ExternalFormFieldInfo{};
+    }
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    const std::u16string formName = v8::base::trim(draft.form);
+    const std::u16string attributeName = v8::base::trim(draft.attribute);
+    if (formName.empty()) {
+        setError(error, u"Не указано имя формы");
+        return false;
+    }
+    if (attributeName.empty()) {
+        setError(error, u"Не указан реквизит формы для поля ввода");
+        return false;
+    }
+    const std::optional<std::u16string> uuid = formUuidByName(document, formName, error);
+    if (!uuid.has_value()) {
+        if (error == nullptr || error->empty()) {
+            setError(error, u"Форма «" + formName + u"» не найдена");
+        }
+        return false;
+    }
+    Element* payload = findElement(document.elements, *uuid + u".0");
+    if (payload == nullptr) {
+        setError(error, u"У формы «" + formName + u"» нет элемента с описанием");
+        return false;
+    }
+    const std::optional<std::u16string> text = decodeElement(payload->payload, error);
+    if (!text.has_value()) {
+        return false;
+    }
+    TextNode root;
+    if (!parseDocumentText(*text, &root, error)) {
+        return false;
+    }
+    TextNode* header = root.child(1);
+    if (header == nullptr || !header->isList()) {
+        setError(error, u"В форме нет заголовка");
+        return false;
+    }
+
+    TextNode* attributes = root.child(3);
+    if (attributes == nullptr || !attributes->isList() || attributes->children.size() < 2 ||
+        !attributes->children[1].isInteger()) {
+        setError(error, u"В форме «" + formName + u"» не найден список реквизитов");
+        return false;
+    }
+    const std::int64_t attributeCount = attributes->children[1].toInteger();
+    if (attributeCount < 0 ||
+        static_cast<std::size_t>(attributeCount) + 2 > attributes->children.size()) {
+        setError(error, u"В форме «" + formName + u"» повреждён список реквизитов");
+        return false;
+    }
+    std::int64_t attributeId = -1;
+    std::u16string attributeSynonym;
+    for (std::int64_t i = 0; i < attributeCount; ++i) {
+        const TextNode& record = attributes->children[static_cast<std::size_t>(i) + 2];
+        if (!record.isList() || record.children.size() <= 3) {
+            continue;
+        }
+        if (sameText(record.children[3].scalar(), attributeName)) {
+            attributeId = formAttributeId(record);
+            attributeSynonym = formAttributeSynonym(record);
+            break;
+        }
+    }
+    if (attributeId <= 0) {
+        setError(error, u"Реквизит формы «" + attributeName + u"» не найден");
+        return false;
+    }
+
+    std::u16string fieldName = v8::base::trim(draft.name);
+    if (fieldName.empty()) {
+        const std::u16string base = u"Поле" + attributeName;
+        fieldName = base;
+        std::uint64_t suffix = 2;
+        while (findFormItemByName(*header, fieldName) != nullptr) {
+            fieldName = base + numberText(suffix++);
+        }
+    } else if (findFormItemByName(*header, fieldName) != nullptr) {
+        setError(error, u"Элемент формы «" + fieldName + u"» уже есть");
+        return false;
+    }
+    if (!checkIdentifier(fieldName, u"поля формы", error)) {
+        return false;
+    }
+
+    TextNode templateRoot;
+    if (!parseDocumentText(v8::base::fromUtf8(detail::kInputFieldTemplate), &templateRoot,
+                           error)) {
+        return false;
+    }
+    if (!isFormItemNode(templateRoot) || templateRoot.children.size() <= 52 ||
+        templateRoot.children[0].scalar() != u"37" ||
+        templateRoot.children[5].scalar() != u"2") {
+        setError(error, u"В платформенном шаблоне нет поля ввода");
+        return false;
+    }
+    TextNode field = templateRoot;
+    std::int64_t maximumId = 0;
+    collectFormItemIds(*header, &maximumId);
+    const std::uint64_t fieldId = static_cast<std::uint64_t>(maximumId + 1);
+    const std::uint64_t menuId = static_cast<std::uint64_t>(maximumId + 2);
+    const std::uint64_t tooltipId = static_cast<std::uint64_t>(maximumId + 3);
+    field.children[1].children[0] = tokenNode(fieldId);
+    field.children[6] = stringNode(fieldName);
+    const std::u16string requestedTitle = v8::base::trim(draft.title);
+    const std::u16string title = !requestedTitle.empty()
+                                     ? requestedTitle
+                                     : (!attributeSynonym.empty() ? attributeSynonym
+                                                                  : attributeName);
+    field.children[9] = inputFieldTitle(title);
+    field.children[42].children[1].children[0] = tokenNode(menuId);
+    field.children[42].children[6] = stringNode(fieldName + u"КонтекстноеМеню");
+    field.children[52].children[1].children[0] = tokenNode(tooltipId);
+    field.children[52].children[6] = stringNode(fieldName + u"РасширеннаяПодсказка");
+    field.children[11] = listNode({tokenNode(u"1"),
+                                   listNode({tokenNode(static_cast<std::uint64_t>(attributeId))})});
+
+    const std::optional<std::size_t> group = formGroupIndex(*header, u"Основная");
+    if (!group.has_value() || *group < 2 ||
+        !header->children[*group - 1].isGuid()) {
+        setError(error, u"В форме нет группы «Основная» для размещения поля");
+        return false;
+    }
+    std::size_t scalarIndex = *group - 2;
+    for (std::size_t i = 0; i < *group; ++i) {
+        const TextNode& child = header->children[i];
+        if (!isFormItemNode(child)) {
+            continue;
+        }
+        const bool fieldItem = child.children[0].scalar() == u"37";
+        const bool groupItem = child.children[0].scalar() == u"22" &&
+                               child.children.size() > 5 && child.children[5].scalar() != u"9";
+        if (fieldItem || groupItem) {
+            scalarIndex = i - 2;
+            break;
+        }
+    }
+    if (scalarIndex < 1 || scalarIndex >= header->children.size() ||
+        !header->children[scalarIndex].isInteger()) {
+        setError(error, u"Не найдено место для счётчика полей");
+        return false;
+    }
+    const std::int64_t count = header->children[scalarIndex].toInteger();
+    header->children[scalarIndex] =
+        tokenNode(static_cast<std::uint64_t>(count + 1));
+    const std::size_t insertAt = *group - 1;
+    header->children.insert(
+        header->children.begin() + static_cast<std::ptrdiff_t>(insertAt),
+        tokenNode(v8::base::fromUtf8(detail::kInputFieldCollection)));
+    header->children.insert(header->children.begin() +
+                                static_cast<std::ptrdiff_t>(insertAt + 1),
+                            field);
+
+    payload->payload = textBytes(serializeText1C(root));
+    if (!saveDocument(document, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->formUuid = *uuid;
+        result->id = static_cast<std::uint32_t>(fieldId);
+        result->name = fieldName;
+        result->attribute = attributeName;
+        result->title = title;
     }
     return true;
 }

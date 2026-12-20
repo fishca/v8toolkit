@@ -146,6 +146,24 @@ struct ExternalFormAttributeInfo {
     std::u16string typeText;
 };
 
+/// An input field of a managed external form bound to one of its attributes.
+/// The empty `name` asks for the unique default «Поле<реквизит>»; the empty
+/// `title` takes the attribute synonym (or the attribute name).
+struct ExternalFormFieldDraft {
+    std::u16string form;
+    std::u16string attribute;
+    std::u16string name;
+    std::u16string title;
+};
+
+struct ExternalFormFieldInfo {
+    std::u16string formUuid;
+    std::uint32_t id = 0;
+    std::u16string name;
+    std::u16string attribute;
+    std::u16string title;
+};
+
 struct ExternalObjectInfo {
     ExternalKind kind = ExternalKind::DataProcessor;
     std::u16string rootUuid;   ///< wrapper descriptor named by `root`
@@ -231,6 +249,13 @@ bool addExternalFormAttribute(const std::filesystem::path& path,
                               const ExternalFormAttributeDraft& draft,
                               ExternalFormAttributeInfo* result = nullptr,
                               std::u16string* error = nullptr);
+/// Adds an input field bound to an existing form attribute.  The field is put
+/// on the top level just before the «Основная» group, like a field added to a
+/// database form; the attribute is referenced by its numeric form id.
+bool addExternalFormField(const std::filesystem::path& path,
+                          const ExternalFormFieldDraft& draft,
+                          ExternalFormFieldInfo* result = nullptr,
+                          std::u16string* error = nullptr);
 
 /// Template types of an external object.  The numeric codes are the platform
 /// values of the descriptor (`0` — spreadsheet document, `6` — data
