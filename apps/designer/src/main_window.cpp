@@ -3018,9 +3018,9 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
         return;
     }
 
-    // Реквизит табличной части внешнего объекта.  Ветки ниже разбирают
-    // реквизит как объектный или справочный, поэтому внешний узел нужно
-    // отличить до них — иначе меню добавления реквизита ТЧ не появляется.
+    // Состав внешнего объекта: реквизиты и табличные части (с колонками).
+    // Ветки ниже разбирают такие узлы как справочные, поэтому внешний узел
+    // нужно отличить до них.
     if (kind == static_cast<int>(TreeNodeKind::Attribute) && cfReader_ != nullptr) {
         const QVariant categoryData = item->data(0, CategoryIndexRole);
         const QVariant objectData = item->data(0, ObjectIndexRole);
@@ -3041,14 +3041,74 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                 const int sectionIndex = sectionData.toInt();
                 if (sectionIndex >= 0 &&
                     sectionIndex < static_cast<int>(object.sections.size()) &&
-                    object.sections[sectionIndex].kind ==
-                        v8::metadata::cf::SectionKind::TabularSections) {
+                    (object.sections[sectionIndex].kind ==
+                         v8::metadata::cf::SectionKind::TabularSections ||
+                     object.sections[sectionIndex].kind ==
+                         v8::metadata::cf::SectionKind::Attributes)) {
                     const int entryIndex = entryData.toInt();
-                    if (entryIndex >= 0 &&
-                        entryIndex < static_cast<int>(
-                                         object.sections[sectionIndex].entries.size()) &&
-                        !item->data(0, ChildEntryIndexRole).isValid()) {
+                    if (entryIndex < 0 ||
+                        entryIndex >= static_cast<int>(
+                                         object.sections[sectionIndex].entries.size())) {
+                        return;
+                    }
+                    const bool tabular = object.sections[sectionIndex].kind ==
+                                         v8::metadata::cf::SectionKind::TabularSections;
+                    const QVariant childData = item->data(0, ChildEntryIndexRole);
+                    if (!tabular) {
                         QMenu menu(this);
+                        QAction* properties = menu.addAction(
+                            QStringLiteral("Свойства реквизита…"));
+                        connect(properties, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex, entryIndex] {
+                                    editExternalAttribute(categoryIndex, objectIndex,
+                                                          entryIndex, true);
+                                });
+                        QAction* remove = menu.addAction(
+                            QStringLiteral("Удалить реквизит…"));
+                        connect(remove, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex, entryIndex] {
+                                    removeExternalAttribute(categoryIndex, objectIndex,
+                                                            entryIndex, true);
+                                });
+                        menu.exec(tree_->viewport()->mapToGlobal(anchor));
+                        return;
+                    }
+                    QMenu menu(this);
+                    if (childData.isValid()) {
+                        QAction* properties = menu.addAction(
+                            QStringLiteral("Свойства реквизита ТЧ…"));
+                        connect(properties, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex, entryIndex, childData] {
+                                    editExternalTabularAttribute(
+                                        categoryIndex, objectIndex, entryIndex,
+                                        childData.toInt(), true);
+                                });
+                        QAction* remove = menu.addAction(
+                            QStringLiteral("Удалить реквизит ТЧ…"));
+                        connect(remove, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex, entryIndex, childData] {
+                                    removeExternalTabularAttribute(
+                                        categoryIndex, objectIndex, entryIndex,
+                                        childData.toInt(), true);
+                                });
+                    } else {
+                        QAction* onForm = menu.addAction(
+                            QStringLiteral("Добавить на форму…"));
+                        onForm->setToolTip(QStringLiteral(
+                            "Табличная часть станет таблицей с колонками реквизитов"));
+                        connect(onForm, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex, entryIndex] {
+                                    addExternalTabularSectionToForm(
+                                        categoryIndex, objectIndex, entryIndex);
+                                });
+                        menu.addSeparator();
+                        QAction* properties = menu.addAction(
+                            QStringLiteral("Свойства табличной части…"));
+                        connect(properties, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex, entryIndex] {
+                                    editExternalTabularSection(categoryIndex, objectIndex,
+                                                               entryIndex, true);
+                                });
                         QAction* add = menu.addAction(
                             QStringLiteral("Добавить реквизит ТЧ…"));
                         connect(add, &QAction::triggered, this,
@@ -3056,8 +3116,16 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                                     addExternalTabularAttribute(
                                         categoryIndex, objectIndex, entryIndex, true);
                                 });
-                        menu.exec(tree_->viewport()->mapToGlobal(anchor));
+                        menu.addSeparator();
+                        QAction* removeSection = menu.addAction(
+                            QStringLiteral("Удалить табличную часть…"));
+                        connect(removeSection, &QAction::triggered, this,
+                                [this, categoryIndex, objectIndex, entryIndex] {
+                                    removeExternalTabularSection(categoryIndex, objectIndex,
+                                                                 entryIndex, true);
+                                });
                     }
+                    menu.exec(tree_->viewport()->mapToGlobal(anchor));
                     return;
                 }
             }
@@ -3114,6 +3182,18 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                     menu.addAction(QStringLiteral("Добавить реквизит формы…"));
                 connect(addAttribute, &QAction::triggered, this,
                         [this, formName] { addExternalFormAttribute(formName); });
+                QAction* properties =
+                    menu.addAction(QStringLiteral("Свойства формы…"));
+                connect(properties, &QAction::triggered, this,
+                        [this, categoryIndex, objectIndex, formIndex] {
+                            editExternalForm(categoryIndex, objectIndex, formIndex, true);
+                        });
+                QAction* removeForm =
+                    menu.addAction(QStringLiteral("Удалить форму…"));
+                connect(removeForm, &QAction::triggered, this,
+                        [this, categoryIndex, objectIndex, formIndex] {
+                            removeExternalForm(categoryIndex, objectIndex, formIndex, true);
+                        });
             }
             if (section.kind == v8::metadata::cf::SectionKind::Forms && formIndex >= 0 &&
                 formIndex < static_cast<int>(section.entries.size()) &&
@@ -11052,6 +11132,9 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
     if (cfReader_ != nullptr && isExternalConfiguration(cfReader_->configuration()) &&
         !formName.isEmpty()) {
         view->setAddAttributeHandler([this, formName] { addExternalFormAttribute(formName); });
+        view->setAddFieldHandler([this, formName](const QString&) {
+            addExternalFormFieldInteractive(formName);
+        });
     }
     view->setStyleNames(styleNames_);
     // Пиктограммы команд — растром из payload общих картинок базы (ADR-0136).
@@ -12537,6 +12620,737 @@ bool MainWindow::addExternalFormAttribute(const QString& formName) {
     }
     statusBar()->showMessage(QStringLiteral("Реквизит формы записан в файл"));
     return true;
+}
+
+bool MainWindow::addExternalFormFieldInteractive(const QString& formName) {
+    if (cfReader_ == nullptr || formName.isEmpty()) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (!isExternalConfiguration(configuration)) {
+        return false;
+    }
+    v8::metadata::cf::Object* object = nullptr;
+    for (v8::metadata::cf::Category& category : configuration.categories) {
+        for (v8::metadata::cf::Object& candidate : category.objects) {
+            if (candidate.rootObject) {
+                object = &candidate;
+                break;
+            }
+        }
+        if (object != nullptr) {
+            break;
+        }
+    }
+    if (object == nullptr) {
+        return false;
+    }
+    if (object->sections.empty()) {
+        cfReader_->loadSections(*object);
+    }
+
+    struct Choice {
+        QString label;
+        v8::metadata::cf::ExternalFormFieldSource source;
+        QString attribute;
+        QString tabular;
+    };
+    std::vector<Choice> choices;
+    if (const v8::metadata::cf::Section* attributes =
+            object->section(v8::metadata::cf::SectionKind::Attributes)) {
+        for (const v8::metadata::cf::Entry& entry : attributes->entries) {
+            Choice choice;
+            choice.label = QStringLiteral("%1 — реквизит объекта (%2)")
+                               .arg(toQString(entry.name), toQString(entry.typeText));
+            choice.source = v8::metadata::cf::ExternalFormFieldSource::ObjectAttribute;
+            choice.attribute = toQString(entry.name);
+            choices.push_back(choice);
+        }
+    }
+    if (const v8::metadata::cf::Section* tabular =
+            object->section(v8::metadata::cf::SectionKind::TabularSections)) {
+        for (const v8::metadata::cf::Entry& section : tabular->entries) {
+            for (const v8::metadata::cf::Entry& column : section.children) {
+                Choice choice;
+                choice.label = QStringLiteral("%1.%2 — колонка табличной части")
+                                   .arg(toQString(section.name), toQString(column.name));
+                choice.source = v8::metadata::cf::ExternalFormFieldSource::TabularColumn;
+                choice.attribute = toQString(column.name);
+                choice.tabular = toQString(section.name);
+                choices.push_back(choice);
+            }
+        }
+    }
+    if (choices.empty()) {
+        QMessageBox::information(
+            this, QStringLiteral("Поле на форме"),
+            QStringLiteral("У внешнего объекта нет реквизитов и колонок табличных частей, "
+                           "которые можно вывести полем."));
+        return false;
+    }
+    QStringList labels;
+    for (const Choice& choice : choices) {
+        labels.push_back(choice.label);
+    }
+    bool accepted = false;
+    const QString selected = QInputDialog::getItem(
+        this, QStringLiteral("Поле на форме"),
+        QStringLiteral("Что вывести полем ввода на форму «%1»?").arg(formName), labels, 0,
+        false, &accepted);
+    if (!accepted || selected.isEmpty()) {
+        return false;
+    }
+    const int index = labels.indexOf(selected);
+    if (index < 0 || index >= static_cast<int>(choices.size())) {
+        return false;
+    }
+    const Choice& choice = choices[static_cast<std::size_t>(index)];
+    v8::metadata::cf::ExternalFormFieldDraft draft;
+    draft.form = formName.toStdU16String();
+    draft.source = choice.source;
+    draft.attribute = choice.attribute.toStdU16String();
+    draft.tabular = choice.tabular.toStdU16String();
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::cf::ExternalFormFieldInfo result;
+    const bool written =
+        v8::metadata::cf::addExternalFormField(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        QMessageBox::warning(this, QStringLiteral("Поле не добавлено на форму"),
+                             toQString(failure));
+        return false;
+    }
+    refreshOpenFormView(result.formUuid, formName, toQString(result.name));
+    if (FormView* view = dynamic_cast<FormView*>(
+            contentTabs_.value(toQString(result.formUuid) + QStringLiteral(".0")))) {
+        view->showFormTab();
+        view->selectFormItem(toQString(result.name));
+    }
+    updateDocumentPanels();
+    appendOutput(QStringLiteral("Поле ввода добавлено на форму: %1 — %2 «%3»")
+                     .arg(toQString(result.name), toQString(result.attribute),
+                          toQString(result.title)));
+    statusBar()->showMessage(QStringLiteral("Поле добавлено на форму внешнего объекта"));
+    return true;
+}
+
+namespace {
+
+QString externalOwnerTitle(const v8::metadata::cf::Configuration& configuration) {
+    return toQString(std::u16string(
+        v8::metadata::cf::externalKindTitle(
+            configuration.kind == v8::metadata::cf::ConfigurationKind::ExternalReport
+                ? v8::metadata::cf::ExternalKind::Report
+                : v8::metadata::cf::ExternalKind::DataProcessor)));
+}
+
+bool parseExternalPrimitiveType(const v8::metadata::cf::Entry& entry,
+                                v8::metadata::AttributeKind* kind, int* length,
+                                int* digits, int* fraction) {
+    return parseTypeText(toQString(entry.typeText), kind, length, digits, fraction);
+}
+
+} // namespace
+
+bool MainWindow::editExternalAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                       bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (!isExternalConfiguration(configuration) || categoryIndex < 0 ||
+        categoryIndex >= static_cast<int>(configuration.categories.size()) ||
+        objectIndex < 0 ||
+        objectIndex >= static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object =
+        configuration.categories[categoryIndex].objects[objectIndex];
+    const v8::metadata::cf::Section* attributes =
+        object.section(v8::metadata::cf::SectionKind::Attributes);
+    if (attributes == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(attributes->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& entry = attributes->entries[entryIndex];
+    v8::metadata::AttributeKind kind = v8::metadata::AttributeKind::String;
+    int length = 20;
+    int digits = 10;
+    int fraction = 2;
+    if (!parseExternalPrimitiveType(entry, &kind, &length, &digits, &fraction) ||
+        !externalValueKind(kind).has_value()) {
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит"),
+                                 QStringLiteral("Тип реквизита «%1» не поддерживается правкой.")
+                                     .arg(toQString(entry.typeText)));
+        }
+        return false;
+    }
+
+    CatalogAttributeDialog dialog(this);
+    dialog.setExisting(toQString(entry.name), kind, length, digits, fraction,
+                       toQString(entry.synonym), toQString(entry.comment));
+    dialog.setExternalObjectMode(externalOwnerTitle(configuration));
+    dialog.setWindowTitle(QStringLiteral("Свойства реквизита"));
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    const std::optional<v8::metadata::cf::ExternalValueKind> selectedKind =
+        externalValueKind(dialog.kind());
+    if (!selectedKind.has_value()) {
+        QMessageBox::warning(this, QStringLiteral("Реквизит"),
+                             QStringLiteral("Этот тип реквизита не поддерживается."));
+        return false;
+    }
+    v8::metadata::cf::ExternalAttributeUpdate update;
+    update.name = entry.name;
+    if (dialog.name().toStdU16String() != entry.name) {
+        update.newName = dialog.name().toStdU16String();
+    }
+    if (dialog.synonym().toStdU16String() != entry.synonym) {
+        update.synonym = dialog.synonym().toStdU16String();
+    }
+    if (dialog.comment().toStdU16String() != entry.comment) {
+        update.comment = dialog.comment().toStdU16String();
+    }
+    if (dialog.kind() != kind || dialog.length() != length || dialog.digits() != digits ||
+        dialog.fraction() != fraction) {
+        update.kind = *selectedKind;
+        update.length = static_cast<std::uint32_t>(dialog.length());
+        update.digits = static_cast<std::uint32_t>(dialog.digits());
+        update.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    }
+    if (!update.newName.has_value() && !update.synonym.has_value() &&
+        !update.comment.has_value() && !update.kind.has_value()) {
+        statusBar()->showMessage(QStringLiteral("Реквизит не изменён"), 5000);
+        return false;
+    }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool written =
+        v8::metadata::cf::updateExternalAttribute(path, update, nullptr, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит не записан"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    appendOutput(QStringLiteral("Реквизит изменён: %1").arg(dialog.name()));
+    statusBar()->showMessage(QStringLiteral("Реквизит записан в файл"));
+    return true;
+}
+
+bool MainWindow::removeExternalAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                         bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (!isExternalConfiguration(configuration) || categoryIndex < 0 ||
+        categoryIndex >= static_cast<int>(configuration.categories.size()) ||
+        objectIndex < 0 ||
+        objectIndex >= static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object =
+        configuration.categories[categoryIndex].objects[objectIndex];
+    const v8::metadata::cf::Section* attributes =
+        object.section(v8::metadata::cf::SectionKind::Attributes);
+    if (attributes == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(attributes->entries.size())) {
+        return false;
+    }
+    const QString name = toQString(attributes->entries[entryIndex].name);
+    if (interactive &&
+        QMessageBox::question(
+            this, QStringLiteral("Удалить реквизит"),
+            QStringLiteral("Удалить реквизит «%1» из внешнего объекта?\n\n"
+                           "Поля форм, привязанные к нему, автоматически не удаляются.")
+                .arg(name)) != QMessageBox::Yes) {
+        return false;
+    }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool written =
+        v8::metadata::cf::removeExternalAttribute(path, name.toStdU16String(), &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит не удалён"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    appendOutput(QStringLiteral("Реквизит удалён: %1").arg(name));
+    statusBar()->showMessage(QStringLiteral("Реквизит удалён из файла"));
+    return true;
+}
+
+bool MainWindow::editExternalTabularSection(int categoryIndex, int objectIndex, int entryIndex,
+                                            bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (!isExternalConfiguration(configuration) || categoryIndex < 0 ||
+        categoryIndex >= static_cast<int>(configuration.categories.size()) ||
+        objectIndex < 0 ||
+        objectIndex >= static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object =
+        configuration.categories[categoryIndex].objects[objectIndex];
+    const v8::metadata::cf::Section* tabular =
+        object.section(v8::metadata::cf::SectionKind::TabularSections);
+    if (tabular == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(tabular->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& entry = tabular->entries[entryIndex];
+    ExternalObjectDialog dialog(QStringLiteral("табличная часть «%1»").arg(toQString(entry.name)),
+                                toQString(entry.name), toQString(entry.synonym),
+                                toQString(entry.comment), this);
+    dialog.setWindowTitle(QStringLiteral("Свойства табличной части"));
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::cf::ExternalTabularSectionUpdate update;
+    update.name = entry.name;
+    if (dialog.name().toStdU16String() != entry.name) {
+        update.newName = dialog.name().toStdU16String();
+    }
+    if (dialog.synonym().toStdU16String() != entry.synonym) {
+        update.synonym = dialog.synonym().toStdU16String();
+    }
+    if (dialog.comment().toStdU16String() != entry.comment) {
+        update.comment = dialog.comment().toStdU16String();
+    }
+    if (!update.newName.has_value() && !update.synonym.has_value() &&
+        !update.comment.has_value()) {
+        statusBar()->showMessage(QStringLiteral("Табличная часть не изменена"), 5000);
+        return false;
+    }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool written =
+        v8::metadata::cf::updateExternalTabularSection(path, update, nullptr, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Табличная часть не записана"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    appendOutput(QStringLiteral("Табличная часть изменена: %1").arg(dialog.name()));
+    statusBar()->showMessage(QStringLiteral("Табличная часть записана в файл"));
+    return true;
+}
+
+bool MainWindow::removeExternalTabularSection(int categoryIndex, int objectIndex,
+                                              int entryIndex, bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (!isExternalConfiguration(configuration) || categoryIndex < 0 ||
+        categoryIndex >= static_cast<int>(configuration.categories.size()) ||
+        objectIndex < 0 ||
+        objectIndex >= static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object =
+        configuration.categories[categoryIndex].objects[objectIndex];
+    const v8::metadata::cf::Section* tabular =
+        object.section(v8::metadata::cf::SectionKind::TabularSections);
+    if (tabular == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(tabular->entries.size())) {
+        return false;
+    }
+    const QString name = toQString(tabular->entries[entryIndex].name);
+    if (interactive &&
+        QMessageBox::question(
+            this, QStringLiteral("Удалить табличную часть"),
+            QStringLiteral("Удалить табличную часть «%1»?\n\n"
+                           "Таблица и колонки, уже добавленные на форму, останутся в форме.")
+                .arg(name)) != QMessageBox::Yes) {
+        return false;
+    }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool written =
+        v8::metadata::cf::removeExternalTabularSection(path, name.toStdU16String(), &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Табличная часть не удалена"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    appendOutput(QStringLiteral("Табличная часть удалена: %1").arg(name));
+    statusBar()->showMessage(QStringLiteral("Табличная часть удалена из файла"));
+    return true;
+}
+
+bool MainWindow::editExternalTabularAttribute(int categoryIndex, int objectIndex,
+                                              int entryIndex, int childIndex,
+                                              bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (!isExternalConfiguration(configuration) || categoryIndex < 0 ||
+        categoryIndex >= static_cast<int>(configuration.categories.size()) ||
+        objectIndex < 0 ||
+        objectIndex >= static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object =
+        configuration.categories[categoryIndex].objects[objectIndex];
+    const v8::metadata::cf::Section* tabular =
+        object.section(v8::metadata::cf::SectionKind::TabularSections);
+    if (tabular == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(tabular->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& section = tabular->entries[entryIndex];
+    if (childIndex < 0 || childIndex >= static_cast<int>(section.children.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& entry = section.children[childIndex];
+    v8::metadata::AttributeKind kind = v8::metadata::AttributeKind::String;
+    int length = 20;
+    int digits = 10;
+    int fraction = 2;
+    if (!parseExternalPrimitiveType(entry, &kind, &length, &digits, &fraction) ||
+        !externalValueKind(kind).has_value()) {
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит табличной части"),
+                                 QStringLiteral("Тип реквизита «%1» не поддерживается правкой.")
+                                     .arg(toQString(entry.typeText)));
+        }
+        return false;
+    }
+    const QString sectionName = toQString(section.name);
+    CatalogAttributeDialog dialog(this);
+    dialog.setExisting(toQString(entry.name), kind, length, digits, fraction,
+                       toQString(entry.synonym), toQString(entry.comment));
+    dialog.setExternalTabularAttributeMode(externalOwnerTitle(configuration), sectionName);
+    dialog.setWindowTitle(QStringLiteral("Свойства реквизита ТЧ"));
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    const std::optional<v8::metadata::cf::ExternalValueKind> selectedKind =
+        externalValueKind(dialog.kind());
+    if (!selectedKind.has_value()) {
+        QMessageBox::warning(this, QStringLiteral("Реквизит ТЧ"),
+                             QStringLiteral("Этот тип реквизита не поддерживается."));
+        return false;
+    }
+    v8::metadata::cf::ExternalTabularAttributeUpdate update;
+    update.tabular = section.name;
+    update.name = entry.name;
+    if (dialog.name().toStdU16String() != entry.name) {
+        update.newName = dialog.name().toStdU16String();
+    }
+    if (dialog.synonym().toStdU16String() != entry.synonym) {
+        update.synonym = dialog.synonym().toStdU16String();
+    }
+    if (dialog.comment().toStdU16String() != entry.comment) {
+        update.comment = dialog.comment().toStdU16String();
+    }
+    if (dialog.kind() != kind || dialog.length() != length || dialog.digits() != digits ||
+        dialog.fraction() != fraction) {
+        update.kind = *selectedKind;
+        update.length = static_cast<std::uint32_t>(dialog.length());
+        update.digits = static_cast<std::uint32_t>(dialog.digits());
+        update.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    }
+    if (!update.newName.has_value() && !update.synonym.has_value() &&
+        !update.comment.has_value() && !update.kind.has_value()) {
+        statusBar()->showMessage(QStringLiteral("Реквизит ТЧ не изменён"), 5000);
+        return false;
+    }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool written =
+        v8::metadata::cf::updateExternalTabularAttribute(path, update, nullptr, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит ТЧ не записан"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    appendOutput(QStringLiteral("Реквизит табличной части изменён: %1").arg(dialog.name()));
+    statusBar()->showMessage(QStringLiteral("Реквизит табличной части записан в файл"));
+    return true;
+}
+
+bool MainWindow::removeExternalTabularAttribute(int categoryIndex, int objectIndex,
+                                                int entryIndex, int childIndex,
+                                                bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (!isExternalConfiguration(configuration) || categoryIndex < 0 ||
+        categoryIndex >= static_cast<int>(configuration.categories.size()) ||
+        objectIndex < 0 ||
+        objectIndex >= static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object =
+        configuration.categories[categoryIndex].objects[objectIndex];
+    const v8::metadata::cf::Section* tabular =
+        object.section(v8::metadata::cf::SectionKind::TabularSections);
+    if (tabular == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(tabular->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& section = tabular->entries[entryIndex];
+    if (childIndex < 0 || childIndex >= static_cast<int>(section.children.size())) {
+        return false;
+    }
+    const QString name = toQString(section.children[childIndex].name);
+    if (interactive &&
+        QMessageBox::question(
+            this, QStringLiteral("Удалить реквизит табличной части"),
+            QStringLiteral("Удалить реквизит «%1» из табличной части «%2»?")
+                .arg(name, toQString(section.name))) != QMessageBox::Yes) {
+        return false;
+    }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool written = v8::metadata::cf::removeExternalTabularAttribute(
+        path, section.name, name.toStdU16String(), &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит ТЧ не удалён"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    appendOutput(QStringLiteral("Реквизит табличной части удалён: %1").arg(name));
+    statusBar()->showMessage(QStringLiteral("Реквизит табличной части удалён из файла"));
+    return true;
+}
+
+bool MainWindow::editExternalForm(int categoryIndex, int objectIndex, int entryIndex,
+                                  bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (!isExternalConfiguration(configuration) || categoryIndex < 0 ||
+        categoryIndex >= static_cast<int>(configuration.categories.size()) ||
+        objectIndex < 0 ||
+        objectIndex >= static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object =
+        configuration.categories[categoryIndex].objects[objectIndex];
+    const v8::metadata::cf::Section* forms =
+        object.section(v8::metadata::cf::SectionKind::Forms);
+    if (forms == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(forms->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& entry = forms->entries[entryIndex];
+    ExternalObjectDialog dialog(QStringLiteral("форма «%1»").arg(toQString(entry.name)),
+                                toQString(entry.name), toQString(entry.synonym),
+                                toQString(entry.comment), this);
+    dialog.setWindowTitle(QStringLiteral("Свойства формы"));
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::cf::ExternalFormUpdate update;
+    update.name = entry.name;
+    if (dialog.name().toStdU16String() != entry.name) {
+        update.newName = dialog.name().toStdU16String();
+    }
+    if (dialog.synonym().toStdU16String() != entry.synonym) {
+        update.synonym = dialog.synonym().toStdU16String();
+    }
+    if (dialog.comment().toStdU16String() != entry.comment) {
+        update.comment = dialog.comment().toStdU16String();
+    }
+    if (!update.newName.has_value() && !update.synonym.has_value() &&
+        !update.comment.has_value()) {
+        statusBar()->showMessage(QStringLiteral("Форма не изменена"), 5000);
+        return false;
+    }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool written =
+        v8::metadata::cf::updateExternalForm(path, update, nullptr, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Форма не записана"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    appendOutput(QStringLiteral("Форма изменена: %1").arg(dialog.name()));
+    statusBar()->showMessage(QStringLiteral("Форма записана в файл"));
+    return true;
+}
+
+bool MainWindow::removeExternalForm(int categoryIndex, int objectIndex, int entryIndex,
+                                    bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (!isExternalConfiguration(configuration) || categoryIndex < 0 ||
+        categoryIndex >= static_cast<int>(configuration.categories.size()) ||
+        objectIndex < 0 ||
+        objectIndex >= static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object =
+        configuration.categories[categoryIndex].objects[objectIndex];
+    const v8::metadata::cf::Section* forms =
+        object.section(v8::metadata::cf::SectionKind::Forms);
+    if (forms == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(forms->entries.size())) {
+        return false;
+    }
+    const QString name = toQString(forms->entries[entryIndex].name);
+    if (interactive &&
+        QMessageBox::question(
+            this, QStringLiteral("Удалить форму"),
+            QStringLiteral("Удалить форму «%1» из внешнего объекта?").arg(name)) !=
+            QMessageBox::Yes) {
+        return false;
+    }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool written =
+        v8::metadata::cf::removeExternalForm(path, name.toStdU16String(), &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Форма не удалена"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    appendOutput(QStringLiteral("Форма удалена: %1").arg(name));
+    statusBar()->showMessage(QStringLiteral("Форма удалена из файла"));
+    return true;
+}
+
+bool MainWindow::addExternalFormTableToForm(const QString& formName,
+                                            const QString& tabularName) {
+    if (cfReader_ == nullptr || formName.isEmpty() || tabularName.isEmpty()) {
+        return false;
+    }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::cf::ExternalFormTableDraft draft;
+    draft.form = formName.toStdU16String();
+    draft.tabularSection = tabularName.toStdU16String();
+    v8::metadata::cf::ExternalFormTableInfo result;
+    const bool written =
+        v8::metadata::cf::addExternalFormTable(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        QMessageBox::warning(this, QStringLiteral("Табличная часть не добавлена на форму"),
+                             toQString(failure));
+        return false;
+    }
+    refreshOpenFormView(result.formUuid, formName, toQString(result.name));
+    if (FormView* view = dynamic_cast<FormView*>(
+            contentTabs_.value(toQString(result.formUuid) + QStringLiteral(".0")))) {
+        view->showFormTab();
+        view->selectFormItem(toQString(result.name));
+    }
+    updateDocumentPanels();
+    appendOutput(QStringLiteral("Табличная часть «%1» добавлена на форму «%2» таблицей «%3» "
+                                "(колонок: %4).")
+                     .arg(tabularName, formName, toQString(result.name))
+                     .arg(static_cast<qulonglong>(result.columns.size())));
+    statusBar()->showMessage(QStringLiteral("Таблица добавлена на форму внешнего объекта"));
+    return true;
+}
+
+bool MainWindow::addExternalTabularSectionToForm(int categoryIndex, int objectIndex,
+                                                 int entryIndex) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (!isExternalConfiguration(configuration) || categoryIndex < 0 ||
+        categoryIndex >= static_cast<int>(configuration.categories.size()) ||
+        objectIndex < 0 ||
+        objectIndex >= static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object =
+        configuration.categories[categoryIndex].objects[objectIndex];
+    const v8::metadata::cf::Section* tabular =
+        object.section(v8::metadata::cf::SectionKind::TabularSections);
+    const v8::metadata::cf::Section* forms =
+        object.section(v8::metadata::cf::SectionKind::Forms);
+    if (tabular == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(tabular->entries.size())) {
+        return false;
+    }
+    const QString tabularName = toQString(tabular->entries[entryIndex].name);
+    QStringList formNames;
+    if (forms != nullptr) {
+        for (const v8::metadata::cf::Entry& form : forms->entries) {
+            formNames.push_back(toQString(form.name));
+        }
+    }
+    if (formNames.isEmpty()) {
+        QMessageBox::information(
+            this, QStringLiteral("Таблица на форме"),
+            QStringLiteral("У внешнего объекта пока нет управляемых форм.\n\n"
+                           "Создайте форму (меню объекта → «Создать форму в файле…»), "
+                           "а затем повторите «Добавить на форму…»."));
+        return false;
+    }
+    QString formName = formNames.front();
+    if (formNames.size() > 1) {
+        bool accepted = false;
+        formName = QInputDialog::getItem(
+            this, QStringLiteral("Табличная часть на форме"),
+            QStringLiteral("Форма, на которую добавить таблицу «%1»:").arg(tabularName),
+            formNames, 0, false, &accepted);
+        if (!accepted || formName.isEmpty()) {
+            return false;
+        }
+    }
+    return addExternalFormTableToForm(formName, tabularName);
 }
 
 void MainWindow::addExternalTemplateFromTree(int categoryIndex, int objectIndex) {

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <initializer_list>
 #include <map>
 #include <memory>
@@ -23,6 +24,7 @@
 
 #include "form_empty_template.h"
 #include "form_field_template.h"
+#include "form_table_template.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -1791,6 +1793,22 @@ void collectFormItemIds(const TextNode& node, std::int64_t* maximum) {
     }
 }
 
+/// References `{0}` get a number from the platform when a form is loaded.
+/// Count them so newly created elements start after those future numbers.
+std::uint64_t countUnnumberedFormItems(const TextNode& node) {
+    std::uint64_t count = 0;
+    if (node.isList() && node.children.size() > 1 && node.children[0].isInteger() &&
+        node.children[1].isList() && node.children[1].children.size() == 1 &&
+        node.children[1].children[0].isInteger() &&
+        node.children[1].children[0].toInteger() == 0) {
+        ++count;
+    }
+    for (const TextNode& child : node.children) {
+        count += countUnnumberedFormItems(child);
+    }
+    return count;
+}
+
 std::optional<std::size_t> formGroupIndex(const TextNode& header, std::u16string_view name) {
     for (std::size_t i = 0; i < header.children.size(); ++i) {
         const TextNode& child = header.children[i];
@@ -1922,6 +1940,18 @@ bool addExternalFormAttribute(const std::filesystem::path& path,
     return true;
 }
 
+namespace {
+
+bool updateExternalFieldCopyInfo(Document& document, const TextNode& root,
+                                 const ExternalObjectInfo& objectInfo,
+                                 std::u16string_view formUuid,
+                                 std::u16string_view formName,
+                                 const ExternalAttributeInfo& attribute,
+                                 const ExternalTabularSectionInfo* section,
+                                 std::u16string* error);
+
+} // namespace
+
 bool addExternalFormField(const std::filesystem::path& path,
                           const ExternalFormFieldDraft& draft,
                           ExternalFormFieldInfo* result, std::u16string* error) {
@@ -1933,13 +1963,18 @@ bool addExternalFormField(const std::filesystem::path& path,
         return false;
     }
     const std::u16string formName = v8::base::trim(draft.form);
-    const std::u16string attributeName = v8::base::trim(draft.attribute);
+    std::u16string attributeName = v8::base::trim(draft.attribute);
+    const std::u16string tabularName = v8::base::trim(draft.tabular);
     if (formName.empty()) {
         setError(error, u"Не указано имя формы");
         return false;
     }
     if (attributeName.empty()) {
-        setError(error, u"Не указан реквизит формы для поля ввода");
+        setError(error, u"Не указан реквизит для поля ввода");
+        return false;
+    }
+    if (draft.source == ExternalFormFieldSource::TabularColumn && tabularName.empty()) {
+        setError(error, u"Не указана табличная часть для колонки поля ввода");
         return false;
     }
     const std::optional<std::u16string> uuid = formUuidByName(document, formName, error);
@@ -1968,34 +2003,95 @@ bool addExternalFormField(const std::filesystem::path& path,
         return false;
     }
 
-    TextNode* attributes = root.child(3);
-    if (attributes == nullptr || !attributes->isList() || attributes->children.size() < 2 ||
-        !attributes->children[1].isInteger()) {
-        setError(error, u"В форме «" + formName + u"» не найден список реквизитов");
-        return false;
-    }
-    const std::int64_t attributeCount = attributes->children[1].toInteger();
-    if (attributeCount < 0 ||
-        static_cast<std::size_t>(attributeCount) + 2 > attributes->children.size()) {
-        setError(error, u"В форме «" + formName + u"» повреждён список реквизитов");
-        return false;
-    }
     std::int64_t attributeId = -1;
     std::u16string attributeSynonym;
-    for (std::int64_t i = 0; i < attributeCount; ++i) {
-        const TextNode& record = attributes->children[static_cast<std::size_t>(i) + 2];
-        if (!record.isList() || record.children.size() <= 3) {
-            continue;
+    TextNode valuePath;
+    ExternalObjectInfo objectInfo;
+    const ExternalAttributeInfo* selectedAttribute = nullptr;
+    const ExternalTabularSectionInfo* selectedSection = nullptr;
+    if (draft.source == ExternalFormFieldSource::FormAttribute) {
+        TextNode* attributes = root.child(3);
+        if (attributes == nullptr || !attributes->isList() || attributes->children.size() < 2 ||
+            !attributes->children[1].isInteger()) {
+            setError(error, u"В форме «" + formName + u"» не найден список реквизитов");
+            return false;
         }
-        if (sameText(record.children[3].scalar(), attributeName)) {
-            attributeId = formAttributeId(record);
-            attributeSynonym = formAttributeSynonym(record);
-            break;
+        const std::int64_t attributeCount = attributes->children[1].toInteger();
+        if (attributeCount < 0 ||
+            static_cast<std::size_t>(attributeCount) + 2 > attributes->children.size()) {
+            setError(error, u"В форме «" + formName + u"» повреждён список реквизитов");
+            return false;
         }
-    }
-    if (attributeId <= 0) {
-        setError(error, u"Реквизит формы «" + attributeName + u"» не найден");
-        return false;
+        for (std::int64_t i = 0; i < attributeCount; ++i) {
+            const TextNode& record = attributes->children[static_cast<std::size_t>(i) + 2];
+            if (!record.isList() || record.children.size() <= 3) {
+                continue;
+            }
+            if (sameText(record.children[3].scalar(), attributeName)) {
+                attributeId = formAttributeId(record);
+                attributeSynonym = formAttributeSynonym(record);
+                break;
+            }
+        }
+        if (attributeId <= 0) {
+            setError(error, u"Реквизит формы «" + attributeName + u"» не найден");
+            return false;
+        }
+        valuePath = listNode({tokenNode(u"1"),
+                              listNode({tokenNode(static_cast<std::uint64_t>(attributeId))})});
+    } else {
+        if (!readExternalObject(path, &objectInfo, error)) {
+            return false;
+        }
+        if (draft.source == ExternalFormFieldSource::ObjectAttribute) {
+            const ExternalAttributeInfo* attribute = nullptr;
+            for (const ExternalAttributeInfo& candidate : objectInfo.attributes) {
+                if (sameText(candidate.name, attributeName)) {
+                    attribute = &candidate;
+                    break;
+                }
+            }
+            if (attribute == nullptr) {
+                setError(error, u"Реквизит «" + attributeName + u"» не найден у объекта");
+                return false;
+            }
+            attributeName = attribute->name;
+            attributeSynonym = attribute->synonym;
+            selectedAttribute = attribute;
+            valuePath = listNode({tokenNode(u"2"), listNode({tokenNode(u"1")}),
+                                  listNode({tokenNode(u"0"), tokenNode(attribute->uuid)})});
+        } else {
+            const ExternalTabularSectionInfo* section = nullptr;
+            for (const ExternalTabularSectionInfo& candidate : objectInfo.tabularSections) {
+                if (sameText(candidate.name, tabularName)) {
+                    section = &candidate;
+                    break;
+                }
+            }
+            if (section == nullptr) {
+                setError(error, u"Табличная часть «" + tabularName + u"» не найдена");
+                return false;
+            }
+            const ExternalAttributeInfo* column = nullptr;
+            for (const ExternalAttributeInfo& candidate : section->attributes) {
+                if (sameText(candidate.name, attributeName)) {
+                    column = &candidate;
+                    break;
+                }
+            }
+            if (column == nullptr) {
+                setError(error, u"Колонка «" + attributeName + u"» не найдена в табличной части «" +
+                                    section->name + u"»");
+                return false;
+            }
+            attributeName = column->name;
+            attributeSynonym = column->synonym;
+            selectedAttribute = column;
+            selectedSection = section;
+            valuePath = listNode({tokenNode(u"3"), listNode({tokenNode(u"1")}),
+                                  listNode({tokenNode(u"0"), tokenNode(section->uuid)}),
+                                  listNode({tokenNode(u"0"), tokenNode(column->uuid)})});
+        }
     }
 
     std::u16string fieldName = v8::base::trim(draft.name);
@@ -2043,8 +2139,7 @@ bool addExternalFormField(const std::filesystem::path& path,
     field.children[42].children[6] = stringNode(fieldName + u"КонтекстноеМеню");
     field.children[52].children[1].children[0] = tokenNode(tooltipId);
     field.children[52].children[6] = stringNode(fieldName + u"РасширеннаяПодсказка");
-    field.children[11] = listNode({tokenNode(u"1"),
-                                   listNode({tokenNode(static_cast<std::uint64_t>(attributeId))})});
+    field.children[11] = valuePath;
 
     const std::optional<std::size_t> group = formGroupIndex(*header, u"Основная");
     if (!group.has_value() || *group < 2 ||
@@ -2082,6 +2177,14 @@ bool addExternalFormField(const std::filesystem::path& path,
                                 static_cast<std::ptrdiff_t>(insertAt + 1),
                             field);
 
+    if (draft.source != ExternalFormFieldSource::FormAttribute) {
+        if (selectedAttribute == nullptr ||
+            !updateExternalFieldCopyInfo(document, root, objectInfo, *uuid, formName,
+                                         *selectedAttribute, selectedSection, error)) {
+            return false;
+        }
+    }
+
     payload->payload = textBytes(serializeText1C(root));
     if (!saveDocument(document, error)) {
         return false;
@@ -2092,6 +2195,812 @@ bool addExternalFormField(const std::filesystem::path& path,
         result->name = fieldName;
         result->attribute = attributeName;
         result->title = title;
+        result->source = draft.source;
+        result->tabular = draft.source == ExternalFormFieldSource::TabularColumn ? tabularName
+                                                                                   : std::u16string();
+    }
+    return true;
+}
+
+namespace {
+
+bool isFormTableCode(const TextNode& node) {
+    if (!node.isInteger()) {
+        return false;
+    }
+    const std::int64_t code = node.toInteger();
+    return code == 48 || code == 49 || code == 50 || code == 51 || code == 53 ||
+           code == 54 || code == 55;
+}
+
+/// The first string after the item reference is the item name for every
+/// element kind: index 6 for a field or group, index 5 for a table (which has
+/// no field kind).  Item references are always `{id, classGuid}`.
+std::optional<std::u16string> formItemName(const TextNode& node) {
+    if (!node.isList() || node.children.size() < 7 || !node.children[0].isInteger() ||
+        !node.children[1].isList() || node.children[1].children.size() < 2 ||
+        !node.children[1].children[0].isInteger() ||
+        !node.children[1].children[1].isGuid()) {
+        return std::nullopt;
+    }
+    for (std::size_t i = 2; i < node.children.size() && i < 8; ++i) {
+        if (node.children[i].isString()) {
+            return node.children[i].scalar();
+        }
+    }
+    return std::nullopt;
+}
+
+bool findAnyFormItemByName(const TextNode& node, std::u16string_view name) {
+    if (const std::optional<std::u16string> itemName = formItemName(node);
+        itemName.has_value() && sameText(*itemName, name)) {
+        return true;
+    }
+    for (const TextNode& child : node.children) {
+        if (findAnyFormItemByName(child, name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::optional<std::u16string> tableSectionGuid(const TextNode& table) {
+    if (!table.isList() || table.children.size() <= 11 ||
+        !isFormTableCode(table.children[0])) {
+        return std::nullopt;
+    }
+    const TextNode& path = table.children[11];
+    if (!path.isList() || path.children.size() < 3) {
+        return std::nullopt;
+    }
+    const TextNode& leaf = path.children[2];
+    if (leaf.isList() && leaf.children.size() >= 2 && leaf.children[0].isInteger() &&
+        leaf.children[1].isGuid()) {
+        return leaf.children[1].normalizedGuid();
+    }
+    return std::nullopt;
+}
+
+const TextNode* findTableForSection(const TextNode& node, std::u16string_view sectionGuid) {
+    if (const std::optional<std::u16string> found = tableSectionGuid(node);
+        found.has_value() && sameText(*found, sectionGuid)) {
+        return &node;
+    }
+    for (const TextNode& child : node.children) {
+        if (const TextNode* found = findTableForSection(child, sectionGuid);
+            found != nullptr) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+/// The platform writes every form element with a fresh numeric identifier;
+/// context menus and tooltips carry their own.  This sweep replaces the IDs of
+/// all item nodes in a template, leaving scalar properties untouched.
+void assignFreshFormIds(TextNode& node, std::uint64_t* nextId) {
+    if (!node.isList()) {
+        return;
+    }
+    if (node.children.size() > 1 && node.children[0].isInteger() &&
+        node.children[1].isList() && node.children[1].children.size() >= 2 &&
+        node.children[1].children[0].isInteger() &&
+        node.children[1].children[1].isGuid()) {
+        node.children[1].children[0] = tokenNode((*nextId)++);
+    }
+    for (TextNode& child : node.children) {
+        assignFreshFormIds(child, nextId);
+    }
+}
+
+void replaceTemplateItemNames(TextNode& node, std::u16string_view oldName,
+                              std::u16string_view newName) {
+    if (node.isString()) {
+        if (sameText(node.scalar(), oldName)) {
+            node = stringNode(newName);
+        } else if (node.scalar().starts_with(oldName)) {
+            node = stringNode(std::u16string(newName) + node.scalar().substr(oldName.size()));
+        }
+        return;
+    }
+    for (TextNode& child : node.children) {
+        replaceTemplateItemNames(child, oldName, newName);
+    }
+}
+
+TextNode tableObjectPath(std::u16string_view sectionGuid) {
+    return listNode({tokenNode(u"2"), listNode({tokenNode(u"1")}),
+                     listNode({tokenNode(u"0"), tokenNode(sectionGuid)})});
+}
+
+TextNode tabularColumnPath(std::u16string_view sectionGuid,
+                           std::u16string_view columnGuid) {
+    return listNode({tokenNode(u"3"), listNode({tokenNode(u"1")}),
+                     listNode({tokenNode(u"0"), tokenNode(sectionGuid)}),
+                     listNode({tokenNode(u"0"), tokenNode(columnGuid)})});
+}
+
+TextNode rowNumberColumnPath(std::u16string_view sectionGuid) {
+    return listNode({tokenNode(u"3"), listNode({tokenNode(u"1")}),
+                     listNode({tokenNode(u"0"), tokenNode(sectionGuid)}),
+                     listNode({tokenNode(u"-2")})});
+}
+
+std::u16string copyPathKey(const TextNode& node) {
+    if (!node.isList()) {
+        return node.scalar();
+    }
+    std::u16string key;
+    for (std::size_t i = 0; i < node.children.size(); ++i) {
+        if (i != 0) {
+            key += u'/';
+        }
+        key += copyPathKey(node.children[i]);
+    }
+    return key;
+}
+
+bool sameCopyPath(const TextNode& left, const TextNode& right) {
+    return copyPathKey(left) == copyPathKey(right);
+}
+
+/// The main form attribute (`Объект` / `Отчет`) stores the object type as
+/// `{"#", guid}`.  The same GUID is the root context in `copyinfo`; an empty
+/// `copyinfo` of a freshly created form has no such entry yet.
+std::optional<std::u16string> mainObjectTypeGuid(const TextNode& root) {
+    const TextNode* attributes = root.child(3);
+    if (attributes == nullptr || !attributes->isList() ||
+        attributes->children.size() < 2 || !attributes->children[1].isInteger()) {
+        return std::nullopt;
+    }
+    const std::int64_t count = attributes->children[1].toInteger();
+    if (count < 0 ||
+        static_cast<std::size_t>(count) + 2 > attributes->children.size()) {
+        return std::nullopt;
+    }
+    for (std::int64_t i = 0; i < count; ++i) {
+        const TextNode& record = attributes->children[static_cast<std::size_t>(i) + 2];
+        if (!record.isList()) {
+            continue;
+        }
+        for (const TextNode& field : record.children) {
+            if (!field.isList() || field.children.size() != 2 ||
+                !field.children[1].isList()) {
+                continue;
+            }
+            const TextNode& pattern = field.children[1];
+            if (pattern.children.size() == 2 && pattern.children[0].isString() &&
+                pattern.children[0].scalar() == u"#" && pattern.children[1].isGuid()) {
+                return pattern.children[1].normalizedGuid();
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+/// After adding an input field bound to an object attribute or a tabular
+/// column, the form's `copyinfo` must know that path too: otherwise 1C reads
+/// the form but drops the field's DataPath on the next dump (measured with
+/// 8.3.27, the same behaviour as for a table).  Paths already registered by
+/// the table writer are left alone.
+bool updateExternalFieldCopyInfo(Document& document, const TextNode& root,
+                                 const ExternalObjectInfo& objectInfo,
+                                 std::u16string_view formUuid,
+                                 std::u16string_view formName,
+                                 const ExternalAttributeInfo& attribute,
+                                 const ExternalTabularSectionInfo* section,
+                                 std::u16string* error) {
+    Element* copyInfoElement = findElement(document.elements, u"copyinfo");
+    if (copyInfoElement == nullptr) {
+        setError(error, u"В файле нет элемента copyinfo — поле не может быть добавлено");
+        return false;
+    }
+    const std::optional<std::u16string> copyText =
+        decodeElement(copyInfoElement->payload, error);
+    if (!copyText.has_value()) {
+        return false;
+    }
+    TextNode copyRoot;
+    if (!parseDocumentText(*copyText, &copyRoot, error)) {
+        return false;
+    }
+    if (!copyRoot.isList() || copyRoot.children.size() < 4 ||
+        copyRoot.children[0].scalar() != u"4" || !copyRoot.children[1].isList() ||
+        !copyRoot.children[2].isList() || !copyRoot.children[3].isList()) {
+        setError(error, u"Элемент copyinfo имеет неожиданный формат");
+        return false;
+    }
+    const auto listCount = [](const TextNode& list) -> std::int64_t {
+        return !list.children.empty() && list.children[0].isInteger()
+                   ? list.children[0].toInteger()
+                   : -1;
+    };
+    const auto setListCount = [](TextNode& list) {
+        if (!list.children.empty()) {
+            list.children[0] = tokenNode(list.children.size() - 1);
+        }
+    };
+    TextNode& metadata = copyRoot.children[1];
+    TextNode& roots = copyRoot.children[2];
+    TextNode& paths = copyRoot.children[3];
+    if (listCount(metadata) < 0 || listCount(roots) < 0 || listCount(paths) < 0 ||
+        static_cast<std::size_t>(listCount(metadata) + 1) > metadata.children.size() ||
+        static_cast<std::size_t>(listCount(roots) + 1) > roots.children.size() ||
+        static_cast<std::size_t>(listCount(paths) + 1) > paths.children.size()) {
+        setError(error, u"Элемент copyinfo повреждён");
+        return false;
+    }
+    const auto findMetadata = [&metadata](std::u16string_view uuid) {
+        for (std::size_t i = 1; i < metadata.children.size(); ++i) {
+            const TextNode& entry = metadata.children[i];
+            if (entry.isList() && !entry.children.empty() && entry.children[0].isGuid() &&
+                sameText(entry.children[0].normalizedGuid(), uuid)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto sortListBy = [](TextNode& list,
+                               const std::function<std::u16string(const TextNode&)>& key) {
+        if (list.children.size() > 1) {
+            std::sort(list.children.begin() + 1, list.children.end(),
+                      [&key](const TextNode& left, const TextNode& right) {
+                          return key(left) < key(right);
+                      });
+        }
+    };
+    const ExternalKind kind =
+        objectInfo.kind == ExternalKind::Report ? ExternalKind::Report
+                                                : ExternalKind::DataProcessor;
+    const std::u16string attributeCollection = attributeCollectionGuid(kind);
+    if (!findMetadata(objectInfo.objectUuid)) {
+        metadata.children.push_back(listNode(
+            {tokenNode(objectInfo.objectUuid), tokenNode(objectInfo.objectUuid), tokenNode(u"1"),
+             listNode({tokenNode(kind == ExternalKind::Report ? kReportClass : kProcessingClass),
+                       stringNode(objectInfo.name)})}));
+    }
+    if (!findMetadata(formUuid)) {
+        metadata.children.push_back(listNode(
+            {tokenNode(formUuid), tokenNode(formUuid), tokenNode(u"1"),
+             listNode({tokenNode(formCollectionGuid(kind)), stringNode(formName)})}));
+    }
+    if (section != nullptr) {
+        const std::u16string tabularCollection = tabularCollectionGuid(kind);
+        const std::u16string tabularAttributes = tabularAttributesGuid(kind);
+        if (!findMetadata(section->uuid)) {
+            metadata.children.push_back(listNode(
+                {tokenNode(section->uuid), tokenNode(section->uuid), tokenNode(u"1"),
+                 listNode({tokenNode(tabularCollection), stringNode(section->name)})}));
+        }
+        for (const ExternalAttributeInfo& column : section->attributes) {
+            if (findMetadata(column.uuid)) {
+                continue;
+            }
+            metadata.children.push_back(listNode(
+                {tokenNode(column.uuid), tokenNode(column.uuid), tokenNode(u"2"),
+                 listNode({tokenNode(tabularCollection), stringNode(section->name)}),
+                 listNode({tokenNode(tabularAttributes), stringNode(column.name)})}));
+        }
+    } else if (!findMetadata(attribute.uuid)) {
+        metadata.children.push_back(listNode(
+            {tokenNode(attribute.uuid), tokenNode(attribute.uuid), tokenNode(u"1"),
+             listNode({tokenNode(attributeCollection), stringNode(attribute.name)})}));
+    }
+    sortListBy(metadata, [](const TextNode& node) {
+        return node.children.empty() ? std::u16string() : node.children[0].normalizedGuid();
+    });
+    setListCount(metadata);
+
+    std::u16string rootContext;
+    for (std::size_t i = 1; i < roots.children.size(); ++i) {
+        const TextNode& entry = roots.children[i];
+        if (entry.isList() && entry.children.size() >= 2 && entry.children[0].isGuid() &&
+            entry.children[1].isGuid() &&
+            sameText(entry.children[1].normalizedGuid(), objectInfo.objectUuid)) {
+            rootContext = entry.children[0].normalizedGuid();
+            break;
+        }
+    }
+    if (rootContext.empty()) {
+        const std::optional<std::u16string> typeGuid = mainObjectTypeGuid(root);
+        if (!typeGuid.has_value()) {
+            setError(error, u"В форме не найден главный реквизит для copyinfo");
+            return false;
+        }
+        rootContext = *typeGuid;
+        roots.children.push_back(listNode(
+            {tokenNode(rootContext), tokenNode(objectInfo.objectUuid), tokenNode(u"0")}));
+    }
+    std::u16string tableContext = u"5c475467-b184-4389-bf26-974ed60fb64f";
+    if (section != nullptr) {
+        bool hasTableRoot = false;
+        for (std::size_t i = 1; i < roots.children.size(); ++i) {
+            const TextNode& entry = roots.children[i];
+            if (entry.isList() && entry.children.size() >= 2 && entry.children[1].isGuid() &&
+                sameText(entry.children[1].normalizedGuid(), section->uuid)) {
+                tableContext = entry.children[0].normalizedGuid();
+                hasTableRoot = true;
+                break;
+            }
+        }
+        if (!hasTableRoot) {
+            roots.children.push_back(listNode(
+                {tokenNode(tableContext), tokenNode(section->uuid), tokenNode(u"0")}));
+        }
+        sortListBy(roots, [](const TextNode& node) {
+            return node.children.empty() ? std::u16string() : node.children[0].normalizedGuid();
+        });
+        setListCount(roots);
+    }
+
+    const auto ensurePath = [&paths](const TextNode& path, std::u16string_view context,
+                                    std::u16string_view tail) {
+        for (std::size_t i = 1; i < paths.children.size(); ++i) {
+            if (paths.children[i].isList() && !paths.children[i].children.empty() &&
+                sameCopyPath(paths.children[i].children[0], path)) {
+                return;
+            }
+        }
+        paths.children.push_back(listNode(
+            {path, tokenNode(context), listNode({tokenNode(tail)})}));
+    };
+    if (section != nullptr) {
+        ensurePath(listNode({tokenNode(u"0"), tokenNode(section->uuid)}), rootContext, u"-1");
+        ensurePath(listNode({tokenNode(u"-2")}), tableContext, u"-2");
+        for (const ExternalAttributeInfo& column : section->attributes) {
+            ensurePath(listNode({tokenNode(u"0"), tokenNode(column.uuid)}), tableContext, u"-1");
+        }
+    } else {
+        ensurePath(listNode({tokenNode(u"0"), tokenNode(attribute.uuid)}), rootContext, u"-1");
+    }
+    sortListBy(paths, [](const TextNode& node) {
+        return node.children.empty() ? std::u16string() : copyPathKey(node.children[0]);
+    });
+    setListCount(paths);
+    copyInfoElement->payload = textBytes(serializeText1C(copyRoot));
+    return true;
+}
+
+} // namespace
+
+bool addExternalFormTable(const std::filesystem::path& path,
+                          const ExternalFormTableDraft& draft,
+                          ExternalFormTableInfo* result, std::u16string* error) {
+    if (result != nullptr) {
+        *result = ExternalFormTableInfo{};
+    }
+    const std::u16string formName = v8::base::trim(draft.form);
+    const std::u16string sectionName = v8::base::trim(draft.tabularSection);
+    if (formName.empty()) {
+        setError(error, u"Не указано имя формы");
+        return false;
+    }
+    if (sectionName.empty()) {
+        setError(error, u"Не указана табличная часть");
+        return false;
+    }
+
+    ExternalObjectInfo object;
+    if (!readExternalObject(path, &object, error)) {
+        return false;
+    }
+    const v8::metadata::cf::ExternalTabularSectionInfo* section = nullptr;
+    for (const v8::metadata::cf::ExternalTabularSectionInfo& candidate :
+         object.tabularSections) {
+        if (sameText(candidate.name, sectionName)) {
+            section = &candidate;
+            break;
+        }
+    }
+    if (section == nullptr) {
+        setError(error, u"Табличная часть «" + sectionName + u"» не найдена");
+        return false;
+    }
+
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    const std::optional<std::u16string> uuid = formUuidByName(document, formName, error);
+    if (!uuid.has_value()) {
+        if (error == nullptr || error->empty()) {
+            setError(error, u"Форма «" + formName + u"» не найдена");
+        }
+        return false;
+    }
+    Element* payload = findElement(document.elements, *uuid + u".0");
+    if (payload == nullptr) {
+        setError(error, u"У формы «" + formName + u"» нет элемента с описанием");
+        return false;
+    }
+    const std::optional<std::u16string> text = decodeElement(payload->payload, error);
+    if (!text.has_value()) {
+        return false;
+    }
+    TextNode root;
+    if (!parseDocumentText(*text, &root, error)) {
+        return false;
+    }
+    TextNode* header = root.child(1);
+    if (header == nullptr || !header->isList()) {
+        setError(error, u"В форме нет заголовка");
+        return false;
+    }
+    if (findTableForSection(*header, section->uuid) != nullptr) {
+        setError(error, u"Табличная часть «" + sectionName +
+                            u"» уже выведена таблицей на форму «" + formName + u"»");
+        return false;
+    }
+
+    std::u16string tableName = v8::base::trim(draft.name);
+    if (tableName.empty()) {
+        tableName = section->name;
+        std::uint64_t suffix = 2;
+        while (findAnyFormItemByName(*header, tableName)) {
+            tableName = section->name + numberText(suffix++);
+        }
+    } else {
+        if (!checkIdentifier(tableName, u"элемента формы", error)) {
+            return false;
+        }
+        if (findAnyFormItemByName(*header, tableName)) {
+            setError(error, u"Элемент формы «" + tableName + u"» уже есть");
+            return false;
+        }
+    }
+
+    const std::u16string requestedTitle = v8::base::trim(draft.title);
+    const std::u16string tableTitle =
+        !requestedTitle.empty() ? requestedTitle
+                                : (!section->synonym.empty() ? section->synonym
+                                                              : section->name);
+    std::vector<std::u16string> usedNames;
+    usedNames.push_back(tableName);
+    const auto uniqueColumnName = [&header, &usedNames](const std::u16string& candidate) {
+        std::u16string name = candidate;
+        std::uint64_t suffix = 2;
+        for (;;) {
+            bool used = false;
+            for (const std::u16string& taken : usedNames) {
+                if (sameText(taken, name)) {
+                    used = true;
+                    break;
+                }
+            }
+            if (!used && !findAnyFormItemByName(*header, name)) {
+                usedNames.push_back(name);
+                return name;
+            }
+            name = candidate + numberText(suffix++);
+        }
+    };
+
+    TextNode templateRoot;
+    if (!parseDocumentText(v8::base::fromUtf8(detail::kFormTableTemplate), &templateRoot,
+                           error)) {
+        return false;
+    }
+    if (!templateRoot.isList() || templateRoot.children.size() <= 65 ||
+        !isFormTableCode(templateRoot.children[0])) {
+        setError(error, u"Платформенный шаблон таблицы формы повреждён");
+        return false;
+    }
+    constexpr std::size_t kColumnCountIndex = 63;
+    constexpr std::size_t kFirstColumnPair = 64;
+    if (!templateRoot.children[kColumnCountIndex].isInteger()) {
+        setError(error, u"В шаблоне таблицы нет счётчика колонок");
+        return false;
+    }
+    const std::int64_t templateColumnCount =
+        templateRoot.children[kColumnCountIndex].toInteger();
+    if (templateColumnCount <= 0 ||
+        templateRoot.children.size() <
+            kFirstColumnPair + 2 * static_cast<std::size_t>(templateColumnCount) + 1) {
+        setError(error, u"В шаблоне таблицы нет колонки-образца");
+        return false;
+    }
+    const TextNode columnPrototype = templateRoot.children[kFirstColumnPair + 1];
+    if (columnPrototype.children.size() <= 52 || columnPrototype.children[0].scalar() != u"37") {
+        setError(error, u"В шаблоне таблицы нет поля ввода колонки");
+        return false;
+    }
+
+    const std::u16string templateName = templateRoot.children[5].scalar();
+    const std::u16string tableCollection =
+        v8::base::fromUtf8(detail::kFormTableCollection);
+    // Колонки таблицы платформа пишет той же коллекцией полей ввода, что и
+    // обычные поля; с коллекцией таблицы читается только сам узел таблицы.
+    const std::u16string columnCollection =
+        v8::base::fromUtf8(detail::kInputFieldCollection);
+    replaceTemplateItemNames(templateRoot, templateName, tableName);
+    templateRoot.children[5] = stringNode(tableName);
+    templateRoot.children[9] = inputFieldTitle(tableTitle);
+    templateRoot.children[11] = tableObjectPath(section->uuid);
+    templateRoot.children.erase(
+        templateRoot.children.begin() +
+            static_cast<std::ptrdiff_t>(kFirstColumnPair),
+        templateRoot.children.begin() +
+            static_cast<std::ptrdiff_t>(kFirstColumnPair +
+                                        2 * static_cast<std::size_t>(templateColumnCount)));
+
+    std::int64_t maximumId = 0;
+    collectFormItemIds(*header, &maximumId);
+    // The platform numbers references `{0}` itself when it reads the form, so
+    // reserve one number for each of them and start after that range.
+    std::uint64_t nextId = static_cast<std::uint64_t>(maximumId + 1) +
+                           countUnnumberedFormItems(*header);
+    assignFreshFormIds(templateRoot, &nextId);
+    const std::uint32_t tableId =
+        templateRoot.children[1].children[0].toInteger() > 0
+            ? static_cast<std::uint32_t>(templateRoot.children[1].children[0].toInteger())
+            : 0;
+    // У дополнений панели таблицы (`СтрокаПоиска` и т. п.) источник записан
+    // номером элемента: в шаблоне это старый id таблицы.  Новые id выдаются
+    // начиная с максимального занятого, поэтому ссылку нужно перевести на
+    // новую таблицу, иначе платформа привяжет дополнение к чужому элементу.
+    for (TextNode& child : templateRoot.children) {
+        if (!child.isList() || child.children.size() <= 19 ||
+            !child.children[0].isInteger() || child.children[0].toInteger() != 5) {
+            continue;
+        }
+        TextNode& source = child.children[19];
+        if (source.isList() && source.children.size() == 2 &&
+            source.children[0].isInteger()) {
+            source.children[0] = tokenNode(static_cast<std::uint64_t>(tableId));
+        }
+    }
+
+    std::vector<TextNode> pairs;
+    std::vector<std::u16string> columnNames;
+    const auto appendColumn = [&](const std::u16string& name, const TextNode& path) {
+        TextNode column = columnPrototype;
+        column.children[6] = stringNode(name);
+        column.children[9] = listNode({tokenNode(u"1"), tokenNode(u"0")});
+        column.children[11] = path;
+        column.children[42].children[6] = stringNode(name + u"КонтекстноеМеню");
+        column.children[52].children[6] = stringNode(name + u"РасширеннаяПодсказка");
+        assignFreshFormIds(column, &nextId);
+        pairs.push_back(tokenNode(columnCollection));
+        pairs.push_back(std::move(column));
+        columnNames.push_back(name);
+    };
+    if (draft.withLineNumber) {
+        appendColumn(uniqueColumnName(tableName + u"НомерСтроки"),
+                     rowNumberColumnPath(section->uuid));
+    }
+    for (const ExternalAttributeInfo& attribute : section->attributes) {
+        appendColumn(uniqueColumnName(tableName + attribute.name),
+                     tabularColumnPath(section->uuid, attribute.uuid));
+    }
+    templateRoot.children[kColumnCountIndex] = tokenNode(pairs.size() / 2);
+    templateRoot.children.insert(
+        templateRoot.children.begin() +
+            static_cast<std::ptrdiff_t>(kFirstColumnPair),
+        pairs.begin(), pairs.end());
+
+    const std::optional<std::size_t> group = formGroupIndex(*header, u"Основная");
+    if (!group.has_value() || *group < 2 || !header->children[*group - 1].isGuid()) {
+        setError(error, u"В форме нет группы «Основная» для размещения таблицы");
+        return false;
+    }
+    std::size_t scalarIndex = *group - 2;
+    for (std::size_t i = 0; i < *group; ++i) {
+        const TextNode& child = header->children[i];
+        if (!isFormItemNode(child)) {
+            continue;
+        }
+        const bool fieldItem = child.children[0].scalar() == u"37";
+        const bool groupItem = child.children[0].scalar() == u"22" &&
+                               child.children.size() > 5 &&
+                               child.children[5].scalar() != u"9";
+        if (fieldItem || groupItem) {
+            scalarIndex = i - 2;
+            break;
+        }
+    }
+    if (scalarIndex < 1 || scalarIndex >= header->children.size() ||
+        !header->children[scalarIndex].isInteger()) {
+        setError(error, u"Не найдено место для счётчика элементов");
+        return false;
+    }
+    const std::int64_t count = header->children[scalarIndex].toInteger();
+    header->children[scalarIndex] = tokenNode(static_cast<std::uint64_t>(count + 1));
+    const std::size_t insertAt = *group - 1;
+    header->children.insert(
+        header->children.begin() + static_cast<std::ptrdiff_t>(insertAt),
+        tokenNode(tableCollection));
+    header->children.insert(
+        header->children.begin() + static_cast<std::ptrdiff_t>(insertAt + 1),
+        std::move(templateRoot));
+
+    // Платформа хранит рядом с формой `copyinfo`: справочник путей к данным,
+    // без которого прочитанная таблица теряет DataPath при выгрузке
+    // (измерено: тот же payload с обновлённым copyinfo выгружается с путями,
+    // без него — без них).  Добавляем в справочник табличную часть, её
+    // колонки и контекст текущей строки; существующие записи сохраняем.
+    Element* copyInfoElement = findElement(document.elements, u"copyinfo");
+    if (copyInfoElement == nullptr) {
+        setError(error, u"В файле нет элемента copyinfo — таблица не может быть добавлена");
+        return false;
+    }
+    const std::optional<std::u16string> copyText =
+        decodeElement(copyInfoElement->payload, error);
+    if (!copyText.has_value()) {
+        return false;
+    }
+    TextNode copyRoot;
+    if (!parseDocumentText(*copyText, &copyRoot, error)) {
+        return false;
+    }
+    if (!copyRoot.isList() || copyRoot.children.size() < 4 ||
+        copyRoot.children[0].scalar() != u"4" || !copyRoot.children[1].isList() ||
+        !copyRoot.children[2].isList() || !copyRoot.children[3].isList()) {
+        setError(error, u"Элемент copyinfo имеет неожиданный формат");
+        return false;
+    }
+
+    // {счётчик, записи} — счётчик стоит первым, записи начинаются с индекса 1.
+    const auto listCount = [](const TextNode& list) -> std::int64_t {
+        return !list.children.empty() && list.children[0].isInteger()
+                   ? list.children[0].toInteger()
+                   : -1;
+    };
+    const auto setListCount = [](TextNode& list) {
+        if (list.children.empty()) {
+            return;
+        }
+        list.children[0] = tokenNode(list.children.size() - 1);
+    };
+    TextNode& metadata = copyRoot.children[1];
+    TextNode& roots = copyRoot.children[2];
+    TextNode& paths = copyRoot.children[3];
+    if (listCount(metadata) < 0 || listCount(roots) < 0 || listCount(paths) < 0 ||
+        static_cast<std::size_t>(listCount(metadata) + 1) > metadata.children.size() ||
+        static_cast<std::size_t>(listCount(roots) + 1) > roots.children.size() ||
+        static_cast<std::size_t>(listCount(paths) + 1) > paths.children.size()) {
+        setError(error, u"Элемент copyinfo повреждён");
+        return false;
+    }
+
+    const std::u16string tabularCollection =
+        tabularCollectionGuid(object.kind == ExternalKind::Report ? ExternalKind::Report
+                                                                  : ExternalKind::DataProcessor);
+    const std::u16string tabularAttributes =
+        tabularAttributesGuid(object.kind == ExternalKind::Report ? ExternalKind::Report
+                                                                  : ExternalKind::DataProcessor);
+    const auto findMetadata = [&metadata](std::u16string_view uuid) {
+        for (std::size_t i = 1; i < metadata.children.size(); ++i) {
+            const TextNode& entry = metadata.children[i];
+            if (entry.isList() && !entry.children.empty() && entry.children[0].isGuid() &&
+                sameText(entry.children[0].normalizedGuid(), uuid)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const ExternalKind kind =
+        object.kind == ExternalKind::Report ? ExternalKind::Report : ExternalKind::DataProcessor;
+    if (!findMetadata(object.objectUuid)) {
+        metadata.children.push_back(listNode(
+            {tokenNode(object.objectUuid), tokenNode(object.objectUuid), tokenNode(u"1"),
+             listNode({tokenNode(kind == ExternalKind::Report ? kReportClass : kProcessingClass),
+                       stringNode(object.name)})}));
+    }
+    if (!findMetadata(*uuid)) {
+        metadata.children.push_back(listNode(
+            {tokenNode(*uuid), tokenNode(*uuid), tokenNode(u"1"),
+             listNode({tokenNode(formCollectionGuid(kind)), stringNode(formName)})}));
+    }
+    if (!findMetadata(section->uuid)) {
+        metadata.children.push_back(listNode(
+            {tokenNode(section->uuid), tokenNode(section->uuid), tokenNode(u"1"),
+             listNode({tokenNode(tabularCollection), stringNode(section->name)})}));
+    }
+    for (const ExternalAttributeInfo& attribute : section->attributes) {
+        if (!findMetadata(attribute.uuid)) {
+            metadata.children.push_back(listNode(
+                {tokenNode(attribute.uuid), tokenNode(attribute.uuid), tokenNode(u"2"),
+                 listNode({tokenNode(tabularCollection), stringNode(section->name)}),
+                 listNode({tokenNode(tabularAttributes), stringNode(attribute.name)})}));
+        }
+    }
+    const auto sortListBy = [](TextNode& list, const std::function<std::u16string(const TextNode&)>& key) {
+        const std::ptrdiff_t begin = 1;
+        if (static_cast<std::size_t>(begin) > list.children.size()) {
+            return;
+        }
+        std::sort(list.children.begin() + begin, list.children.end(),
+                  [&key](const TextNode& left, const TextNode& right) {
+                      return key(left) < key(right);
+                  });
+    };
+    sortListBy(metadata, [](const TextNode& node) {
+        return node.children.empty() ? std::u16string() : node.children[0].normalizedGuid();
+    });
+    setListCount(metadata);
+
+    std::u16string rootContext;
+    for (std::size_t i = 1; i < roots.children.size(); ++i) {
+        const TextNode& entry = roots.children[i];
+        if (entry.isList() && entry.children.size() >= 2 && entry.children[0].isGuid() &&
+            entry.children[1].isGuid() &&
+            sameText(entry.children[1].normalizedGuid(), object.objectUuid)) {
+            rootContext = entry.children[0].normalizedGuid();
+            break;
+        }
+    }
+    if (rootContext.empty()) {
+        const std::optional<std::u16string> typeGuid = mainObjectTypeGuid(root);
+        if (!typeGuid.has_value()) {
+            setError(error, u"В форме не найден главный реквизит для copyinfo");
+            return false;
+        }
+        rootContext = *typeGuid;
+        roots.children.push_back(listNode(
+            {tokenNode(rootContext), tokenNode(object.objectUuid), tokenNode(u"0")}));
+    }
+    // UUID контекста «текущей строки таблицы»: платформа 8.3.27 пишет его
+    // одинаково для разных табличных частей и колонок.
+    const std::u16string tableContext = u"5c475467-b184-4389-bf26-974ed60fb64f";
+    std::u16string effectiveTableContext = tableContext;
+    bool hasTableRoot = false;
+    for (std::size_t i = 1; i < roots.children.size(); ++i) {
+        const TextNode& entry = roots.children[i];
+        if (entry.isList() && entry.children.size() >= 2 && entry.children[1].isGuid() &&
+            sameText(entry.children[1].normalizedGuid(), section->uuid)) {
+            // Контекст уже существует (повторная правка) — новый не нужен.
+            effectiveTableContext = entry.children[0].normalizedGuid();
+            hasTableRoot = true;
+            break;
+        }
+    }
+    if (!hasTableRoot) {
+        roots.children.push_back(listNode(
+            {tokenNode(tableContext), tokenNode(section->uuid), tokenNode(u"0")}));
+    }
+    sortListBy(roots, [](const TextNode& node) {
+        return node.children.empty() ? std::u16string() : node.children[0].normalizedGuid();
+    });
+    setListCount(roots);
+
+    const auto ensurePath = [&paths, &tableContext](const TextNode& path,
+                                                   std::u16string_view context,
+                                                   std::u16string_view tail) {
+        for (std::size_t i = 1; i < paths.children.size(); ++i) {
+            if (paths.children[i].isList() && !paths.children[i].children.empty() &&
+                sameCopyPath(paths.children[i].children[0], path)) {
+                return;
+            }
+        }
+        paths.children.push_back(listNode(
+            {path, tokenNode(context), listNode({tokenNode(tail)})}));
+    };
+    ensurePath(listNode({tokenNode(u"0"), tokenNode(section->uuid)}), rootContext, u"-1");
+    if (draft.withLineNumber) {
+        ensurePath(listNode({tokenNode(u"-2")}), effectiveTableContext, u"-2");
+    }
+    for (const ExternalAttributeInfo& attribute : section->attributes) {
+        ensurePath(listNode({tokenNode(u"0"), tokenNode(attribute.uuid)}),
+                   effectiveTableContext, u"-1");
+    }
+    sortListBy(paths, [](const TextNode& node) {
+        return node.children.empty() ? std::u16string() : copyPathKey(node.children[0]);
+    });
+    setListCount(paths);
+
+    copyInfoElement->payload = textBytes(serializeText1C(copyRoot));
+
+    payload->payload = textBytes(serializeText1C(root));
+    if (!saveDocument(document, error)) {
+        return false;
+    }
+    if (result != nullptr) {
+        result->formUuid = *uuid;
+        result->id = tableId;
+        result->name = tableName;
+        result->tabularSection = section->name;
+        result->title = tableTitle;
+        result->columns = std::move(columnNames);
     }
     return true;
 }

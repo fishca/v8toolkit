@@ -146,14 +146,27 @@ struct ExternalFormAttributeInfo {
     std::u16string typeText;
 };
 
-/// An input field of a managed external form bound to one of its attributes.
-/// The empty `name` asks for the unique default «Поле<реквизит>»; the empty
-/// `title` takes the attribute synonym (or the attribute name).
+/// Where an input field takes its value from: an attribute of the form itself
+/// (the original behaviour), an attribute of the external object, or a column
+/// of one of its tabular sections.
+enum class ExternalFormFieldSource {
+    FormAttribute,
+    ObjectAttribute,
+    TabularColumn,
+};
+
+/// An input field of a managed external form bound to a form attribute, an
+/// object attribute or a tabular-section column.  The empty `name` asks for
+/// the unique default «Поле<реквизит>»; the empty `title` takes the attribute
+/// synonym (or the attribute name).  For `TabularColumn`, `tabular` names the
+/// section and `attribute` its column.
 struct ExternalFormFieldDraft {
     std::u16string form;
     std::u16string attribute;
     std::u16string name;
     std::u16string title;
+    ExternalFormFieldSource source = ExternalFormFieldSource::FormAttribute;
+    std::u16string tabular;
 };
 
 struct ExternalFormFieldInfo {
@@ -162,6 +175,32 @@ struct ExternalFormFieldInfo {
     std::u16string name;
     std::u16string attribute;
     std::u16string title;
+    ExternalFormFieldSource source = ExternalFormFieldSource::FormAttribute;
+    std::u16string tabular;
+};
+
+/// Adds a table control for a tabular section to a managed external form.
+/// Unless overridden, the control is called like the section, its title is
+/// the section synonym, and the table gets a «НомерСтроки» column followed by
+/// one input column per tabular attribute.  A form can contain one such table
+/// per section; a second one is rejected instead of creating two editors for
+/// the same rows.  The table is placed on the top level just before the
+/// «Основная» group, like an input field.
+struct ExternalFormTableDraft {
+    std::u16string form;
+    std::u16string tabularSection;
+    std::u16string name;
+    std::u16string title;
+    bool withLineNumber = true;
+};
+
+struct ExternalFormTableInfo {
+    std::u16string formUuid;
+    std::uint32_t id = 0;
+    std::u16string name;
+    std::u16string tabularSection;
+    std::u16string title;
+    std::vector<std::u16string> columns;
 };
 
 struct ExternalObjectInfo {
@@ -255,6 +294,14 @@ bool addExternalFormAttribute(const std::filesystem::path& path,
 bool addExternalFormField(const std::filesystem::path& path,
                           const ExternalFormFieldDraft& draft,
                           ExternalFormFieldInfo* result = nullptr,
+                          std::u16string* error = nullptr);
+
+/// Adds a tabular section to a managed form: a table (`{55}` control) with
+/// its columns bound to `Объект.<ТЧ>.<колонка>` by tabular-section and column
+/// UUIDs, plus the standard row-number column (`-2`) by default.
+bool addExternalFormTable(const std::filesystem::path& path,
+                          const ExternalFormTableDraft& draft,
+                          ExternalFormTableInfo* result = nullptr,
                           std::u16string* error = nullptr);
 
 /// Template types of an external object.  The numeric codes are the platform

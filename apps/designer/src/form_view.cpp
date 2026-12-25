@@ -748,14 +748,17 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
         elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
     // Форма из базы правится, когда оболочка дала писатели элементов: у
     // справочника и документа они общие (ADR-0067, ADR-0165, ADR-0177).
+    const bool canAddField = addFieldHandler_ != nullptr;
     const bool canEditDatabaseForm =
-        addFieldHandler_ != nullptr || addGroupHandler_ != nullptr ||
-        addButtonHandler_ != nullptr || removeItemHandler_ != nullptr ||
-        moveItemHandler_ != nullptr;
+        addGroupHandler_ != nullptr || addButtonHandler_ != nullptr ||
+        addDecorationHandler_ != nullptr || addPagesHandler_ != nullptr ||
+        removeItemHandler_ != nullptr || moveItemHandler_ != nullptr;
     QString hint = xmlSource ? QStringLiteral("Форма из выгрузки")
                    : canEditDatabaseForm
                        ? QStringLiteral("Управляемая форма из базы · добавление, удаление "
                                         "и порядок элементов")
+                   : canAddField
+                       ? QStringLiteral("Управляемая форма · можно добавить поле ввода")
                        : QStringLiteral("Просмотр · управляемая форма из базы · правки в превью");
     if (!elementName_.isEmpty()) {
         hint += QStringLiteral(" · элемент ") + elementName_;
@@ -772,6 +775,8 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
                           ? QStringLiteral("Правка: F2 — свойства, Del — удалить, "
                                            "Ctrl+Up/Down — порядок, правая кнопка "
                                            "мыши — добавление")
+                      : canAddField
+                          ? QStringLiteral("Правая кнопка мыши → «Добавить поле…»")
                           : QStringLiteral("Элементы формы"));
 
     fillTree();

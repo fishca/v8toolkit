@@ -4,6 +4,7 @@
 #include "test_framework.h"
 #include "v8/form/form.h"
 #include "v8/metadata/cf_configuration.h"
+#include "v8/metadata/cf_text.h"
 #include "v8/metadata/external_object.h"
 
 namespace {
@@ -478,6 +479,288 @@ V8_TEST(external_form_attributes_add_roundtrip) {
                     CHECK(form.attributes[4].kind == v8::form::ValueKind::Boolean);
                 }
             }
+        }
+    }
+    removeExternalTestFile(path);
+}
+
+V8_TEST(external_form_table_add_roundtrip) {
+    const std::filesystem::path path = externalTestPath("v8_external_form_table_test.epf");
+    std::u16string error;
+    CHECK(v8::metadata::cf::createExternalObject(
+        path, v8::metadata::cf::ExternalKind::DataProcessor, u"ТабличнаяОбработка", u"", u"",
+        nullptr, &error));
+
+    v8::metadata::cf::ExternalTabularSectionDraft tableDraft;
+    tableDraft.name = u"Строки";
+    tableDraft.synonym = u"Строки таблицы";
+    v8::metadata::cf::ExternalTabularSectionInfo tableInfo;
+    CHECK(v8::metadata::cf::addExternalTabularSection(path, tableDraft, &tableInfo, &error));
+
+    v8::metadata::cf::ExternalTabularAttributeDraft quantityDraft;
+    quantityDraft.tabular = u"Строки";
+    quantityDraft.name = u"Количество";
+    quantityDraft.synonym = u"Кол-во";
+    quantityDraft.kind = v8::metadata::cf::ExternalValueKind::Number;
+    quantityDraft.digits = 10;
+    quantityDraft.fraction = 2;
+    v8::metadata::cf::ExternalAttributeInfo quantityInfo;
+    CHECK(v8::metadata::cf::addExternalTabularAttribute(path, quantityDraft, &quantityInfo,
+                                                        &error));
+    v8::metadata::cf::ExternalTabularAttributeDraft productDraft;
+    productDraft.tabular = u"Строки";
+    productDraft.name = u"Товар";
+    productDraft.kind = v8::metadata::cf::ExternalValueKind::String;
+    productDraft.length = 40;
+    v8::metadata::cf::ExternalAttributeInfo productInfo;
+    CHECK(v8::metadata::cf::addExternalTabularAttribute(path, productDraft, &productInfo,
+                                                        &error));
+
+    v8::metadata::cf::ExternalFormDraft formDraft;
+    formDraft.name = u"Форма";
+    formDraft.synonym = u"Строки заказа";
+    v8::metadata::cf::ExternalFormInfo formInfo;
+    CHECK(v8::metadata::cf::addExternalForm(path, formDraft, &formInfo, &error));
+
+    v8::metadata::cf::ExternalFormTableDraft tableOnForm;
+    tableOnForm.form = u"Форма";
+    tableOnForm.tabularSection = u"Строки";
+    v8::metadata::cf::ExternalFormTableInfo result;
+    CHECK(v8::metadata::cf::addExternalFormTable(path, tableOnForm, &result, &error));
+    CHECK_EQ(result.formUuid, formInfo.uuid);
+    CHECK_EQ(result.name, u"Строки");
+    CHECK_EQ(result.tabularSection, u"Строки");
+    CHECK_EQ(result.title, u"Строки таблицы");
+    CHECK(result.id > 0);
+    CHECK_EQ(result.columns.size(), std::size_t{3});
+    if (result.columns.size() == 3) {
+        CHECK_EQ(result.columns[0], u"СтрокиНомерСтроки");
+        CHECK_EQ(result.columns[1], u"СтрокиКоличество");
+        CHECK_EQ(result.columns[2], u"СтрокиТовар");
+    }
+
+    v8::metadata::cf::ExternalFormDraft secondFormDraft;
+    secondFormDraft.name = u"ФормаБезНомера";
+    v8::metadata::cf::ExternalFormInfo secondFormInfo;
+    CHECK(v8::metadata::cf::addExternalForm(path, secondFormDraft, &secondFormInfo, &error));
+    v8::metadata::cf::ExternalFormTableDraft noLineDraft;
+    noLineDraft.form = u"ФормаБезНомера";
+    noLineDraft.tabularSection = u"Строки";
+    noLineDraft.name = u"МояТаблица";
+    noLineDraft.title = u"Строки заказа";
+    noLineDraft.withLineNumber = false;
+    v8::metadata::cf::ExternalFormTableInfo noLineResult;
+    CHECK(v8::metadata::cf::addExternalFormTable(path, noLineDraft, &noLineResult, &error));
+    CHECK_EQ(noLineResult.name, u"МояТаблица");
+    CHECK_EQ(noLineResult.columns.size(), std::size_t{2});
+
+    CHECK(!v8::metadata::cf::addExternalFormTable(path, tableOnForm, nullptr, &error));
+    CHECK(!error.empty());
+    v8::metadata::cf::ExternalFormTableDraft missingSection;
+    missingSection.form = u"Форма";
+    missingSection.tabularSection = u"НетТакойТЧ";
+    CHECK(!v8::metadata::cf::addExternalFormTable(path, missingSection, nullptr, &error));
+    v8::metadata::cf::ExternalFormTableDraft missingForm;
+    missingForm.form = u"НетТакойФормы";
+    missingForm.tabularSection = u"Строки";
+    CHECK(!v8::metadata::cf::addExternalFormTable(path, missingForm, nullptr, &error));
+
+    const auto reader = v8::metadata::cf::Reader::open(path, &error);
+    CHECK(reader != nullptr);
+    if (reader != nullptr) {
+        v8::metadata::cf::Object* object = onlyObject(reader->configuration());
+        CHECK(object != nullptr);
+        if (object != nullptr) {
+            CHECK(reader->loadSections(*object));
+            const v8::metadata::cf::Section* forms =
+                object->section(v8::metadata::cf::SectionKind::Forms);
+            CHECK(forms != nullptr && forms->entries.size() == 2);
+            if (forms != nullptr && forms->entries.size() == 2) {
+                std::vector<std::uint8_t> payload;
+                CHECK(reader->readElementPayload(formInfo.uuid + u".0", &payload, &error));
+                v8::form::Form form;
+                CHECK(v8::form::parseForm(payload, &form, &error));
+                CHECK_EQ(form.items.size(), std::size_t{3});
+                if (form.items.size() == 3) {
+                    CHECK(form.items[0].type == v8::form::ItemType::AutoCommandBar);
+                    CHECK(form.items[1].type == v8::form::ItemType::Table);
+                    CHECK_EQ(form.items[1].name, u"Строки");
+                    CHECK_EQ(form.items[1].title, u"Строки таблицы");
+                    const std::u16string tablePath = u"Объект." + tableInfo.uuid;
+                    CHECK_EQ(form.items[1].dataPath, tablePath);
+                    std::size_t fields = 0;
+                    for (const v8::form::Item& child : form.items[1].children) {
+                        if (child.type != v8::form::ItemType::Field) {
+                            continue;
+                        }
+                        ++fields;
+                        if (child.name == u"СтрокиНомерСтроки") {
+                            CHECK(child.dataPath.ends_with(u".-2"));
+                        } else if (child.name == u"СтрокиКоличество") {
+                            CHECK_EQ(child.dataPath, tablePath + u"." + quantityInfo.uuid);
+                        } else if (child.name == u"СтрокиТовар") {
+                            CHECK_EQ(child.dataPath, tablePath + u"." + productInfo.uuid);
+                        }
+                    }
+                    CHECK_EQ(fields, std::size_t{3});
+                    CHECK(form.items[2].type == v8::form::ItemType::Group);
+                    CHECK_EQ(form.items[2].name, u"Основная");
+                }
+
+                CHECK(reader->readElementPayload(secondFormInfo.uuid + u".0", &payload,
+                                                 &error));
+                v8::form::Form secondForm;
+                CHECK(v8::form::parseForm(payload, &secondForm, &error));
+                const v8::form::Item* secondTable =
+                    secondForm.items.size() > 1 ? &secondForm.items[1] : nullptr;
+                CHECK(secondTable != nullptr &&
+                      secondTable->type == v8::form::ItemType::Table);
+                if (secondTable != nullptr) {
+                    CHECK_EQ(secondTable->name, u"МояТаблица");
+                    CHECK_EQ(secondTable->title, u"Строки заказа");
+                    std::size_t fields = 0;
+                    for (const v8::form::Item& child : secondTable->children) {
+                        fields += child.type == v8::form::ItemType::Field ? 1 : 0;
+                    }
+                    CHECK_EQ(fields, std::size_t{2});
+                }
+            }
+        }
+        std::vector<std::uint8_t> copyPayload;
+        CHECK(reader->readElementPayload(u"copyinfo", &copyPayload, &error));
+        const std::optional<std::u16string> copyText =
+            v8::metadata::cf::decodeText(copyPayload);
+        CHECK(copyText.has_value());
+        if (copyText.has_value()) {
+            CHECK(copyText->find(tableInfo.uuid) != std::u16string::npos);
+            CHECK(copyText->find(quantityInfo.uuid) != std::u16string::npos);
+            CHECK(copyText->find(productInfo.uuid) != std::u16string::npos);
+            CHECK(copyText->find(u"5c475467-b184-4389-bf26-974ed60fb64f") !=
+                  std::u16string::npos);
+        }
+    }
+    removeExternalTestFile(path);
+}
+
+V8_TEST(external_form_field_sources_roundtrip) {
+    const std::filesystem::path path = externalTestPath("v8_external_field_sources_test.epf");
+    std::u16string error;
+    CHECK(v8::metadata::cf::createExternalObject(
+        path, v8::metadata::cf::ExternalKind::DataProcessor, u"ПоляОбработки", u"", u"", nullptr,
+        &error));
+
+    v8::metadata::cf::ExternalAttributeDraft priceDraft;
+    priceDraft.name = u"Цена";
+    priceDraft.synonym = u"Цена за единицу";
+    priceDraft.kind = v8::metadata::cf::ExternalValueKind::Number;
+    priceDraft.digits = 12;
+    priceDraft.fraction = 2;
+    v8::metadata::cf::ExternalAttributeInfo priceInfo;
+    CHECK(v8::metadata::cf::addExternalAttribute(path, priceDraft, &priceInfo, &error));
+
+    v8::metadata::cf::ExternalTabularSectionDraft tableDraft;
+    tableDraft.name = u"Строки";
+    v8::metadata::cf::ExternalTabularSectionInfo tableInfo;
+    CHECK(v8::metadata::cf::addExternalTabularSection(path, tableDraft, &tableInfo, &error));
+    v8::metadata::cf::ExternalTabularAttributeDraft quantityDraft;
+    quantityDraft.tabular = u"Строки";
+    quantityDraft.name = u"Количество";
+    quantityDraft.synonym = u"Кол-во";
+    quantityDraft.kind = v8::metadata::cf::ExternalValueKind::Number;
+    quantityDraft.digits = 10;
+    quantityDraft.fraction = 2;
+    v8::metadata::cf::ExternalAttributeInfo quantityInfo;
+    CHECK(v8::metadata::cf::addExternalTabularAttribute(path, quantityDraft, &quantityInfo,
+                                                        &error));
+
+    v8::metadata::cf::ExternalFormDraft formDraft;
+    formDraft.name = u"Форма";
+    v8::metadata::cf::ExternalFormInfo formInfo;
+    CHECK(v8::metadata::cf::addExternalForm(path, formDraft, &formInfo, &error));
+
+    v8::metadata::cf::ExternalFormFieldDraft priceField;
+    priceField.form = u"Форма";
+    priceField.attribute = u"Цена";
+    priceField.source = v8::metadata::cf::ExternalFormFieldSource::ObjectAttribute;
+    v8::metadata::cf::ExternalFormFieldInfo priceFieldInfo;
+    CHECK(v8::metadata::cf::addExternalFormField(path, priceField, &priceFieldInfo, &error));
+    CHECK_EQ(priceFieldInfo.name, u"ПолеЦена");
+    CHECK_EQ(priceFieldInfo.title, u"Цена за единицу");
+    CHECK(priceFieldInfo.source ==
+          v8::metadata::cf::ExternalFormFieldSource::ObjectAttribute);
+
+    v8::metadata::cf::ExternalFormFieldDraft columnField;
+    columnField.form = u"Форма";
+    columnField.tabular = u"Строки";
+    columnField.attribute = u"Количество";
+    columnField.source = v8::metadata::cf::ExternalFormFieldSource::TabularColumn;
+    columnField.name = u"КоличествоПоле";
+    columnField.title = u"Сколько";
+    v8::metadata::cf::ExternalFormFieldInfo columnFieldInfo;
+    CHECK(v8::metadata::cf::addExternalFormField(path, columnField, &columnFieldInfo, &error));
+    CHECK_EQ(columnFieldInfo.name, u"КоличествоПоле");
+    CHECK_EQ(columnFieldInfo.title, u"Сколько");
+    CHECK_EQ(columnFieldInfo.tabular, u"Строки");
+
+    v8::metadata::cf::ExternalFormFieldDraft missingObjectAttribute;
+    missingObjectAttribute.form = u"Форма";
+    missingObjectAttribute.attribute = u"НетРеквизита";
+    missingObjectAttribute.source =
+        v8::metadata::cf::ExternalFormFieldSource::ObjectAttribute;
+    CHECK(!v8::metadata::cf::addExternalFormField(path, missingObjectAttribute, nullptr,
+                                                  &error));
+    CHECK(!error.empty());
+    v8::metadata::cf::ExternalFormFieldDraft missingColumn;
+    missingColumn.form = u"Форма";
+    missingColumn.tabular = u"Строки";
+    missingColumn.attribute = u"НетКолонки";
+    missingColumn.source = v8::metadata::cf::ExternalFormFieldSource::TabularColumn;
+    CHECK(!v8::metadata::cf::addExternalFormField(path, missingColumn, nullptr, &error));
+    CHECK(!error.empty());
+    v8::metadata::cf::ExternalFormFieldDraft missingSection;
+    missingSection.form = u"Форма";
+    missingSection.tabular = u"НетТЧ";
+    missingSection.attribute = u"Количество";
+    missingSection.source = v8::metadata::cf::ExternalFormFieldSource::TabularColumn;
+    CHECK(!v8::metadata::cf::addExternalFormField(path, missingSection, nullptr, &error));
+    CHECK(!error.empty());
+
+    const auto reader = v8::metadata::cf::Reader::open(path, &error);
+    CHECK(reader != nullptr);
+    if (reader != nullptr) {
+        std::vector<std::uint8_t> payload;
+        CHECK(reader->readElementPayload(formInfo.uuid + u".0", &payload, &error));
+        v8::form::Form form;
+        CHECK(v8::form::parseForm(payload, &form, &error));
+        const v8::form::Item* price = nullptr;
+        const v8::form::Item* column = nullptr;
+        for (const v8::form::Item& item : form.items) {
+            if (item.name == u"ПолеЦена") {
+                price = &item;
+            } else if (item.name == u"КоличествоПоле") {
+                column = &item;
+            }
+        }
+        CHECK(price != nullptr && price->type == v8::form::ItemType::Field);
+        CHECK(column != nullptr && column->type == v8::form::ItemType::Field);
+        if (price != nullptr) {
+            CHECK_EQ(price->dataPath, u"Объект." + priceInfo.uuid);
+            CHECK_EQ(price->title, u"Цена за единицу");
+        }
+        if (column != nullptr) {
+            CHECK_EQ(column->dataPath,
+                     u"Объект." + tableInfo.uuid + u"." + quantityInfo.uuid);
+            CHECK_EQ(column->title, u"Сколько");
+        }
+        std::vector<std::uint8_t> copyPayload;
+        CHECK(reader->readElementPayload(u"copyinfo", &copyPayload, &error));
+        const std::optional<std::u16string> copyText =
+            v8::metadata::cf::decodeText(copyPayload);
+        CHECK(copyText.has_value());
+        if (copyText.has_value()) {
+            CHECK(copyText->find(priceInfo.uuid) != std::u16string::npos);
+            CHECK(copyText->find(tableInfo.uuid) != std::u16string::npos);
+            CHECK(copyText->find(quantityInfo.uuid) != std::u16string::npos);
         }
     }
     removeExternalTestFile(path);

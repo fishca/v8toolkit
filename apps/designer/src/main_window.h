@@ -218,12 +218,37 @@ public:
     bool addExternalAttribute(int categoryIndex, int objectIndex, bool interactive);
     bool addExternalTabularSection(int categoryIndex, int objectIndex, bool interactive);
     bool addExternalForm(int categoryIndex, int objectIndex, bool interactive);
+    /// Правка и удаление состава внешнего объекта: те же писатели, что у
+    /// `v8tool ext …`, с обычными диалогами и подтверждениями.
+    bool editExternalAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                               bool interactive);
+    bool removeExternalAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                 bool interactive);
+    bool editExternalTabularSection(int categoryIndex, int objectIndex, int entryIndex,
+                                    bool interactive);
+    bool removeExternalTabularSection(int categoryIndex, int objectIndex, int entryIndex,
+                                      bool interactive);
+    bool editExternalTabularAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                      int childIndex, bool interactive);
+    bool removeExternalTabularAttribute(int categoryIndex, int objectIndex, int entryIndex,
+                                        int childIndex, bool interactive);
+    bool editExternalForm(int categoryIndex, int objectIndex, int entryIndex, bool interactive);
+    bool removeExternalForm(int categoryIndex, int objectIndex, int entryIndex,
+                            bool interactive);
     /// Реквизит ТЧ внешнего объекта: имя ТЧ берётся из выбранного узла.
     bool addExternalTabularAttribute(int categoryIndex, int objectIndex, int entryIndex,
                                      bool interactive);
     /// Реквизит управляемой формы внешнего объекта пишется прямо в payload
     /// формы и перечитывает уже открытую вкладку.
     bool addExternalFormAttribute(const QString& formName);
+    /// Табличная часть выводится на форму внешнего объекта таблицей с
+    /// колонками (ADR-0238).  Из дерева форма выбирается диалогом, если её
+    /// несколько; запись идёт тем же `addExternalFormTable`, что и в CLI.
+    bool addExternalTabularSectionToForm(int categoryIndex, int objectIndex, int entryIndex);
+    bool addExternalFormTableToForm(const QString& formName, const QString& tabularName);
+    /// «Добавить поле…» у открытой формы внешнего объекта: выбирает реквизит
+    /// объекта или колонку табличной части и пишет поле с объектным DataPath.
+    bool addExternalFormFieldInteractive(const QString& formName);
     /// Макет внешнего объекта: пустой MXL или макет без тела; создаётся тем же
     /// диалогом, что и макет объекта файловой базы.
     void addExternalTemplateFromTree(int categoryIndex, int objectIndex);
