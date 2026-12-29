@@ -1190,6 +1190,8 @@ bool parseFormXml(std::u16string_view xmlText, Form* form, std::u16string* error
             Command command;
             command.name = child->attributeValue(u"name");
             command.synonym = titleOf(child.get());
+            // Имя процедуры-обработчика команды в выгрузке платформы.
+            command.action = elementText(child.get(), u"Action");
             // Сочетание клавиш записано у команды, а не у кнопки: меню «Еще»
             // показывает его справа от подписи («Записать» — Ctrl+S,
             // «Провести и закрыть» — Ctrl+Enter, ADR-0213).

@@ -29,7 +29,10 @@ add_executable(v8_designer_tests
     ../src/formdesign/form_designer.cpp
     test_scheduled_job_dialog.cpp
     test_object_dialog.cpp
+    test_external_ui.cpp
     test_object_inspector.cpp
+    ../src/catalog_attribute_dialog.cpp
+    ../src/catalog_attribute_dialog.h
     ../src/object_inspector.cpp
     ../src/object_inspector.h
     test_form_layout.cpp

@@ -77,6 +77,7 @@
 #include "document_area.h"
 #include "cf_catalog.h"
 #include "form_create_dialog.h"
+#include "form_command_dialog.h"
 #include "form_view.h"
 #include "formdesign/form_designer.h"
 #include "formdesign/form_inspector.h"
@@ -1285,6 +1286,10 @@ void MainWindow::buildCentralWidget() {
         }
         for (auto it = contentTabs_.cbegin(); it != contentTabs_.cend(); ++it) {
             if (it.value() == widget) {
+                if (auto* view = dynamic_cast<FormView*>(widget);
+                    view != nullptr && !maybeCloseFormView(view)) {
+                    return;
+                }
                 const int index = tabs_->indexOf(widget);
                 if (index >= 0) {
                     tabs_->removeTab(index);
@@ -2094,6 +2099,11 @@ bool MainWindow::selectTreeNode(const QString& text) {
 }
 
 bool MainWindow::openPath(const QString& path, FailureReport report) {
+    // Несохранённый модуль внешней формы не должен молча пропасть при
+    // открытии другого файла: дерево и вкладки прежнего файла закрываются.
+    if (!confirmDiscardOpenFormModules()) {
+        return false;
+    }
     std::u16string error;
     std::unique_ptr<v8::metadata::cf::Reader> reader =
         v8::metadata::cf::Reader::open(std::filesystem::path(path.toStdU16String()), &error);
@@ -8391,13 +8401,18 @@ void MainWindow::updateDesignerActions() {
     const bool hasSelection = active && designer->hasSelection();
     v8::mxledit::MxlEditor* mxlEditor = currentMxlEditor();
     const bool mxlActive = mxlEditor != nullptr;
+    auto* formView = tabs_ != nullptr ? dynamic_cast<FormView*>(tabs_->currentWidget())
+                                      : nullptr;
+    const bool externalFormTab = formView != nullptr && formView->isExternalEditing();
     // Ctrl+S один: когда открыта вкладка модуля, он принадлежит ей, иначе —
-    // форме.  Оба одновременно включёнными быть не могут.
+    // форме.  Оба одновременно включёнными быть не могут.  У внешней формы
+    // вкладка «Модуль» живёт внутри FormView, и Ctrl+S сохраняет её модуль.
     const bool moduleTab = tabs_ != nullptr && tabs_->currentWidget() != nullptr &&
                            moduleBindings_.contains(tabs_->currentWidget());
     if (saveModuleAction_ != nullptr) {
         saveModuleAction_->setEnabled(
-            moduleTab && moduleDirty_.value(tabs_->currentWidget(), false));
+            (moduleTab && moduleDirty_.value(tabs_->currentWidget(), false)) ||
+            externalFormTab);
     }
     if (saveFormAction_ != nullptr) {
         saveFormAction_->setEnabled(active && !moduleTab);
@@ -8456,6 +8471,13 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     }
     for (v8::mxledit::MxlEditor* editor : mxlEditors_) {
         if (!maybeCloseMxlEditor(editor)) {
+            event->ignore();
+            return;
+        }
+    }
+    for (QWidget* widget : contentTabs_) {
+        auto* view = dynamic_cast<FormView*>(widget);
+        if (view != nullptr && !maybeCloseFormView(view)) {
             event->ignore();
             return;
         }
@@ -8574,10 +8596,17 @@ void MainWindow::refreshOpenFormView(const std::u16string& formUuid, const QStri
     if (!v8::form::parseForm(updatedPayload, &updated, &readError)) {
         return;
     }
+    // Обновление дерева после записи может увести фокус из MDI-окна формы;
+    // если вкладка была активной до правки, возвращаем её активной и после
+    // перечитывания, иначе текущая форма «пропадает» для снимков и панели.
+    const bool wasCurrent = tabs_ != nullptr && tabs_->currentWidget() == openView;
     // Строка «Форма» — тоже выбор: после сохранения событий формы панель
     // должна остаться на форме, а не сброситься на пустое выделение (ADR-0196).
     const bool formSelected = openView->isFormSelected();
     openView->setForm(updated, formName, formKey);
+    if (wasCurrent && tabs_ != nullptr) {
+        tabs_->setCurrentWidget(openView);
+    }
     if (formSelected) {
         openView->selectForm();
     } else if (!selectName.isEmpty()) {
@@ -8675,6 +8704,18 @@ bool MainWindow::writeFieldToFormInDatabase(const QString& catalogName, const QS
 bool MainWindow::addFormFieldByName(const QString& objectName, const QString& formName,
                                     const QString& fieldName, const QString& attribute,
                                     const QString& title, const QString& group) {
+    if (cfReader_ != nullptr && isExternalConfiguration(cfReader_->configuration())) {
+        QString error;
+        if (!writeFieldToFormInExternal(formName, fieldName, attribute, title, group, &error)) {
+            appendOutput(QStringLiteral("Не удалось добавить поле «%1»: %2")
+                             .arg(fieldName, error));
+            qWarning("v8designer: поле «%s» не добавлено в форму «%s»: %s",
+                     qUtf8Printable(fieldName), qUtf8Printable(formName),
+                     qUtf8Printable(error));
+            return false;
+        }
+        return true;
+    }
     const QString attributeName = attribute.isEmpty() ? fieldName : attribute;
     const QString fieldTitle = title.isEmpty() ? attributeName : title;
     QString error;
@@ -9160,6 +9201,18 @@ bool MainWindow::writeFieldToGroupInDatabase(const QString& catalogName,
 
 bool MainWindow::moveFormFieldToGroupByName(const QString& objectName, const QString& formName,
                                             const QString& field, const QString& group) {
+    if (cfReader_ != nullptr && isExternalConfiguration(cfReader_->configuration())) {
+        QString error;
+        if (!writeFieldToGroupInExternal(formName, field, group, &error)) {
+            appendOutput(QStringLiteral("Не удалось перенести поле «%1»: %2")
+                             .arg(field, error));
+            qWarning("v8designer: поле «%s» формы «%s» не перенесено в «%s»: %s",
+                     qUtf8Printable(field), qUtf8Printable(formName),
+                     qUtf8Printable(group), qUtf8Printable(error));
+            return false;
+        }
+        return true;
+    }
     QString error;
     if (!writeFieldToGroupInDatabase(objectName, formName, field, group, &error)) {
         appendOutput(QStringLiteral("Не удалось перенести поле «%1»: %2").arg(field, error));
@@ -9174,6 +9227,18 @@ bool MainWindow::moveFormFieldToGroupByName(const QString& objectName, const QSt
 bool MainWindow::moveFormFieldOutOfGroupByName(const QString& objectName,
                                                 const QString& formName, const QString& field,
                                                 const QString& group) {
+    if (cfReader_ != nullptr && isExternalConfiguration(cfReader_->configuration())) {
+        QString error;
+        if (!writeFieldOutOfGroupInExternal(formName, field, group, &error)) {
+            appendOutput(QStringLiteral("Не удалось вернуть поле «%1»: %2")
+                             .arg(field, error));
+            qWarning("v8designer: поле «%s» формы «%s» не возвращено на верхний уровень: %s",
+                     qUtf8Printable(field), qUtf8Printable(formName),
+                     qUtf8Printable(error));
+            return false;
+        }
+        return true;
+    }
     QString error;
     if (!writeFieldOutOfGroupInDatabase(objectName, formName, field, group, &error)) {
         appendOutput(QStringLiteral("Не удалось вернуть поле «%1»: %2").arg(field, error));
@@ -9186,6 +9251,18 @@ bool MainWindow::moveFormFieldOutOfGroupByName(const QString& objectName,
 
 bool MainWindow::moveFormFieldInGroupByName(const QString& objectName, const QString& formName,
                                             const QString& group, const QString& field, bool up) {
+    if (cfReader_ != nullptr && isExternalConfiguration(cfReader_->configuration())) {
+        QString error;
+        if (!writeFieldOrderInExternal(formName, group, field, up, &error)) {
+            appendOutput(QStringLiteral("Не удалось переставить поле «%1»: %2")
+                             .arg(field, error));
+            qWarning("v8designer: поле «%s» формы «%s» не переставлено в «%s»: %s",
+                     qUtf8Printable(field), qUtf8Printable(formName),
+                     qUtf8Printable(group), qUtf8Printable(error));
+            return false;
+        }
+        return true;
+    }
     QString error;
     if (!writeFieldOrderInDatabase(objectName, formName, group, field, up, &error)) {
         appendOutput(QStringLiteral("Не удалось переставить поле «%1»: %2").arg(field, error));
@@ -9740,6 +9817,15 @@ bool MainWindow::writeGroupToFormInDatabase(const QString& catalogName, const QS
 bool MainWindow::addFormGroupByName(const QString& objectName, const QString& formName,
                                     const QString& groupName, const QString& title,
                                     int orientation) {
+    if (cfReader_ != nullptr && isExternalConfiguration(cfReader_->configuration())) {
+        QString error;
+        if (!writeGroupToFormInExternal(formName, groupName, title, orientation, -1, -1, -1,
+                                        -1, &error)) {
+            appendOutput(error);
+            return false;
+        }
+        return true;
+    }
     QString error;
     if (!writeGroupToFormInDatabase(objectName, formName, groupName, title, orientation, -1,
                                     -1, -1, -1, &error)) {
@@ -10236,6 +10322,19 @@ bool MainWindow::addFormButtonByName(const QString& objectName, const QString& f
                                      const QString& buttonName, const QString& title,
                                      const QString& command, const QString& action,
                                      const QString& container) {
+    if (cfReader_ != nullptr && isExternalConfiguration(cfReader_->configuration())) {
+        QString error;
+        if (!writeButtonToFormInExternal(formName, buttonName, title, command, action,
+                                         container, &error)) {
+            appendOutput(QStringLiteral("Не удалось добавить кнопку «%1»: %2")
+                             .arg(buttonName, error));
+            qWarning("v8designer: кнопка «%s» не добавлена в форму «%s»: %s",
+                     qUtf8Printable(buttonName), qUtf8Printable(formName),
+                     qUtf8Printable(error));
+            return false;
+        }
+        return true;
+    }
     QString error;
     if (!writeButtonToFormInDatabase(objectName, formName, buttonName, title, command, action,
                                      container, &error)) {
@@ -10251,6 +10350,18 @@ bool MainWindow::addFormButtonByName(const QString& objectName, const QString& f
 bool MainWindow::addFormDecorationByName(const QString& objectName, const QString& formName,
                                          const QString& name, const QString& title,
                                          const QString& container) {
+    if (cfReader_ != nullptr && isExternalConfiguration(cfReader_->configuration())) {
+        QString error;
+        if (!writeDecorationToFormInExternal(formName, name, title, container, &error)) {
+            appendOutput(QStringLiteral("Не удалось добавить надпись «%1»: %2")
+                             .arg(name, error));
+            qWarning("v8designer: надпись «%s» не добавлена в форму «%s»: %s",
+                     qUtf8Printable(name), qUtf8Printable(formName),
+                     qUtf8Printable(error));
+            return false;
+        }
+        return true;
+    }
     QString error;
     if (!writeDecorationToFormInDatabase(objectName, formName, name, title, container, &error)) {
         appendOutput(QStringLiteral("Не удалось добавить надпись «%1»: %2").arg(name, error));
@@ -10264,6 +10375,18 @@ bool MainWindow::addFormDecorationByName(const QString& objectName, const QStrin
 bool MainWindow::addFormPagesByName(const QString& objectName, const QString& formName,
                                     const QString& name, const QString& title,
                                     const QString& container) {
+    if (cfReader_ != nullptr && isExternalConfiguration(cfReader_->configuration())) {
+        QString error;
+        if (!writePagesToFormInExternal(formName, name, title, container, &error)) {
+            appendOutput(QStringLiteral("Не удалось добавить страницы «%1»: %2")
+                             .arg(name, error));
+            qWarning("v8designer: страницы «%s» не добавлены в форму «%s»: %s",
+                     qUtf8Printable(name), qUtf8Printable(formName),
+                     qUtf8Printable(error));
+            return false;
+        }
+        return true;
+    }
     QString error;
     if (!writePagesToFormInDatabase(objectName, formName, name, title, container, &error)) {
         appendOutput(QStringLiteral("Не удалось добавить страницы «%1»: %2").arg(name, error));
@@ -10277,6 +10400,18 @@ bool MainWindow::addFormPagesByName(const QString& objectName, const QString& fo
 bool MainWindow::addFormPageByName(const QString& objectName, const QString& formName,
                                    const QString& pages, const QString& name,
                                    const QString& title) {
+    if (cfReader_ != nullptr && isExternalConfiguration(cfReader_->configuration())) {
+        QString error;
+        if (!writePageToFormInExternal(formName, pages, name, title, &error)) {
+            appendOutput(QStringLiteral("Не удалось добавить страницу «%1»: %2")
+                             .arg(name, error));
+            qWarning("v8designer: страница «%s» не добавлена в форму «%s»: %s",
+                     qUtf8Printable(name), qUtf8Printable(formName),
+                     qUtf8Printable(error));
+            return false;
+        }
+        return true;
+    }
     QString error;
     if (!writePageToFormInDatabase(objectName, formName, pages, name, title, &error)) {
         appendOutput(QStringLiteral("Не удалось добавить страницу «%1»: %2").arg(name, error));
@@ -10289,6 +10424,18 @@ bool MainWindow::addFormPageByName(const QString& objectName, const QString& for
 
 bool MainWindow::removeFormItemByName(const QString& objectName, const QString& formName,
                                       const QString& itemName) {
+    if (cfReader_ != nullptr && isExternalConfiguration(cfReader_->configuration())) {
+        QString error;
+        if (!removeFormItemFromExternal(formName, itemName, &error)) {
+            appendOutput(QStringLiteral("Не удалось удалить элемент «%1»: %2")
+                             .arg(itemName, error));
+            qWarning("v8designer: элемент «%s» не удалён из формы «%s»: %s",
+                     qUtf8Printable(itemName), qUtf8Printable(formName),
+                     qUtf8Printable(error));
+            return false;
+        }
+        return true;
+    }
     QString error;
     if (!removeFormItemFromDatabase(objectName, formName, itemName, &error)) {
         appendOutput(QStringLiteral("Не удалось удалить элемент «%1»: %2").arg(itemName, error));
@@ -10301,6 +10448,18 @@ bool MainWindow::removeFormItemByName(const QString& objectName, const QString& 
 
 bool MainWindow::moveFormItemByName(const QString& objectName, const QString& formName,
                                     const QString& itemName, bool up) {
+    if (cfReader_ != nullptr && isExternalConfiguration(cfReader_->configuration())) {
+        QString error;
+        if (!moveFormItemFromExternal(formName, itemName, up ? -1 : 1, &error)) {
+            appendOutput(QStringLiteral("Не удалось переставить элемент «%1»: %2")
+                             .arg(itemName, error));
+            qWarning("v8designer: элемент «%s» формы «%s» не переставлен: %s",
+                     qUtf8Printable(itemName), qUtf8Printable(formName),
+                     qUtf8Printable(error));
+            return false;
+        }
+        return true;
+    }
     QString error;
     if (!moveFormItemInDatabase(objectName, formName, itemName, up ? -1 : 1, &error)) {
         appendOutput(QStringLiteral("Не удалось переставить элемент «%1»: %2")
@@ -11129,12 +11288,87 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
     if (objectInfo != nullptr) {
         view->setObjectInfo(*objectInfo);
     }
+    // Внешняя управляемая форма (.epf/.erf): правки пишутся прямо в файл
+    // внешними функциями external_object.h, а не в таблицы базы.  Тот же вид
+    // FormView получает полный набор обработчиков, что и форма из базы, плюс
+    // вкладки «Реквизиты», «Команды» и «Модуль».
     if (cfReader_ != nullptr && isExternalConfiguration(cfReader_->configuration()) &&
         !formName.isEmpty()) {
+        view->setFormName(formName);
+        view->setExternalEditing(true);
         view->setAddAttributeHandler([this, formName] { addExternalFormAttribute(formName); });
+        view->setEditAttributeHandler([this, formName](const QString& name) {
+            editExternalFormAttribute(formName, name, true);
+        });
+        view->setRemoveAttributeHandler([this, formName](const QString& name, QString* error) {
+            return removeExternalFormAttribute(formName, name, true, error);
+        });
         view->setAddFieldHandler([this, formName](const QString&) {
             addExternalFormFieldInteractive(formName);
         });
+        view->setAddGroupHandler([this, formName](const QString&) {
+            addGroupToFormInExternal(formName);
+        });
+        view->setAddButtonHandler([this, formName](const FormView::NewButton& button) {
+            QString error;
+            if (!writeButtonToFormInExternal(formName, button.name, button.title,
+                                             button.command, button.action, button.container,
+                                             &error)) {
+                QMessageBox::warning(this, QStringLiteral("Новая кнопка"), error);
+            }
+        });
+        view->setAddDecorationHandler(
+            [this, formName](const FormView::NewDecoration& decoration) {
+                QString error;
+                if (!writeDecorationToFormInExternal(formName, decoration.name,
+                                                     decoration.title, decoration.container,
+                                                     &error)) {
+                    QMessageBox::warning(this, QStringLiteral("Новая надпись"), error);
+                }
+            });
+        view->setAddPagesHandler(
+            [this, formName](const FormView::NewPages& pages) {
+                QString error;
+                if (!writePagesToFormInExternal(formName, pages.name, pages.title,
+                                                pages.container, &error)) {
+                    QMessageBox::warning(this, QStringLiteral("Новые страницы"), error);
+                }
+            });
+        view->setAddPageHandler([this, formName](const FormView::NewPage& page) {
+            QString error;
+            if (!writePageToFormInExternal(formName, page.pages, page.name, page.title,
+                                           &error)) {
+                QMessageBox::warning(this, QStringLiteral("Новая страница"), error);
+            }
+        });
+        view->setRemoveItemHandler(
+            [this, formName](const QString& item, QString* error) {
+                return removeFormItemFromExternal(formName, item, error);
+            });
+        view->setMoveItemHandler(
+            [this, formName](const QString& item, int offset, QString* error) {
+                return moveFormItemFromExternal(formName, item, offset, error);
+            });
+        view->setSaveItemHandler([this, formName](const v8::form::Item& item,
+                                                  bool eventsChanged, QString* error) {
+            return updateFormItemInExternal(formName, item, eventsChanged, error);
+        });
+        view->setSaveFormSettingsHandler(
+            [this, formName](const v8::form::Form& form, bool headerChanged,
+                             bool eventsChanged, QString* error) {
+                return updateFormSettingsInExternal(formName, form, headerChanged,
+                                                    eventsChanged, error);
+            });
+        view->setEditCommandHandler([this, formName](const QString& name) {
+            editExternalFormCommand(formName, name, true);
+        });
+        view->setRemoveCommandHandler([this, formName](const QString& name, QString* error) {
+            return removeExternalFormCommand(formName, name, true, error);
+        });
+        view->setSaveModuleHandler([this, formName](const QString& text, QString* error) {
+            return saveExternalFormModule(formName, text, error);
+        });
+        view->setModuleModifiedHandler([this](bool) { updateDesignerActions(); });
     }
     view->setStyleNames(styleNames_);
     // Пиктограммы команд — растром из payload общих картинок базы (ADR-0136).
@@ -12061,6 +12295,12 @@ bool MainWindow::setRootModuleFile(const QString& kindName, const QString& fileP
 
 bool MainWindow::saveCurrentModule() {
     QWidget* tab = tabs_->currentWidget();
+    if (tab != nullptr) {
+        if (auto* view = dynamic_cast<FormView*>(tab);
+            view != nullptr && view->isExternalEditing()) {
+            return view->saveModuleEditor();
+        }
+    }
     if (tab == nullptr || !moduleBindings_.contains(tab)) {
         return false;
     }
@@ -12164,6 +12404,12 @@ bool parseTypeText(const QString& text, v8::metadata::AttributeKind* kind, int* 
     }
     if (trimmed == QStringLiteral("Булево")) {
         *kind = v8::metadata::AttributeKind::Boolean;
+        return true;
+    }
+    if (trimmed == QStringLiteral("Ссылка")) {
+        // У внешнего объекта тип «Ссылка» хранит только GUID-ы типов: имени
+        // конфигурационного типа, как у «СправочникСсылка.X», рядом нет.
+        *kind = v8::metadata::AttributeKind::Reference;
         return true;
     }
     if (trimmed.startsWith(QStringLiteral("СправочникСсылка")) ||
@@ -12290,9 +12536,80 @@ std::optional<v8::metadata::cf::ExternalValueKind> externalValueKind(
     case v8::metadata::AttributeKind::Boolean:
         return v8::metadata::cf::ExternalValueKind::Boolean;
     case v8::metadata::AttributeKind::Reference:
+        return v8::metadata::cf::ExternalValueKind::Reference;
     default:
         return std::nullopt;
     }
+}
+
+std::vector<std::u16string> attributeReferenceTypes(const QStringList& guids) {
+    std::vector<std::u16string> result;
+    result.reserve(static_cast<std::size_t>(guids.size()));
+    for (const QString& guid : guids) {
+        result.push_back(guid.toStdU16String());
+    }
+    return result;
+}
+
+QStringList referenceGuidStrings(const std::vector<std::u16string>& guids) {
+    QStringList result;
+    for (const std::u16string& guid : guids) {
+        result.push_back(QString::fromStdU16String(guid));
+    }
+    return result;
+}
+
+bool sameReferenceTypes(const std::vector<std::u16string>& left,
+                        const std::vector<std::u16string>& right) {
+    if (left.size() != right.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < left.size(); ++i) {
+        if (!v8::base::equalsIgnoreCase(left[i], right[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+v8::metadata::AttributeKind attributeKindFromExternal(v8::metadata::cf::ExternalValueKind kind) {
+    switch (kind) {
+    case v8::metadata::cf::ExternalValueKind::Number:
+        return v8::metadata::AttributeKind::Number;
+    case v8::metadata::cf::ExternalValueKind::Date:
+        return v8::metadata::AttributeKind::Date;
+    case v8::metadata::cf::ExternalValueKind::Boolean:
+        return v8::metadata::AttributeKind::Boolean;
+    case v8::metadata::cf::ExternalValueKind::Reference:
+        return v8::metadata::AttributeKind::Reference;
+    case v8::metadata::cf::ExternalValueKind::String:
+    default:
+        return v8::metadata::AttributeKind::String;
+    }
+}
+
+const v8::metadata::cf::ExternalAttributeInfo* findExternalAttributeInfo(
+    const v8::metadata::cf::ExternalObjectInfo& info, std::u16string_view tabular,
+    std::u16string_view name) {
+    if (tabular.empty()) {
+        for (const v8::metadata::cf::ExternalAttributeInfo& attribute : info.attributes) {
+            if (v8::base::equalsIgnoreCase(attribute.name, name)) {
+                return &attribute;
+            }
+        }
+        return nullptr;
+    }
+    for (const v8::metadata::cf::ExternalTabularSectionInfo& section : info.tabularSections) {
+        if (!v8::base::equalsIgnoreCase(section.name, tabular)) {
+            continue;
+        }
+        for (const v8::metadata::cf::ExternalAttributeInfo& attribute : section.attributes) {
+            if (v8::base::equalsIgnoreCase(attribute.name, name)) {
+                return &attribute;
+            }
+        }
+    }
+    return nullptr;
 }
 
 } // namespace
@@ -12341,6 +12658,9 @@ bool MainWindow::addExternalAttribute(int categoryIndex, int objectIndex, bool i
     draft.length = static_cast<std::uint32_t>(dialog.length());
     draft.digits = static_cast<std::uint32_t>(dialog.digits());
     draft.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    if (*kind == v8::metadata::cf::ExternalValueKind::Reference) {
+        draft.referenceTypes = attributeReferenceTypes(dialog.referenceGuids());
+    }
     const std::filesystem::path path(cfPath_.toStdU16String());
     cfReader_.reset();
     std::u16string failure;
@@ -12504,6 +12824,9 @@ bool MainWindow::addExternalTabularAttribute(int categoryIndex, int objectIndex,
     draft.length = static_cast<std::uint32_t>(dialog.length());
     draft.digits = static_cast<std::uint32_t>(dialog.digits());
     draft.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    if (*kind == v8::metadata::cf::ExternalValueKind::Reference) {
+        draft.referenceTypes = attributeReferenceTypes(dialog.referenceGuids());
+    }
     const std::filesystem::path path(cfPath_.toStdU16String());
     cfReader_.reset();
     std::u16string failure;
@@ -12554,6 +12877,16 @@ bool MainWindow::addExternalFormAttribute(const QString& formName) {
     draft.length = static_cast<std::uint32_t>(dialog.length());
     draft.digits = static_cast<std::uint32_t>(dialog.digits());
     draft.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    if (*kind == v8::metadata::cf::ExternalValueKind::Reference) {
+        draft.referenceTypes = attributeReferenceTypes(dialog.referenceGuids());
+    }
+    QString moduleError;
+    if (!flushOpenFormModuleBeforeWrite(formName, &moduleError)) {
+        appendOutput(moduleError);
+        QMessageBox::warning(this, QStringLiteral("Реквизит формы не записан"),
+                             moduleError);
+        return false;
+    }
     const std::filesystem::path path(cfPath_.toStdU16String());
     cfReader_.reset();
     std::u16string failure;
@@ -12710,6 +13043,12 @@ bool MainWindow::addExternalFormFieldInteractive(const QString& formName) {
     draft.source = choice.source;
     draft.attribute = choice.attribute.toStdU16String();
     draft.tabular = choice.tabular.toStdU16String();
+    QString moduleError;
+    if (!flushOpenFormModuleBeforeWrite(formName, &moduleError)) {
+        appendOutput(moduleError);
+        QMessageBox::warning(this, QStringLiteral("Поле не добавлено на форму"), moduleError);
+        return false;
+    }
     const std::filesystem::path path(cfPath_.toStdU16String());
     cfReader_.reset();
     std::u16string failure;
@@ -12789,11 +13128,38 @@ bool MainWindow::editExternalAttribute(int categoryIndex, int objectIndex, int e
         }
         return false;
     }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    // У ссылочного реквизита тип задан набором GUID-ов: прочитать их можно
+    // только из самого внешнего объекта.
+    std::vector<std::u16string> existingReferenceTypes;
+    if (kind == v8::metadata::AttributeKind::Reference) {
+        v8::metadata::cf::ExternalObjectInfo info;
+        std::u16string readFailure;
+        const v8::metadata::cf::ExternalAttributeInfo* attributeInfo = nullptr;
+        if (v8::metadata::cf::readExternalObject(path, &info, &readFailure)) {
+            attributeInfo = findExternalAttributeInfo(info, std::u16string_view(), entry.name);
+        } else {
+            appendOutput(toQString(readFailure));
+        }
+        if (attributeInfo == nullptr) {
+            if (interactive) {
+                QMessageBox::warning(
+                    this, QStringLiteral("Реквизит"),
+                    QStringLiteral("Не удалось прочитать типы ссылки реквизита «%1».")
+                        .arg(toQString(entry.name)));
+            }
+            return false;
+        }
+        existingReferenceTypes = attributeInfo->referenceTypes;
+    }
 
     CatalogAttributeDialog dialog(this);
     dialog.setExisting(toQString(entry.name), kind, length, digits, fraction,
                        toQString(entry.synonym), toQString(entry.comment));
     dialog.setExternalObjectMode(externalOwnerTitle(configuration));
+    if (kind == v8::metadata::AttributeKind::Reference) {
+        dialog.setExternalReferenceGuids(referenceGuidStrings(existingReferenceTypes));
+    }
     dialog.setWindowTitle(QStringLiteral("Свойства реквизита"));
     if (dialog.exec() != QDialog::Accepted) {
         return false;
@@ -12823,12 +13189,21 @@ bool MainWindow::editExternalAttribute(int categoryIndex, int objectIndex, int e
         update.digits = static_cast<std::uint32_t>(dialog.digits());
         update.fraction = static_cast<std::uint32_t>(dialog.fraction());
     }
+    const std::vector<std::u16string> selectedReferenceTypes =
+        *selectedKind == v8::metadata::cf::ExternalValueKind::Reference
+            ? attributeReferenceTypes(dialog.referenceGuids())
+            : std::vector<std::u16string>();
+    if (*selectedKind == v8::metadata::cf::ExternalValueKind::Reference &&
+        (kind != v8::metadata::AttributeKind::Reference ||
+         !sameReferenceTypes(existingReferenceTypes, selectedReferenceTypes))) {
+        update.referenceTypes = selectedReferenceTypes;
+    }
     if (!update.newName.has_value() && !update.synonym.has_value() &&
-        !update.comment.has_value() && !update.kind.has_value()) {
+        !update.comment.has_value() && !update.kind.has_value() &&
+        !update.referenceTypes.has_value()) {
         statusBar()->showMessage(QStringLiteral("Реквизит не изменён"), 5000);
         return false;
     }
-    const std::filesystem::path path(cfPath_.toStdU16String());
     cfReader_.reset();
     std::u16string failure;
     const bool written =
@@ -13046,10 +13421,35 @@ bool MainWindow::editExternalTabularAttribute(int categoryIndex, int objectIndex
         return false;
     }
     const QString sectionName = toQString(section.name);
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    std::vector<std::u16string> existingReferenceTypes;
+    if (kind == v8::metadata::AttributeKind::Reference) {
+        v8::metadata::cf::ExternalObjectInfo info;
+        std::u16string readFailure;
+        const v8::metadata::cf::ExternalAttributeInfo* attributeInfo = nullptr;
+        if (v8::metadata::cf::readExternalObject(path, &info, &readFailure)) {
+            attributeInfo = findExternalAttributeInfo(info, section.name, entry.name);
+        } else {
+            appendOutput(toQString(readFailure));
+        }
+        if (attributeInfo == nullptr) {
+            if (interactive) {
+                QMessageBox::warning(
+                    this, QStringLiteral("Реквизит табличной части"),
+                    QStringLiteral("Не удалось прочитать типы ссылки реквизита «%1».")
+                        .arg(toQString(entry.name)));
+            }
+            return false;
+        }
+        existingReferenceTypes = attributeInfo->referenceTypes;
+    }
     CatalogAttributeDialog dialog(this);
     dialog.setExisting(toQString(entry.name), kind, length, digits, fraction,
                        toQString(entry.synonym), toQString(entry.comment));
     dialog.setExternalTabularAttributeMode(externalOwnerTitle(configuration), sectionName);
+    if (kind == v8::metadata::AttributeKind::Reference) {
+        dialog.setExternalReferenceGuids(referenceGuidStrings(existingReferenceTypes));
+    }
     dialog.setWindowTitle(QStringLiteral("Свойства реквизита ТЧ"));
     if (dialog.exec() != QDialog::Accepted) {
         return false;
@@ -13080,12 +13480,21 @@ bool MainWindow::editExternalTabularAttribute(int categoryIndex, int objectIndex
         update.digits = static_cast<std::uint32_t>(dialog.digits());
         update.fraction = static_cast<std::uint32_t>(dialog.fraction());
     }
+    const std::vector<std::u16string> selectedReferenceTypes =
+        *selectedKind == v8::metadata::cf::ExternalValueKind::Reference
+            ? attributeReferenceTypes(dialog.referenceGuids())
+            : std::vector<std::u16string>();
+    if (*selectedKind == v8::metadata::cf::ExternalValueKind::Reference &&
+        (kind != v8::metadata::AttributeKind::Reference ||
+         !sameReferenceTypes(existingReferenceTypes, selectedReferenceTypes))) {
+        update.referenceTypes = selectedReferenceTypes;
+    }
     if (!update.newName.has_value() && !update.synonym.has_value() &&
-        !update.comment.has_value() && !update.kind.has_value()) {
+        !update.comment.has_value() && !update.kind.has_value() &&
+        !update.referenceTypes.has_value()) {
         statusBar()->showMessage(QStringLiteral("Реквизит ТЧ не изменён"), 5000);
         return false;
     }
-    const std::filesystem::path path(cfPath_.toStdU16String());
     cfReader_.reset();
     std::u16string failure;
     const bool written =
@@ -13271,6 +13680,13 @@ bool MainWindow::addExternalFormTableToForm(const QString& formName,
     if (cfReader_ == nullptr || formName.isEmpty() || tabularName.isEmpty()) {
         return false;
     }
+    QString moduleError;
+    if (!flushOpenFormModuleBeforeWrite(formName, &moduleError)) {
+        appendOutput(moduleError);
+        QMessageBox::warning(this, QStringLiteral("Табличная часть не добавлена на форму"),
+                             moduleError);
+        return false;
+    }
     const std::filesystem::path path(cfPath_.toStdU16String());
     cfReader_.reset();
     std::u16string failure;
@@ -13353,6 +13769,1549 @@ bool MainWindow::addExternalTabularSectionToForm(int categoryIndex, int objectIn
     return addExternalFormTableToForm(formName, tabularName);
 }
 
+namespace {
+
+/// UUID формы внешнего объекта по её имени в составе.
+std::u16string externalFormUuidByName(const v8::metadata::cf::Configuration& configuration,
+                                      const QString& formName) {
+    const std::u16string wanted = formName.toStdU16String();
+    for (const v8::metadata::cf::Category& category : configuration.categories) {
+        for (const v8::metadata::cf::Object& object : category.objects) {
+            for (const v8::metadata::cf::Section& section : object.sections) {
+                if (section.kind != v8::metadata::cf::SectionKind::Forms) {
+                    continue;
+                }
+                for (const v8::metadata::cf::Entry& entry : section.entries) {
+                    if (v8::base::equalsIgnoreCase(entry.name, wanted)) {
+                        return entry.guid;
+                    }
+                }
+            }
+        }
+    }
+    return {};
+}
+
+/// DTO свойств элемента формы: тот же набор полей, что у формы из базы
+/// (`updateFormItemInDatabase`), но `catalog` пуст — внешний писатель его
+/// игнорирует.
+v8::metadata::FormItemUpdate makeExternalFormItemUpdate(const QString& formName,
+                                                         const v8::form::Item& item,
+                                                         bool eventsChanged) {
+    v8::metadata::FormItemUpdate draft;
+    draft.form = formName.toStdU16String();
+    draft.name = item.name;
+    draft.updateTitle = true;
+    draft.title = item.title;
+    draft.updateTooltip = true;
+    draft.tooltip = item.tooltip;
+    if (item.type == v8::form::ItemType::Field) {
+        draft.updateVisible = true;
+        draft.visible = item.visible;
+        draft.updateEnabled = true;
+        draft.enabled = item.enabled;
+        draft.updateReadOnly = true;
+        draft.readOnly = item.readOnly;
+        draft.updateMultiLine = true;
+        draft.multiLine = item.multiLine;
+        draft.updateTitleLocation = true;
+        draft.titleLocation = static_cast<int>(item.titleLocation);
+        draft.updateWidth = true;
+        draft.width = item.widthUnits;
+        draft.updateHeight = true;
+        draft.height = item.heightUnits;
+    }
+    if (item.type == v8::form::ItemType::Group) {
+        draft.updateShowTitle = true;
+        draft.showTitle = item.showTitle;
+        draft.updateOrientation = true;
+        draft.orientation = item.groupMode >= 0 ? item.groupMode
+                                                : (item.orientation == 1 ? 1 : 0);
+        draft.updateRepresentation = true;
+        draft.representation = static_cast<int>(item.representation);
+        draft.updateBehavior = true;
+        draft.behavior = static_cast<int>(item.behavior);
+        draft.updateCollapsed = true;
+        draft.collapsed = item.collapsed;
+        // Свойства записи обычной группы (вид 5) — как у формы из базы.
+        if (item.groupKind == 5) {
+            draft.updateVisible = true;
+            draft.visible = item.visible;
+            draft.updateEnabled = true;
+            draft.enabled = item.enabled;
+            draft.updateReadOnly = true;
+            draft.readOnly = item.readOnly;
+            draft.updateWidth = true;
+            draft.width = item.widthUnits;
+            draft.updateHeight = true;
+            draft.height = item.heightUnits;
+            draft.updateStretch = true;
+            draft.horizontalStretch =
+                item.hasHorizontalStretch ? (item.horizontalStretch ? 1 : 0) : 2;
+            draft.verticalStretch =
+                item.hasVerticalStretch ? (item.verticalStretch ? 1 : 0) : 2;
+            draft.updateHorizontalSpacing = true;
+            draft.horizontalSpacing = item.horizontalSpacing < 0 ? 0 : item.horizontalSpacing;
+            draft.updateVerticalSpacing = true;
+            draft.verticalSpacing = item.verticalSpacing < 0 ? 0 : item.verticalSpacing;
+            draft.updateHorizontalAlign = true;
+            draft.horizontalAlign = item.horizontalAlign >= 0 ? item.horizontalAlign : 3;
+            draft.updateVerticalAlign = true;
+            draft.verticalAlign =
+                item.contentVerticalAlign >= 0 ? item.contentVerticalAlign : 3;
+            draft.updateGroupHorizontalAlign = true;
+            draft.groupHorizontalAlign =
+                item.groupHorizontalAlign >= 0 ? item.groupHorizontalAlign : 3;
+            draft.updateGroupVerticalAlign = true;
+            draft.groupVerticalAlign =
+                item.groupVerticalAlign >= 0 ? item.groupVerticalAlign : 3;
+            draft.updateThroughAlign = true;
+            draft.throughAlign = item.throughAlign < 0 ? 2 : item.throughAlign;
+            draft.updateShowLeftMargin = true;
+            draft.showLeftMargin = item.showLeftMargin != 0;
+            draft.updateChildItemsWidth = true;
+            draft.childItemsWidth = item.childItemsWidth < 0 ? 0 : item.childItemsWidth;
+            draft.updateChildrenAlign = true;
+            draft.childrenAlign = item.childrenAlign < 0 ? 1 : item.childrenAlign;
+            draft.updateToolTipRepresentation = true;
+            draft.toolTipRepresentation =
+                item.toolTipRepresentation < 0 ? 0 : item.toolTipRepresentation;
+            draft.updateBackColor = true;
+            draft.backColor = item.backColor;
+            draft.updateTitleTextColor = true;
+            draft.titleTextColor = item.textColor;
+            draft.updateCollapsedTitle = true;
+            draft.collapsedTitle = item.collapsedTitle;
+        }
+    }
+    // Обработчики событий элемента: набор заменяется целиком, как у формы из
+    // базы; неизменённый набор не переписывается.
+    const std::u16string eventTag = v8::form::itemEventTag(item);
+    if (eventsChanged && !eventTag.empty() && v8::form::itemEventsMeasured(item)) {
+        draft.events.clear = true;
+        draft.events.set = item.events;
+        draft.createHandlers = true;
+    }
+    return draft;
+}
+
+const v8::form::Item* findButtonReferencingCommand(
+    const std::vector<v8::form::Item>& items, const v8::form::Command& command) {
+    for (const v8::form::Item& item : items) {
+        if (item.type == v8::form::ItemType::Button) {
+            const bool byName = item.commandName == u"Form.Command." + command.name;
+            const bool byId = command.id >= 0 && item.commandId == command.id &&
+                              (item.commandRefGuid.empty() || command.collectionGuid.empty() ||
+                               v8::base::equalsIgnoreCase(item.commandRefGuid,
+                                                          command.collectionGuid));
+            if (byName || byId) {
+                return &item;
+            }
+        }
+        if (const v8::form::Item* nested = findButtonReferencingCommand(item.children, command)) {
+            return nested;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+FormView* MainWindow::openExternalFormView(const QString& formName) const {
+    for (QWidget* widget : contentTabs_) {
+        auto* view = dynamic_cast<FormView*>(widget);
+        if (view != nullptr && view->isExternalEditing() && view->formName() == formName) {
+            return view;
+        }
+    }
+    return nullptr;
+}
+
+std::u16string MainWindow::externalFormUuid(const QString& formName) const {
+    if (cfReader_ == nullptr) {
+        return {};
+    }
+    return externalFormUuidByName(cfReader_->configuration(), formName);
+}
+
+bool MainWindow::readExternalFormForEdit(const QString& formName, v8::form::Form* form,
+                                         std::u16string* formUuid, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfReader_ == nullptr || formName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    const std::u16string uuid = externalFormUuid(formName);
+    if (uuid.empty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Форма «%1» не найдена в файле.").arg(formName);
+        }
+        return false;
+    }
+    const std::u16string key = v8::metadata::cf::referencePayloadName(uuid);
+    std::vector<std::uint8_t> payload;
+    std::u16string failure;
+    if (!cfReader_->readElementPayload(key, &payload, &failure)) {
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    if (!v8::form::parseForm(payload, form, &failure)) {
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    if (formUuid != nullptr) {
+        *formUuid = uuid;
+    }
+    return true;
+}
+
+bool MainWindow::flushOpenFormModuleBeforeWrite(const QString& formName, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty() || formName.isEmpty()) {
+        return true;
+    }
+    FormView* view = openExternalFormView(formName);
+    if (view == nullptr || !view->isModuleModified()) {
+        return true;
+    }
+    // Правка элемента, реквизита или команды перечитывает форму из файла:
+    // несохранённый текст модуля писался бы поверх заготовок обработчиков,
+    // поэтому сначала сохраняем его, а писатель дописывает процедуры уже к
+    // сохранённому тексту.
+    const QString text = view->moduleEditorText();
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool written = v8::metadata::cf::writeExternalFormModule(
+        path, formName.toStdU16String(), text.toStdU16String(), &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    appendOutput(QStringLiteral("Несохранённый модуль формы «%1» сохранён перед правкой.")
+                     .arg(formName));
+    return true;
+}
+
+bool MainWindow::updateFormItemInExternal(const QString& formName, const v8::form::Item& item,
+                                          bool eventsChanged, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty() || formName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    if (item.name.empty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("У элемента нет имени — сохранять нечего.");
+        }
+        return false;
+    }
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    const v8::metadata::FormItemUpdate draft =
+        makeExternalFormItemUpdate(formName, item, eventsChanged);
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::FormWriteResult result;
+    const bool written =
+        v8::metadata::cf::updateExternalFormItem(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    refreshOpenFormView(result.uuid, formName, toQString(item.name));
+    appendOutput(QStringLiteral("Свойства элемента «%1» сохранены в форму «%2» внешнего объекта")
+                     .arg(toQString(item.name), formName));
+    return true;
+}
+
+bool MainWindow::updateFormSettingsInExternal(const QString& formName, const v8::form::Form& form,
+                                              bool headerChanged, bool eventsChanged,
+                                              QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty() || formName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    if (!headerChanged && !eventsChanged) {
+        return true;
+    }
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    std::u16string failure;
+    std::u16string formUuid = externalFormUuid(formName);
+    std::vector<std::u16string> handlersCreated;
+    if (headerChanged) {
+        v8::metadata::FormHeaderUpdate header;
+        header.form = formName.toStdU16String();
+        header.updateTitle = true;
+        header.title = form.title;
+        header.updateAutoTitle = true;
+        header.autoTitle = form.autoTitle;
+        header.updateCommandBarLocation = true;
+        header.commandBarLocation = form.commandBarLocation;
+        header.updateVerticalScroll = true;
+        header.verticalScroll = v8::form::scrollPolicyCode(form.verticalScroll);
+        cfReader_.reset();
+        v8::metadata::FormWriteResult result;
+        const bool written =
+            v8::metadata::cf::updateExternalFormHeader(path, header, &result, &failure);
+        reloadConfigurationSilently();
+        if (!written) {
+            appendOutput(toQString(failure));
+            if (error != nullptr) {
+                *error = toQString(failure);
+            }
+            return false;
+        }
+        if (!result.uuid.empty()) {
+            formUuid = result.uuid;
+        }
+    }
+    if (eventsChanged) {
+        v8::metadata::FormEventsUpdate events;
+        events.form = formName.toStdU16String();
+        events.events.clear = true;
+        events.events.set = form.events;
+        events.createHandlers = true;
+        cfReader_.reset();
+        v8::metadata::FormWriteResult result;
+        const bool written =
+            v8::metadata::cf::updateExternalFormEvents(path, events, &result, &failure);
+        reloadConfigurationSilently();
+        if (!written) {
+            appendOutput(toQString(failure));
+            if (error != nullptr) {
+                *error = toQString(failure);
+            }
+            return false;
+        }
+        if (!result.uuid.empty()) {
+            formUuid = result.uuid;
+        }
+        handlersCreated = result.handlersCreated;
+    }
+    refreshOpenFormView(formUuid, formName, QString());
+    if (headerChanged) {
+        appendOutput(QStringLiteral("Заголовок формы «%1» сохранён во внешнем объекте")
+                         .arg(formName));
+    }
+    if (eventsChanged) {
+        appendOutput(QStringLiteral("События формы «%1» сохранены во внешнем объекте")
+                         .arg(formName));
+    }
+    if (!handlersCreated.empty()) {
+        appendOutput(QStringLiteral("Заготовки процедур: %1")
+                         .arg(static_cast<int>(handlersCreated.size())));
+    }
+    return true;
+}
+
+bool MainWindow::writeGroupToFormInExternal(const QString& formName, const QString& name,
+                                            const QString& title, int orientation, int behavior,
+                                            int representation, int showTitle, int collapsed,
+                                            QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty() || formName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    if (name.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Укажите имя группы.");
+        }
+        return false;
+    }
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    v8::metadata::FormGroupDraft draft;
+    draft.form = formName.toStdU16String();
+    draft.name = name.trimmed().toStdU16String();
+    draft.title = title.toStdU16String();
+    draft.orientation = orientation;
+    draft.behavior = behavior;
+    draft.representation = representation;
+    draft.showTitle = showTitle;
+    draft.collapsed = collapsed;
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::FormWriteResult result;
+    const bool written = v8::metadata::cf::addExternalFormGroup(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    refreshOpenFormView(result.uuid, formName, name.trimmed());
+    appendOutput(QStringLiteral("В форму «%1» добавлена группа «%2»")
+                     .arg(formName, name.trimmed()));
+    return true;
+}
+
+void MainWindow::addGroupToFormInExternal(const QString& formName) {
+    if (cfPath_.isEmpty()) {
+        return;
+    }
+    bool ok = false;
+    const QString name = QInputDialog::getText(
+        this, QStringLiteral("Добавить группу"), QStringLiteral("Имя группы:"),
+        QLineEdit::Normal, QStringLiteral("Группа1"), &ok);
+    if (!ok || name.trimmed().isEmpty()) {
+        return;
+    }
+    const QString title = QInputDialog::getText(
+        this, QStringLiteral("Добавить группу"), QStringLiteral("Заголовок:"),
+        QLineEdit::Normal, name.trimmed(), &ok);
+    if (!ok) {
+        return;
+    }
+    const QString orientations[4] = {
+        QStringLiteral("Вертикальная"), QStringLiteral("Горизонтальная"),
+        QStringLiteral("Всегда горизонтальная"),
+        QStringLiteral("Горизонтальная при возможности")};
+    const QString orientationLabel = QInputDialog::getItem(
+        this, QStringLiteral("Добавить группу"), QStringLiteral("Ориентация:"),
+        {orientations[0], orientations[1], orientations[2], orientations[3]}, 0,
+        false, &ok);
+    if (!ok) {
+        return;
+    }
+    const int orientation =
+        orientationLabel == orientations[3]
+            ? 3
+            : (orientationLabel == orientations[2]
+                   ? 2
+                   : (orientationLabel == orientations[1] ? 1 : 0));
+    QString writeError;
+    if (!writeGroupToFormInExternal(formName, name, title, orientation, -1, -1, -1, -1,
+                                    &writeError)) {
+        QMessageBox::warning(this, QStringLiteral("Добавить группу"), writeError);
+    }
+}
+
+bool MainWindow::writeButtonToFormInExternal(const QString& formName, const QString& name,
+                                             const QString& title, const QString& command,
+                                             const QString& action, const QString& container,
+                                             QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty() || formName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    if (name.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Укажите имя кнопки.");
+        }
+        return false;
+    }
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    v8::metadata::FormButtonDraft draft;
+    draft.form = formName.toStdU16String();
+    draft.name = name.trimmed().toStdU16String();
+    draft.title = title.trimmed().toStdU16String();
+    draft.command = command.trimmed().toStdU16String();
+    draft.action = action.trimmed().toStdU16String();
+    draft.group = container.trimmed().toStdU16String();
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::FormWriteResult result;
+    const bool written = v8::metadata::cf::addExternalFormButton(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    refreshOpenFormView(result.uuid, formName, toQString(draft.name));
+    appendOutput(QStringLiteral("В форму «%1» добавлена кнопка «%2»")
+                     .arg(formName, toQString(draft.name)));
+    return true;
+}
+
+bool MainWindow::writeDecorationToFormInExternal(const QString& formName, const QString& name,
+                                                 const QString& title, const QString& container,
+                                                 QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty() || formName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    if (name.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Укажите имя надписи.");
+        }
+        return false;
+    }
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    v8::metadata::FormDecorationDraft draft;
+    draft.form = formName.toStdU16String();
+    draft.name = name.trimmed().toStdU16String();
+    draft.title = title.trimmed().toStdU16String();
+    draft.group = container.trimmed().toStdU16String();
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::FormWriteResult result;
+    const bool written =
+        v8::metadata::cf::addExternalFormDecoration(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    refreshOpenFormView(result.uuid, formName, toQString(draft.name));
+    appendOutput(QStringLiteral("В форму «%1» добавлена надпись «%2»")
+                     .arg(formName, toQString(draft.name)));
+    return true;
+}
+
+bool MainWindow::writePagesToFormInExternal(const QString& formName, const QString& name,
+                                            const QString& title, const QString& container,
+                                            QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty() || formName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    if (name.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Укажите имя группы страниц.");
+        }
+        return false;
+    }
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    v8::metadata::FormPagesDraft draft;
+    draft.form = formName.toStdU16String();
+    draft.name = name.trimmed().toStdU16String();
+    draft.title = title.trimmed().toStdU16String();
+    draft.group = container.trimmed().toStdU16String();
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::FormWriteResult result;
+    const bool written = v8::metadata::cf::addExternalFormPages(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    refreshOpenFormView(result.uuid, formName, toQString(draft.name));
+    appendOutput(QStringLiteral("В форму «%1» добавлены страницы «%2»")
+                     .arg(formName, toQString(draft.name)));
+    return true;
+}
+
+bool MainWindow::writePageToFormInExternal(const QString& formName, const QString& pages,
+                                           const QString& name, const QString& title,
+                                           QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty() || formName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    if (name.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Укажите имя страницы.");
+        }
+        return false;
+    }
+    if (pages.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Не указана группа страниц.");
+        }
+        return false;
+    }
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    v8::metadata::FormPageDraft draft;
+    draft.form = formName.toStdU16String();
+    draft.pages = pages.trimmed().toStdU16String();
+    draft.name = name.trimmed().toStdU16String();
+    draft.title = title.trimmed().toStdU16String();
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::FormWriteResult result;
+    const bool written = v8::metadata::cf::addExternalFormPage(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    refreshOpenFormView(result.uuid, formName, toQString(draft.name));
+    appendOutput(QStringLiteral("В форму «%1» добавлена страница «%2»")
+                     .arg(formName, toQString(draft.name)));
+    return true;
+}
+
+bool MainWindow::removeFormItemFromExternal(const QString& formName, const QString& itemName,
+                                            QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty() || formName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    if (itemName.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("У элемента нет имени — удалять нечего.");
+        }
+        return false;
+    }
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    v8::metadata::FormItemDelete draft;
+    draft.form = formName.toStdU16String();
+    draft.name = itemName.trimmed().toStdU16String();
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::FormWriteResult result;
+    const bool written = v8::metadata::cf::removeExternalFormItem(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    refreshOpenFormView(result.uuid, formName, QString());
+    appendOutput(QStringLiteral("Из формы «%1» удалён элемент «%2»")
+                     .arg(formName, itemName.trimmed()));
+    return true;
+}
+
+bool MainWindow::moveFormItemFromExternal(const QString& formName, const QString& itemName,
+                                          int offset, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty() || formName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    if (offset == 0 || itemName.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Нечего переставлять.");
+        }
+        return false;
+    }
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    v8::metadata::FormItemMove draft;
+    draft.form = formName.toStdU16String();
+    draft.name = itemName.trimmed().toStdU16String();
+    draft.offset = offset < 0 ? -1 : 1;
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::FormWriteResult result;
+    const bool written = v8::metadata::cf::moveExternalFormItem(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    refreshOpenFormView(result.uuid, formName, toQString(draft.name));
+    appendOutput(QStringLiteral("Элемент «%1» формы «%2» перемещён %3")
+                     .arg(itemName.trimmed(), formName,
+                          offset < 0 ? QStringLiteral("выше") : QStringLiteral("ниже")));
+    return true;
+}
+
+bool MainWindow::writeFieldToGroupInExternal(const QString& formName, const QString& field,
+                                             const QString& group, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty() || formName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    if (field.trimmed().isEmpty() || group.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Укажите поле и группу или страницу.");
+        }
+        return false;
+    }
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    v8::metadata::FormFieldGroupMove draft;
+    draft.form = formName.toStdU16String();
+    draft.field = field.trimmed().toStdU16String();
+    draft.group = group.trimmed().toStdU16String();
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::FormWriteResult result;
+    const bool written =
+        v8::metadata::cf::moveExternalFormFieldToGroup(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    refreshOpenFormView(result.uuid, formName, toQString(draft.field));
+    appendOutput(QStringLiteral("Поле «%1» помещено в «%2»")
+                     .arg(toQString(draft.field), toQString(draft.group)));
+    return true;
+}
+
+bool MainWindow::writeFieldOutOfGroupInExternal(const QString& formName, const QString& field,
+                                                const QString& group, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty() || formName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    if (field.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Укажите поле.");
+        }
+        return false;
+    }
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    v8::metadata::FormFieldGroupOut draft;
+    draft.form = formName.toStdU16String();
+    draft.field = field.trimmed().toStdU16String();
+    draft.group = group.trimmed().toStdU16String();
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::FormWriteResult result;
+    const bool written =
+        v8::metadata::cf::moveExternalFormFieldOutOfGroup(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    refreshOpenFormView(result.uuid, formName, toQString(draft.field));
+    if (draft.group.empty()) {
+        appendOutput(QStringLiteral("Поле «%1» возвращено на верхний уровень формы")
+                         .arg(toQString(draft.field)));
+    } else {
+        appendOutput(QStringLiteral("Поле «%1» возвращено из «%2» на верхний уровень формы")
+                         .arg(toQString(draft.field), toQString(draft.group)));
+    }
+    return true;
+}
+
+bool MainWindow::writeFieldOrderInExternal(const QString& formName, const QString& group,
+                                           const QString& field, bool up, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty() || formName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    if (group.trimmed().isEmpty() || field.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Укажите группу или страницу и поле.");
+        }
+        return false;
+    }
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    v8::metadata::FormFieldGroupReorder draft;
+    draft.form = formName.toStdU16String();
+    draft.group = group.trimmed().toStdU16String();
+    draft.field = field.trimmed().toStdU16String();
+    draft.offset = up ? -1 : 1;
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::FormWriteResult result;
+    const bool written =
+        v8::metadata::cf::moveExternalFormFieldInGroup(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    refreshOpenFormView(result.uuid, formName, toQString(draft.field));
+    appendOutput(QStringLiteral("Поле «%1» перемещено %2 в «%3»")
+                     .arg(toQString(draft.field),
+                          up ? QStringLiteral("выше") : QStringLiteral("ниже"),
+                          toQString(draft.group)));
+    return true;
+}
+
+bool MainWindow::writeFieldToFormInExternal(const QString& formName, const QString& fieldName,
+                                            const QString& attribute, const QString& title,
+                                            const QString& groupName, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty() || formName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    if (fieldName.trimmed().isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Укажите имя поля.");
+        }
+        return false;
+    }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    QString wanted = attribute.trimmed();
+    // Тот же путь, что у поля из формы из базы: пользователь может написать
+    // имя реквизита или `Объект.Реквизит` / `ТЧ.Колонка`.
+    if (wanted.startsWith(QStringLiteral("Объект."), Qt::CaseInsensitive)) {
+        wanted = wanted.mid(7);
+    }
+    v8::metadata::cf::ExternalFormFieldDraft draft;
+    draft.form = formName.toStdU16String();
+    draft.name = fieldName.trimmed().toStdU16String();
+    draft.title = title.trimmed().toStdU16String();
+    bool resolved = false;
+    v8::metadata::cf::ExternalObjectInfo objectInfo;
+    std::u16string readFailure;
+    const bool haveObjectInfo = v8::metadata::cf::readExternalObject(path, &objectInfo, &readFailure);
+    if (wanted.contains(QLatin1Char('.'))) {
+        const QString sectionName = wanted.section(QLatin1Char('.'), 0, -2);
+        const QString columnName = wanted.section(QLatin1Char('.'), -1);
+        if (haveObjectInfo) {
+            for (const v8::metadata::cf::ExternalTabularSectionInfo& section :
+                 objectInfo.tabularSections) {
+                if (!v8::base::equalsIgnoreCase(section.name, sectionName.toStdU16String())) {
+                    continue;
+                }
+                for (const v8::metadata::cf::ExternalAttributeInfo& column : section.attributes) {
+                    if (v8::base::equalsIgnoreCase(column.name, columnName.toStdU16String())) {
+                        draft.source = v8::metadata::cf::ExternalFormFieldSource::TabularColumn;
+                        draft.tabular = section.name;
+                        draft.attribute = column.name;
+                        resolved = true;
+                    }
+                }
+            }
+        }
+    }
+    if (!resolved && haveObjectInfo) {
+        for (const v8::metadata::cf::ExternalAttributeInfo& attributeInfo :
+             objectInfo.attributes) {
+            if (wanted.isEmpty() ||
+                v8::base::equalsIgnoreCase(attributeInfo.name, wanted.toStdU16String())) {
+                draft.source = v8::metadata::cf::ExternalFormFieldSource::ObjectAttribute;
+                draft.attribute = attributeInfo.name;
+                resolved = true;
+                break;
+            }
+        }
+    }
+    if (!resolved) {
+        std::vector<v8::metadata::cf::ExternalFormAttributeInfo> formAttributes;
+        std::u16string formFailure;
+        if (v8::metadata::cf::readExternalFormAttributes(path, formName.toStdU16String(),
+                                                         &formAttributes, &formFailure)) {
+            for (const v8::metadata::cf::ExternalFormAttributeInfo& attributeInfo :
+                 formAttributes) {
+                if (wanted.isEmpty() ||
+                    v8::base::equalsIgnoreCase(attributeInfo.name, wanted.toStdU16String())) {
+                    draft.source = v8::metadata::cf::ExternalFormFieldSource::FormAttribute;
+                    draft.attribute = attributeInfo.name;
+                    resolved = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (!resolved) {
+        if (error != nullptr) {
+            *error = wanted.isEmpty()
+                         ? QStringLiteral("У внешнего объекта нет реквизитов, которые можно "
+                                          "вывести полем.")
+                         : QStringLiteral("Реквизит «%1» не найден у внешнего объекта или его "
+                                          "формы.")
+                               .arg(wanted);
+        }
+        return false;
+    }
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::cf::ExternalFormFieldInfo result;
+    const bool written =
+        v8::metadata::cf::addExternalFormField(path, draft, &result, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    QString selectName = toQString(result.name);
+    if (!groupName.trimmed().isEmpty()) {
+        v8::metadata::FormFieldGroupMove move;
+        move.form = formName.toStdU16String();
+        move.field = result.name;
+        move.group = groupName.trimmed().toStdU16String();
+        cfReader_.reset();
+        failure.clear();
+        v8::metadata::FormWriteResult moveResult;
+        const bool moved =
+            v8::metadata::cf::moveExternalFormFieldToGroup(path, move, &moveResult, &failure);
+        reloadConfigurationSilently();
+        if (!moved) {
+            appendOutput(toQString(failure));
+            if (error != nullptr) {
+                *error = toQString(failure);
+            }
+            // Поле уже записано в форму — перечитываем вкладку, чтобы она не
+            // расходилась с файлом.
+            refreshOpenFormView(result.formUuid, formName, toQString(result.name));
+            return false;
+        }
+    }
+    refreshOpenFormView(result.formUuid, formName, selectName);
+    appendOutput(QStringLiteral("В форму «%1» добавлено поле «%2»")
+                     .arg(formName, toQString(result.name)));
+    if (!groupName.trimmed().isEmpty()) {
+        appendOutput(QStringLiteral("Поле «%1» помещено в «%2»")
+                         .arg(toQString(result.name), groupName.trimmed()));
+    }
+    return true;
+}
+
+bool MainWindow::editExternalFormAttribute(const QString& formName, const QString& attributeName,
+                                           bool interactive) {
+    if (cfReader_ == nullptr || formName.isEmpty() || attributeName.isEmpty()) {
+        return false;
+    }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    std::u16string failure;
+    std::vector<v8::metadata::cf::ExternalFormAttributeInfo> attributes;
+    if (!v8::metadata::cf::readExternalFormAttributes(
+            path, formName.toStdU16String(), &attributes, &failure)) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит формы"), toQString(failure));
+        }
+        return false;
+    }
+    const auto found = std::find_if(
+        attributes.begin(), attributes.end(),
+        [&attributeName](const v8::metadata::cf::ExternalFormAttributeInfo& attribute) {
+            return v8::base::equalsIgnoreCase(attribute.name,
+                                              attributeName.toStdU16String());
+        });
+    if (found == attributes.end()) {
+        const QString message =
+            QStringLiteral("Реквизит формы «%1» не найден.").arg(attributeName);
+        appendOutput(message);
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит формы"), message);
+        }
+        return false;
+    }
+    const v8::metadata::cf::ExternalFormAttributeInfo existing = *found;
+    const v8::metadata::AttributeKind existingKind =
+        attributeKindFromExternal(existing.kind);
+
+    CatalogAttributeDialog dialog(this);
+    dialog.setExisting(toQString(existing.name), existingKind,
+                       static_cast<int>(existing.length), static_cast<int>(existing.digits),
+                       static_cast<int>(existing.fraction), toQString(existing.synonym),
+                       QString());
+    dialog.setExternalFormAttributeMode(formName);
+    dialog.setAddFieldOptionVisible(false);
+    if (existing.kind == v8::metadata::cf::ExternalValueKind::Reference) {
+        dialog.setExternalReferenceGuids(referenceGuidStrings(existing.referenceTypes));
+    }
+    dialog.setWindowTitle(QStringLiteral("Свойства реквизита формы"));
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    const std::optional<v8::metadata::cf::ExternalValueKind> selectedKind =
+        externalValueKind(dialog.kind());
+    if (!selectedKind.has_value()) {
+        QMessageBox::warning(this, QStringLiteral("Реквизит формы"),
+                             QStringLiteral("Этот тип реквизита не поддерживается."));
+        return false;
+    }
+
+    v8::metadata::cf::ExternalFormAttributeUpdate update;
+    update.form = formName.toStdU16String();
+    update.name = existing.name;
+    if (dialog.name().toStdU16String() != existing.name) {
+        update.newName = dialog.name().toStdU16String();
+    }
+    if (dialog.synonym().toStdU16String() != existing.synonym) {
+        update.synonym = dialog.synonym().toStdU16String();
+    }
+    if (dialog.kind() != existingKind ||
+        static_cast<std::uint32_t>(dialog.length()) != existing.length ||
+        static_cast<std::uint32_t>(dialog.digits()) != existing.digits ||
+        static_cast<std::uint32_t>(dialog.fraction()) != existing.fraction) {
+        update.kind = *selectedKind;
+        update.length = static_cast<std::uint32_t>(dialog.length());
+        update.digits = static_cast<std::uint32_t>(dialog.digits());
+        update.fraction = static_cast<std::uint32_t>(dialog.fraction());
+    }
+    const std::vector<std::u16string> selectedReferenceTypes =
+        *selectedKind == v8::metadata::cf::ExternalValueKind::Reference
+            ? attributeReferenceTypes(dialog.referenceGuids())
+            : std::vector<std::u16string>();
+    if (*selectedKind == v8::metadata::cf::ExternalValueKind::Reference &&
+        (existing.kind != v8::metadata::cf::ExternalValueKind::Reference ||
+         !sameReferenceTypes(existing.referenceTypes, selectedReferenceTypes))) {
+        update.referenceTypes = selectedReferenceTypes;
+    }
+    if (!update.newName.has_value() && !update.synonym.has_value() &&
+        !update.kind.has_value() && !update.referenceTypes.has_value()) {
+        statusBar()->showMessage(QStringLiteral("Реквизит формы не изменён"), 5000);
+        return false;
+    }
+    QString moduleError;
+    if (!flushOpenFormModuleBeforeWrite(formName, &moduleError)) {
+        appendOutput(moduleError);
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит формы не записан"), moduleError);
+        }
+        return false;
+    }
+    cfReader_.reset();
+    failure.clear();
+    v8::metadata::cf::ExternalFormAttributeInfo result;
+    const bool written = v8::metadata::cf::updateExternalFormAttribute(path, update, &result,
+                                                                      &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит формы не записан"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    const std::u16string formUuid = result.formUuid.empty() ? existing.formUuid : result.formUuid;
+    refreshOpenFormView(formUuid, formName, QString());
+    if (FormView* view = openExternalFormView(formName)) {
+        view->showAttributesTab();
+    }
+    appendOutput(QStringLiteral("Реквизит формы изменён: %1 — %2")
+                     .arg(toQString(result.name), toQString(result.typeText)));
+    statusBar()->showMessage(QStringLiteral("Реквизит формы записан в файл"));
+    return true;
+}
+
+bool MainWindow::removeExternalFormAttribute(const QString& formName, const QString& attributeName,
+                                             bool interactive, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfReader_ == nullptr || formName.isEmpty() || attributeName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    if (interactive &&
+        QMessageBox::question(
+            this, QStringLiteral("Удалить реквизит формы"),
+            QStringLiteral("Удалить реквизит формы «%1» из формы «%2»?\n\n"
+                           "Поля формы, привязанные к нему, автоматически не удаляются.")
+                .arg(attributeName, formName)) != QMessageBox::Yes) {
+        return false;
+    }
+    const std::u16string formUuid = externalFormUuid(formName);
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool removed = v8::metadata::cf::removeExternalFormAttribute(
+        path, formName.toStdU16String(), attributeName.toStdU16String(), &failure);
+    reloadConfigurationSilently();
+    if (!removed) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    if (!formUuid.empty()) {
+        refreshOpenFormView(formUuid, formName, QString());
+    }
+    if (FormView* view = openExternalFormView(formName)) {
+        view->showAttributesTab();
+    }
+    appendOutput(QStringLiteral("Реквизит формы удалён: %1").arg(attributeName));
+    statusBar()->showMessage(QStringLiteral("Реквизит формы удалён из файла"));
+    return true;
+}
+
+bool MainWindow::editExternalFormCommand(const QString& formName, const QString& commandName,
+                                         bool interactive) {
+    v8::form::Form form;
+    std::u16string formUuid;
+    QString readError;
+    if (!readExternalFormForEdit(formName, &form, &formUuid, &readError)) {
+        appendOutput(readError);
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Команда формы"), readError);
+        }
+        return false;
+    }
+    const v8::form::Command* command = nullptr;
+    for (const v8::form::Command& candidate : form.commands) {
+        if (v8::base::equalsIgnoreCase(candidate.name, commandName.toStdU16String())) {
+            command = &candidate;
+            break;
+        }
+    }
+    if (command == nullptr) {
+        const QString message =
+            QStringLiteral("Команда «%1» не найдена в форме «%2».").arg(commandName, formName);
+        appendOutput(message);
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Команда формы"), message);
+        }
+        return false;
+    }
+    FormCommandDialog dialog(toQString(command->name), toQString(command->synonym),
+                             toQString(command->action), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    const QString newName = dialog.commandName();
+    const QString newSynonym = dialog.commandSynonym();
+    const QString newAction = dialog.commandAction();
+    if (newName == toQString(command->name) &&
+        newSynonym == toQString(command->synonym) &&
+        newAction == toQString(command->action)) {
+        statusBar()->showMessage(QStringLiteral("Команда не изменена"), 5000);
+        return false;
+    }
+    QString writeError;
+    if (!applyExternalFormCommandUpdate(formName, toQString(command->name), newName, newSynonym,
+                                        newAction, &writeError)) {
+        if (!writeError.isEmpty()) {
+            appendOutput(writeError);
+            if (interactive) {
+                QMessageBox::warning(this, QStringLiteral("Команда не записана"), writeError);
+            }
+        }
+        return false;
+    }
+    return true;
+}
+
+bool MainWindow::writeExternalFormCommandUpdate(
+    const QString& formName, const QString& commandName,
+    const std::optional<std::u16string>& newName, const std::optional<std::u16string>& synonym,
+    const std::optional<std::u16string>& action, std::u16string formUuid, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (!newName.has_value() && !synonym.has_value() && !action.has_value()) {
+        return true;
+    }
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    v8::metadata::cf::ExternalFormCommandUpdate update;
+    update.form = formName.toStdU16String();
+    update.name = commandName.toStdU16String();
+    update.newName = newName;
+    update.synonym = synonym;
+    update.action = action;
+    update.createHandlers = true;
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool written = v8::metadata::cf::updateExternalFormCommand(path, update, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    if (!formUuid.empty()) {
+        refreshOpenFormView(formUuid, formName, QString());
+    }
+    const std::u16string finalName = newName.has_value() ? *newName : update.name;
+    appendOutput(QStringLiteral("Команда «%1» формы «%2» изменена")
+                     .arg(toQString(finalName), formName));
+    statusBar()->showMessage(QStringLiteral("Команда формы сохранена в файл"));
+    return true;
+}
+
+bool MainWindow::applyExternalFormCommandUpdate(const QString& formName,
+                                                const QString& commandName,
+                                                const QString& newName, const QString& synonym,
+                                                const QString& action, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    v8::form::Form form;
+    std::u16string formUuid;
+    QString readError;
+    if (!readExternalFormForEdit(formName, &form, &formUuid, &readError)) {
+        if (error != nullptr) {
+            *error = readError;
+        }
+        return false;
+    }
+    const v8::form::Command* command = nullptr;
+    for (const v8::form::Command& candidate : form.commands) {
+        if (v8::base::equalsIgnoreCase(candidate.name, commandName.toStdU16String())) {
+            command = &candidate;
+            break;
+        }
+    }
+    if (command == nullptr) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Команда «%1» не найдена в форме «%2».")
+                         .arg(commandName, formName);
+        }
+        return false;
+    }
+    std::optional<std::u16string> nameUpdate;
+    if (!newName.trimmed().isEmpty() &&
+        newName.trimmed() != toQString(command->name)) {
+        nameUpdate = newName.trimmed().toStdU16String();
+    }
+    std::optional<std::u16string> synonymUpdate;
+    if (synonym.trimmed() != toQString(command->synonym)) {
+        synonymUpdate = synonym.trimmed().toStdU16String();
+    }
+    std::optional<std::u16string> actionUpdate;
+    if (!action.trimmed().isEmpty() &&
+        action.trimmed() != toQString(command->action)) {
+        actionUpdate = action.trimmed().toStdU16String();
+    }
+    if (!nameUpdate.has_value() && !synonymUpdate.has_value() && !actionUpdate.has_value()) {
+        statusBar()->showMessage(QStringLiteral("Команда не изменена"), 5000);
+        return true;
+    }
+    return writeExternalFormCommandUpdate(formName, commandName, nameUpdate, synonymUpdate,
+                                          actionUpdate, formUuid, error);
+}
+
+bool MainWindow::setExternalFormCommand(const QString& formName, const QString& commandName,
+                                        const QString& newName, const QString& synonym,
+                                        const QString& action) {
+    v8::form::Form form;
+    std::u16string formUuid;
+    QString readError;
+    if (!readExternalFormForEdit(formName, &form, &formUuid, &readError)) {
+        appendOutput(readError);
+        return false;
+    }
+    const v8::form::Command* command = nullptr;
+    for (const v8::form::Command& candidate : form.commands) {
+        if (v8::base::equalsIgnoreCase(candidate.name, commandName.toStdU16String())) {
+            command = &candidate;
+            break;
+        }
+    }
+    if (command == nullptr) {
+        appendOutput(QStringLiteral("Команда «%1» не найдена в форме «%2».")
+                         .arg(commandName, formName));
+        return false;
+    }
+    // Пустые аргументы smoke-пути оставляют соответствующее поле команды как
+    // есть; диалог `editExternalFormCommand` умеет и очистить синоним.
+    const QString targetName =
+        newName.trimmed().isEmpty() ? toQString(command->name) : newName.trimmed();
+    const QString targetSynonym =
+        synonym.trimmed().isEmpty() ? toQString(command->synonym) : synonym.trimmed();
+    const QString targetAction =
+        action.trimmed().isEmpty() ? toQString(command->action) : action.trimmed();
+    QString error;
+    if (!applyExternalFormCommandUpdate(formName, commandName, targetName, targetSynonym,
+                                        targetAction, &error)) {
+        appendOutput(error);
+        qWarning("v8designer: команда «%s» формы «%s» не изменена: %s",
+                 qUtf8Printable(commandName), qUtf8Printable(formName),
+                 qUtf8Printable(error));
+        return false;
+    }
+    return true;
+}
+
+bool MainWindow::removeExternalFormCommand(const QString& formName, const QString& commandName,
+                                           bool interactive, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfReader_ == nullptr || formName.isEmpty() || commandName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    v8::form::Form form;
+    std::u16string formUuid;
+    QString readError;
+    if (!readExternalFormForEdit(formName, &form, &formUuid, &readError)) {
+        if (error != nullptr) {
+            *error = readError;
+        }
+        return false;
+    }
+    const v8::form::Command* command = nullptr;
+    for (const v8::form::Command& candidate : form.commands) {
+        if (v8::base::equalsIgnoreCase(candidate.name, commandName.toStdU16String())) {
+            command = &candidate;
+            break;
+        }
+    }
+    if (command == nullptr) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Команда «%1» не найдена в форме «%2».")
+                         .arg(commandName, formName);
+        }
+        return false;
+    }
+    if (const v8::form::Item* button = findButtonReferencingCommand(form.items, *command)) {
+        const QString message =
+            QStringLiteral("Команда «%1» используется кнопкой «%2»: сначала удалите или "
+                           "переназначьте кнопку.")
+                .arg(commandName, toQString(button->name));
+        if (error != nullptr) {
+            *error = message;
+        }
+        appendOutput(message);
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Удалить команду"), message);
+        }
+        return false;
+    }
+    if (interactive &&
+        QMessageBox::question(
+            this, QStringLiteral("Удалить команду"),
+            QStringLiteral("Удалить команду «%1» из формы «%2»?\n\n"
+                           "Процедура-обработчик в модуле формы останется.")
+                .arg(commandName, formName)) != QMessageBox::Yes) {
+        return false;
+    }
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool removed = v8::metadata::cf::removeExternalFormCommand(
+        path, formName.toStdU16String(), command->name, &failure);
+    reloadConfigurationSilently();
+    if (!removed) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    if (!formUuid.empty()) {
+        refreshOpenFormView(formUuid, formName, QString());
+    }
+    appendOutput(QStringLiteral("Команда «%1» удалена из формы «%2»")
+                     .arg(commandName, formName));
+    statusBar()->showMessage(QStringLiteral("Команда удалена из файла"));
+    return true;
+}
+
+bool MainWindow::saveExternalFormModule(const QString& formName, const QString& text,
+                                        QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty() || formName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    FormView* view = openExternalFormView(formName);
+    const QString selectedName = view != nullptr ? view->selectedItemName() : QString();
+    const std::u16string formUuid = externalFormUuid(formName);
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool written = v8::metadata::cf::writeExternalFormModule(
+        path, formName.toStdU16String(), text.toStdU16String(), &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    if (!formUuid.empty()) {
+        refreshOpenFormView(formUuid, formName, selectedName);
+    }
+    appendOutput(QStringLiteral("Модуль формы «%1» сохранён в файл").arg(formName));
+    statusBar()->showMessage(QStringLiteral("Модуль формы сохранён в файл"));
+    return true;
+}
+
+bool MainWindow::showOpenFormTab(const QString& tabName) {
+    if (tabs_ == nullptr) {
+        return false;
+    }
+    auto* view = dynamic_cast<FormView*>(tabs_->currentWidget());
+    if (view == nullptr) {
+        return false;
+    }
+    const QString name = tabName.trimmed().toLower();
+    if (name == QStringLiteral("форма") || name == QStringLiteral("form")) {
+        view->showFormTab();
+        return true;
+    }
+    if (name == QStringLiteral("реквизиты") || name == QStringLiteral("attributes")) {
+        view->showAttributesTab();
+        return true;
+    }
+    if (name == QStringLiteral("команды") || name == QStringLiteral("commands")) {
+        view->showCommandsTab();
+        return true;
+    }
+    if (name == QStringLiteral("модуль") || name == QStringLiteral("module")) {
+        view->showModuleTab();
+        return true;
+    }
+    return false;
+}
+
+bool MainWindow::maybeCloseFormView(FormView* view) {
+    if (view == nullptr || !view->isExternalEditing() || !view->isModuleModified()) {
+        return true;
+    }
+    return QMessageBox::question(
+               this, QStringLiteral("Несохранённый модуль"),
+               QStringLiteral("Модуль формы «%1» изменён. Закрыть без сохранения?")
+                   .arg(view->formTitle()),
+               QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+}
+
+bool MainWindow::confirmDiscardOpenFormModules() {
+    for (QWidget* widget : contentTabs_) {
+        auto* view = dynamic_cast<FormView*>(widget);
+        if (view != nullptr && !maybeCloseFormView(view)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void MainWindow::addExternalTemplateFromTree(int categoryIndex, int objectIndex) {
     if (cfReader_ == nullptr) {
         return;
@@ -13388,6 +15347,8 @@ void MainWindow::addExternalTemplateFromTree(int categoryIndex, int objectIndex)
         kind = v8::metadata::cf::ExternalTemplateKind::SpreadsheetDocument;
     } else if (form.type == QStringLiteral("TextDocument")) {
         kind = v8::metadata::cf::ExternalTemplateKind::TextDocument;
+    } else if (form.type == QStringLiteral("BinaryData")) {
+        kind = v8::metadata::cf::ExternalTemplateKind::BinaryData;
     } else if (form.type == QStringLiteral("DataCompositionSchema")) {
         kind = v8::metadata::cf::ExternalTemplateKind::DataCompositionSchema;
     } else {
@@ -13407,6 +15368,25 @@ void MainWindow::addExternalTemplateFromTree(int categoryIndex, int objectIndex)
                                  toQString(creationError));
             return;
         }
+    } else {
+        // Текст, двоичные данные и схема компоновки хранят тело как есть (у
+        // BinaryData библиотека сама оборачивает байты в платформенный
+        // base64-контейнер), поэтому файл тела выбирает пользователь.
+        const QString bodyPath = QFileDialog::getOpenFileName(
+            this, QStringLiteral("Тело макета «%1»").arg(form.name),
+            QFileInfo(cfPath_).absolutePath(), QStringLiteral("Все файлы (*)"));
+        if (bodyPath.isEmpty()) {
+            return;
+        }
+        QFile bodyFile(bodyPath);
+        if (!bodyFile.open(QIODevice::ReadOnly)) {
+            QMessageBox::warning(this, QStringLiteral("Новый макет"),
+                                 QStringLiteral("Не удалось открыть файл тела макета:\n%1")
+                                     .arg(bodyPath));
+            return;
+        }
+        const QByteArray bytes = bodyFile.readAll();
+        body.assign(bytes.begin(), bytes.end());
     }
     v8::metadata::cf::ExternalTemplateDraft draft;
     draft.name = form.name.toStdU16String();
@@ -13431,8 +15411,10 @@ void MainWindow::addExternalTemplateFromTree(int categoryIndex, int objectIndex)
                           form.type));
     if (kind != v8::metadata::cf::ExternalTemplateKind::SpreadsheetDocument) {
         statusBar()->showMessage(
-            QStringLiteral("Макет «%1» создан: тело типа %2 правится вне конфигуратора")
-                .arg(toQString(result.name), form.type),
+            QStringLiteral("Макет «%1» создан: тело типа %2 (%3 байт) правится вне "
+                           "конфигуратора")
+                .arg(toQString(result.name), form.type)
+                .arg(static_cast<qulonglong>(body.size())),
             6000);
         return;
     }

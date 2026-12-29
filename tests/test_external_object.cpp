@@ -1,11 +1,19 @@
+#include <algorithm>
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "test_framework.h"
 #include "v8/form/form.h"
 #include "v8/metadata/cf_configuration.h"
 #include "v8/metadata/cf_text.h"
 #include "v8/metadata/external_object.h"
+#include "v8/storage/container.h"
+#include "v8/storage/container_writer.h"
 
 namespace {
 
@@ -25,6 +33,199 @@ v8::metadata::cf::Object* onlyObject(v8::metadata::cf::Configuration& configurat
         return nullptr;
     }
     return &configuration.categories[0].objects[0];
+}
+
+std::vector<std::uint8_t> externalElementPayload(const std::filesystem::path& path,
+                                                 std::u16string_view name) {
+    std::u16string error;
+    const auto reader = v8::metadata::cf::Reader::open(path, &error);
+    std::vector<std::uint8_t> payload;
+    if (reader != nullptr) {
+        reader->readElementPayload(name, &payload, &error);
+    }
+    return payload;
+}
+
+std::optional<v8::metadata::cf::TextNode> externalElementNode(const std::filesystem::path& path,
+                                                              std::u16string_view name) {
+    const std::vector<std::uint8_t> payload = externalElementPayload(path, name);
+    const std::optional<std::u16string> text = v8::metadata::cf::decodeText(payload);
+    if (!text.has_value()) {
+        return std::nullopt;
+    }
+    v8::metadata::cf::TextNode node;
+    if (!v8::metadata::cf::parseText(*text, node, nullptr)) {
+        return std::nullopt;
+    }
+    return node;
+}
+
+/// Finds a property record `{27,…}` by attribute name anywhere in the wrapper
+/// (object attributes and tabular columns share the same record layout).
+const v8::metadata::cf::TextNode* findAttributeRecord(const v8::metadata::cf::TextNode& node,
+                                                      std::u16string_view name) {
+    if (node.isList()) {
+        if (node.children.size() >= 2 && node.children[0].isList() &&
+            node.children[0].children.size() >= 2 && node.children[0].children[0].isInteger() &&
+            node.children[0].children[0].toInteger() == 0 &&
+            node.children[0].children[1].isList()) {
+            const v8::metadata::cf::TextNode& record = node.children[0].children[1];
+            if (record.children.size() >= 2 && record.children[0].isInteger() &&
+                record.children[0].toInteger() == 27 && record.children[1].isList() &&
+                record.children[1].children.size() >= 3 &&
+                record.children[1].children[1].isList() &&
+                record.children[1].children[1].children.size() >= 5 &&
+                record.children[1].children[1].children[2].scalar() == name) {
+                return &record;
+            }
+        }
+        for (const v8::metadata::cf::TextNode& child : node.children) {
+            if (const v8::metadata::cf::TextNode* found = findAttributeRecord(child, name)) {
+                return found;
+            }
+        }
+    }
+    return nullptr;
+}
+
+const v8::metadata::cf::TextNode* findFormAttributeRecord(const v8::metadata::cf::TextNode& root,
+                                                          std::u16string_view name) {
+    const v8::metadata::cf::TextNode* attributes = root.child(3);
+    if (attributes == nullptr || !attributes->isList() || attributes->children.size() < 2 ||
+        !attributes->children[1].isInteger()) {
+        return nullptr;
+    }
+    const std::int64_t count = attributes->children[1].toInteger();
+    for (std::int64_t i = 0; i < count; ++i) {
+        const std::size_t index = static_cast<std::size_t>(i) + 2;
+        if (index >= attributes->children.size()) {
+            break;
+        }
+        const v8::metadata::cf::TextNode& record = attributes->children[index];
+        if (record.isList() && record.children.size() > 3 &&
+            record.children[3].scalar() == name) {
+            return &record;
+        }
+    }
+    return nullptr;
+}
+
+bool isUndefinedFillValue(const v8::metadata::cf::TextNode& record) {
+    if (record.children.size() <= 19 || !record.children[19].isList()) {
+        return false;
+    }
+    const v8::metadata::cf::TextNode& fill = record.children[19];
+    return fill.children.size() == 1 && fill.children[0].isString() &&
+           fill.children[0].value == u"U";
+}
+
+bool isEmptyStringFillValue(const v8::metadata::cf::TextNode& record) {
+    if (record.children.size() <= 19 || !record.children[19].isList()) {
+        return false;
+    }
+    const v8::metadata::cf::TextNode& fill = record.children[19];
+    return fill.children.size() == 2 && fill.children[0].isString() &&
+           fill.children[0].value == u"S" && fill.children[1].isString() &&
+           fill.children[1].value.empty();
+}
+
+const v8::metadata::cf::TextNode* attributePatternNode(
+    const v8::metadata::cf::TextNode& record) {
+    if (record.children.size() < 2 || !record.children[1].isList() ||
+        record.children[1].children.size() < 3 ||
+        !record.children[1].children[2].isList()) {
+        return nullptr;
+    }
+    return &record.children[1].children[2];
+}
+
+const v8::metadata::cf::TextNode* formAttributePatternNode(
+    const v8::metadata::cf::TextNode& record) {
+    return record.child(5);
+}
+
+std::u16string patternFirstTag(const v8::metadata::cf::TextNode& pattern) {
+    if (!pattern.isList() || pattern.children.size() < 2 || !pattern.children[1].isList() ||
+        pattern.children[1].children.empty()) {
+        return {};
+    }
+    return pattern.children[1].children[0].scalar();
+}
+
+std::vector<std::u16string> patternReferenceGuids(const v8::metadata::cf::TextNode& pattern) {
+    std::vector<std::u16string> guids;
+    if (!pattern.isList()) {
+        return guids;
+    }
+    for (std::size_t i = 1; i < pattern.children.size(); ++i) {
+        const v8::metadata::cf::TextNode& type = pattern.children[i];
+        if (type.isList() && type.children.size() >= 2 && type.children[0].isScalar() &&
+            type.children[0].scalar() == u"#" && type.children[1].isGuid()) {
+            guids.push_back(type.children[1].normalizedGuid());
+        }
+    }
+    return guids;
+}
+
+std::u16string serializedFieldsFrom(const v8::metadata::cf::TextNode& record,
+                                    std::size_t first) {
+    std::u16string out;
+    for (std::size_t i = first; i < record.children.size(); ++i) {
+        out += v8::metadata::cf::serializeText1C(record.children[i]);
+        out += u"\n";
+    }
+    return out;
+}
+
+const v8::metadata::cf::ExternalAttributeInfo* findAttributeInfo(
+    const std::vector<v8::metadata::cf::ExternalAttributeInfo>& attributes,
+    std::u16string_view name) {
+    for (const v8::metadata::cf::ExternalAttributeInfo& attribute : attributes) {
+        if (attribute.name == name) {
+            return &attribute;
+        }
+    }
+    return nullptr;
+}
+
+const v8::metadata::cf::ExternalFormAttributeInfo* findFormAttributeInfo(
+    const std::vector<v8::metadata::cf::ExternalFormAttributeInfo>& attributes,
+    std::u16string_view name) {
+    for (const v8::metadata::cf::ExternalFormAttributeInfo& attribute : attributes) {
+        if (attribute.name == name) {
+            return &attribute;
+        }
+    }
+    return nullptr;
+}
+
+constexpr char16_t kTestBase64Alphabet[] =
+    u"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+std::vector<std::uint8_t> testDecodeBase64(std::u16string_view text) {
+    std::vector<std::uint8_t> bytes;
+    std::uint32_t buffer = 0;
+    int bits = 0;
+    for (const char16_t ch : text) {
+        if (ch == u'=') {
+            break;
+        }
+        if (ch == u'\r' || ch == u'\n') {
+            continue;
+        }
+        const char16_t* found =
+            std::find(std::begin(kTestBase64Alphabet), std::end(kTestBase64Alphabet) - 1, ch);
+        if (found == std::end(kTestBase64Alphabet) - 1) {
+            return {};
+        }
+        buffer = (buffer << 6) | static_cast<std::uint32_t>(found - kTestBase64Alphabet);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            bytes.push_back(static_cast<std::uint8_t>((buffer >> bits) & 0xFFu));
+        }
+    }
+    return bytes;
 }
 
 } // namespace
@@ -254,6 +455,491 @@ V8_TEST(external_processing_create_and_edit_roundtrip) {
     }
     CHECK(v8::metadata::cf::removeExternalForm(path, u"Форма", &error));
     CHECK(v8::metadata::cf::removeExternalTemplate(path, u"Текст", &error));
+    removeExternalTestFile(path);
+}
+
+// A form may already contain a table, a button, a decoration or pages when a
+// new input field is inserted.  The v0.49 inserter looked for the first field
+// or group before «Основная» and took the integer two slots before it as the
+// container counter; after a table/button that slot belongs to that element
+// and the insertion failed.  A platform-written form may also have no
+// «Основная» group at all — the field then goes to the end of the top-level
+// container.
+V8_TEST(external_form_field_insert_after_other_items_and_without_main_group) {
+    const std::filesystem::path path =
+        externalTestPath("v8_external_field_insert_order_test.epf");
+    std::u16string error;
+    CHECK(v8::metadata::cf::createExternalObject(
+        path, v8::metadata::cf::ExternalKind::DataProcessor, u"ПоляПослеТаблицы", u"", u"",
+        nullptr, &error));
+
+    v8::metadata::cf::ExternalTabularSectionDraft tableDraft;
+    tableDraft.name = u"Строки";
+    CHECK(v8::metadata::cf::addExternalTabularSection(path, tableDraft, nullptr, &error));
+
+    v8::metadata::cf::ExternalFormDraft formDraft;
+    formDraft.name = u"Форма";
+    CHECK(v8::metadata::cf::addExternalForm(path, formDraft, nullptr, &error));
+    v8::metadata::cf::ExternalFormAttributeDraft attributeDraft;
+    attributeDraft.form = u"Форма";
+    attributeDraft.name = u"Заголовок";
+    attributeDraft.kind = v8::metadata::cf::ExternalValueKind::String;
+    attributeDraft.length = 40;
+    CHECK(v8::metadata::cf::addExternalFormAttribute(path, attributeDraft, nullptr, &error));
+
+    v8::metadata::cf::ExternalFormTableDraft tableOnForm;
+    tableOnForm.form = u"Форма";
+    tableOnForm.tabularSection = u"Строки";
+    CHECK(v8::metadata::cf::addExternalFormTable(path, tableOnForm, nullptr, &error));
+
+    v8::metadata::FormGroupDraft group;
+    group.form = u"Форма";
+    group.name = u"Группа";
+    group.title = u"Группа";
+    CHECK(v8::metadata::cf::addExternalFormGroup(path, group, nullptr, &error));
+    v8::metadata::FormButtonDraft button;
+    button.form = u"Форма";
+    button.name = u"Кнопка";
+    button.title = u"Кнопка";
+    CHECK(v8::metadata::cf::addExternalFormButton(path, button, nullptr, &error));
+
+    v8::metadata::cf::ExternalFormFieldDraft fieldDraft;
+    fieldDraft.form = u"Форма";
+    fieldDraft.attribute = u"Заголовок";
+    fieldDraft.name = u"ПолеЗаголовок";
+    fieldDraft.title = u"Заголовок";
+    v8::metadata::cf::ExternalFormFieldInfo fieldInfo;
+    CHECK(v8::metadata::cf::addExternalFormField(path, fieldDraft, &fieldInfo, &error));
+    CHECK(fieldInfo.id > 0);
+
+    // Remove the «Основная» group: the next field is inserted at the end of the
+    // top-level container, as on platform-written forms without that group.
+    v8::metadata::FormItemDelete removeMain;
+    removeMain.form = u"Форма";
+    removeMain.name = u"Основная";
+    CHECK(v8::metadata::cf::removeExternalFormItem(path, removeMain, nullptr, &error));
+    v8::metadata::cf::ExternalFormFieldDraft secondField;
+    secondField.form = u"Форма";
+    secondField.attribute = u"Заголовок";
+    secondField.name = u"ПолеВторое";
+    secondField.title = u"Второе поле";
+    v8::metadata::cf::ExternalFormFieldInfo secondInfo;
+    CHECK(v8::metadata::cf::addExternalFormField(path, secondField, &secondInfo, &error));
+    CHECK(secondInfo.id > fieldInfo.id);
+
+    const auto reader = v8::metadata::cf::Reader::open(path, &error);
+    CHECK(reader != nullptr);
+    if (reader != nullptr) {
+        v8::metadata::cf::Object* object = onlyObject(reader->configuration());
+        CHECK(object != nullptr);
+        if (object != nullptr) {
+            CHECK(reader->loadSections(*object));
+            const v8::metadata::cf::Section* forms =
+                object->section(v8::metadata::cf::SectionKind::Forms);
+            CHECK(forms != nullptr && forms->entries.size() == 1);
+            if (forms != nullptr && forms->entries.size() == 1) {
+                std::vector<std::uint8_t> payload;
+                CHECK(reader->readElementPayload(forms->entries[0].guid + u".0", &payload,
+                                                 &error));
+                v8::form::Form form;
+                CHECK(v8::form::parseForm(payload, &form, &error));
+                std::vector<std::u16string> topLevel;
+                for (const v8::form::Item& item : form.items) {
+                    topLevel.push_back(item.name);
+                }
+                CHECK(std::find(topLevel.begin(), topLevel.end(), u"ПолеЗаголовок") !=
+                      topLevel.end());
+                CHECK(std::find(topLevel.begin(), topLevel.end(), u"ПолеВторое") !=
+                      topLevel.end());
+            }
+        }
+    }
+    removeExternalTestFile(path);
+}
+
+V8_TEST(external_reference_attributes_roundtrip) {
+    const std::filesystem::path path = externalTestPath("v8_external_reference_test.epf");
+    std::u16string error;
+    v8::metadata::cf::ExternalObjectInfo info;
+    CHECK(v8::metadata::cf::createExternalObject(
+        path, v8::metadata::cf::ExternalKind::DataProcessor, u"СсылочнаяОбработка", u"", u"",
+        &info, &error));
+
+    const std::u16string guid1 = u"11111111-2222-3333-4444-555555555555";
+    const std::u16string guid2Upper = u"ABCDEF01-2345-6789-ABCD-EF01234567AB";
+    const std::u16string guid2 = u"abcdef01-2345-6789-abcd-ef01234567ab";
+    const std::u16string guid3 = u"99999999-8888-4777-8666-555555555555";
+
+    v8::metadata::cf::ExternalAttributeDraft stringDraft;
+    stringDraft.name = u"Наименование";
+    stringDraft.kind = v8::metadata::cf::ExternalValueKind::String;
+    stringDraft.length = 30;
+    CHECK(v8::metadata::cf::addExternalAttribute(path, stringDraft, nullptr, &error));
+
+    v8::metadata::cf::ExternalAttributeDraft refDraft;
+    refDraft.name = u"Организация";
+    refDraft.synonym = u"Организация";
+    refDraft.kind = v8::metadata::cf::ExternalValueKind::Reference;
+    refDraft.referenceTypes = {guid1};
+    v8::metadata::cf::ExternalAttributeInfo refInfo;
+    CHECK(v8::metadata::cf::addExternalAttribute(path, refDraft, &refInfo, &error));
+    CHECK(refInfo.kind == v8::metadata::cf::ExternalValueKind::Reference);
+    CHECK_EQ(refInfo.typeText, u"Ссылка");
+    CHECK_EQ(refInfo.referenceTypes.size(), std::size_t{1});
+    if (refInfo.referenceTypes.size() == 1) {
+        CHECK_EQ(refInfo.referenceTypes[0], guid1);
+    }
+
+    v8::metadata::cf::ExternalAttributeDraft noTypesDraft;
+    noTypesDraft.name = u"БезТипов";
+    noTypesDraft.kind = v8::metadata::cf::ExternalValueKind::Reference;
+    error.clear();
+    CHECK(!v8::metadata::cf::addExternalAttribute(path, noTypesDraft, nullptr, &error));
+    CHECK(!error.empty());
+
+    v8::metadata::cf::ExternalAttributeDraft badGuidDraft;
+    badGuidDraft.name = u"ПлохаяСсылка";
+    badGuidDraft.kind = v8::metadata::cf::ExternalValueKind::Reference;
+    badGuidDraft.referenceTypes = {u"not-a-guid"};
+    error.clear();
+    CHECK(!v8::metadata::cf::addExternalAttribute(path, badGuidDraft, nullptr, &error));
+    CHECK(!error.empty());
+
+    v8::metadata::cf::ExternalAttributeDraft duplicateDraft;
+    duplicateDraft.name = u"ДубльСсылки";
+    duplicateDraft.kind = v8::metadata::cf::ExternalValueKind::Reference;
+    duplicateDraft.referenceTypes = {guid1, guid1};
+    error.clear();
+    CHECK(!v8::metadata::cf::addExternalAttribute(path, duplicateDraft, nullptr, &error));
+    CHECK(!error.empty());
+
+    v8::metadata::cf::ExternalAttributeDraft compositeDraft;
+    compositeDraft.name = u"СоставнаяСсылка";
+    compositeDraft.kind = v8::metadata::cf::ExternalValueKind::Reference;
+    compositeDraft.referenceTypes = {guid1, guid2Upper};
+    v8::metadata::cf::ExternalAttributeInfo compositeInfo;
+    CHECK(v8::metadata::cf::addExternalAttribute(path, compositeDraft, &compositeInfo, &error));
+    CHECK(compositeInfo.kind == v8::metadata::cf::ExternalValueKind::Reference);
+    CHECK_EQ(compositeInfo.typeText, u"Ссылка");
+    CHECK_EQ(compositeInfo.referenceTypes.size(), std::size_t{2});
+    if (compositeInfo.referenceTypes.size() == 2) {
+        CHECK_EQ(compositeInfo.referenceTypes[0], guid1);
+        CHECK_EQ(compositeInfo.referenceTypes[1], guid2);
+    }
+
+    v8::metadata::cf::ExternalTabularSectionDraft tableDraft;
+    tableDraft.name = u"Строки";
+    CHECK(v8::metadata::cf::addExternalTabularSection(path, tableDraft, nullptr, &error));
+
+    v8::metadata::cf::ExternalTabularAttributeDraft textColumnDraft;
+    textColumnDraft.tabular = u"Строки";
+    textColumnDraft.name = u"Комментарий";
+    textColumnDraft.kind = v8::metadata::cf::ExternalValueKind::String;
+    textColumnDraft.length = 20;
+    CHECK(v8::metadata::cf::addExternalTabularAttribute(path, textColumnDraft, nullptr, &error));
+
+    v8::metadata::cf::ExternalTabularAttributeDraft refColumnDraft;
+    refColumnDraft.tabular = u"Строки";
+    refColumnDraft.name = u"Физлицо";
+    refColumnDraft.kind = v8::metadata::cf::ExternalValueKind::Reference;
+    refColumnDraft.referenceTypes = {guid1};
+    v8::metadata::cf::ExternalAttributeInfo refColumnInfo;
+    CHECK(v8::metadata::cf::addExternalTabularAttribute(path, refColumnDraft, &refColumnInfo,
+                                                        &error));
+    CHECK(refColumnInfo.kind == v8::metadata::cf::ExternalValueKind::Reference);
+    CHECK_EQ(refColumnInfo.typeText, u"Ссылка");
+    CHECK_EQ(refColumnInfo.referenceTypes.size(), std::size_t{1});
+    if (refColumnInfo.referenceTypes.size() == 1) {
+        CHECK_EQ(refColumnInfo.referenceTypes[0], guid1);
+    }
+
+    v8::metadata::cf::ExternalTabularAttributeDraft refColumnNoTypes = refColumnDraft;
+    refColumnNoTypes.name = u"БезТипа";
+    refColumnNoTypes.referenceTypes.clear();
+    error.clear();
+    CHECK(!v8::metadata::cf::addExternalTabularAttribute(path, refColumnNoTypes, nullptr,
+                                                         &error));
+    CHECK(!error.empty());
+
+    v8::metadata::cf::ExternalObjectInfo objectInfo;
+    CHECK(v8::metadata::cf::readExternalObject(path, &objectInfo, &error));
+    CHECK_EQ(objectInfo.attributes.size(), std::size_t{3});
+    const v8::metadata::cf::ExternalAttributeInfo* readString =
+        findAttributeInfo(objectInfo.attributes, u"Наименование");
+    const v8::metadata::cf::ExternalAttributeInfo* readRef =
+        findAttributeInfo(objectInfo.attributes, u"Организация");
+    const v8::metadata::cf::ExternalAttributeInfo* readComposite =
+        findAttributeInfo(objectInfo.attributes, u"СоставнаяСсылка");
+    CHECK(readString != nullptr &&
+          readString->kind == v8::metadata::cf::ExternalValueKind::String);
+    CHECK(readRef != nullptr);
+    CHECK(readComposite != nullptr);
+    if (readRef != nullptr) {
+        CHECK(readRef->kind == v8::metadata::cf::ExternalValueKind::Reference);
+        CHECK_EQ(readRef->typeText, u"Ссылка");
+        CHECK_EQ(readRef->referenceTypes.size(), std::size_t{1});
+        if (readRef->referenceTypes.size() == 1) {
+            CHECK_EQ(readRef->referenceTypes[0], guid1);
+        }
+    }
+    if (readComposite != nullptr) {
+        CHECK(readComposite->kind == v8::metadata::cf::ExternalValueKind::Reference);
+        CHECK_EQ(readComposite->typeText, u"Ссылка");
+        CHECK_EQ(readComposite->referenceTypes.size(), std::size_t{2});
+    }
+    CHECK_EQ(objectInfo.tabularSections.size(), std::size_t{1});
+    if (objectInfo.tabularSections.size() == 1) {
+        CHECK_EQ(objectInfo.tabularSections[0].attributes.size(), std::size_t{2});
+        const v8::metadata::cf::ExternalAttributeInfo* readColumn =
+            findAttributeInfo(objectInfo.tabularSections[0].attributes, u"Физлицо");
+        CHECK(readColumn != nullptr);
+        if (readColumn != nullptr) {
+            CHECK(readColumn->kind == v8::metadata::cf::ExternalValueKind::Reference);
+            CHECK_EQ(readColumn->typeText, u"Ссылка");
+            CHECK_EQ(readColumn->referenceTypes.size(), std::size_t{1});
+            if (readColumn->referenceTypes.size() == 1) {
+                CHECK_EQ(readColumn->referenceTypes[0], guid1);
+            }
+        }
+    }
+
+    v8::metadata::cf::ExternalAttributeUpdate refUpdate;
+    refUpdate.name = u"Организация";
+    refUpdate.synonym = u"Контрагент";
+    v8::metadata::cf::ExternalAttributeInfo updated;
+    CHECK(v8::metadata::cf::updateExternalAttribute(path, refUpdate, &updated, &error));
+    CHECK_EQ(updated.name, u"Организация");
+    CHECK_EQ(updated.synonym, u"Контрагент");
+    CHECK_EQ(updated.typeText, u"Ссылка");
+    CHECK_EQ(updated.referenceTypes.size(), std::size_t{1});
+    if (updated.referenceTypes.size() == 1) {
+        CHECK_EQ(updated.referenceTypes[0], guid1);
+    }
+
+    v8::metadata::cf::ExternalAttributeUpdate broaden;
+    broaden.name = u"Организация";
+    broaden.newName = u"Партнер";
+    broaden.referenceTypes = {guid2, guid3};
+    CHECK(v8::metadata::cf::updateExternalAttribute(path, broaden, &updated, &error));
+    CHECK_EQ(updated.name, u"Партнер");
+    CHECK_EQ(updated.synonym, u"Контрагент");
+    CHECK_EQ(updated.typeText, u"Ссылка");
+    CHECK_EQ(updated.referenceTypes.size(), std::size_t{2});
+    if (updated.referenceTypes.size() == 2) {
+        CHECK_EQ(updated.referenceTypes[0], guid2);
+        CHECK_EQ(updated.referenceTypes[1], guid3);
+    }
+
+    v8::metadata::cf::ExternalAttributeUpdate emptyRefs;
+    emptyRefs.name = u"Партнер";
+    emptyRefs.referenceTypes = std::vector<std::u16string>{};
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalAttribute(path, emptyRefs, nullptr, &error));
+    CHECK(!error.empty());
+
+    v8::metadata::cf::ExternalAttributeUpdate invalidRef;
+    invalidRef.name = u"Партнер";
+    invalidRef.referenceTypes = {u"nope"};
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalAttribute(path, invalidRef, nullptr, &error));
+    CHECK(!error.empty());
+
+    v8::metadata::cf::ExternalAttributeUpdate missingAttributeUpdate;
+    missingAttributeUpdate.name = u"НетРеквизита";
+    missingAttributeUpdate.synonym = u"x";
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalAttribute(path, missingAttributeUpdate, nullptr,
+                                                     &error));
+    CHECK(!error.empty());
+
+    v8::metadata::cf::ExternalTabularAttributeUpdate columnUpdate;
+    columnUpdate.tabular = u"Строки";
+    columnUpdate.name = u"Физлицо";
+    columnUpdate.synonym = u"Физическое лицо";
+    columnUpdate.referenceTypes = {guid2};
+    v8::metadata::cf::ExternalAttributeInfo updatedColumn;
+    CHECK(v8::metadata::cf::updateExternalTabularAttribute(path, columnUpdate, &updatedColumn,
+                                                           &error));
+    CHECK(updatedColumn.kind == v8::metadata::cf::ExternalValueKind::Reference);
+    CHECK_EQ(updatedColumn.typeText, u"Ссылка");
+    CHECK_EQ(updatedColumn.referenceTypes.size(), std::size_t{1});
+    if (updatedColumn.referenceTypes.size() == 1) {
+        CHECK_EQ(updatedColumn.referenceTypes[0], guid2);
+    }
+
+    v8::metadata::cf::ExternalFormDraft formDraft;
+    formDraft.name = u"Форма";
+    v8::metadata::cf::ExternalFormInfo formInfo;
+    CHECK(v8::metadata::cf::addExternalForm(path, formDraft, &formInfo, &error));
+
+    v8::metadata::cf::ExternalFormAttributeDraft formRefDraft;
+    formRefDraft.form = u"Форма";
+    formRefDraft.name = u"Контрагент";
+    formRefDraft.kind = v8::metadata::cf::ExternalValueKind::Reference;
+    formRefDraft.referenceTypes = {guid1, guid2};
+    v8::metadata::cf::ExternalFormAttributeInfo formRefInfo;
+    CHECK(v8::metadata::cf::addExternalFormAttribute(path, formRefDraft, &formRefInfo, &error));
+    CHECK_EQ(formRefInfo.formUuid, formInfo.uuid);
+    CHECK_EQ(formRefInfo.id, std::uint32_t{2});
+    CHECK(formRefInfo.kind == v8::metadata::cf::ExternalValueKind::Reference);
+    CHECK_EQ(formRefInfo.typeText, u"Ссылка");
+    CHECK_EQ(formRefInfo.referenceTypes.size(), std::size_t{2});
+    if (formRefInfo.referenceTypes.size() == 2) {
+        CHECK_EQ(formRefInfo.referenceTypes[0], guid1);
+        CHECK_EQ(formRefInfo.referenceTypes[1], guid2);
+    }
+
+    v8::metadata::cf::ExternalFormAttributeDraft formNoTypes = formRefDraft;
+    formNoTypes.name = u"БезТипов";
+    formNoTypes.referenceTypes.clear();
+    error.clear();
+    CHECK(!v8::metadata::cf::addExternalFormAttribute(path, formNoTypes, nullptr, &error));
+    CHECK(!error.empty());
+
+    v8::metadata::cf::ExternalFormAttributeDraft formBadGuid = formRefDraft;
+    formBadGuid.name = u"ПлохаяСсылка";
+    formBadGuid.referenceTypes = {u"zzz"};
+    error.clear();
+    CHECK(!v8::metadata::cf::addExternalFormAttribute(path, formBadGuid, nullptr, &error));
+    CHECK(!error.empty());
+
+    std::vector<v8::metadata::cf::ExternalFormAttributeInfo> formAttributes;
+    CHECK(v8::metadata::cf::readExternalFormAttributes(path, u"Форма", &formAttributes, &error));
+    CHECK_EQ(formAttributes.size(), std::size_t{2});
+    if (formAttributes.size() == 2) {
+        CHECK_EQ(formAttributes[0].name, u"Объект");
+        CHECK_EQ(formAttributes[0].id, std::uint32_t{1});
+        CHECK(formAttributes[0].kind == v8::metadata::cf::ExternalValueKind::Reference);
+        CHECK_EQ(formAttributes[0].typeText, u"Ссылка");
+        CHECK_EQ(formAttributes[0].referenceTypes.size(), std::size_t{1});
+        if (!formAttributes[0].referenceTypes.empty()) {
+            CHECK(!formAttributes[0].referenceTypes[0].empty());
+        }
+        CHECK_EQ(formAttributes[1].name, u"Контрагент");
+        CHECK_EQ(formAttributes[1].id, std::uint32_t{2});
+        CHECK_EQ(formAttributes[1].typeText, u"Ссылка");
+        CHECK_EQ(formAttributes[1].referenceTypes.size(), std::size_t{2});
+        if (formAttributes[1].referenceTypes.size() == 2) {
+            CHECK_EQ(formAttributes[1].referenceTypes[0], guid1);
+            CHECK_EQ(formAttributes[1].referenceTypes[1], guid2);
+        }
+    }
+
+    v8::metadata::cf::ExternalFormAttributeUpdate formUpdate;
+    formUpdate.form = u"Форма";
+    formUpdate.name = u"Контрагент";
+    formUpdate.newName = u"Партнер";
+    formUpdate.synonym = u"Партнёр";
+    formUpdate.referenceTypes = {guid3, guid2};
+    v8::metadata::cf::ExternalFormAttributeInfo formUpdated;
+    CHECK(v8::metadata::cf::updateExternalFormAttribute(path, formUpdate, &formUpdated, &error));
+    CHECK_EQ(formUpdated.formUuid, formInfo.uuid);
+    CHECK_EQ(formUpdated.id, std::uint32_t{2});
+    CHECK_EQ(formUpdated.name, u"Партнер");
+    CHECK_EQ(formUpdated.synonym, u"Партнёр");
+    CHECK_EQ(formUpdated.typeText, u"Ссылка");
+    CHECK_EQ(formUpdated.referenceTypes.size(), std::size_t{2});
+    if (formUpdated.referenceTypes.size() == 2) {
+        CHECK_EQ(formUpdated.referenceTypes[0], guid3);
+        CHECK_EQ(formUpdated.referenceTypes[1], guid2);
+    }
+
+    formAttributes.clear();
+    CHECK(v8::metadata::cf::readExternalFormAttributes(path, u"Форма", &formAttributes, &error));
+    CHECK_EQ(formAttributes.size(), std::size_t{2});
+    const v8::metadata::cf::ExternalFormAttributeInfo* readFormRef =
+        findFormAttributeInfo(formAttributes, u"Партнер");
+    CHECK(readFormRef != nullptr);
+    if (readFormRef != nullptr) {
+        CHECK_EQ(readFormRef->id, std::uint32_t{2});
+        CHECK_EQ(readFormRef->synonym, u"Партнёр");
+        CHECK_EQ(readFormRef->typeText, u"Ссылка");
+        CHECK_EQ(readFormRef->referenceTypes.size(), std::size_t{2});
+        if (readFormRef->referenceTypes.size() == 2) {
+            CHECK_EQ(readFormRef->referenceTypes[0], guid3);
+            CHECK_EQ(readFormRef->referenceTypes[1], guid2);
+        }
+    }
+
+    v8::metadata::cf::ExternalFormAttributeUpdate formSynonymOnly;
+    formSynonymOnly.form = u"Форма";
+    formSynonymOnly.name = u"Партнер";
+    formSynonymOnly.synonym = u"Партнёр 2";
+    CHECK(v8::metadata::cf::updateExternalFormAttribute(path, formSynonymOnly, &formUpdated,
+                                                       &error));
+    CHECK_EQ(formUpdated.synonym, u"Партнёр 2");
+    CHECK_EQ(formUpdated.referenceTypes.size(), std::size_t{2});
+    if (formUpdated.referenceTypes.size() == 2) {
+        CHECK_EQ(formUpdated.referenceTypes[0], guid3);
+        CHECK_EQ(formUpdated.referenceTypes[1], guid2);
+    }
+
+    v8::metadata::cf::ExternalFormAttributeUpdate missingFormUpdate;
+    missingFormUpdate.form = u"НетТакойФормы";
+    missingFormUpdate.name = u"Партнер";
+    missingFormUpdate.synonym = u"x";
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalFormAttribute(path, missingFormUpdate, nullptr,
+                                                         &error));
+    CHECK(!error.empty());
+
+    v8::metadata::cf::ExternalFormAttributeUpdate missingFormAttribute;
+    missingFormAttribute.form = u"Форма";
+    missingFormAttribute.name = u"НетРеквизита";
+    missingFormAttribute.synonym = u"x";
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalFormAttribute(path, missingFormAttribute, nullptr,
+                                                         &error));
+    CHECK(!error.empty());
+
+    v8::metadata::cf::ExternalFormAttributeUpdate emptyNewName;
+    emptyNewName.form = u"Форма";
+    emptyNewName.name = u"Партнер";
+    emptyNewName.newName = u"";
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalFormAttribute(path, emptyNewName, nullptr, &error));
+    CHECK(!error.empty());
+
+    v8::metadata::cf::ExternalFormAttributeUpdate duplicateName;
+    duplicateName.form = u"Форма";
+    duplicateName.name = u"Партнер";
+    duplicateName.newName = u"Объект";
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalFormAttribute(path, duplicateName, nullptr, &error));
+    CHECK(!error.empty());
+
+    v8::metadata::cf::ExternalFormAttributeUpdate formEmptyRefs;
+    formEmptyRefs.form = u"Форма";
+    formEmptyRefs.name = u"Партнер";
+    formEmptyRefs.referenceTypes = std::vector<std::u16string>{};
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalFormAttribute(path, formEmptyRefs, nullptr, &error));
+    CHECK(!error.empty());
+
+    v8::metadata::cf::ExternalFormAttributeUpdate formInvalidRef;
+    formInvalidRef.form = u"Форма";
+    formInvalidRef.name = u"Партнер";
+    formInvalidRef.referenceTypes = {u"bad-guid"};
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalFormAttribute(path, formInvalidRef, nullptr, &error));
+    CHECK(!error.empty());
+
+    CHECK(v8::metadata::cf::removeExternalFormAttribute(path, u"Форма", u"Партнер", &error));
+    formAttributes.clear();
+    CHECK(v8::metadata::cf::readExternalFormAttributes(path, u"Форма", &formAttributes, &error));
+    CHECK_EQ(formAttributes.size(), std::size_t{1});
+    if (formAttributes.size() == 1) {
+        CHECK_EQ(formAttributes[0].name, u"Объект");
+    }
+    error.clear();
+    CHECK(!v8::metadata::cf::removeExternalFormAttribute(path, u"Форма", u"НетРеквизита",
+                                                         &error));
+    CHECK(!error.empty());
+    std::vector<v8::metadata::cf::ExternalFormAttributeInfo> missingFormAttributes;
+    error.clear();
+    CHECK(!v8::metadata::cf::readExternalFormAttributes(path, u"НетТакойФормы",
+                                                        &missingFormAttributes, &error));
+    CHECK(!error.empty());
     removeExternalTestFile(path);
 }
 
@@ -762,6 +1448,902 @@ V8_TEST(external_form_field_sources_roundtrip) {
             CHECK(copyText->find(tableInfo.uuid) != std::u16string::npos);
             CHECK(copyText->find(quantityInfo.uuid) != std::u16string::npos);
         }
+    }
+    removeExternalTestFile(path);
+}
+
+V8_TEST(external_form_attribute_edit_preserves_record) {
+    const std::filesystem::path path = externalTestPath("v8_external_form_attr_edit_test.epf");
+    std::u16string error;
+    CHECK(v8::metadata::cf::createExternalObject(
+        path, v8::metadata::cf::ExternalKind::DataProcessor, u"ФорменнаяОбработка2", u"", u"",
+        nullptr, &error));
+    v8::metadata::cf::ExternalFormDraft formDraft;
+    formDraft.name = u"Форма";
+    v8::metadata::cf::ExternalFormInfo formInfo;
+    CHECK(v8::metadata::cf::addExternalForm(path, formDraft, &formInfo, &error));
+
+    const std::u16string guid1 = u"11111111-2222-3333-4444-555555555555";
+    const std::u16string guid2 = u"22222222-3333-4444-8555-666666666666";
+
+    std::vector<v8::metadata::cf::ExternalFormAttributeInfo> attributes;
+    CHECK(v8::metadata::cf::readExternalFormAttributes(path, u"Форма", &attributes, &error));
+    CHECK_EQ(attributes.size(), std::size_t{1});
+    if (attributes.size() == 1) {
+        CHECK_EQ(attributes[0].name, u"Объект");
+        CHECK_EQ(attributes[0].id, std::uint32_t{1});
+        CHECK(attributes[0].kind == v8::metadata::cf::ExternalValueKind::Reference);
+        CHECK_EQ(attributes[0].typeText, u"Ссылка");
+    }
+
+    std::u16string initialObjectFields;
+    {
+        const std::optional<v8::metadata::cf::TextNode> root =
+            externalElementNode(path, formInfo.uuid + u".0");
+        CHECK(root.has_value());
+        if (root.has_value()) {
+            const v8::metadata::cf::TextNode* record = findFormAttributeRecord(*root, u"Объект");
+            CHECK(record != nullptr);
+            if (record != nullptr) {
+                initialObjectFields = serializedFieldsFrom(*record, 6);
+            }
+        }
+    }
+
+    v8::metadata::cf::ExternalFormAttributeDraft stringDraft;
+    stringDraft.form = u"Форма";
+    stringDraft.name = u"Заголовок";
+    stringDraft.synonym = u"Заголовок отчёта";
+    stringDraft.kind = v8::metadata::cf::ExternalValueKind::String;
+    stringDraft.length = 40;
+    v8::metadata::cf::ExternalFormAttributeInfo stringInfo;
+    CHECK(v8::metadata::cf::addExternalFormAttribute(path, stringDraft, &stringInfo, &error));
+    CHECK_EQ(stringInfo.id, std::uint32_t{2});
+    CHECK_EQ(stringInfo.typeText, u"Строка(40)");
+
+    v8::metadata::cf::ExternalFormAttributeDraft numberDraft;
+    numberDraft.form = u"Форма";
+    numberDraft.name = u"Количество";
+    numberDraft.kind = v8::metadata::cf::ExternalValueKind::Number;
+    numberDraft.digits = 12;
+    numberDraft.fraction = 3;
+    v8::metadata::cf::ExternalFormAttributeInfo numberInfo;
+    CHECK(v8::metadata::cf::addExternalFormAttribute(path, numberDraft, &numberInfo, &error));
+    CHECK_EQ(numberInfo.id, std::uint32_t{3});
+    CHECK_EQ(numberInfo.typeText, u"Число(12,3)");
+
+    v8::metadata::cf::ExternalFormAttributeDraft boolDraft;
+    boolDraft.form = u"Форма";
+    boolDraft.name = u"Печатать";
+    boolDraft.synonym = u"Печатать сразу";
+    boolDraft.kind = v8::metadata::cf::ExternalValueKind::Boolean;
+    v8::metadata::cf::ExternalFormAttributeInfo boolInfo;
+    CHECK(v8::metadata::cf::addExternalFormAttribute(path, boolDraft, &boolInfo, &error));
+    CHECK_EQ(boolInfo.id, std::uint32_t{4});
+
+    v8::metadata::cf::ExternalFormAttributeDraft dateDraft;
+    dateDraft.form = u"Форма";
+    dateDraft.name = u"ДатаНачала";
+    dateDraft.kind = v8::metadata::cf::ExternalValueKind::Date;
+    CHECK(v8::metadata::cf::addExternalFormAttribute(path, dateDraft, nullptr, &error));
+
+    attributes.clear();
+    CHECK(v8::metadata::cf::readExternalFormAttributes(path, u"Форма", &attributes, &error));
+    CHECK_EQ(attributes.size(), std::size_t{5});
+    if (attributes.size() == 5) {
+        CHECK_EQ(attributes[0].name, u"Объект");
+        CHECK_EQ(attributes[0].id, std::uint32_t{1});
+        CHECK_EQ(attributes[1].name, u"Заголовок");
+        CHECK_EQ(attributes[1].id, std::uint32_t{2});
+        CHECK(attributes[1].kind == v8::metadata::cf::ExternalValueKind::String);
+        CHECK_EQ(attributes[1].length, std::uint32_t{40});
+        CHECK_EQ(attributes[1].synonym, u"Заголовок отчёта");
+        CHECK_EQ(attributes[2].name, u"Количество");
+        CHECK_EQ(attributes[2].id, std::uint32_t{3});
+        CHECK(attributes[2].kind == v8::metadata::cf::ExternalValueKind::Number);
+        CHECK_EQ(attributes[2].digits, std::uint32_t{12});
+        CHECK_EQ(attributes[2].fraction, std::uint32_t{3});
+        CHECK_EQ(attributes[3].name, u"Печатать");
+        CHECK_EQ(attributes[3].id, std::uint32_t{4});
+        CHECK(attributes[3].kind == v8::metadata::cf::ExternalValueKind::Boolean);
+        CHECK_EQ(attributes[3].synonym, u"Печатать сразу");
+        CHECK_EQ(attributes[4].name, u"ДатаНачала");
+        CHECK_EQ(attributes[4].id, std::uint32_t{5});
+        CHECK(attributes[4].kind == v8::metadata::cf::ExternalValueKind::Date);
+        CHECK_EQ(attributes[4].typeText, u"Дата");
+    }
+
+    std::u16string numberFieldsBefore;
+    std::size_t numberChildrenBefore = 0;
+    std::u16string boolFieldsBefore;
+    {
+        const std::optional<v8::metadata::cf::TextNode> root =
+            externalElementNode(path, formInfo.uuid + u".0");
+        CHECK(root.has_value());
+        if (root.has_value()) {
+            const v8::metadata::cf::TextNode* numberRecord =
+                findFormAttributeRecord(*root, u"Количество");
+            CHECK(numberRecord != nullptr);
+            if (numberRecord != nullptr) {
+                numberFieldsBefore = serializedFieldsFrom(*numberRecord, 6);
+                numberChildrenBefore = numberRecord->children.size();
+            }
+            const v8::metadata::cf::TextNode* boolRecord =
+                findFormAttributeRecord(*root, u"Печатать");
+            CHECK(boolRecord != nullptr);
+            if (boolRecord != nullptr) {
+                boolFieldsBefore = serializedFieldsFrom(*boolRecord, 6);
+            }
+        }
+    }
+
+    v8::metadata::cf::ExternalFormAttributeUpdate numberUpdate;
+    numberUpdate.form = u"Форма";
+    numberUpdate.name = u"Количество";
+    numberUpdate.newName = u"Кол";
+    numberUpdate.synonym = u"Кол-во";
+    numberUpdate.kind = v8::metadata::cf::ExternalValueKind::Number;
+    numberUpdate.digits = 10;
+    numberUpdate.fraction = 2;
+    v8::metadata::cf::ExternalFormAttributeInfo updated;
+    CHECK(v8::metadata::cf::updateExternalFormAttribute(path, numberUpdate, &updated, &error));
+    CHECK_EQ(updated.id, std::uint32_t{3});
+    CHECK_EQ(updated.name, u"Кол");
+    CHECK_EQ(updated.synonym, u"Кол-во");
+    CHECK(updated.kind == v8::metadata::cf::ExternalValueKind::Number);
+    CHECK_EQ(updated.digits, std::uint32_t{10});
+    CHECK_EQ(updated.fraction, std::uint32_t{2});
+    CHECK_EQ(updated.typeText, u"Число(10,2)");
+
+    {
+        const std::optional<v8::metadata::cf::TextNode> root =
+            externalElementNode(path, formInfo.uuid + u".0");
+        CHECK(root.has_value());
+        if (root.has_value()) {
+            const v8::metadata::cf::TextNode* record = findFormAttributeRecord(*root, u"Кол");
+            CHECK(record != nullptr);
+            if (record != nullptr) {
+                CHECK_EQ(record->children.size(), numberChildrenBefore);
+                CHECK_EQ(serializedFieldsFrom(*record, 6), numberFieldsBefore);
+                CHECK(record->children[1].isList() &&
+                      record->children[1].children[0].toInteger() == 3);
+                const v8::metadata::cf::TextNode* pattern = formAttributePatternNode(*record);
+                CHECK(pattern != nullptr);
+                if (pattern != nullptr) {
+                    CHECK_EQ(patternFirstTag(*pattern), u"N");
+                    CHECK_EQ(pattern->children.size(), std::size_t{2});
+                    if (pattern->children.size() == 2 && pattern->children[1].isList() &&
+                        pattern->children[1].children.size() >= 3) {
+                        CHECK_EQ(pattern->children[1].children[1].toInteger(), 10);
+                        CHECK_EQ(pattern->children[1].children[2].toInteger(), 2);
+                    }
+                }
+            }
+        }
+    }
+
+    v8::metadata::cf::ExternalFormAttributeUpdate clearTitle;
+    clearTitle.form = u"Форма";
+    clearTitle.name = u"Печатать";
+    clearTitle.synonym = u"";
+    CHECK(v8::metadata::cf::updateExternalFormAttribute(path, clearTitle, &updated, &error));
+    CHECK(updated.synonym.empty());
+    CHECK_EQ(updated.id, std::uint32_t{4});
+    CHECK(updated.kind == v8::metadata::cf::ExternalValueKind::Boolean);
+    {
+        const std::optional<v8::metadata::cf::TextNode> root =
+            externalElementNode(path, formInfo.uuid + u".0");
+        CHECK(root.has_value());
+        if (root.has_value()) {
+            const v8::metadata::cf::TextNode* record = findFormAttributeRecord(*root, u"Печатать");
+            CHECK(record != nullptr);
+            if (record != nullptr) {
+                CHECK_EQ(serializedFieldsFrom(*record, 6), boolFieldsBefore);
+                CHECK(record->children[4].isList() && record->children[4].children.size() == 2);
+                if (record->children[4].isList() && record->children[4].children.size() == 2) {
+                    CHECK_EQ(record->children[4].children[0].scalar(), u"1");
+                    CHECK_EQ(record->children[4].children[1].scalar(), u"0");
+                }
+            }
+        }
+    }
+
+    v8::metadata::cf::ExternalFormAttributeUpdate makeReference;
+    makeReference.form = u"Форма";
+    makeReference.name = u"Заголовок";
+    makeReference.kind = v8::metadata::cf::ExternalValueKind::Reference;
+    makeReference.referenceTypes = {guid1, guid2};
+    CHECK(v8::metadata::cf::updateExternalFormAttribute(path, makeReference, &updated, &error));
+    CHECK(updated.kind == v8::metadata::cf::ExternalValueKind::Reference);
+    CHECK_EQ(updated.typeText, u"Ссылка");
+    CHECK_EQ(updated.referenceTypes.size(), std::size_t{2});
+    if (updated.referenceTypes.size() == 2) {
+        CHECK_EQ(updated.referenceTypes[0], guid1);
+        CHECK_EQ(updated.referenceTypes[1], guid2);
+    }
+    {
+        const std::optional<v8::metadata::cf::TextNode> root =
+            externalElementNode(path, formInfo.uuid + u".0");
+        CHECK(root.has_value());
+        if (root.has_value()) {
+            const v8::metadata::cf::TextNode* record = findFormAttributeRecord(*root, u"Заголовок");
+            CHECK(record != nullptr);
+            if (record != nullptr) {
+                const v8::metadata::cf::TextNode* pattern = formAttributePatternNode(*record);
+                CHECK(pattern != nullptr);
+                if (pattern != nullptr) {
+                    CHECK_EQ(patternFirstTag(*pattern), u"#");
+                    CHECK_EQ(patternReferenceGuids(*pattern).size(), std::size_t{2});
+                }
+            }
+        }
+    }
+
+    v8::metadata::cf::ExternalFormAttributeUpdate backToString;
+    backToString.form = u"Форма";
+    backToString.name = u"Заголовок";
+    backToString.kind = v8::metadata::cf::ExternalValueKind::String;
+    backToString.length = 15;
+    CHECK(v8::metadata::cf::updateExternalFormAttribute(path, backToString, &updated, &error));
+    CHECK(updated.kind == v8::metadata::cf::ExternalValueKind::String);
+    CHECK_EQ(updated.typeText, u"Строка(15)");
+    CHECK(updated.referenceTypes.empty());
+
+    v8::metadata::cf::ExternalFormAttributeUpdate badNumberDigits;
+    badNumberDigits.form = u"Форма";
+    badNumberDigits.name = u"Кол";
+    badNumberDigits.digits = 0;
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalFormAttribute(path, badNumberDigits, nullptr, &error));
+    CHECK(!error.empty());
+    v8::metadata::cf::ExternalFormAttributeUpdate badNumberFraction;
+    badNumberFraction.form = u"Форма";
+    badNumberFraction.name = u"Кол";
+    badNumberFraction.digits = 2;
+    badNumberFraction.fraction = 3;
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalFormAttribute(path, badNumberFraction, nullptr,
+                                                         &error));
+    CHECK(!error.empty());
+    v8::metadata::cf::ExternalFormAttributeUpdate duplicateRename;
+    duplicateRename.form = u"Форма";
+    duplicateRename.name = u"ДатаНачала";
+    duplicateRename.newName = u"Кол";
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalFormAttribute(path, duplicateRename, nullptr, &error));
+    CHECK(!error.empty());
+    v8::metadata::cf::ExternalFormAttributeUpdate badRename;
+    badRename.form = u"Форма";
+    badRename.name = u"Кол";
+    badRename.newName = u"1ПлохоеИмя";
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalFormAttribute(path, badRename, nullptr, &error));
+    CHECK(!error.empty());
+
+    v8::metadata::cf::ExternalFormAttributeUpdate objectUpdate;
+    objectUpdate.form = u"Форма";
+    objectUpdate.name = u"Объект";
+    objectUpdate.synonym = u"Данные";
+    CHECK(v8::metadata::cf::updateExternalFormAttribute(path, objectUpdate, &updated, &error));
+    CHECK_EQ(updated.id, std::uint32_t{1});
+    CHECK(updated.kind == v8::metadata::cf::ExternalValueKind::Reference);
+    CHECK_EQ(updated.typeText, u"Ссылка");
+    CHECK_EQ(updated.referenceTypes.size(), std::size_t{1});
+    {
+        const std::optional<v8::metadata::cf::TextNode> root =
+            externalElementNode(path, formInfo.uuid + u".0");
+        CHECK(root.has_value());
+        if (root.has_value()) {
+            const v8::metadata::cf::TextNode* record = findFormAttributeRecord(*root, u"Объект");
+            CHECK(record != nullptr);
+            if (record != nullptr) {
+                CHECK_EQ(serializedFieldsFrom(*record, 6), initialObjectFields);
+                const v8::metadata::cf::TextNode* pattern = formAttributePatternNode(*record);
+                CHECK(pattern != nullptr);
+                if (pattern != nullptr) {
+                    CHECK_EQ(patternReferenceGuids(*pattern).size(), std::size_t{1});
+                }
+            }
+        }
+    }
+
+    CHECK(v8::metadata::cf::removeExternalFormAttribute(path, u"Форма", u"Кол", &error));
+    attributes.clear();
+    CHECK(v8::metadata::cf::readExternalFormAttributes(path, u"Форма", &attributes, &error));
+    CHECK_EQ(attributes.size(), std::size_t{4});
+    if (attributes.size() == 4) {
+        CHECK_EQ(attributes[0].name, u"Объект");
+        CHECK_EQ(attributes[0].id, std::uint32_t{1});
+        CHECK_EQ(attributes[1].name, u"Заголовок");
+        CHECK_EQ(attributes[1].id, std::uint32_t{2});
+        CHECK_EQ(attributes[2].name, u"Печатать");
+        CHECK_EQ(attributes[2].id, std::uint32_t{4});
+        CHECK_EQ(attributes[3].name, u"ДатаНачала");
+        CHECK_EQ(attributes[3].id, std::uint32_t{5});
+    }
+    error.clear();
+    CHECK(!v8::metadata::cf::removeExternalFormAttribute(path, u"Форма", u"Кол", &error));
+    CHECK(!error.empty());
+    removeExternalTestFile(path);
+}
+
+V8_TEST(external_reference_fill_value_roundtrip) {
+    const std::filesystem::path path = externalTestPath("v8_external_reference_fill_test.epf");
+    std::u16string error;
+    CHECK(v8::metadata::cf::createExternalObject(
+        path, v8::metadata::cf::ExternalKind::DataProcessor, u"ЗаполнениеРеквизитов", u"", u"",
+        nullptr, &error));
+
+    const std::u16string guid1 = u"11111111-2222-3333-4444-555555555555";
+    const std::u16string guid2 = u"22222222-3333-4444-8555-666666666666";
+    const std::u16string guid3 = u"33333333-4444-4555-8666-777777777777";
+
+    auto addObject = [&](const std::u16string& name, v8::metadata::cf::ExternalValueKind kind,
+                         std::uint32_t length, std::uint32_t digits, std::uint32_t fraction,
+                         std::vector<std::u16string> referenceTypes) {
+        v8::metadata::cf::ExternalAttributeDraft draft;
+        draft.name = name;
+        draft.kind = kind;
+        draft.length = length;
+        draft.digits = digits;
+        draft.fraction = fraction;
+        draft.referenceTypes = std::move(referenceTypes);
+        CHECK(v8::metadata::cf::addExternalAttribute(path, draft, nullptr, &error));
+    };
+    addObject(u"ОбъектСтрока", v8::metadata::cf::ExternalValueKind::String, 10, 10, 2, {});
+    addObject(u"ОбъектЧисло", v8::metadata::cf::ExternalValueKind::Number, 20, 10, 2, {});
+    addObject(u"ОбъектБулево", v8::metadata::cf::ExternalValueKind::Boolean, 20, 10, 2, {});
+    addObject(u"ОбъектДата", v8::metadata::cf::ExternalValueKind::Date, 20, 10, 2, {});
+    addObject(u"ОбъектСсылка", v8::metadata::cf::ExternalValueKind::Reference, 20, 10, 2,
+              {guid1});
+    addObject(u"ОбъектСоставная", v8::metadata::cf::ExternalValueKind::Reference, 20, 10, 2,
+              {guid1, guid2});
+
+    v8::metadata::cf::ExternalTabularSectionDraft tableDraft;
+    tableDraft.name = u"ТЧ";
+    CHECK(v8::metadata::cf::addExternalTabularSection(path, tableDraft, nullptr, &error));
+
+    auto addColumn = [&](const std::u16string& name, v8::metadata::cf::ExternalValueKind kind,
+                         std::uint32_t length, std::uint32_t digits, std::uint32_t fraction,
+                         std::vector<std::u16string> referenceTypes) {
+        v8::metadata::cf::ExternalTabularAttributeDraft draft;
+        draft.tabular = u"ТЧ";
+        draft.name = name;
+        draft.kind = kind;
+        draft.length = length;
+        draft.digits = digits;
+        draft.fraction = fraction;
+        draft.referenceTypes = std::move(referenceTypes);
+        CHECK(v8::metadata::cf::addExternalTabularAttribute(path, draft, nullptr, &error));
+    };
+    addColumn(u"КолСтрока", v8::metadata::cf::ExternalValueKind::String, 10, 10, 2, {});
+    addColumn(u"КолЧисло", v8::metadata::cf::ExternalValueKind::Number, 20, 10, 2, {});
+    addColumn(u"КолБулево", v8::metadata::cf::ExternalValueKind::Boolean, 20, 10, 2, {});
+    addColumn(u"КолДата", v8::metadata::cf::ExternalValueKind::Date, 20, 10, 2, {});
+    addColumn(u"КолСсылка", v8::metadata::cf::ExternalValueKind::Reference, 20, 10, 2, {guid1});
+    addColumn(u"КолСоставная", v8::metadata::cf::ExternalValueKind::Reference, 20, 10, 2,
+              {guid1, guid2});
+
+    auto checkFill = [&](const v8::metadata::cf::ExternalObjectInfo& objectInfo,
+                         const std::u16string& name, bool undefined) {
+        const std::optional<v8::metadata::cf::TextNode> root =
+            externalElementNode(path, objectInfo.rootUuid);
+        CHECK(root.has_value());
+        if (!root.has_value()) {
+            return;
+        }
+        const v8::metadata::cf::TextNode* record = findAttributeRecord(*root, name);
+        CHECK(record != nullptr);
+        if (record == nullptr) {
+            return;
+        }
+        if (undefined) {
+            CHECK(isUndefinedFillValue(*record));
+        } else {
+            CHECK(isEmptyStringFillValue(*record));
+        }
+    };
+
+    v8::metadata::cf::ExternalObjectInfo objectInfo;
+    CHECK(v8::metadata::cf::readExternalObject(path, &objectInfo, &error));
+    CHECK_EQ(objectInfo.attributes.size(), std::size_t{6});
+    CHECK_EQ(objectInfo.tabularSections.size(), std::size_t{1});
+    if (objectInfo.tabularSections.size() == 1) {
+        CHECK_EQ(objectInfo.tabularSections[0].attributes.size(), std::size_t{6});
+    }
+
+    // Object attributes: the empty-string fill value for primitives and a
+    // single reference; undefined for a composite reference (ADR-0047).
+    checkFill(objectInfo, u"ОбъектСтрока", false);
+    checkFill(objectInfo, u"ОбъектЧисло", false);
+    checkFill(objectInfo, u"ОбъектБулево", false);
+    checkFill(objectInfo, u"ОбъектДата", false);
+    checkFill(objectInfo, u"ОбъектСсылка", false);
+    checkFill(objectInfo, u"ОбъектСоставная", true);
+    // Tabular columns: the empty-string fill value for strings, undefined for
+    // numbers/dates/booleans and references.
+    checkFill(objectInfo, u"КолСтрока", false);
+    checkFill(objectInfo, u"КолЧисло", true);
+    checkFill(objectInfo, u"КолБулево", true);
+    checkFill(objectInfo, u"КолДата", true);
+    checkFill(objectInfo, u"КолСсылка", true);
+    checkFill(objectInfo, u"КолСоставная", true);
+
+    {
+        const std::optional<v8::metadata::cf::TextNode> root =
+            externalElementNode(path, objectInfo.rootUuid);
+        CHECK(root.has_value());
+        if (root.has_value()) {
+            const v8::metadata::cf::TextNode* single = findAttributeRecord(*root, u"ОбъектСсылка");
+            CHECK(single != nullptr);
+            if (single != nullptr) {
+                const v8::metadata::cf::TextNode* pattern = attributePatternNode(*single);
+                CHECK(pattern != nullptr);
+                if (pattern != nullptr) {
+                    CHECK_EQ(patternFirstTag(*pattern), u"#");
+                    CHECK_EQ(pattern->children.size(), std::size_t{2});
+                    CHECK(patternReferenceGuids(*pattern).size() == 1);
+                    if (patternReferenceGuids(*pattern).size() == 1) {
+                        CHECK_EQ(patternReferenceGuids(*pattern)[0], guid1);
+                    }
+                }
+            }
+            const v8::metadata::cf::TextNode* composite =
+                findAttributeRecord(*root, u"ОбъектСоставная");
+            CHECK(composite != nullptr);
+            if (composite != nullptr) {
+                const v8::metadata::cf::TextNode* pattern = attributePatternNode(*composite);
+                CHECK(pattern != nullptr);
+                if (pattern != nullptr) {
+                    CHECK_EQ(patternFirstTag(*pattern), u"#");
+                    CHECK_EQ(pattern->children.size(), std::size_t{3});
+                    const std::vector<std::u16string> guids = patternReferenceGuids(*pattern);
+                    CHECK_EQ(guids.size(), std::size_t{2});
+                    if (guids.size() == 2) {
+                        CHECK_EQ(guids[0], guid1);
+                        CHECK_EQ(guids[1], guid2);
+                    }
+                }
+            }
+        }
+    }
+
+    // Editing the type keeps the stored fill value: a single reference that
+    // becomes composite keeps {"S",""}, a composite reference keeps {"U"}.
+    v8::metadata::cf::ExternalAttributeUpdate singleUpdate;
+    singleUpdate.name = u"ОбъектСсылка";
+    singleUpdate.referenceTypes = {guid2, guid3};
+    v8::metadata::cf::ExternalAttributeInfo updated;
+    CHECK(v8::metadata::cf::updateExternalAttribute(path, singleUpdate, &updated, &error));
+    CHECK_EQ(updated.referenceTypes.size(), std::size_t{2});
+    if (updated.referenceTypes.size() == 2) {
+        CHECK_EQ(updated.referenceTypes[0], guid2);
+        CHECK_EQ(updated.referenceTypes[1], guid3);
+    }
+    checkFill(objectInfo, u"ОбъектСсылка", false);
+
+    v8::metadata::cf::ExternalAttributeUpdate compositeUpdate;
+    compositeUpdate.name = u"ОбъектСоставная";
+    compositeUpdate.referenceTypes = {guid3};
+    CHECK(v8::metadata::cf::updateExternalAttribute(path, compositeUpdate, &updated, &error));
+    CHECK_EQ(updated.referenceTypes.size(), std::size_t{1});
+    checkFill(objectInfo, u"ОбъектСоставная", true);
+
+    v8::metadata::cf::ExternalTabularAttributeUpdate columnUpdate;
+    columnUpdate.tabular = u"ТЧ";
+    columnUpdate.name = u"КолСсылка";
+    columnUpdate.referenceTypes = {guid2, guid3};
+    CHECK(v8::metadata::cf::updateExternalTabularAttribute(path, columnUpdate, &updated, &error));
+    CHECK_EQ(updated.referenceTypes.size(), std::size_t{2});
+    checkFill(objectInfo, u"КолСсылка", true);
+
+    v8::metadata::cf::ExternalTabularAttributeUpdate stringColumnUpdate;
+    stringColumnUpdate.tabular = u"ТЧ";
+    stringColumnUpdate.name = u"КолСтрока";
+    stringColumnUpdate.length = 25;
+    CHECK(v8::metadata::cf::updateExternalTabularAttribute(path, stringColumnUpdate, &updated,
+                                                           &error));
+    CHECK_EQ(updated.typeText, u"Строка(25)");
+    checkFill(objectInfo, u"КолСтрока", false);
+
+    {
+        const std::optional<v8::metadata::cf::TextNode> root =
+            externalElementNode(path, objectInfo.rootUuid);
+        CHECK(root.has_value());
+        if (root.has_value()) {
+            const v8::metadata::cf::TextNode* single = findAttributeRecord(*root, u"ОбъектСсылка");
+            CHECK(single != nullptr);
+            if (single != nullptr) {
+                const v8::metadata::cf::TextNode* pattern = attributePatternNode(*single);
+                CHECK(pattern != nullptr);
+                if (pattern != nullptr) {
+                    const std::vector<std::u16string> guids = patternReferenceGuids(*pattern);
+                    CHECK_EQ(guids.size(), std::size_t{2});
+                    if (guids.size() == 2) {
+                        CHECK_EQ(guids[0], guid2);
+                        CHECK_EQ(guids[1], guid3);
+                    }
+                }
+            }
+            const v8::metadata::cf::TextNode* column = findAttributeRecord(*root, u"КолСсылка");
+            CHECK(column != nullptr);
+            if (column != nullptr) {
+                const v8::metadata::cf::TextNode* pattern = attributePatternNode(*column);
+                CHECK(pattern != nullptr);
+                if (pattern != nullptr) {
+                    CHECK_EQ(patternFirstTag(*pattern), u"#");
+                    CHECK_EQ(patternReferenceGuids(*pattern).size(), std::size_t{2});
+                }
+            }
+        }
+    }
+    removeExternalTestFile(path);
+}
+
+V8_TEST(external_binary_template_roundtrip) {
+    const std::filesystem::path path = externalTestPath("v8_external_binary_template_test.epf");
+    std::u16string error;
+    CHECK(v8::metadata::cf::createExternalObject(
+        path, v8::metadata::cf::ExternalKind::DataProcessor, u"ДвоичныеМакеты", u"", u"",
+        nullptr, &error));
+    CHECK_EQ(v8::metadata::cf::externalTemplateKindName(
+                 v8::metadata::cf::ExternalTemplateKind::BinaryData),
+             u"BinaryData");
+
+    const std::vector<std::uint8_t> binaryBytes = {0x00, 0x01, 0x02, 0xFF,
+                                                   0xFE, 0x80, 0x41, 0x42};
+    v8::metadata::cf::ExternalTemplateDraft binaryDraft;
+    binaryDraft.name = u"Двоичные";
+    binaryDraft.kind = v8::metadata::cf::ExternalTemplateKind::BinaryData;
+    binaryDraft.body = binaryBytes;
+    v8::metadata::cf::ExternalTemplateInfo binaryInfo;
+    CHECK(v8::metadata::cf::addExternalTemplate(path, binaryDraft, &binaryInfo, &error));
+    CHECK(binaryInfo.kind == v8::metadata::cf::ExternalTemplateKind::BinaryData);
+
+    {
+        const std::optional<v8::metadata::cf::TextNode> descriptor =
+            externalElementNode(path, binaryInfo.uuid);
+        CHECK(descriptor.has_value());
+        if (descriptor.has_value() && descriptor->isList() && descriptor->children.size() >= 2 &&
+            descriptor->children[1].isList() && descriptor->children[1].children.size() >= 2) {
+            CHECK_EQ(descriptor->children[1].children[1].toInteger(), std::int64_t{1});
+        } else {
+            CHECK(false);
+        }
+    }
+    {
+        const std::vector<std::uint8_t> payload =
+            externalElementPayload(path, binaryInfo.uuid + u".0");
+        CHECK(payload.size() >= 3);
+        if (payload.size() >= 3) {
+            CHECK_EQ(payload[0], std::uint8_t{0xEF});
+            CHECK_EQ(payload[1], std::uint8_t{0xBB});
+            CHECK_EQ(payload[2], std::uint8_t{0xBF});
+        }
+        const std::optional<std::u16string> text = v8::metadata::cf::decodeText(payload);
+        CHECK(text.has_value());
+        if (text.has_value()) {
+            CHECK_EQ(*text, u"{1,\r\n{#base64:AAEC//6AQUI=}\r\n}");
+        }
+    }
+
+    std::vector<std::uint8_t> largeBytes;
+    for (int i = 0; i < 100; ++i) {
+        largeBytes.push_back(static_cast<std::uint8_t>(i));
+    }
+    v8::metadata::cf::ExternalTemplateDraft largeDraft;
+    largeDraft.name = u"Большой";
+    largeDraft.kind = v8::metadata::cf::ExternalTemplateKind::BinaryData;
+    largeDraft.body = largeBytes;
+    v8::metadata::cf::ExternalTemplateInfo largeInfo;
+    CHECK(v8::metadata::cf::addExternalTemplate(path, largeDraft, &largeInfo, &error));
+    const std::vector<std::uint8_t> largePayload =
+        externalElementPayload(path, largeInfo.uuid + u".0");
+    const std::optional<std::u16string> largeText =
+        v8::metadata::cf::decodeText(largePayload);
+    CHECK(largeText.has_value());
+    if (largeText.has_value()) {
+        const std::u16string prefix = u"{1,\r\n{#base64:";
+        const std::u16string suffix = u"}\r\n}";
+        CHECK(largeText->starts_with(prefix));
+        CHECK(largeText->ends_with(suffix));
+        if (largeText->starts_with(prefix) && largeText->ends_with(suffix)) {
+            const std::u16string body =
+                largeText->substr(prefix.size(), largeText->size() - prefix.size() - suffix.size());
+            std::vector<std::u16string> lines;
+            std::size_t start = 0;
+            while (true) {
+                const std::size_t separator = body.find(u"\r\r\n", start);
+                if (separator == std::u16string::npos) {
+                    lines.push_back(body.substr(start));
+                    break;
+                }
+                lines.push_back(body.substr(start, separator - start));
+                start = separator + 3;
+            }
+            CHECK_EQ(lines.size(), std::size_t{3});
+            if (lines.size() == 3) {
+                CHECK_EQ(lines[0].size(), std::size_t{64});
+                CHECK_EQ(lines[1].size(), std::size_t{64});
+                CHECK_EQ(lines[2].size(), std::size_t{8});
+            }
+            std::u16string joined;
+            for (const std::u16string& line : lines) {
+                for (const char16_t ch : line) {
+                    CHECK(ch != u'\r' && ch != u'\n');
+                }
+                joined += line;
+            }
+            CHECK(testDecodeBase64(joined) == largeBytes);
+        }
+    }
+
+    v8::metadata::cf::ExternalTemplateUpdate binaryUpdate;
+    binaryUpdate.name = u"Двоичные";
+    binaryUpdate.synonym = u"Двоичный макет";
+    binaryUpdate.body = {0xDE, 0xAD, 0xBE, 0xEF, 0x78};
+    v8::metadata::cf::ExternalTemplateInfo updatedTemplate;
+    CHECK(v8::metadata::cf::updateExternalTemplate(path, binaryUpdate, &updatedTemplate, &error));
+    CHECK(updatedTemplate.kind == v8::metadata::cf::ExternalTemplateKind::BinaryData);
+    CHECK_EQ(updatedTemplate.synonym, u"Двоичный макет");
+    {
+        const std::vector<std::uint8_t> payload =
+            externalElementPayload(path, binaryInfo.uuid + u".0");
+        const std::optional<std::u16string> text = v8::metadata::cf::decodeText(payload);
+        CHECK(text.has_value());
+        if (text.has_value()) {
+            CHECK_EQ(*text, u"{1,\r\n{#base64:3q2+73g=}\r\n}");
+        }
+    }
+
+    v8::metadata::cf::ExternalTemplateUpdate largeRename;
+    largeRename.name = u"Большой";
+    largeRename.synonym = u"Большой макет";
+    CHECK(v8::metadata::cf::updateExternalTemplate(path, largeRename, nullptr, &error));
+    CHECK(externalElementPayload(path, largeInfo.uuid + u".0") == largePayload);
+
+    const std::vector<std::uint8_t> textBody = {'h', 'e', 'l', 'l', 'o'};
+    v8::metadata::cf::ExternalTemplateDraft textDraft;
+    textDraft.name = u"Текст";
+    textDraft.kind = v8::metadata::cf::ExternalTemplateKind::TextDocument;
+    textDraft.body = textBody;
+    v8::metadata::cf::ExternalTemplateInfo textInfo;
+    CHECK(v8::metadata::cf::addExternalTemplate(path, textDraft, &textInfo, &error));
+    CHECK(textInfo.kind == v8::metadata::cf::ExternalTemplateKind::TextDocument);
+    CHECK(externalElementPayload(path, textInfo.uuid + u".0") == textBody);
+
+    const std::vector<std::uint8_t> newTextBody = {'n', 'e', 'w'};
+    v8::metadata::cf::ExternalTemplateUpdate textUpdate;
+    textUpdate.name = u"Текст";
+    textUpdate.body = newTextBody;
+    CHECK(v8::metadata::cf::updateExternalTemplate(path, textUpdate, nullptr, &error));
+    CHECK(externalElementPayload(path, textInfo.uuid + u".0") == newTextBody);
+
+    CHECK(v8::metadata::cf::removeExternalTemplate(path, u"Двоичные", &error));
+    CHECK(externalElementPayload(path, binaryInfo.uuid + u".0").empty());
+    removeExternalTestFile(path);
+}
+
+V8_TEST(external_save_preserves_container_format_16) {
+    const std::filesystem::path sourcePath =
+        externalTestPath("v8_external_format16_source.epf");
+    const std::filesystem::path path16 = externalTestPath("v8_external_format16_test.epf");
+    std::u16string error;
+    v8::metadata::cf::ExternalObjectInfo info;
+    CHECK(v8::metadata::cf::createExternalObject(
+        sourcePath, v8::metadata::cf::ExternalKind::DataProcessor, u"Формат16", u"", u"", &info,
+        &error));
+
+    // Wrap the very same elements into a 1.6 container, as a platform file of
+    // 8.3.16+ would be laid out, then let the metadata API edit it.
+    std::vector<v8::storage::ContainerWriteElement> elements;
+    {
+        const auto container = v8::storage::Container::open(sourcePath, &error);
+        CHECK(container != nullptr);
+        if (container != nullptr) {
+            for (const v8::storage::ContainerElement& element : container->elements()) {
+                std::vector<std::uint8_t> payload;
+                CHECK(container->readPayload(element, payload, nullptr, &error));
+                elements.push_back(
+                    v8::storage::ContainerWriteElement{element.name, std::move(payload), true});
+            }
+        }
+    }
+    CHECK(!elements.empty());
+    const std::vector<std::uint8_t> bytes16 =
+        v8::storage::buildContainer(v8::storage::ContainerFormat::Format16, elements, &error);
+    CHECK(!bytes16.empty());
+    if (!bytes16.empty()) {
+        std::ofstream stream(path16, std::ios::binary | std::ios::trunc);
+        CHECK(static_cast<bool>(stream));
+        stream.write(reinterpret_cast<const char*>(bytes16.data()),
+                     static_cast<std::streamsize>(bytes16.size()));
+        CHECK(static_cast<bool>(stream));
+    }
+    auto checkFormat = [&]() {
+        const auto container = v8::storage::Container::open(path16, &error);
+        CHECK(container != nullptr);
+        if (container != nullptr) {
+            CHECK(container->info().format == v8::storage::ContainerFormat::Format16);
+        }
+    };
+    checkFormat();
+
+    v8::metadata::cf::ExternalObjectUpdate objectUpdate;
+    objectUpdate.name = u"Формат16Новый";
+    objectUpdate.synonym = u"Формат 1.6";
+    v8::metadata::cf::ExternalObjectInfo updatedInfo;
+    CHECK(v8::metadata::cf::updateExternalObject(path16, objectUpdate, &updatedInfo, &error));
+    CHECK_EQ(updatedInfo.name, u"Формат16Новый");
+    CHECK_EQ(updatedInfo.synonym, u"Формат 1.6");
+    checkFormat();
+
+    v8::metadata::cf::ExternalAttributeDraft attributeDraft;
+    attributeDraft.name = u"Ссылка";
+    attributeDraft.kind = v8::metadata::cf::ExternalValueKind::Reference;
+    attributeDraft.referenceTypes = {u"11111111-2222-3333-4444-555555555555"};
+    v8::metadata::cf::ExternalAttributeInfo attributeInfo;
+    CHECK(v8::metadata::cf::addExternalAttribute(path16, attributeDraft, &attributeInfo, &error));
+    CHECK_EQ(attributeInfo.typeText, u"Ссылка");
+    CHECK_EQ(attributeInfo.referenceTypes.size(), std::size_t{1});
+    checkFormat();
+
+    v8::metadata::cf::ExternalTemplateDraft templateDraft;
+    templateDraft.name = u"Двоичные";
+    templateDraft.kind = v8::metadata::cf::ExternalTemplateKind::BinaryData;
+    templateDraft.body = {0x00, 0xFF};
+    v8::metadata::cf::ExternalTemplateInfo templateInfo;
+    CHECK(
+        v8::metadata::cf::addExternalTemplate(path16, templateDraft, &templateInfo, &error));
+    const std::optional<std::u16string> templateText = v8::metadata::cf::decodeText(
+        externalElementPayload(path16, templateInfo.uuid + u".0"));
+    CHECK(templateText.has_value());
+    if (templateText.has_value()) {
+        CHECK_EQ(*templateText, u"{1,\r\n{#base64:AP8=}\r\n}");
+    }
+    checkFormat();
+
+    CHECK(v8::metadata::cf::writeExternalModule(
+        path16, u"Процедура Тест() Экспорт\r\nКонецПроцедуры\r\n", &error));
+    std::u16string module;
+    bool present = false;
+    CHECK(v8::metadata::cf::readExternalModule(path16, &module, &present, &error));
+    CHECK(present);
+    CHECK_EQ(module, u"Процедура Тест() Экспорт\r\nКонецПроцедуры\r\n");
+    checkFormat();
+
+    v8::metadata::cf::ExternalObjectInfo finalInfo;
+    CHECK(v8::metadata::cf::readExternalObject(path16, &finalInfo, &error));
+    CHECK_EQ(finalInfo.name, u"Формат16Новый");
+    CHECK_EQ(finalInfo.attributes.size(), std::size_t{1});
+    if (finalInfo.attributes.size() == 1) {
+        CHECK_EQ(finalInfo.attributes[0].name, u"Ссылка");
+        CHECK_EQ(finalInfo.attributes[0].typeText, u"Ссылка");
+        CHECK_EQ(finalInfo.attributes[0].referenceTypes.size(), std::size_t{1});
+    }
+    removeExternalTestFile(sourcePath);
+    removeExternalTestFile(path16);
+}
+
+V8_TEST(external_form_attribute_keeps_mixed_composite_references) {
+    const std::filesystem::path path = externalTestPath("v8_external_form_mixed_ref_test.epf");
+    std::u16string error;
+    CHECK(v8::metadata::cf::createExternalObject(
+        path, v8::metadata::cf::ExternalKind::DataProcessor, u"СмешанныеСсылки", u"", u"",
+        nullptr, &error));
+    v8::metadata::cf::ExternalFormDraft formDraft;
+    formDraft.name = u"Форма";
+    v8::metadata::cf::ExternalFormInfo formInfo;
+    CHECK(v8::metadata::cf::addExternalForm(path, formDraft, &formInfo, &error));
+
+    const std::u16string guid1 = u"11111111-2222-3333-4444-555555555555";
+    v8::metadata::cf::ExternalFormAttributeDraft draft;
+    draft.form = u"Форма";
+    draft.name = u"Смешанная";
+    draft.kind = v8::metadata::cf::ExternalValueKind::String;
+    draft.length = 10;
+    draft.referenceTypes = {guid1};
+    v8::metadata::cf::ExternalFormAttributeInfo info;
+    CHECK(v8::metadata::cf::addExternalFormAttribute(path, draft, &info, &error));
+    CHECK(info.kind == v8::metadata::cf::ExternalValueKind::String);
+    CHECK_EQ(info.typeText, u"Строка(10)");
+    CHECK_EQ(info.referenceTypes.size(), std::size_t{1});
+    if (info.referenceTypes.size() == 1) {
+        CHECK_EQ(info.referenceTypes[0], guid1);
+    }
+    CHECK_EQ(info.id, std::uint32_t{2});
+
+    {
+        const std::optional<v8::metadata::cf::TextNode> root =
+            externalElementNode(path, formInfo.uuid + u".0");
+        CHECK(root.has_value());
+        if (root.has_value()) {
+            const v8::metadata::cf::TextNode* record =
+                findFormAttributeRecord(*root, u"Смешанная");
+            CHECK(record != nullptr);
+            if (record != nullptr) {
+                const v8::metadata::cf::TextNode* pattern = formAttributePatternNode(*record);
+                CHECK(pattern != nullptr);
+                if (pattern != nullptr) {
+                    CHECK_EQ(patternFirstTag(*pattern), u"S");
+                    CHECK_EQ(pattern->children.size(), std::size_t{3});
+                    const std::vector<std::u16string> guids = patternReferenceGuids(*pattern);
+                    CHECK_EQ(guids.size(), std::size_t{1});
+                    if (guids.size() == 1) {
+                        CHECK_EQ(guids[0], guid1);
+                    }
+                }
+            }
+        }
+    }
+
+    std::vector<v8::metadata::cf::ExternalFormAttributeInfo> attributes;
+    CHECK(v8::metadata::cf::readExternalFormAttributes(path, u"Форма", &attributes, &error));
+    const v8::metadata::cf::ExternalFormAttributeInfo* readBack =
+        findFormAttributeInfo(attributes, u"Смешанная");
+    CHECK(readBack != nullptr);
+    if (readBack != nullptr) {
+        CHECK(readBack->kind == v8::metadata::cf::ExternalValueKind::String);
+        CHECK_EQ(readBack->length, std::uint32_t{10});
+        CHECK_EQ(readBack->typeText, u"Строка(10)");
+        CHECK_EQ(readBack->referenceTypes.size(), std::size_t{1});
+        if (readBack->referenceTypes.size() == 1) {
+            CHECK_EQ(readBack->referenceTypes[0], guid1);
+        }
+    }
+
+    v8::metadata::cf::ExternalFormAttributeUpdate lengthUpdate;
+    lengthUpdate.form = u"Форма";
+    lengthUpdate.name = u"Смешанная";
+    lengthUpdate.length = 20;
+    v8::metadata::cf::ExternalFormAttributeInfo updated;
+    CHECK(v8::metadata::cf::updateExternalFormAttribute(path, lengthUpdate, &updated, &error));
+    CHECK(updated.kind == v8::metadata::cf::ExternalValueKind::String);
+    CHECK_EQ(updated.length, std::uint32_t{20});
+    CHECK_EQ(updated.typeText, u"Строка(20)");
+    CHECK_EQ(updated.referenceTypes.size(), std::size_t{1});
+    if (updated.referenceTypes.size() == 1) {
+        CHECK_EQ(updated.referenceTypes[0], guid1);
+    }
+    {
+        const std::optional<v8::metadata::cf::TextNode> root =
+            externalElementNode(path, formInfo.uuid + u".0");
+        CHECK(root.has_value());
+        if (root.has_value()) {
+            const v8::metadata::cf::TextNode* record =
+                findFormAttributeRecord(*root, u"Смешанная");
+            CHECK(record != nullptr);
+            if (record != nullptr) {
+                const v8::metadata::cf::TextNode* pattern = formAttributePatternNode(*record);
+                CHECK(pattern != nullptr);
+                if (pattern != nullptr) {
+                    CHECK_EQ(patternFirstTag(*pattern), u"S");
+                    CHECK_EQ(pattern->children.size(), std::size_t{3});
+                    const std::vector<std::u16string> guids = patternReferenceGuids(*pattern);
+                    CHECK_EQ(guids.size(), std::size_t{1});
+                    if (guids.size() == 1) {
+                        CHECK_EQ(guids[0], guid1);
+                    }
+                    if (pattern->children.size() == 3 && pattern->children[1].isList() &&
+                        pattern->children[1].children.size() >= 2) {
+                        CHECK_EQ(pattern->children[1].children[1].toInteger(), 20);
+                    }
+                }
+            }
+        }
+    }
+
+    v8::metadata::cf::ExternalFormAttributeUpdate renameUpdate;
+    renameUpdate.form = u"Форма";
+    renameUpdate.name = u"Смешанная";
+    renameUpdate.newName = u"Смешанная2";
+    renameUpdate.synonym = u"Смешанный тип";
+    CHECK(v8::metadata::cf::updateExternalFormAttribute(path, renameUpdate, &updated, &error));
+    CHECK_EQ(updated.name, u"Смешанная2");
+    CHECK_EQ(updated.synonym, u"Смешанный тип");
+    CHECK_EQ(updated.referenceTypes.size(), std::size_t{1});
+    if (updated.referenceTypes.size() == 1) {
+        CHECK_EQ(updated.referenceTypes[0], guid1);
     }
     removeExternalTestFile(path);
 }

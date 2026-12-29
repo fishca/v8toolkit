@@ -48,6 +48,7 @@
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTabWidget>
+#include <QTextDocument>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QTreeWidgetItemIterator>
@@ -654,13 +655,17 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     auto* attributesLayout = new QVBoxLayout(attributesPage);
     attributesLayout->setContentsMargins(0, 0, 0, 0);
     attributes_ = new QTableWidget(0, 3, attributesPage);
+    attributes_->setObjectName(QStringLiteral("formAttributesTable"));
     attributes_->setHorizontalHeaderLabels(
         {QStringLiteral("Реквизит"), QStringLiteral("Синоним"), QStringLiteral("Тип")});
     attributes_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
     attributes_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     attributes_->horizontalHeader()->setStretchLastSection(true);
     attributes_->verticalHeader()->setVisible(false);
+    attributes_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    attributes_->setSelectionMode(QAbstractItemView::SingleSelection);
     attributes_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    attributes_->setContextMenuPolicy(Qt::CustomContextMenu);
     attributesLayout->addWidget(attributes_);
     auto* attributesButtons = new QHBoxLayout();
     addAttributeButton_ =
@@ -668,6 +673,16 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     addAttributeButton_->setObjectName(QStringLiteral("addFormAttributeButton"));
     addAttributeButton_->setVisible(false);
     attributesButtons->addWidget(addAttributeButton_);
+    editAttributeButton_ =
+        new QPushButton(QStringLiteral("Изменить реквизит…"), attributesPage);
+    editAttributeButton_->setObjectName(QStringLiteral("editFormAttributeButton"));
+    editAttributeButton_->setVisible(false);
+    attributesButtons->addWidget(editAttributeButton_);
+    removeAttributeButton_ =
+        new QPushButton(QStringLiteral("Удалить реквизит…"), attributesPage);
+    removeAttributeButton_->setObjectName(QStringLiteral("removeFormAttributeButton"));
+    removeAttributeButton_->setVisible(false);
+    attributesButtons->addWidget(removeAttributeButton_);
     attributesButtons->addStretch(1);
     attributesLayout->addLayout(attributesButtons);
     connect(addAttributeButton_, &QPushButton::clicked, this, [this] {
@@ -675,17 +690,51 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
             addAttributeHandler_();
         }
     });
+    connect(editAttributeButton_, &QPushButton::clicked, this,
+            [this] { editSelectedAttribute(); });
+    connect(removeAttributeButton_, &QPushButton::clicked, this,
+            [this] { removeSelectedAttribute(); });
+    connect(attributes_, &QTableWidget::itemSelectionChanged, this,
+            [this] { updateAttributeButtons(); });
+    connect(attributes_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+        QTableWidgetItem* item = attributes_->item(row, 0);
+        if (item == nullptr || item->data(Qt::UserRole).toString().isEmpty() ||
+            editAttributeHandler_ == nullptr) {
+            return;
+        }
+        editAttributeHandler_(item->data(Qt::UserRole).toString());
+    });
+    connect(attributes_, &QTableWidget::customContextMenuRequested, this,
+            [this](const QPoint& position) { showAttributesMenu(position); });
     tabs_->addTab(attributesPage, QStringLiteral("Реквизиты"));
 
     auto* commandsPage = new QWidget(tabs_);
     auto* commandsLayout = new QVBoxLayout(commandsPage);
     commandsLayout->setContentsMargins(0, 0, 0, 0);
-    commands_ = new QTableWidget(0, 2, commandsPage);
-    commands_->setHorizontalHeaderLabels({QStringLiteral("Команда"), QStringLiteral("Синоним")});
+    commands_ = new QTableWidget(0, 3, commandsPage);
+    commands_->setObjectName(QStringLiteral("formCommandsTable"));
+    commands_->setHorizontalHeaderLabels(
+        {QStringLiteral("Команда"), QStringLiteral("Синоним"), QStringLiteral("Обработчик")});
     commands_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    commands_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     commands_->horizontalHeader()->setStretchLastSection(true);
     commands_->verticalHeader()->setVisible(false);
+    commands_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    commands_->setSelectionMode(QAbstractItemView::SingleSelection);
     commands_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    commands_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(commands_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
+        if (!externalEditing_) {
+            return;
+        }
+        QTableWidgetItem* item = commands_->item(row, 0);
+        if (item == nullptr || item->data(Qt::UserRole).toString().isEmpty()) {
+            return;
+        }
+        editCommand(item->data(Qt::UserRole).toString());
+    });
+    connect(commands_, &QTableWidget::customContextMenuRequested, this,
+            [this](const QPoint& position) { showCommandsMenu(position); });
     commandsLayout->addWidget(commands_);
     tabs_->addTab(commandsPage, QStringLiteral("Команды"));
 
@@ -693,13 +742,32 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     auto* moduleLayout = new QVBoxLayout(modulePage);
     moduleLayout->setContentsMargins(0, 0, 0, 0);
     module_ = new BslEditor(modulePage);
+    module_->setObjectName(QStringLiteral("formModuleEditor"));
     QFont moduleFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     moduleFont.setPointSize(11);
     module_->setFont(moduleFont);
     module_->setLineWrapMode(QPlainTextEdit::NoWrap);
     module_->setReadOnly(true);
+    moduleHint_ = v8::shell::label(
+        QStringLiteral("Модуль внешней формы пишется в файл .epf/.erf: Ctrl+S или «Сохранить "
+                       "модуль». Несохранённый текст модуля сохраняется перед правкой "
+                       "элементов, реквизитов и команд."),
+        v8::shell::LabelRole::Hint, modulePage);
+    moduleHint_->setObjectName(QStringLiteral("formModuleHint"));
+    moduleHint_->setWordWrap(true);
+    moduleHint_->setVisible(false);
+    saveModuleButton_ = new QPushButton(QStringLiteral("Сохранить модуль"), modulePage);
+    saveModuleButton_->setObjectName(QStringLiteral("saveFormModuleButton"));
+    saveModuleButton_->setVisible(false);
+    auto* moduleButtons = new QHBoxLayout();
+    moduleButtons->addWidget(saveModuleButton_);
+    moduleButtons->addWidget(moduleHint_, 1);
     moduleLayout->addWidget(module_);
+    moduleLayout->addLayout(moduleButtons);
     tabs_->addTab(modulePage, QStringLiteral("Модуль"));
+    connect(saveModuleButton_, &QPushButton::clicked, this, [this] { saveModuleEditor(); });
+    connect(module_->document(), &QTextDocument::modificationChanged, this,
+            [this](bool dirty) { updateModuleDirtyUi(dirty); });
 
     layout->addWidget(hint_);
     layout->addWidget(tabs_, 1);
@@ -754,6 +822,10 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
         addDecorationHandler_ != nullptr || addPagesHandler_ != nullptr ||
         removeItemHandler_ != nullptr || moveItemHandler_ != nullptr;
     QString hint = xmlSource ? QStringLiteral("Форма из выгрузки")
+                   : externalEditing_
+                       ? QStringLiteral("Управляемая форма внешнего объекта · элементы, "
+                                        "реквизиты, команды и модуль правятся в файле "
+                                        ".epf/.erf")
                    : canEditDatabaseForm
                        ? QStringLiteral("Управляемая форма из базы · добавление, удаление "
                                         "и порядок элементов")
@@ -771,7 +843,7 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
     }
     hint_->setText(hint);
     hint_->setToolTip(hint);
-    tree_->setToolTip(xmlSource || canEditDatabaseForm
+    tree_->setToolTip(xmlSource || canEditDatabaseForm || externalEditing_
                           ? QStringLiteral("Правка: F2 — свойства, Del — удалить, "
                                            "Ctrl+Up/Down — порядок, правая кнопка "
                                            "мыши — добавление")
@@ -852,6 +924,18 @@ void FormView::showFormTab() {
 void FormView::showAttributesTab() {
     if (tabs_ != nullptr) {
         tabs_->setCurrentIndex(1);
+    }
+}
+
+void FormView::showCommandsTab() {
+    if (tabs_ != nullptr) {
+        tabs_->setCurrentIndex(2);
+    }
+}
+
+void FormView::showModuleTab() {
+    if (tabs_ != nullptr) {
+        tabs_->setCurrentIndex(3);
     }
 }
 
@@ -1555,8 +1639,9 @@ void FormView::updateInspector(const v8::form::Item* item) {
     objectInspector_->setObject(
         item->name.empty() ? QStringLiteral("(без имени)") : toQString(item->name),
         itemKindLabel(*item), properties, inspectorEvents(*item));
-    objectInspector_->setSaveText(xmlSource ? QStringLiteral("Сохранить XML")
-                                           : QStringLiteral("Сохранить в базу"));
+    objectInspector_->setSaveText(xmlSource    ? QStringLiteral("Сохранить XML")
+                                  : externalEditing_ ? QStringLiteral("Сохранить в файл")
+                                                     : QStringLiteral("Сохранить в базу"));
     objectInspector_->setSaveEnabled(xmlSource || saveItemHandler_ != nullptr);
     objectInspector_->setDirty(false);
     if (leftTabs_ != nullptr) {
@@ -1752,8 +1837,9 @@ void FormView::updateFormInspector() {
     objectInspector_->setObject(title_.isEmpty() ? QStringLiteral("Форма") : title_,
                                 QStringLiteral("Форма"), properties,
                                 inspectorFormEvents());
-    objectInspector_->setSaveText(xmlSource ? QStringLiteral("Сохранить XML")
-                                           : QStringLiteral("Сохранить в базу"));
+    objectInspector_->setSaveText(xmlSource    ? QStringLiteral("Сохранить XML")
+                                  : externalEditing_ ? QStringLiteral("Сохранить в файл")
+                                                     : QStringLiteral("Сохранить в базу"));
     objectInspector_->setSaveEnabled(xmlSource || saveFormSettingsHandler_ != nullptr);
     objectInspector_->setDirty(false);
     if (leftTabs_ != nullptr && leftTabs_->count() > 1) {
@@ -2159,7 +2245,8 @@ bool FormView::saveSelectedFormItem() {
             objectInspector_->setDirty(false);
         }
         if (hint_ != nullptr) {
-            hint_->setText(QStringLiteral("Свойства сохранены в базу"));
+            hint_->setText(externalEditing_ ? QStringLiteral("Свойства сохранены в файл")
+                                            : QStringLiteral("Свойства сохранены в базу"));
         }
         return true;
     }
@@ -2267,11 +2354,17 @@ bool FormView::saveFormSettingsToSource() {
     }
     if (hint_ != nullptr) {
         if (headerChanged && eventsChanged) {
-            hint_->setText(QStringLiteral("Заголовок и события формы сохранены в базу"));
+            hint_->setText(externalEditing_
+                               ? QStringLiteral("Заголовок и события формы сохранены в файл")
+                               : QStringLiteral("Заголовок и события формы сохранены в базу"));
         } else if (headerChanged) {
-            hint_->setText(QStringLiteral("Заголовок формы сохранён в базу"));
+            hint_->setText(externalEditing_
+                               ? QStringLiteral("Заголовок формы сохранён в файл")
+                               : QStringLiteral("Заголовок формы сохранён в базу"));
         } else {
-            hint_->setText(QStringLiteral("События формы сохранены в базу"));
+            hint_->setText(externalEditing_
+                               ? QStringLiteral("События формы сохранены в файл")
+                               : QStringLiteral("События формы сохранены в базу"));
         }
     }
     return true;
@@ -2442,6 +2535,223 @@ void FormView::setSaveFormSettingsHandler(
     if (formSelected_) {
         updateFormInspector();
     }
+}
+
+void FormView::setEditAttributeHandler(std::function<void(const QString&)> handler) {
+    editAttributeHandler_ = std::move(handler);
+    updateAttributeButtons();
+}
+
+void FormView::setRemoveAttributeHandler(
+    std::function<bool(const QString&, QString*)> handler) {
+    removeAttributeHandler_ = std::move(handler);
+    updateAttributeButtons();
+}
+
+void FormView::setEditCommandHandler(std::function<void(const QString&)> handler) {
+    editCommandHandler_ = std::move(handler);
+}
+
+void FormView::setRemoveCommandHandler(std::function<bool(const QString&, QString*)> handler) {
+    removeCommandHandler_ = std::move(handler);
+}
+
+void FormView::setSaveModuleHandler(std::function<bool(const QString&, QString*)> handler) {
+    saveModuleHandler_ = std::move(handler);
+    if (saveModuleButton_ != nullptr) {
+        saveModuleButton_->setEnabled(externalEditing_ && saveModuleHandler_ != nullptr);
+    }
+}
+
+void FormView::setModuleModifiedHandler(std::function<void(bool)> handler) {
+    moduleModifiedHandler_ = std::move(handler);
+}
+
+void FormView::setExternalEditing(bool editable) {
+    externalEditing_ = editable;
+    if (module_ != nullptr) {
+        module_->setReadOnly(!editable);
+        module_->setPlaceholderText(editable
+                                        ? QStringLiteral("Модуль формы пуст — можно писать код.")
+                                        : QStringLiteral("Модуль формы пуст."));
+    }
+    if (saveModuleButton_ != nullptr) {
+        saveModuleButton_->setVisible(editable);
+        saveModuleButton_->setEnabled(editable && saveModuleHandler_ != nullptr);
+    }
+    if (moduleHint_ != nullptr) {
+        moduleHint_->setVisible(editable);
+    }
+    updateAttributeButtons();
+}
+
+QString FormView::selectedItemName() const {
+    return selectedItem_ != nullptr ? toQString(selectedItem_->name) : QString();
+}
+
+QString FormView::moduleEditorText() const {
+    return module_ != nullptr ? module_->toPlainText() : QString();
+}
+
+bool FormView::isModuleModified() const {
+    return module_ != nullptr && module_->document() != nullptr &&
+           module_->document()->isModified();
+}
+
+void FormView::updateModuleDirtyUi(bool dirty) {
+    const bool external = externalEditing_;
+    if (tabs_ != nullptr && tabs_->count() > 3) {
+        tabs_->setTabText(3, dirty ? QStringLiteral("Модуль *") : QStringLiteral("Модуль"));
+    }
+    if (saveModuleButton_ != nullptr) {
+        saveModuleButton_->setEnabled(external && saveModuleHandler_ != nullptr);
+    }
+    if (moduleModifiedHandler_ != nullptr) {
+        moduleModifiedHandler_(dirty);
+    }
+}
+
+bool FormView::saveModuleEditor() {
+    if (!externalEditing_ || module_ == nullptr) {
+        return false;
+    }
+    if (saveModuleHandler_ == nullptr) {
+        QMessageBox::warning(this, QStringLiteral("Сохранение модуля"),
+                             QStringLiteral("Для этой формы сохранение модуля не настроено."));
+        return false;
+    }
+    const QString text = module_->toPlainText();
+    QString error;
+    if (!saveModuleHandler_(text, &error)) {
+        if (error.isEmpty()) {
+            error = QStringLiteral("Не удалось сохранить модуль формы.");
+        }
+        if (hint_ != nullptr) {
+            hint_->setText(QStringLiteral("Модуль не сохранён"));
+        }
+        QMessageBox::warning(this, QStringLiteral("Сохранение модуля"), error);
+        return false;
+    }
+    // Обработчик оболочки перечитывает форму, поэтому текст уже прочитан из
+    // файла; снимаем пометку правки, чтобы вкладка и Ctrl+S не считали его
+    // несохранённым.
+    if (module_->document() != nullptr) {
+        module_->document()->setModified(false);
+    }
+    if (hint_ != nullptr) {
+        hint_->setText(QStringLiteral("Модуль формы сохранён в файл"));
+    }
+    return true;
+}
+
+QString FormView::selectedAttributeName() const {
+    if (attributes_ == nullptr) {
+        return {};
+    }
+    const int row = attributes_->currentRow();
+    if (row < 0) {
+        return {};
+    }
+    const QTableWidgetItem* item = attributes_->item(row, 0);
+    return item != nullptr ? item->data(Qt::UserRole).toString() : QString();
+}
+
+void FormView::updateAttributeButtons() {
+    const QString name = selectedAttributeName();
+    if (editAttributeButton_ != nullptr) {
+        const bool show = externalEditing_ && editAttributeHandler_ != nullptr;
+        editAttributeButton_->setVisible(show);
+        editAttributeButton_->setEnabled(show && !name.isEmpty());
+    }
+    if (removeAttributeButton_ != nullptr) {
+        const bool show = externalEditing_ && removeAttributeHandler_ != nullptr;
+        removeAttributeButton_->setVisible(show);
+        removeAttributeButton_->setEnabled(show && !name.isEmpty());
+    }
+}
+
+void FormView::editSelectedAttribute() {
+    const QString name = selectedAttributeName();
+    if (!name.isEmpty() && editAttributeHandler_ != nullptr) {
+        editAttributeHandler_(name);
+    }
+}
+
+void FormView::removeSelectedAttribute() {
+    const QString name = selectedAttributeName();
+    if (name.isEmpty() || removeAttributeHandler_ == nullptr) {
+        return;
+    }
+    QString error;
+    if (!removeAttributeHandler_(name, &error) && !error.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Удалить реквизит"), error);
+    }
+}
+
+void FormView::showAttributesMenu(const QPoint& position) {
+    if (!externalEditing_ || attributes_ == nullptr) {
+        return;
+    }
+    QTableWidgetItem* clicked = attributes_->itemAt(position);
+    if (clicked != nullptr) {
+        attributes_->selectRow(clicked->row());
+    }
+    const QString name = selectedAttributeName();
+    QMenu menu(this);
+    QAction* edit = menu.addAction(QStringLiteral("Изменить реквизит…"));
+    edit->setEnabled(editAttributeHandler_ != nullptr && !name.isEmpty());
+    connect(edit, &QAction::triggered, this, [this] { editSelectedAttribute(); });
+    QAction* remove = menu.addAction(QStringLiteral("Удалить реквизит…"));
+    remove->setEnabled(removeAttributeHandler_ != nullptr && !name.isEmpty());
+    connect(remove, &QAction::triggered, this, [this] { removeSelectedAttribute(); });
+    menu.exec(attributes_->viewport()->mapToGlobal(position));
+}
+
+QString FormView::selectedCommandName() const {
+    if (commands_ == nullptr) {
+        return {};
+    }
+    const int row = commands_->currentRow();
+    if (row < 0) {
+        return {};
+    }
+    const QTableWidgetItem* item = commands_->item(row, 0);
+    return item != nullptr ? item->data(Qt::UserRole).toString() : QString();
+}
+
+void FormView::editCommand(const QString& name) {
+    if (!name.isEmpty() && editCommandHandler_ != nullptr) {
+        editCommandHandler_(name);
+    }
+}
+
+void FormView::removeCommand(const QString& name) {
+    if (name.isEmpty() || removeCommandHandler_ == nullptr) {
+        return;
+    }
+    QString error;
+    if (!removeCommandHandler_(name, &error) && !error.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Удалить команду"), error);
+    }
+}
+
+void FormView::showCommandsMenu(const QPoint& position) {
+    if (!externalEditing_ || commands_ == nullptr) {
+        return;
+    }
+    QTableWidgetItem* clicked = commands_->itemAt(position);
+    if (clicked != nullptr) {
+        commands_->selectRow(clicked->row());
+    }
+    const QString name = selectedCommandName();
+    QMenu menu(this);
+    QAction* edit = menu.addAction(QStringLiteral("Свойства команды…"));
+    edit->setEnabled(editCommandHandler_ != nullptr && !name.isEmpty());
+    connect(edit, &QAction::triggered, this, [this, name] { editCommand(name); });
+    QAction* remove = menu.addAction(QStringLiteral("Удалить команду…"));
+    remove->setEnabled(removeCommandHandler_ != nullptr && !name.isEmpty());
+    connect(remove, &QAction::triggered, this, [this, name] { removeCommand(name); });
+    menu.exec(commands_->viewport()->mapToGlobal(position));
 }
 
 void FormView::refreshInspector() {
@@ -5637,14 +5947,57 @@ void FormView::fillAttributes() {
     for (const v8::form::Attribute& attribute : form_.attributes) {
         const int row = attributes_->rowCount();
         attributes_->insertRow(row);
-        attributes_->setItem(row, 0, new QTableWidgetItem(toQString(attribute.name)));
+        auto* nameItem = new QTableWidgetItem(toQString(attribute.name));
+        nameItem->setData(Qt::UserRole, toQString(attribute.name));
+        attributes_->setItem(row, 0, nameItem);
         attributes_->setItem(row, 1, new QTableWidgetItem(toQString(attribute.synonym)));
-        attributes_->setItem(row, 2, new QTableWidgetItem(toQString(attribute.typeHint)));
+        // A binary form stores the type pattern without a human-readable
+        // string; the binary v0.49 editor left the column empty.  Show the
+        // kind (and the opaque type GUID of a reference) so the author can see
+        // what the new reference attribute points to.
+        QString typeText = toQString(attribute.typeHint);
+        if (typeText.isEmpty()) {
+            if (!attribute.typeGuid.empty()) {
+                // Binary forms store a reference type as {"#", GUID} and the
+                // form parser reports it as `typeGuid` with kind Unknown.
+                typeText = QStringLiteral("Ссылка (") + toQString(attribute.typeGuid) +
+                           QStringLiteral(")");
+            } else {
+                switch (attribute.kind) {
+                case v8::form::ValueKind::String:
+                    typeText = QStringLiteral("Строка");
+                    break;
+                case v8::form::ValueKind::UnlimitedString:
+                    typeText = QStringLiteral("Строка неограниченной длины");
+                    break;
+                case v8::form::ValueKind::Date:
+                    typeText = QStringLiteral("Дата");
+                    break;
+                case v8::form::ValueKind::Boolean:
+                    typeText = QStringLiteral("Булево");
+                    break;
+                case v8::form::ValueKind::Number:
+                    typeText = QStringLiteral("Число");
+                    break;
+                case v8::form::ValueKind::Reference:
+                    typeText = QStringLiteral("Ссылка");
+                    break;
+                case v8::form::ValueKind::Enum:
+                    typeText = QStringLiteral("Перечисление");
+                    break;
+                case v8::form::ValueKind::Unknown:
+                    break;
+                }
+            }
+        }
+        attributes_->setItem(row, 2, new QTableWidgetItem(typeText));
     }
     if (attributes_->rowCount() == 0) {
         attributes_->insertRow(0);
         attributes_->setItem(0, 0, new QTableWidgetItem(QStringLiteral("Нет реквизитов формы")));
     }
+    attributes_->clearSelection();
+    updateAttributeButtons();
 }
 
 void FormView::fillCommands() {
@@ -5652,17 +6005,27 @@ void FormView::fillCommands() {
     for (const v8::form::Command& command : form_.commands) {
         const int row = commands_->rowCount();
         commands_->insertRow(row);
-        commands_->setItem(row, 0, new QTableWidgetItem(toQString(command.name)));
+        auto* nameItem = new QTableWidgetItem(toQString(command.name));
+        nameItem->setData(Qt::UserRole, toQString(command.name));
+        commands_->setItem(row, 0, nameItem);
         commands_->setItem(row, 1, new QTableWidgetItem(toQString(command.synonym)));
+        commands_->setItem(row, 2, new QTableWidgetItem(toQString(command.action)));
     }
     if (commands_->rowCount() == 0) {
         commands_->insertRow(0);
         commands_->setItem(0, 0, new QTableWidgetItem(QStringLiteral("Нет команд формы")));
     }
+    commands_->clearSelection();
 }
 
 void FormView::fillModule() {
     module_->setPlainText(toQString(form_.moduleText));
-    module_->setPlaceholderText(QStringLiteral("Модуль формы пуст."));
+    module_->setPlaceholderText(externalEditing_
+                                    ? QStringLiteral("Модуль формы пуст — можно писать код.")
+                                    : QStringLiteral("Модуль формы пуст."));
+    if (module_->document() != nullptr) {
+        module_->document()->setModified(false);
+    }
+    updateModuleDirtyUi(false);
     tabs_->setTabText(3, QStringLiteral("Модуль"));
 }

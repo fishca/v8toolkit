@@ -7,6 +7,8 @@
 #include <string_view>
 #include <vector>
 
+#include "v8/metadata/config_writer.h"
+
 namespace v8::metadata::cf {
 
 /// A standalone 1C external data processor (`.epf`) or external report
@@ -25,15 +27,20 @@ enum class ExternalKind {
 /// «Внешняя обработка» / «Внешний отчет» — the caption 1C shows in the tree.
 std::u16string_view externalKindTitle(ExternalKind kind);
 
-/// Value types supported by object and tabular attributes.
+/// Value types supported by object, tabular and form attributes.  A reference
+/// attribute points to one or more configuration types by their GUIDs
+/// (`referenceTypes`); the editor cannot derive those GUIDs without a
+/// configuration, so they are supplied explicitly.
 enum class ExternalValueKind {
     String,
     Number,
     Date,
     Boolean,
+    Reference,
 };
 
-/// Human-readable type: «Строка(20)», «Число(10,2)», «Дата», «Булево».
+/// Human-readable type: «Строка(20)», «Число(10,2)», «Дата», «Булево»,
+/// «Ссылка».
 std::u16string externalValueTypeText(ExternalValueKind kind, std::uint32_t length,
                                      std::uint32_t digits, std::uint32_t fraction);
 
@@ -47,6 +54,8 @@ struct ExternalAttributeInfo {
     std::uint32_t length = 20;
     std::uint32_t digits = 10;
     std::uint32_t fraction = 2;
+    /// Type GUIDs of a reference attribute (one or more, in pattern order).
+    std::vector<std::u16string> referenceTypes;
     std::u16string typeText;
 };
 
@@ -58,6 +67,7 @@ struct ExternalAttributeDraft {
     std::uint32_t length = 20;
     std::uint32_t digits = 10;
     std::uint32_t fraction = 2;
+    std::vector<std::u16string> referenceTypes;
 };
 
 struct ExternalAttributeUpdate {
@@ -70,6 +80,7 @@ struct ExternalAttributeUpdate {
     std::optional<std::uint32_t> length;
     std::optional<std::uint32_t> digits;
     std::optional<std::uint32_t> fraction;
+    std::optional<std::vector<std::u16string>> referenceTypes;
 };
 
 /// A tabular section of the external object.  Its columns are attributes too.
@@ -132,6 +143,7 @@ struct ExternalFormAttributeDraft {
     std::uint32_t length = 20;
     std::uint32_t digits = 10;
     std::uint32_t fraction = 2;
+    std::vector<std::u16string> referenceTypes;
 };
 
 struct ExternalFormAttributeInfo {
@@ -143,7 +155,23 @@ struct ExternalFormAttributeInfo {
     std::uint32_t length = 20;
     std::uint32_t digits = 10;
     std::uint32_t fraction = 2;
+    std::vector<std::u16string> referenceTypes;
     std::u16string typeText;
+};
+
+/// Changes to an attribute of a managed external form.  `form` and `name`
+/// address the attribute; the remaining fields are optional.  An empty
+/// `newName` is rejected, while an empty `synonym` clears the title.
+struct ExternalFormAttributeUpdate {
+    std::u16string form;
+    std::u16string name;
+    std::optional<std::u16string> newName;
+    std::optional<std::u16string> synonym;
+    std::optional<ExternalValueKind> kind;
+    std::optional<std::uint32_t> length;
+    std::optional<std::uint32_t> digits;
+    std::optional<std::uint32_t> fraction;
+    std::optional<std::vector<std::u16string>> referenceTypes;
 };
 
 /// Where an input field takes its value from: an attribute of the form itself
@@ -177,6 +205,20 @@ struct ExternalFormFieldInfo {
     std::u16string title;
     ExternalFormFieldSource source = ExternalFormFieldSource::FormAttribute;
     std::u16string tabular;
+};
+
+/// A form command of an external object.  `action` is the name of the module
+/// procedure the command calls.  `newName` renames the command; references
+/// from buttons use the numeric command id, so they stay valid.
+struct ExternalFormCommandUpdate {
+    std::u16string form;
+    std::u16string name;
+    std::optional<std::u16string> newName;
+    std::optional<std::u16string> synonym;
+    std::optional<std::u16string> action;
+    /// Append an `&НаКлиенте` handler stub for a new action when it is not
+    /// declared in the form module yet.
+    bool createHandlers = true;
 };
 
 /// Adds a table control for a tabular section to a managed external form.
@@ -281,13 +323,29 @@ bool updateExternalForm(const std::filesystem::path& path, const ExternalFormUpd
                         ExternalFormInfo* result = nullptr, std::u16string* error = nullptr);
 bool removeExternalForm(const std::filesystem::path& path, std::u16string_view name,
                         std::u16string* error = nullptr);
-/// Adds a form attribute of a primitive type to a managed form.  The form is
-/// addressed by name; the attribute gets the next free numeric identifier and
-/// is inserted into the binary form before its trailing service collections.
+/// Adds an attribute to a managed form.  The form is addressed by name; the
+/// attribute gets the next free numeric identifier and is inserted into the
+/// binary form before its trailing service collections.  Reference attributes
+/// need at least one type GUID in `referenceTypes`.
 bool addExternalFormAttribute(const std::filesystem::path& path,
                               const ExternalFormAttributeDraft& draft,
                               ExternalFormAttributeInfo* result = nullptr,
                               std::u16string* error = nullptr);
+/// Changes a form attribute; the attribute is addressed by its current name.
+bool updateExternalFormAttribute(const std::filesystem::path& path,
+                                 const ExternalFormAttributeUpdate& update,
+                                 ExternalFormAttributeInfo* result = nullptr,
+                                 std::u16string* error = nullptr);
+/// Removes a form attribute record.  Form items that reference the attribute
+/// by its numeric id are left as is, matching how the writer treats removed
+/// object attributes and tabular columns (ADR-0238).
+bool removeExternalFormAttribute(const std::filesystem::path& path, std::u16string_view form,
+                                 std::u16string_view name,
+                                 std::u16string* error = nullptr);
+/// Reads the attributes of a managed form in record order.
+bool readExternalFormAttributes(const std::filesystem::path& path, std::u16string_view form,
+                                std::vector<ExternalFormAttributeInfo>* result,
+                                std::u16string* error = nullptr);
 /// Adds an input field bound to an existing form attribute.  The field is put
 /// on the top level just before the «Основная» group, like a field added to a
 /// database form; the attribute is referenced by its numeric form id.
@@ -304,12 +362,111 @@ bool addExternalFormTable(const std::filesystem::path& path,
                           ExternalFormTableInfo* result = nullptr,
                           std::u16string* error = nullptr);
 
+/// Full editing of the managed form payload.  These operations take the same
+/// DTOs as the database form writer (`config_writer.h`); `catalog` is ignored
+/// and `form` names the form inside the external object.  The result carries
+/// the form UUID and the handler stubs appended to the form module.
+///
+/// Properties and events of an item are changed by `updateExternalFormItem`.
+/// Its `events` and `createHandlers` behave exactly as for database forms:
+/// event names are validated against the measured binary layout.  Buttons
+/// call a form command and are edited through the command operations below
+/// and through `addExternalFormButton`.
+bool updateExternalFormItem(const std::filesystem::path& path,
+                            const v8::metadata::FormItemUpdate& draft,
+                            v8::metadata::FormWriteResult* result = nullptr,
+                            std::u16string* error = nullptr);
+/// Renames a group or changes its title.
+bool updateExternalFormGroup(const std::filesystem::path& path,
+                             const v8::metadata::FormGroupUpdate& draft,
+                             v8::metadata::FormWriteResult* result = nullptr,
+                             std::u16string* error = nullptr);
+/// Sets or clears handlers of the form itself.
+bool updateExternalFormEvents(const std::filesystem::path& path,
+                              const v8::metadata::FormEventsUpdate& draft,
+                              v8::metadata::FormWriteResult* result = nullptr,
+                              std::u16string* error = nullptr);
+/// Changes the form title, auto-title, command-bar location or vertical scroll.
+bool updateExternalFormHeader(const std::filesystem::path& path,
+                              const v8::metadata::FormHeaderUpdate& draft,
+                              v8::metadata::FormWriteResult* result = nullptr,
+                              std::u16string* error = nullptr);
+
+/// Form module text is stored directly in the form payload (third root node),
+/// not as a separate container element.  `present` reports whether the text
+/// is non-empty.
+bool readExternalFormModule(const std::filesystem::path& path, std::u16string_view form,
+                            v8::metadata::FormModuleInfo* result,
+                            std::u16string* error = nullptr);
+bool writeExternalFormModule(const std::filesystem::path& path, std::u16string_view form,
+                             std::u16string_view text, std::u16string* error = nullptr);
+
+/// Adds a group, button, decoration, pages group or page to a managed external
+/// form.  The DTOs are shared with database forms; `catalog` is ignored.
+bool addExternalFormGroup(const std::filesystem::path& path,
+                          const v8::metadata::FormGroupDraft& draft,
+                          v8::metadata::FormWriteResult* result = nullptr,
+                          std::u16string* error = nullptr);
+bool addExternalFormButton(const std::filesystem::path& path,
+                           const v8::metadata::FormButtonDraft& draft,
+                           v8::metadata::FormWriteResult* result = nullptr,
+                           std::u16string* error = nullptr);
+bool addExternalFormDecoration(const std::filesystem::path& path,
+                               const v8::metadata::FormDecorationDraft& draft,
+                               v8::metadata::FormWriteResult* result = nullptr,
+                               std::u16string* error = nullptr);
+bool addExternalFormPages(const std::filesystem::path& path,
+                          const v8::metadata::FormPagesDraft& draft,
+                          v8::metadata::FormWriteResult* result = nullptr,
+                          std::u16string* error = nullptr);
+bool addExternalFormPage(const std::filesystem::path& path,
+                         const v8::metadata::FormPageDraft& draft,
+                         v8::metadata::FormWriteResult* result = nullptr,
+                         std::u16string* error = nullptr);
+/// Removes an item from the form, including nested groups and pages.
+bool removeExternalFormItem(const std::filesystem::path& path,
+                            const v8::metadata::FormItemDelete& draft,
+                            v8::metadata::FormWriteResult* result = nullptr,
+                            std::u16string* error = nullptr);
+/// Moves an item one position up or down inside its container.
+bool moveExternalFormItem(const std::filesystem::path& path,
+                          const v8::metadata::FormItemMove& draft,
+                          v8::metadata::FormWriteResult* result = nullptr,
+                          std::u16string* error = nullptr);
+/// Moves a field into a group (or page), out of the group to the top level, or
+/// up/down inside its group.  These are the operations behind drag and drop in
+/// the form structure tree.
+bool moveExternalFormFieldToGroup(const std::filesystem::path& path,
+                                  const v8::metadata::FormFieldGroupMove& draft,
+                                  v8::metadata::FormWriteResult* result = nullptr,
+                                  std::u16string* error = nullptr);
+bool moveExternalFormFieldOutOfGroup(const std::filesystem::path& path,
+                                     const v8::metadata::FormFieldGroupOut& draft,
+                                     v8::metadata::FormWriteResult* result = nullptr,
+                                     std::u16string* error = nullptr);
+bool moveExternalFormFieldInGroup(const std::filesystem::path& path,
+                                  const v8::metadata::FormFieldGroupReorder& draft,
+                                  v8::metadata::FormWriteResult* result = nullptr,
+                                  std::u16string* error = nullptr);
+
+/// Changes a form command (rename, synonym and/or action handler).  Changing
+/// the action optionally appends a handler stub to the form module.  Buttons
+/// reference commands by numeric id, so renaming a command does not break
+/// them.  A command still referenced by a button cannot be removed.
+bool updateExternalFormCommand(const std::filesystem::path& path,
+                               const ExternalFormCommandUpdate& update,
+                               std::u16string* error = nullptr);
+bool removeExternalFormCommand(const std::filesystem::path& path, std::u16string_view form,
+                               std::u16string_view name, std::u16string* error = nullptr);
+
 /// Template types of an external object.  The numeric codes are the platform
-/// values of the descriptor (`0` — spreadsheet document, `6` — data
-/// composition schema); `BinaryData` is not accepted because its payload is
-/// not the file bytes themselves.
+/// values of the descriptor (`0` — spreadsheet document, `1` — binary data,
+/// `6` — data composition schema).  BinaryData bodies are wrapped into the
+/// platform base64 payload `{1,{#base64:…}}`; the API accepts and returns the
+/// raw file bytes.
 enum class ExternalTemplateKind {
     SpreadsheetDocument,
+    BinaryData,
     ActiveDocument,
     HTMLDocument,
     TextDocument,

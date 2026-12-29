@@ -25,6 +25,7 @@
 #include "form_empty_template.h"
 #include "form_field_template.h"
 #include "form_table_template.h"
+#include "external_form_layout.h"
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -99,22 +100,12 @@ TextNode listNode(const std::vector<TextNode>& items) {
     return node;
 }
 
-TextNode emptyList() {
-    TextNode node;
-    node.kind = TextNode::Kind::List;
-    return node;
-}
-
 std::u16string lower(std::u16string_view text) {
     return v8::base::foldCase(text);
 }
 
 bool sameText(std::u16string_view left, std::u16string_view right) {
     return v8::base::equalsIgnoreCase(left, right);
-}
-
-bool isGuidEqual(const TextNode& node, std::u16string_view guid) {
-    return node.isGuid() && sameText(node.normalizedGuid(), guid);
 }
 
 TextNode synonymNode(std::u16string_view synonym, bool forceNonEmpty = false) {
@@ -195,15 +186,141 @@ TextNode patternNode(ExternalValueKind kind, std::uint32_t length, std::uint32_t
     }
 }
 
-TextNode attributeItemNode(const TextNode& descriptor, const TextNode& pattern, bool tabular) {
+TextNode referenceTypeNode(std::u16string_view guid) {
+    return listNode({stringNode(u"#"), tokenNode(guid)});
+}
+
+/// Normalizes explicit reference type GUIDs: each value must be a GUID (with
+/// or without braces, any case), the result is lower-case 8-4-4-4-12 and the
+/// original order is kept.  The editor has no configuration context, so the
+/// GUIDs stay opaque; the platform resolves them when it loads the file.
+bool normalizeReferenceTypes(const std::vector<std::u16string>& input,
+                             std::vector<std::u16string>* normalized, std::u16string* error) {
+    normalized->clear();
+    for (const std::u16string& raw : input) {
+        const std::u16string trimmed = v8::base::trim(raw);
+        const std::optional<v8::base::Guid> guid = v8::base::Guid::parse(trimmed);
+        if (!guid.has_value()) {
+            setError(error, u"Недопустимый GUID типа ссылки: «" + trimmed + u"»");
+            return false;
+        }
+        const std::u16string text = guid->toString();
+        if (std::find(normalized->begin(), normalized->end(), text) != normalized->end()) {
+            setError(error, u"Тип ссылки указан дважды: " + text);
+            return false;
+        }
+        normalized->push_back(text);
+    }
+    return true;
+}
+
+/// Тип реквизита объекта/колонки ТЧ: `{"Pattern",{"S",20,1},…}`.  Одиночная
+/// ссылка — один узел `{"#",guid}`, составная — по узлу на каждый тип
+/// (ADR-0047).  Нессылочный вид с непустым `referenceTypes` даёт составной
+/// тип «основной вид + ссылки»: так сохраняются смешанные шаблоны, которые
+/// встречаются в формах (`{"Pattern",{"#",…},{"S"},{"#",…}}`).
+TextNode objectAttributePattern(ExternalValueKind kind, std::uint32_t length,
+                                std::uint32_t digits, std::uint32_t fraction,
+                                const std::vector<std::u16string>& referenceTypes) {
+    TextNode node;
+    node.kind = TextNode::Kind::List;
+    node.children.push_back(stringNode(u"Pattern"));
+    if (kind != ExternalValueKind::Reference) {
+        node.children.push_back(patternNode(kind, length, digits, fraction));
+    }
+    for (const std::u16string& guid : referenceTypes) {
+        node.children.push_back(referenceTypeNode(guid));
+    }
+    return node;
+}
+
+/// The editable subset of an attribute type pattern.
+struct AttributePattern {
+    ExternalValueKind kind = ExternalValueKind::String;
+    std::uint32_t length = 20;
+    std::uint32_t digits = 10;
+    std::uint32_t fraction = 2;
+    std::vector<std::u16string> referenceTypes;
+};
+
+/// Reads `{"Pattern",<type>,…}`: the first type node selects the kind, every
+/// sibling `{"#",guid}` (in pattern order) contributes a reference type.
+/// Mixed patterns are read without loss of their reference GUIDs; siblings of
+/// other kinds are not represented in the DTO.
+bool readAttributePattern(const TextNode& pattern, AttributePattern* out) {
+    if (!pattern.isList() || pattern.children.size() < 2 ||
+        !pattern.children[0].isString() || pattern.children[0].value != u"Pattern") {
+        return false;
+    }
+    const TextNode& first = pattern.children[1];
+    if (!first.isList() || first.children.empty() || !first.children[0].isString()) {
+        return false;
+    }
+    AttributePattern parsed;
+    const std::u16string& tag = first.children[0].value;
+    if (tag == u"S") {
+        parsed.kind = ExternalValueKind::String;
+        parsed.length = first.children.size() >= 2
+                            ? static_cast<std::uint32_t>(first.children[1].toInteger())
+                            : 0;
+    } else if (tag == u"N") {
+        parsed.kind = ExternalValueKind::Number;
+        parsed.digits = first.children.size() >= 2
+                            ? static_cast<std::uint32_t>(first.children[1].toInteger())
+                            : 0;
+        parsed.fraction = first.children.size() >= 3
+                              ? static_cast<std::uint32_t>(first.children[2].toInteger())
+                              : 0;
+    } else if (tag == u"D") {
+        parsed.kind = ExternalValueKind::Date;
+    } else if (tag == u"B") {
+        parsed.kind = ExternalValueKind::Boolean;
+    } else if (tag == u"#") {
+        parsed.kind = ExternalValueKind::Reference;
+    } else {
+        return false;
+    }
+    for (std::size_t index = 1; index < pattern.children.size(); ++index) {
+        const TextNode& type = pattern.children[index];
+        if (type.isList() && type.children.size() >= 2 && type.children[0].isString() &&
+            type.children[0].value == u"#" && type.children[1].isGuid()) {
+            parsed.referenceTypes.push_back(type.children[1].normalizedGuid());
+        }
+    }
+    *out = std::move(parsed);
+    return true;
+}
+
+/// The last scalar slot of a property record (`{"S",""}` or `{"U"}`) is the
+/// attribute's fill value, not a type marker: both values occur in measured
+/// files for references and for non-string primitives (ADR-0047, ADR-0115;
+/// PUBID_2039548 has `{"S",""}` on object attributes and tabular string
+/// columns but `{"U"}` on tabular number/boolean/date columns, while the
+/// StartLink tabular columns mix both, e.g. ФизлицоСсылка `{"U"}` and
+/// СотрудникСсылка `{"S",""}`).  It is preserved unchanged on every edit.
+/// New attributes get the measured default: object attributes use the empty
+/// string (a composite reference uses undefined, ADR-0047), tabular columns
+/// use the empty string only for strings and undefined for number, date,
+/// boolean and references (ADR-0047 measured `{"S",""}` for a composite
+/// tabular reference in a database configuration; both values are accepted).
+bool attributeFillValueUndefined(ExternalValueKind kind,
+                                 const std::vector<std::u16string>& referenceTypes,
+                                 bool tabular) {
+    if (tabular) {
+        return kind != ExternalValueKind::String;
+    }
+    return kind == ExternalValueKind::Reference && referenceTypes.size() > 1;
+}
+
+TextNode attributeItemNode(const TextNode& descriptor, const TextNode& pattern,
+                           bool undefinedFill) {
     // The property record `{27,{2,<descriptor>,{"Pattern",<type>}},…}` is the
-    // universal 1.5 layout.  A tabular column ends with the empty fill value
-    // `{"U"}`; an object attribute carries `{"S",""}` there (measurement:
-    // external processing generated by 8.3.27, ADR-0235).
+    // universal 1.5 layout.  The final fill-value slot is chosen by
+    // attributeFillValueUndefined().
     TextNode fields = listNode({
         tokenNode(u"2"),
         descriptor,
-        listNode({stringNode(u"Pattern"), pattern}),
+        pattern,
     });
     TextNode record = listNode({
         tokenNode(u"27"),
@@ -225,7 +342,8 @@ TextNode attributeItemNode(const TextNode& descriptor, const TextNode& pattern, 
         listNode({tokenNode(u"0"), tokenNode(u"0")}),
         tokenNode(u"0"),
         listNode({tokenNode(u"0")}),
-        tabular ? listNode({stringNode(u"U")}) : listNode({stringNode(u"S"), stringNode(u"")}),
+        undefinedFill ? listNode({stringNode(u"U")})
+                      : listNode({stringNode(u"S"), stringNode(u"")}),
         tokenNode(u"0"),
         tokenNode(u"0"),
         tokenNode(u"0"),
@@ -310,48 +428,28 @@ TextNode* attributeDescriptor(TextNode& item) {
     return &fields.children[1];
 }
 
-TextNode* attributePattern(TextNode& item) {
+/// The whole `{"Pattern",<type>,…}` node, including all composite siblings.
+TextNode* attributePatternWrapper(TextNode& item) {
     if (!item.isList() || item.children.size() < 2 || !item.children[0].isList() ||
         item.children[0].children.size() < 2 || !item.children[0].children[1].isList()) {
         return nullptr;
     }
     TextNode& record = item.children[0].children[1];
     if (record.children.size() < 3 || !record.children[1].isList() ||
-        record.children[1].children.size() < 3 || !record.children[1].children[2].isList() ||
-        record.children[1].children[2].children.size() < 2) {
+        record.children[1].children.size() < 3 || !record.children[1].children[2].isList()) {
         return nullptr;
     }
-    return &record.children[1].children[2].children[1];
-}
-
-std::optional<ExternalValueKind> valueKindFromPattern(const TextNode& pattern) {
-    if (!pattern.isList() || pattern.children.empty() || !pattern.children[0].isString()) {
-        return std::nullopt;
-    }
-    const std::u16string& tag = pattern.children[0].value;
-    if (tag == u"S") {
-        return ExternalValueKind::String;
-    }
-    if (tag == u"N") {
-        return ExternalValueKind::Number;
-    }
-    if (tag == u"D") {
-        return ExternalValueKind::Date;
-    }
-    if (tag == u"B") {
-        return ExternalValueKind::Boolean;
-    }
-    return std::nullopt;
+    return &record.children[1].children[2];
 }
 
 std::optional<ExternalAttributeInfo> attributeInfo(TextNode& item) {
     TextNode* descriptor = attributeDescriptor(item);
-    TextNode* pattern = attributePattern(item);
+    TextNode* pattern = attributePatternWrapper(item);
     if (descriptor == nullptr || pattern == nullptr) {
         return std::nullopt;
     }
-    const std::optional<ExternalValueKind> kind = valueKindFromPattern(*pattern);
-    if (!kind.has_value()) {
+    AttributePattern parsed;
+    if (!readAttributePattern(*pattern, &parsed)) {
         return std::nullopt;
     }
     ExternalAttributeInfo info;
@@ -359,19 +457,11 @@ std::optional<ExternalAttributeInfo> attributeInfo(TextNode& item) {
     info.name = descriptor->children[2].scalar();
     info.synonym = synonymText(descriptor->children[3]);
     info.comment = descriptor->children[4].scalar();
-    info.kind = *kind;
-    if (*kind == ExternalValueKind::String) {
-        info.length = pattern->children.size() >= 2
-                          ? static_cast<std::uint32_t>(pattern->children[1].toInteger())
-                          : 0;
-    } else if (*kind == ExternalValueKind::Number) {
-        info.digits = pattern->children.size() >= 2
-                          ? static_cast<std::uint32_t>(pattern->children[1].toInteger())
-                          : 0;
-        info.fraction = pattern->children.size() >= 3
-                            ? static_cast<std::uint32_t>(pattern->children[2].toInteger())
-                            : 0;
-    }
+    info.kind = parsed.kind;
+    info.length = parsed.length;
+    info.digits = parsed.digits;
+    info.fraction = parsed.fraction;
+    info.referenceTypes = std::move(parsed.referenceTypes);
     info.typeText = externalValueTypeText(info.kind, info.length, info.digits, info.fraction);
     return info;
 }
@@ -440,15 +530,6 @@ bool equalsName(std::u16string_view left, std::u16string_view right) {
 
 Element* findElement(std::vector<Element>& elements, std::u16string_view name) {
     for (Element& element : elements) {
-        if (equalsName(element.name, name)) {
-            return &element;
-        }
-    }
-    return nullptr;
-}
-
-const Element* findElement(const std::vector<Element>& elements, std::u16string_view name) {
-    for (const Element& element : elements) {
         if (equalsName(element.name, name)) {
             return &element;
         }
@@ -592,10 +673,6 @@ std::u16string buildVersionsText(const std::vector<Element>& elements, std::u16s
 }
 
 bool saveDocument(Document& document, std::u16string* error) {
-    if (!document.format15) {
-        setError(error, u"Запись внешних объектов в контейнере 1.6 пока не поддерживается");
-        return false;
-    }
     const std::u16string wrapperText = serializeText1C(document.wrapper);
     Element* wrapperElement = findElement(document.elements, document.rootUuid);
     if (wrapperElement == nullptr) {
@@ -627,8 +704,11 @@ bool saveDocument(Document& document, std::u16string* error) {
         elements.push_back(std::move(item));
     }
     std::u16string containerError;
+    const storage::ContainerFormat format =
+        document.format15 ? storage::ContainerFormat::Format15
+                          : storage::ContainerFormat::Format16;
     const std::vector<std::uint8_t> bytes =
-        storage::buildContainer(storage::ContainerFormat::Format15, elements, &containerError);
+        storage::buildContainer(format, elements, &containerError);
     if (bytes.empty()) {
         setError(error, u"Не удалось собрать контейнер: " + containerError);
         return false;
@@ -772,7 +852,8 @@ bool checkIdentifier(std::u16string_view name, std::u16string_view kind, std::u1
 bool noUpdate(const ExternalAttributeUpdate& update) {
     return !update.newName.has_value() && !update.synonym.has_value() &&
            !update.comment.has_value() && !update.kind.has_value() && !update.length.has_value() &&
-           !update.digits.has_value() && !update.fraction.has_value();
+           !update.digits.has_value() && !update.fraction.has_value() &&
+           !update.referenceTypes.has_value();
 }
 
 bool applyAttributeUpdate(TextNode& item, const ExternalAttributeUpdate& update,
@@ -783,12 +864,13 @@ bool applyAttributeUpdate(TextNode& item, const ExternalAttributeUpdate& update,
         return false;
     }
     TextNode* descriptor = attributeDescriptor(item);
-    TextNode* pattern = attributePattern(item);
+    TextNode* pattern = attributePatternWrapper(item);
     if (descriptor == nullptr || pattern == nullptr) {
         setError(error, u"Не удалось разобрать реквизит");
         return false;
     }
     ExternalAttributeInfo next = *before;
+    bool patternChanged = false;
     if (update.newName.has_value()) {
         const std::u16string name = v8::base::trim(*update.newName);
         if (!isValidIdentifier(name)) {
@@ -805,15 +887,36 @@ bool applyAttributeUpdate(TextNode& item, const ExternalAttributeUpdate& update,
     }
     if (update.kind.has_value()) {
         next.kind = *update.kind;
+        patternChanged = true;
     }
     if (update.length.has_value()) {
         next.length = *update.length;
+        patternChanged = true;
     }
     if (update.digits.has_value()) {
         next.digits = *update.digits;
+        patternChanged = true;
     }
     if (update.fraction.has_value()) {
         next.fraction = *update.fraction;
+        patternChanged = true;
+    }
+    if (update.referenceTypes.has_value()) {
+        std::vector<std::u16string> normalized;
+        if (!normalizeReferenceTypes(*update.referenceTypes, &normalized, error)) {
+            return false;
+        }
+        next.referenceTypes = std::move(normalized);
+        patternChanged = true;
+    } else if (update.kind.has_value() && next.kind != ExternalValueKind::Reference &&
+               before->kind == ExternalValueKind::Reference) {
+        // Converting a reference attribute to a scalar drops the old targets;
+        // a mixed pattern that was already non-reference keeps its references.
+        next.referenceTypes.clear();
+    }
+    if (next.kind == ExternalValueKind::Reference && next.referenceTypes.empty()) {
+        setError(error, u"Для ссылочного реквизита укажите GUID хотя бы одного типа ссылки");
+        return false;
     }
     if (next.kind == ExternalValueKind::Number &&
         (next.digits == 0 || next.fraction > next.digits)) {
@@ -827,7 +930,10 @@ bool applyAttributeUpdate(TextNode& item, const ExternalAttributeUpdate& update,
     if (update.comment.has_value()) {
         descriptor->children[4] = stringNode(next.comment);
     }
-    *pattern = patternNode(next.kind, next.length, next.digits, next.fraction);
+    if (patternChanged) {
+        *pattern = objectAttributePattern(next.kind, next.length, next.digits, next.fraction,
+                                          next.referenceTypes);
+    }
     next.typeText = externalValueTypeText(next.kind, next.length, next.digits, next.fraction);
     if (result != nullptr) {
         *result = std::move(next);
@@ -850,6 +956,8 @@ std::u16string externalValueTypeText(ExternalValueKind kind, std::uint32_t lengt
         return u"Дата";
     case ExternalValueKind::Boolean:
         return u"Булево";
+    case ExternalValueKind::Reference:
+        return u"Ссылка";
     case ExternalValueKind::String:
     default:
         return u"Строка(" + numberText(length) + u")";
@@ -1006,6 +1114,14 @@ bool addExternalAttribute(const std::filesystem::path& path, const ExternalAttri
         setError(error, u"Недопустимая разрядность числа");
         return false;
     }
+    std::vector<std::u16string> referenceTypes;
+    if (!normalizeReferenceTypes(draft.referenceTypes, &referenceTypes, error)) {
+        return false;
+    }
+    if (draft.kind == ExternalValueKind::Reference && referenceTypes.empty()) {
+        setError(error, u"Для ссылочного реквизита укажите GUID хотя бы одного типа ссылки");
+        return false;
+    }
     TextNode* collection = findCollection(document.wrapper, attributeCollectionGuid(document.kind));
     if (collection == nullptr) {
         setError(error, u"В описателе нет коллекции реквизитов");
@@ -1026,10 +1142,13 @@ bool addExternalAttribute(const std::filesystem::path& path, const ExternalAttri
     info.length = draft.length;
     info.digits = draft.digits;
     info.fraction = draft.fraction;
+    info.referenceTypes = referenceTypes;
     info.typeText = externalValueTypeText(info.kind, info.length, info.digits, info.fraction);
     collection->children.push_back(
         attributeItemNode(descriptorNode(info.uuid, info.name, info.synonym, info.comment),
-                          patternNode(info.kind, info.length, info.digits, info.fraction), false));
+                          objectAttributePattern(info.kind, info.length, info.digits,
+                                                 info.fraction, info.referenceTypes),
+                          attributeFillValueUndefined(info.kind, info.referenceTypes, false)));
     collection->children[1] = tokenNode(collection->children.size() - 2);
     if (!saveDocument(document, error)) {
         return false;
@@ -1257,6 +1376,14 @@ bool addExternalTabularAttribute(const std::filesystem::path& path,
         setError(error, u"Недопустимая разрядность числа");
         return false;
     }
+    std::vector<std::u16string> referenceTypes;
+    if (!normalizeReferenceTypes(draft.referenceTypes, &referenceTypes, error)) {
+        return false;
+    }
+    if (draft.kind == ExternalValueKind::Reference && referenceTypes.empty()) {
+        setError(error, u"Для ссылочного реквизита укажите GUID хотя бы одного типа ссылки");
+        return false;
+    }
     TextNode* collection = findCollection(document.wrapper, tabularCollectionGuid(document.kind));
     if (collection == nullptr) {
         setError(error, u"В описателе нет коллекции табличных частей");
@@ -1287,10 +1414,13 @@ bool addExternalTabularAttribute(const std::filesystem::path& path,
         info.length = draft.length;
         info.digits = draft.digits;
         info.fraction = draft.fraction;
+        info.referenceTypes = referenceTypes;
         info.typeText = externalValueTypeText(info.kind, info.length, info.digits, info.fraction);
         columns->children.push_back(attributeItemNode(
             descriptorNode(info.uuid, info.name, info.synonym, info.comment),
-            patternNode(info.kind, info.length, info.digits, info.fraction), true));
+            objectAttributePattern(info.kind, info.length, info.digits, info.fraction,
+                                   info.referenceTypes),
+            attributeFillValueUndefined(info.kind, info.referenceTypes, true)));
         columns->children[1] = tokenNode(columns->children.size() - 2);
         if (!saveDocument(document, error)) {
             return false;
@@ -1701,12 +1831,59 @@ TextNode formAttributePattern(ExternalValueKind kind, std::uint32_t length,
     }
 }
 
+/// `{"Pattern",<type>,…}` реквизита формы.  Ссылочные типы — по узлу
+/// `{"#",guid}` на каждый GUID; у нессылочного вида они дописываются после
+/// основного типа, сохраняя смешанные составные шаблоны форм.
+TextNode formAttributePatternNode(ExternalValueKind kind, std::uint32_t length,
+                                  std::uint32_t digits, std::uint32_t fraction,
+                                  const std::vector<std::u16string>& referenceTypes) {
+    TextNode node;
+    node.kind = TextNode::Kind::List;
+    node.children.push_back(stringNode(u"Pattern"));
+    if (kind != ExternalValueKind::Reference) {
+        node.children.push_back(formAttributePattern(kind, length, digits, fraction));
+    }
+    for (const std::u16string& guid : referenceTypes) {
+        node.children.push_back(referenceTypeNode(guid));
+    }
+    return node;
+}
+
 TextNode formAttributeTitle(std::u16string_view synonym) {
     if (synonym.empty()) {
         return listNode({tokenNode(u"1"), tokenNode(u"0")});
     }
     return listNode(
         {tokenNode(u"1"), tokenNode(u"1"), listNode({stringNode(u"ru"), stringNode(synonym)})});
+}
+
+/// Changes only the Russian title of a form attribute, keeping other
+/// localization entries of an existing record.  An empty synonym clears the
+/// title, as declared for ExternalFormAttributeUpdate.
+void setFormAttributeTitle(TextNode& title, std::u16string_view synonym) {
+    if (synonym.empty()) {
+        title = formAttributeTitle(synonym);
+        return;
+    }
+    if (title.isList() && title.children.size() >= 2 && title.children[0].isInteger() &&
+        title.children[1].isInteger()) {
+        const std::int64_t count = title.children[1].toInteger();
+        if (count >= 0 && static_cast<std::size_t>(count) + 2 == title.children.size()) {
+            for (std::size_t index = 2; index < title.children.size(); ++index) {
+                TextNode& entry = title.children[index];
+                if (entry.isList() && entry.children.size() >= 2 &&
+                    entry.children[0].isString() && sameText(entry.children[0].value, u"ru")) {
+                    entry.children[1] = stringNode(synonym);
+                    return;
+                }
+            }
+            title.children.push_back(
+                listNode({stringNode(u"ru"), stringNode(synonym)}));
+            title.children[1] = tokenNode(static_cast<std::uint64_t>(count + 1));
+            return;
+        }
+    }
+    title = formAttributeTitle(synonym);
 }
 
 /// Запись реквизита управляемой формы — список `{16}` (замер 8.3.27):
@@ -1725,9 +1902,8 @@ TextNode formAttributeRecord(std::uint64_t id, const ExternalFormAttributeDraft&
         tokenNode(u"0"),
         stringNode(draft.name),
         formAttributeTitle(draft.synonym),
-        listNode({stringNode(u"Pattern"),
-                  formAttributePattern(draft.kind, draft.length, draft.digits,
-                                       draft.fraction)}),
+        formAttributePatternNode(draft.kind, draft.length, draft.digits, draft.fraction,
+                                 draft.referenceTypes),
         booleanProperty,
         booleanProperty,
         emptyPair,
@@ -1809,17 +1985,6 @@ std::uint64_t countUnnumberedFormItems(const TextNode& node) {
     return count;
 }
 
-std::optional<std::size_t> formGroupIndex(const TextNode& header, std::u16string_view name) {
-    for (std::size_t i = 0; i < header.children.size(); ++i) {
-        const TextNode& child = header.children[i];
-        if (isFormItemNode(child) && child.children[0].scalar() == u"22" &&
-            child.children[6].scalar() == name) {
-            return i;
-        }
-    }
-    return std::nullopt;
-}
-
 std::u16string formAttributeSynonym(const TextNode& record) {
     if (record.children.size() <= 4 || !record.children[4].isList()) {
         return {};
@@ -1838,6 +2003,89 @@ std::u16string formAttributeSynonym(const TextNode& record) {
 TextNode inputFieldTitle(std::u16string_view title) {
     return listNode(
         {tokenNode(u"1"), tokenNode(u"1"), listNode({stringNode(u"ru"), stringNode(title)})});
+}
+
+/// A managed form loaded from `<uuid>.0` for attribute editing.
+struct ExternalFormPayload {
+    std::u16string uuid;
+    Element* element = nullptr;
+    TextNode root;
+};
+
+bool loadExternalForm(Document& document, std::u16string_view formName,
+                      ExternalFormPayload* form, std::u16string* error) {
+    const std::optional<std::u16string> uuid = formUuidByName(document, formName, error);
+    if (!uuid.has_value()) {
+        if (error == nullptr || error->empty()) {
+            setError(error, u"Форма «" + std::u16string(formName) + u"» не найдена");
+        }
+        return false;
+    }
+    Element* payload = findElement(document.elements, *uuid + u".0");
+    if (payload == nullptr) {
+        setError(error, u"У формы «" + std::u16string(formName) + u"» нет элемента с описанием");
+        return false;
+    }
+    const std::optional<std::u16string> text = decodeElement(payload->payload, error);
+    if (!text.has_value()) {
+        return false;
+    }
+    if (!parseDocumentText(*text, &form->root, error)) {
+        return false;
+    }
+    form->uuid = *uuid;
+    form->element = payload;
+    return true;
+}
+
+/// `root.child(3)` — `[4,<count>,<record>…,<tail>]`.  The count bounds the
+/// records; the tail is not fixed and is preserved untouched.
+TextNode* formAttributesList(TextNode& root, std::u16string_view formName,
+                             std::uint64_t* count, std::u16string* error) {
+    TextNode* attributes = root.child(3);
+    if (attributes == nullptr || !attributes->isList() || attributes->children.size() < 2 ||
+        !attributes->children[1].isInteger()) {
+        setError(error, u"В форме «" + std::u16string(formName) + u"» не найден список реквизитов");
+        return nullptr;
+    }
+    const std::int64_t value = attributes->children[1].toInteger();
+    if (value < 0 || static_cast<std::size_t>(value) + 2 > attributes->children.size()) {
+        setError(error, u"В форме «" + std::u16string(formName) + u"» повреждён список реквизитов");
+        return nullptr;
+    }
+    if (count != nullptr) {
+        *count = static_cast<std::uint64_t>(value);
+    }
+    return attributes;
+}
+
+std::optional<ExternalFormAttributeInfo> externalFormAttributeInfo(const TextNode& record,
+                                                                   std::u16string_view formUuid) {
+    if (!record.isList() || record.children.size() < 6) {
+        return std::nullopt;
+    }
+    const TextNode* name = record.child(3);
+    const TextNode* pattern = record.child(5);
+    if (name == nullptr || name->scalar().empty() || pattern == nullptr) {
+        return std::nullopt;
+    }
+    AttributePattern parsed;
+    if (!readAttributePattern(*pattern, &parsed)) {
+        return std::nullopt;
+    }
+    ExternalFormAttributeInfo info;
+    info.formUuid = std::u16string(formUuid);
+    const std::int64_t id = formAttributeId(record);
+    info.id = id >= 0 ? static_cast<std::uint32_t>(id) : 0;
+    info.name = name->scalar();
+    info.synonym = formAttributeSynonym(record);
+    info.kind = parsed.kind;
+    info.length = parsed.length;
+    info.digits = parsed.digits;
+    info.fraction = parsed.fraction;
+    info.referenceTypes = std::move(parsed.referenceTypes);
+    info.typeText = externalValueTypeText(info.kind, info.length, info.digits, info.fraction);
+    return info;
 }
 
 } // namespace
@@ -1866,40 +2114,25 @@ bool addExternalFormAttribute(const std::filesystem::path& path,
         setError(error, u"Недопустимая разрядность числа");
         return false;
     }
-    const std::optional<std::u16string> uuid = formUuidByName(document, formName, error);
-    if (!uuid.has_value()) {
-        if (error == nullptr || error->empty()) {
-            setError(error, u"Форма «" + formName + u"» не найдена");
-        }
+    std::vector<std::u16string> referenceTypes;
+    if (!normalizeReferenceTypes(draft.referenceTypes, &referenceTypes, error)) {
         return false;
     }
-    Element* payload = findElement(document.elements, *uuid + u".0");
-    if (payload == nullptr) {
-        setError(error, u"У формы «" + formName + u"» нет элемента с описанием");
+    if (draft.kind == ExternalValueKind::Reference && referenceTypes.empty()) {
+        setError(error, u"Для ссылочного реквизита укажите GUID хотя бы одного типа ссылки");
         return false;
     }
-    const std::optional<std::u16string> text = decodeElement(payload->payload, error);
-    if (!text.has_value()) {
+    ExternalFormPayload form;
+    if (!loadExternalForm(document, formName, &form, error)) {
         return false;
     }
-    TextNode root;
-    if (!parseDocumentText(*text, &root, error)) {
-        return false;
-    }
-    TextNode* attributes = root.child(3);
-    if (attributes == nullptr || !attributes->isList() || attributes->children.size() < 2 ||
-        !attributes->children[1].isInteger()) {
-        setError(error, u"В форме «" + formName + u"» не найден список реквизитов");
-        return false;
-    }
-    const std::int64_t count = attributes->children[1].toInteger();
-    if (count < 0 ||
-        static_cast<std::size_t>(count) + 2 > attributes->children.size()) {
-        setError(error, u"В форме «" + formName + u"» повреждён список реквизитов");
+    std::uint64_t count = 0;
+    TextNode* attributes = formAttributesList(form.root, formName, &count, error);
+    if (attributes == nullptr) {
         return false;
     }
     std::uint64_t nextId = 1;
-    for (std::int64_t i = 0; i < count; ++i) {
+    for (std::uint64_t i = 0; i < count; ++i) {
         const TextNode& record = attributes->children[static_cast<std::size_t>(i) + 2];
         if (!record.isList()) {
             continue;
@@ -1917,16 +2150,17 @@ bool addExternalFormAttribute(const std::filesystem::path& path,
 
     ExternalFormAttributeDraft normalized = draft;
     normalized.name = name;
+    normalized.referenceTypes = referenceTypes;
     attributes->children.insert(
         attributes->children.begin() + static_cast<std::ptrdiff_t>(count + 2),
         formAttributeRecord(nextId, normalized));
     attributes->children[1] = tokenNode(static_cast<std::uint64_t>(count + 1));
-    payload->payload = textBytes(serializeText1C(root));
+    form.element->payload = textBytes(serializeText1C(form.root));
     if (!saveDocument(document, error)) {
         return false;
     }
     if (result != nullptr) {
-        result->formUuid = *uuid;
+        result->formUuid = form.uuid;
         result->id = static_cast<std::uint32_t>(nextId);
         result->name = name;
         result->synonym = draft.synonym;
@@ -1934,8 +2168,224 @@ bool addExternalFormAttribute(const std::filesystem::path& path,
         result->length = draft.length;
         result->digits = draft.digits;
         result->fraction = draft.fraction;
+        result->referenceTypes = referenceTypes;
         result->typeText =
             externalValueTypeText(draft.kind, draft.length, draft.digits, draft.fraction);
+    }
+    return true;
+}
+
+bool updateExternalFormAttribute(const std::filesystem::path& path,
+                                 const ExternalFormAttributeUpdate& update,
+                                 ExternalFormAttributeInfo* result, std::u16string* error) {
+    if (result != nullptr) {
+        *result = ExternalFormAttributeInfo{};
+    }
+    const std::u16string formName = v8::base::trim(update.form);
+    const std::u16string name = v8::base::trim(update.name);
+    if (formName.empty()) {
+        setError(error, u"Не указано имя формы");
+        return false;
+    }
+    if (name.empty()) {
+        setError(error, u"Не указано имя реквизита формы");
+        return false;
+    }
+    if (!update.newName.has_value() && !update.synonym.has_value() &&
+        !update.kind.has_value() && !update.length.has_value() && !update.digits.has_value() &&
+        !update.fraction.has_value() && !update.referenceTypes.has_value()) {
+        setError(error, u"Не указано, что менять у реквизита формы");
+        return false;
+    }
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    ExternalFormPayload form;
+    if (!loadExternalForm(document, formName, &form, error)) {
+        return false;
+    }
+    std::uint64_t count = 0;
+    TextNode* attributes = formAttributesList(form.root, formName, &count, error);
+    if (attributes == nullptr) {
+        return false;
+    }
+    TextNode* record = nullptr;
+    for (std::uint64_t i = 0; i < count; ++i) {
+        TextNode& candidate = attributes->children[static_cast<std::size_t>(i) + 2];
+        if (!candidate.isList()) {
+            continue;
+        }
+        const TextNode* candidateName = candidate.child(3);
+        if (candidateName != nullptr && sameText(candidateName->scalar(), name)) {
+            record = &candidate;
+            break;
+        }
+    }
+    if (record == nullptr) {
+        setError(error, u"Реквизит формы «" + name + u"» не найден");
+        return false;
+    }
+    const std::optional<ExternalFormAttributeInfo> before =
+        externalFormAttributeInfo(*record, form.uuid);
+    if (!before.has_value()) {
+        setError(error, u"Реквизит формы «" + name + u"» имеет неподдерживаемый тип");
+        return false;
+    }
+    ExternalFormAttributeInfo next = *before;
+    if (update.newName.has_value()) {
+        const std::u16string newName = v8::base::trim(*update.newName);
+        if (!checkIdentifier(newName, u"реквизита формы", error)) {
+            return false;
+        }
+        for (std::uint64_t i = 0; i < count; ++i) {
+            TextNode& candidate = attributes->children[static_cast<std::size_t>(i) + 2];
+            if (&candidate == record || !candidate.isList()) {
+                continue;
+            }
+            const TextNode* candidateName = candidate.child(3);
+            if (candidateName != nullptr && sameText(candidateName->scalar(), newName)) {
+                setError(error, u"Реквизит формы «" + newName + u"» уже есть");
+                return false;
+            }
+        }
+        next.name = newName;
+    }
+    if (update.synonym.has_value()) {
+        next.synonym = *update.synonym;
+    }
+    bool patternChanged = false;
+    if (update.kind.has_value()) {
+        next.kind = *update.kind;
+        patternChanged = true;
+    }
+    if (update.length.has_value()) {
+        next.length = *update.length;
+        patternChanged = true;
+    }
+    if (update.digits.has_value()) {
+        next.digits = *update.digits;
+        patternChanged = true;
+    }
+    if (update.fraction.has_value()) {
+        next.fraction = *update.fraction;
+        patternChanged = true;
+    }
+    if (update.referenceTypes.has_value()) {
+        std::vector<std::u16string> normalized;
+        if (!normalizeReferenceTypes(*update.referenceTypes, &normalized, error)) {
+            return false;
+        }
+        next.referenceTypes = std::move(normalized);
+        patternChanged = true;
+    } else if (update.kind.has_value() && next.kind != ExternalValueKind::Reference &&
+               before->kind == ExternalValueKind::Reference) {
+        next.referenceTypes.clear();
+    }
+    if (next.kind == ExternalValueKind::Reference && next.referenceTypes.empty()) {
+        setError(error, u"Для ссылочного реквизита укажите GUID хотя бы одного типа ссылки");
+        return false;
+    }
+    if (next.kind == ExternalValueKind::Number &&
+        (next.digits == 0 || next.fraction > next.digits)) {
+        setError(error, u"Недопустимая разрядность числа");
+        return false;
+    }
+    record->children[3] = stringNode(next.name);
+    if (update.synonym.has_value()) {
+        setFormAttributeTitle(record->children[4], next.synonym);
+    }
+    if (patternChanged) {
+        record->children[5] = formAttributePatternNode(next.kind, next.length, next.digits,
+                                                       next.fraction, next.referenceTypes);
+    }
+    form.element->payload = textBytes(serializeText1C(form.root));
+    if (!saveDocument(document, error)) {
+        return false;
+    }
+    next.formUuid = form.uuid;
+    next.typeText = externalValueTypeText(next.kind, next.length, next.digits, next.fraction);
+    if (result != nullptr) {
+        *result = std::move(next);
+    }
+    return true;
+}
+
+bool removeExternalFormAttribute(const std::filesystem::path& path, std::u16string_view formNameIn,
+                                 std::u16string_view nameIn, std::u16string* error) {
+    const std::u16string formName = v8::base::trim(formNameIn);
+    const std::u16string name = v8::base::trim(nameIn);
+    if (formName.empty()) {
+        setError(error, u"Не указано имя формы");
+        return false;
+    }
+    if (name.empty()) {
+        setError(error, u"Не указано имя реквизита формы");
+        return false;
+    }
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    ExternalFormPayload form;
+    if (!loadExternalForm(document, formName, &form, error)) {
+        return false;
+    }
+    std::uint64_t count = 0;
+    TextNode* attributes = formAttributesList(form.root, formName, &count, error);
+    if (attributes == nullptr) {
+        return false;
+    }
+    for (std::uint64_t i = 0; i < count; ++i) {
+        TextNode& record = attributes->children[static_cast<std::size_t>(i) + 2];
+        if (!record.isList()) {
+            continue;
+        }
+        const TextNode* recordName = record.child(3);
+        if (recordName != nullptr && sameText(recordName->scalar(), name)) {
+            attributes->children.erase(attributes->children.begin() +
+                                       static_cast<std::ptrdiff_t>(i + 2));
+            attributes->children[1] = tokenNode(count - 1);
+            form.element->payload = textBytes(serializeText1C(form.root));
+            return saveDocument(document, error);
+        }
+    }
+    setError(error, u"Реквизит формы «" + name + u"» не найден");
+    return false;
+}
+
+bool readExternalFormAttributes(const std::filesystem::path& path, std::u16string_view formNameIn,
+                                std::vector<ExternalFormAttributeInfo>* result,
+                                std::u16string* error) {
+    if (result != nullptr) {
+        result->clear();
+    }
+    const std::u16string formName = v8::base::trim(formNameIn);
+    if (formName.empty()) {
+        setError(error, u"Не указано имя формы");
+        return false;
+    }
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    ExternalFormPayload form;
+    if (!loadExternalForm(document, formName, &form, error)) {
+        return false;
+    }
+    std::uint64_t count = 0;
+    TextNode* attributes = formAttributesList(form.root, formName, &count, error);
+    if (attributes == nullptr) {
+        return false;
+    }
+    for (std::uint64_t i = 0; i < count; ++i) {
+        const TextNode& record = attributes->children[static_cast<std::size_t>(i) + 2];
+        if (std::optional<ExternalFormAttributeInfo> info =
+                externalFormAttributeInfo(record, form.uuid)) {
+            if (result != nullptr) {
+                result->push_back(std::move(*info));
+            }
+        }
     }
     return true;
 }
@@ -2141,25 +2591,12 @@ bool addExternalFormField(const std::filesystem::path& path,
     field.children[52].children[6] = stringNode(fieldName + u"РасширеннаяПодсказка");
     field.children[11] = valuePath;
 
-    const std::optional<std::size_t> group = formGroupIndex(*header, u"Основная");
-    if (!group.has_value() || *group < 2 ||
-        !header->children[*group - 1].isGuid()) {
-        setError(error, u"В форме нет группы «Основная» для размещения поля");
+    const std::optional<std::size_t> group =
+        external_form_detail::externalFormGroupIndex(*header, u"Основная");
+    std::size_t scalarIndex = 0;
+    if (!external_form_detail::externalFormTopLevelCountIndex(*header, &scalarIndex)) {
+        setError(error, u"Не найдено место для счётчика полей");
         return false;
-    }
-    std::size_t scalarIndex = *group - 2;
-    for (std::size_t i = 0; i < *group; ++i) {
-        const TextNode& child = header->children[i];
-        if (!isFormItemNode(child)) {
-            continue;
-        }
-        const bool fieldItem = child.children[0].scalar() == u"37";
-        const bool groupItem = child.children[0].scalar() == u"22" &&
-                               child.children.size() > 5 && child.children[5].scalar() != u"9";
-        if (fieldItem || groupItem) {
-            scalarIndex = i - 2;
-            break;
-        }
     }
     if (scalarIndex < 1 || scalarIndex >= header->children.size() ||
         !header->children[scalarIndex].isInteger()) {
@@ -2169,7 +2606,17 @@ bool addExternalFormField(const std::filesystem::path& path,
     const std::int64_t count = header->children[scalarIndex].toInteger();
     header->children[scalarIndex] =
         tokenNode(static_cast<std::uint64_t>(count + 1));
-    const std::size_t insertAt = *group - 1;
+    // A form created by our template has the «Основная» group and the field is
+    // placed right before it.  A platform-written form may have no such group
+    // (for example «ЭлементыФормы» with pages); then the field goes to the end
+    // of the top-level container, which is how the platform displays it too.
+    const std::size_t topLevelEnd =
+        scalarIndex + 1 + static_cast<std::size_t>(count) * 2;
+    std::size_t insertAt = topLevelEnd;
+    if (group.has_value() && *group >= 2 && *group - 1 < header->children.size() &&
+        header->children[*group - 1].isGuid()) {
+        insertAt = *group - 1;
+    }
     header->children.insert(
         header->children.begin() + static_cast<std::ptrdiff_t>(insertAt),
         tokenNode(v8::base::fromUtf8(detail::kInputFieldCollection)));
@@ -2778,25 +3225,12 @@ bool addExternalFormTable(const std::filesystem::path& path,
             static_cast<std::ptrdiff_t>(kFirstColumnPair),
         pairs.begin(), pairs.end());
 
-    const std::optional<std::size_t> group = formGroupIndex(*header, u"Основная");
-    if (!group.has_value() || *group < 2 || !header->children[*group - 1].isGuid()) {
-        setError(error, u"В форме нет группы «Основная» для размещения таблицы");
+    const std::optional<std::size_t> group =
+        external_form_detail::externalFormGroupIndex(*header, u"Основная");
+    std::size_t scalarIndex = 0;
+    if (!external_form_detail::externalFormTopLevelCountIndex(*header, &scalarIndex)) {
+        setError(error, u"Не найдено место для счётчика элементов");
         return false;
-    }
-    std::size_t scalarIndex = *group - 2;
-    for (std::size_t i = 0; i < *group; ++i) {
-        const TextNode& child = header->children[i];
-        if (!isFormItemNode(child)) {
-            continue;
-        }
-        const bool fieldItem = child.children[0].scalar() == u"37";
-        const bool groupItem = child.children[0].scalar() == u"22" &&
-                               child.children.size() > 5 &&
-                               child.children[5].scalar() != u"9";
-        if (fieldItem || groupItem) {
-            scalarIndex = i - 2;
-            break;
-        }
     }
     if (scalarIndex < 1 || scalarIndex >= header->children.size() ||
         !header->children[scalarIndex].isInteger()) {
@@ -2805,7 +3239,13 @@ bool addExternalFormTable(const std::filesystem::path& path,
     }
     const std::int64_t count = header->children[scalarIndex].toInteger();
     header->children[scalarIndex] = tokenNode(static_cast<std::uint64_t>(count + 1));
-    const std::size_t insertAt = *group - 1;
+    const std::size_t topLevelEnd =
+        scalarIndex + 1 + static_cast<std::size_t>(count) * 2;
+    std::size_t insertAt = topLevelEnd;
+    if (group.has_value() && *group >= 2 && *group - 1 < header->children.size() &&
+        header->children[*group - 1].isGuid()) {
+        insertAt = *group - 1;
+    }
     header->children.insert(
         header->children.begin() + static_cast<std::ptrdiff_t>(insertAt),
         tokenNode(tableCollection));
@@ -3007,10 +3447,66 @@ bool addExternalFormTable(const std::filesystem::path& path,
 
 namespace {
 
+constexpr char16_t kExternalBase64Alphabet[] =
+    u"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/// RFC 4648 base64 without line breaks (the platform alphabet, ADR-0109).
+std::u16string encodeExternalBase64(const std::vector<std::uint8_t>& bytes) {
+    std::u16string result;
+    result.reserve((bytes.size() + 2) / 3 * 4);
+    std::size_t index = 0;
+    while (index + 3 <= bytes.size()) {
+        const std::uint32_t block = (static_cast<std::uint32_t>(bytes[index]) << 16) |
+                                    (static_cast<std::uint32_t>(bytes[index + 1]) << 8) |
+                                    static_cast<std::uint32_t>(bytes[index + 2]);
+        result += kExternalBase64Alphabet[(block >> 18) & 0x3F];
+        result += kExternalBase64Alphabet[(block >> 12) & 0x3F];
+        result += kExternalBase64Alphabet[(block >> 6) & 0x3F];
+        result += kExternalBase64Alphabet[block & 0x3F];
+        index += 3;
+    }
+    const std::size_t rest = bytes.size() - index;
+    if (rest == 1) {
+        const std::uint32_t block = static_cast<std::uint32_t>(bytes[index]) << 16;
+        result += kExternalBase64Alphabet[(block >> 18) & 0x3F];
+        result += kExternalBase64Alphabet[(block >> 12) & 0x3F];
+        result += u"==";
+    } else if (rest == 2) {
+        const std::uint32_t block = (static_cast<std::uint32_t>(bytes[index]) << 16) |
+                                    (static_cast<std::uint32_t>(bytes[index + 1]) << 8);
+        result += kExternalBase64Alphabet[(block >> 18) & 0x3F];
+        result += kExternalBase64Alphabet[(block >> 12) & 0x3F];
+        result += kExternalBase64Alphabet[(block >> 6) & 0x3F];
+        result += u'=';
+    }
+    return result;
+}
+
+/// Payload of a binary template (`<uuid>.0`) as the platform writes it in an
+/// external object: UTF-8 text `{1,\r\n{#base64:…}\r\n}` with the base64
+/// body wrapped at 64 characters and `\r\r\n` between the lines.  Measured on
+/// binary templates of UI_Portable.epf and УправляемаяКонсольОтчетов.epf;
+/// the same layout is produced by renderBinaryPayload() in object_engine.inc
+/// for database templates (ADR-0109).
+std::u16string externalBinaryTemplateText(const std::vector<std::uint8_t>& bytes) {
+    const std::u16string plain = encodeExternalBase64(bytes);
+    std::u16string text = u"{1,\r\n{#base64:";
+    for (std::size_t index = 0; index < plain.size(); index += 64) {
+        if (index != 0) {
+            text += u"\r\r\n";
+        }
+        text.append(plain, index, std::min<std::size_t>(64, plain.size() - index));
+    }
+    text += u"}\r\n}";
+    return text;
+}
+
 std::uint64_t templateKindCode(ExternalTemplateKind kind) {
     switch (kind) {
     case ExternalTemplateKind::SpreadsheetDocument:
         return 0;
+    case ExternalTemplateKind::BinaryData:
+        return 1;
     case ExternalTemplateKind::ActiveDocument:
         return 2;
     case ExternalTemplateKind::HTMLDocument:
@@ -3029,6 +3525,8 @@ std::optional<ExternalTemplateKind> templateKindFromCode(std::int64_t code) {
     switch (code) {
     case 0:
         return ExternalTemplateKind::SpreadsheetDocument;
+    case 1:
+        return ExternalTemplateKind::BinaryData;
     case 2:
         return ExternalTemplateKind::ActiveDocument;
     case 3:
@@ -3120,6 +3618,8 @@ std::u16string_view externalTemplateKindName(ExternalTemplateKind kind) {
     switch (kind) {
     case ExternalTemplateKind::SpreadsheetDocument:
         return u"SpreadsheetDocument";
+    case ExternalTemplateKind::BinaryData:
+        return u"BinaryData";
     case ExternalTemplateKind::ActiveDocument:
         return u"ActiveDocument";
     case ExternalTemplateKind::HTMLDocument:
@@ -3165,7 +3665,11 @@ bool addExternalTemplate(const std::filesystem::path& path, const ExternalTempla
         templateDescriptorNode(info.uuid, info.name, info.synonym, info.comment, info.kind);
     document.elements.push_back(Element{info.uuid, textBytes(serializeText1C(node))});
     if (!draft.body.empty()) {
-        document.elements.push_back(Element{info.uuid + u".0", draft.body});
+        std::vector<std::uint8_t> body = draft.body;
+        if (info.kind == ExternalTemplateKind::BinaryData) {
+            body = textBytes(externalBinaryTemplateText(draft.body));
+        }
+        document.elements.push_back(Element{info.uuid + u".0", std::move(body)});
     }
     if (!saveDocument(document, error)) {
         return false;
@@ -3217,6 +3721,7 @@ bool updateExternalTemplate(const std::filesystem::path& path, const ExternalTem
         setError(error, u"Не удалось найти описатель макета «" + oldName + u"»");
         return false;
     }
+    const ExternalTemplateKind templateKind = templateInfo(node, *uuid).kind;
     descriptor->children[2] = stringNode(newName);
     if (update.synonym.has_value()) {
         setSynonym(descriptor->children[3], *update.synonym);
@@ -3226,11 +3731,15 @@ bool updateExternalTemplate(const std::filesystem::path& path, const ExternalTem
     }
     element->payload = textBytes(serializeText1C(node));
     if (!update.body.empty()) {
+        std::vector<std::uint8_t> stored = update.body;
+        if (templateKind == ExternalTemplateKind::BinaryData) {
+            stored = textBytes(externalBinaryTemplateText(update.body));
+        }
         Element* body = findElement(document.elements, *uuid + u".0");
         if (body != nullptr) {
-            body->payload = update.body;
+            body->payload = std::move(stored);
         } else {
-            document.elements.push_back(Element{*uuid + u".0", update.body});
+            document.elements.push_back(Element{*uuid + u".0", std::move(stored)});
         }
     }
     if (!saveDocument(document, error)) {
@@ -3322,10 +3831,6 @@ bool writeExternalModule(const std::filesystem::path& path, std::u16string_view 
     if (!loadDocument(path, &document, error)) {
         return false;
     }
-    if (!document.format15) {
-        setError(error, u"Запись внешних объектов в контейнере 1.6 пока не поддерживается");
-        return false;
-    }
     const std::u16string moduleName = document.objectUuid + u".0";
     std::vector<std::uint8_t> info = textBytes(kModuleInfoDefault);
     Element* existing = findElement(document.elements, moduleName);
@@ -3352,6 +3857,10 @@ bool writeExternalModule(const std::filesystem::path& path, std::u16string_view 
     nestedElements.push_back(
         storage::ContainerWriteElement{std::u16string(kModuleTextElement), textBytes(text), false});
     std::u16string moduleError;
+    // Модуль всегда лежит во вложенном контейнере 1.5, даже если внешний
+    // объект хранится в контейнере 1.6: в измеренных .cf 1.6 вложенные
+    // контейнеры модулей и форм имеют заголовок 1.5.  Внешний контейнер
+    // сохраняет свой формат в saveDocument().
     const std::vector<std::uint8_t> moduleBytes =
         storage::buildContainer(storage::ContainerFormat::Format15, nestedElements, &moduleError);
     if (moduleBytes.empty()) {
@@ -3365,5 +3874,10 @@ bool writeExternalModule(const std::filesystem::path& path, std::u16string_view 
     }
     return saveDocument(document, error);
 }
+
+// Form payload editing for external objects lives in its own include so it
+// can use the document loader/saver and payload helpers of this translation
+// unit while staying separate from metadata editing.
+#include "external_form.inc"
 
 } // namespace v8::metadata::cf

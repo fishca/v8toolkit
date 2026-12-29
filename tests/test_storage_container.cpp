@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <span>
 #include <sstream>
@@ -17,6 +18,7 @@
 #include "v8/base/string_utils.h"
 #include "v8/storage/bytes.h"
 #include "v8/storage/container.h"
+#include "v8/storage/container_writer.h"
 #include "v8/storage/database.h"
 #include "v8/storage/inflate.h"
 
@@ -100,6 +102,80 @@ void checkBuiltContainer(int version) {
     }
 }
 
+constexpr std::size_t kToc16DataOffset = static_cast<std::size_t>(kBase16 + 20 + 55);
+
+std::uint32_t readU32AtRaw(const std::vector<std::uint8_t>& data, std::size_t offset) {
+    return static_cast<std::uint32_t>(data[offset]) |
+           (static_cast<std::uint32_t>(data[offset + 1]) << 8) |
+           (static_cast<std::uint32_t>(data[offset + 2]) << 16) |
+           (static_cast<std::uint32_t>(data[offset + 3]) << 24);
+}
+
+std::uint64_t readU64AtRaw(const std::vector<std::uint8_t>& data, std::size_t offset) {
+    return static_cast<std::uint64_t>(readU32AtRaw(data, offset)) |
+           (static_cast<std::uint64_t>(readU32AtRaw(data, offset + 4)) << 32);
+}
+
+/// Hex digits of a 1.6 block-header field; the writer follows the platform and
+/// uses uppercase in 1.6 while the reader accepts either case.
+std::uint64_t readHexAtRaw(const std::vector<std::uint8_t>& data, std::size_t offset,
+                           std::size_t length) {
+    std::uint64_t value = 0;
+    for (std::size_t i = 0; i < length; ++i) {
+        const char ch = static_cast<char>(data[offset + i]);
+        std::uint64_t digit = 0;
+        if (ch >= '0' && ch <= '9') {
+            digit = static_cast<std::uint64_t>(ch - '0');
+        } else if (ch >= 'a' && ch <= 'f') {
+            digit = static_cast<std::uint64_t>(ch - 'a' + 10);
+        } else if (ch >= 'A' && ch <= 'F') {
+            digit = static_cast<std::uint64_t>(ch - 'A' + 10);
+        }
+        value = (value << 4) | digit;
+    }
+    return value;
+}
+
+struct RawBlockHeader16 {
+    std::uint64_t dataSize = 0;
+    std::uint64_t pageSize = 0;
+    std::uint64_t next = 0;
+};
+
+RawBlockHeader16 block16At(const std::vector<std::uint8_t>& data, std::uint64_t address) {
+    const std::size_t position = static_cast<std::size_t>(kBase16 + address);
+    RawBlockHeader16 header;
+    header.dataSize = readHexAtRaw(data, position + 2, 16);
+    header.pageSize = readHexAtRaw(data, position + 19, 16);
+    header.next = readHexAtRaw(data, position + 36, 16);
+    return header;
+}
+
+std::u16string rawElementName(const std::vector<std::uint8_t>& data, std::size_t bodyOffset,
+                               std::uint64_t bodySize) {
+    std::u16string name;
+    for (std::size_t offset = 20; offset + 1 < bodySize; offset += 2) {
+        const auto unit = static_cast<char16_t>(
+            static_cast<std::uint16_t>(data[bodyOffset + offset]) |
+            (static_cast<std::uint16_t>(data[bodyOffset + offset + 1]) << 8));
+        if (unit == 0) {
+            break;
+        }
+        name.push_back(unit);
+    }
+    return name;
+}
+
+std::string upperHex(std::uint64_t value, int width) {
+    std::string text = hexField(value, width);
+    for (char& ch : text) {
+        if (ch >= 'a' && ch <= 'f') {
+            ch = static_cast<char>(ch - 'a' + 'A');
+        }
+    }
+    return text;
+}
+
 } // namespace
 
 V8_TEST(container_reads_synthetic_v15) {
@@ -108,6 +184,294 @@ V8_TEST(container_reads_synthetic_v15) {
 
 V8_TEST(container_reads_synthetic_v16) {
     checkBuiltContainer(16);
+}
+
+// Builds a 1.6 container with every kind of element the writer supports and
+// checks both the raw layout (prelude, base-relative addresses, block headers,
+// padding) and the roundtrip through Container.
+V8_TEST(container_builds_v16_roundtrip) {
+    std::vector<std::uint8_t> large(200000);
+    for (std::size_t i = 0; i < large.size(); ++i) {
+        large[i] = static_cast<std::uint8_t>((i * 37 + i / 251) & 0xff);
+    }
+    struct Expected {
+        std::u16string name;
+        std::vector<std::uint8_t> payload;
+        bool compress;
+    };
+    const std::vector<Expected> expected = {
+        {u"root", bytesOf("{2,01234567-89ab-cdef-0123-456789abcdef,}"), false},
+        {u"version", bytesOf("{216,0,{80327,0}}"), true},
+        {u"binary", {0x00, 0x01, 0x02, 0x03, 0xFF, 0x10}, true},
+        {u"empty", {}, true},
+        {u"large", large, true},
+        {u"plain", bytesOf(std::string(700, 'p')), false},
+    };
+    std::vector<v8::storage::ContainerWriteElement> elements;
+    for (const Expected& item : expected) {
+        elements.push_back({item.name, item.payload, item.compress});
+    }
+
+    std::u16string error;
+    const std::vector<std::uint8_t> bytes =
+        v8::storage::buildContainer(v8::storage::ContainerFormat::Format16, elements, &error);
+    CHECK(!bytes.empty());
+    CHECK(error.empty());
+    if (bytes.empty()) {
+        std::cerr << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+    CHECK(bytes.size() > kBase16 + 20 + 55);
+
+    // The 0x1359-byte prelude is the platform's own 1.5 container stub:
+    // five elements with `version` = {80316,0}, not a zero-filled placeholder.
+    const std::vector<std::uint8_t> prelude(
+        bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(kBase16));
+    v8::storage::ContainerFormat preludeFormat = v8::storage::ContainerFormat::Unknown;
+    CHECK(v8::storage::Container::looksLikeContainer(prelude, &preludeFormat));
+    CHECK(preludeFormat == v8::storage::ContainerFormat::Format15);
+    const auto preludeContainer = v8::storage::Container::fromBytes(prelude, &error);
+    CHECK(preludeContainer != nullptr);
+    if (preludeContainer != nullptr) {
+        CHECK(preludeContainer->info().format == v8::storage::ContainerFormat::Format15);
+        CHECK_EQ(preludeContainer->elements().size(), 5u);
+        const auto* stubVersion = preludeContainer->find(u"version");
+        CHECK(stubVersion != nullptr);
+        if (stubVersion != nullptr) {
+            std::vector<std::uint8_t> payload;
+            CHECK(preludeContainer->readPayload(*stubVersion, payload, nullptr, &error));
+            CHECK(payload == bytesOf("\xEF\xBB\xBF{\r\n{216,0,\r\n{80316,0}\r\n}\r\n}"));
+        }
+    }
+
+    // 20-byte file header at the base, addresses below are relative to it.
+    CHECK_EQ(readU64AtRaw(bytes, static_cast<std::size_t>(kBase16)), 0xffffffffffffffffULL);
+    CHECK_EQ(readU32AtRaw(bytes, static_cast<std::size_t>(kBase16) + 8), 0x200u);
+    CHECK_EQ(readU32AtRaw(bytes, static_cast<std::size_t>(kBase16) + 12),
+             static_cast<std::uint32_t>(expected.size()));
+    CHECK_EQ(readU32AtRaw(bytes, static_cast<std::size_t>(kBase16) + 16), 0u);
+
+    const std::uint64_t tableSize = expected.size() * 24;
+    const std::string tocHeader(
+        bytes.begin() + static_cast<std::ptrdiff_t>(kBase16 + 20),
+        bytes.begin() + static_cast<std::ptrdiff_t>(kBase16 + 20 + 55));
+    CHECK_EQ(tocHeader, std::string("\r\n") + upperHex(tableSize, 16) + " " +
+                            upperHex(tableSize, 16) + " " +
+                            upperHex(0xffffffffffffffffULL, 16) + " \r\n");
+
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const std::size_t entryOffset = kToc16DataOffset + i * 24;
+        const std::uint64_t headerAddress = readU64AtRaw(bytes, entryOffset);
+        const std::uint64_t dataAddress = readU64AtRaw(bytes, entryOffset + 8);
+        CHECK_EQ(readU64AtRaw(bytes, entryOffset + 16), 0xffffffffffffffffULL);
+        CHECK(headerAddress < bytes.size() - kBase16);
+
+        const std::size_t headerPosition = static_cast<std::size_t>(kBase16 + headerAddress);
+        CHECK(bytes[headerPosition] == '\r');
+        CHECK(bytes[headerPosition + 1] == '\n');
+        const RawBlockHeader16 headerBlock = block16At(bytes, headerAddress);
+        CHECK_EQ(headerBlock.pageSize, headerBlock.dataSize);
+        CHECK_EQ(headerBlock.next, 0xffffffffffffffffULL);
+        CHECK_EQ(rawElementName(bytes, headerPosition + 55, headerBlock.dataSize), expected[i].name);
+
+        std::uint64_t nextHeaderAddress = static_cast<std::uint64_t>(bytes.size()) - kBase16;
+        if (expected[i].payload.empty()) {
+            CHECK_EQ(dataAddress, 0xffffffffffffffffULL);
+            nextHeaderAddress = headerAddress + 55 + headerBlock.dataSize;
+        } else {
+            const std::uint64_t expectedDataSize =
+                expected[i].compress ? storedDeflate(expected[i].payload).size()
+                                     : expected[i].payload.size();
+            CHECK_EQ(dataAddress, headerAddress + 55 + headerBlock.dataSize);
+            const RawBlockHeader16 dataBlock = block16At(bytes, dataAddress);
+            CHECK_EQ(dataBlock.dataSize, expectedDataSize);
+            CHECK_EQ(dataBlock.pageSize, std::max<std::uint64_t>(expectedDataSize, 512));
+            CHECK_EQ(dataBlock.next, 0xffffffffffffffffULL);
+            nextHeaderAddress = dataAddress + 55 + dataBlock.pageSize;
+        }
+        if (i + 1 < expected.size()) {
+            CHECK_EQ(kBase16 + nextHeaderAddress,
+                     kBase16 + readU64AtRaw(bytes, kToc16DataOffset + (i + 1) * 24));
+        } else {
+            CHECK_EQ(kBase16 + nextHeaderAddress, static_cast<std::uint64_t>(bytes.size()));
+        }
+    }
+
+    v8::storage::ContainerFormat format = v8::storage::ContainerFormat::Unknown;
+    CHECK(v8::storage::Container::looksLikeContainer(bytes, &format));
+    CHECK(format == v8::storage::ContainerFormat::Format16);
+    const auto container = v8::storage::Container::fromBytes(bytes, &error);
+    CHECK(container != nullptr);
+    if (container == nullptr) {
+        std::cerr << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+    CHECK(container->info().format == v8::storage::ContainerFormat::Format16);
+    CHECK_EQ(container->info().base_offset, kBase16);
+    CHECK_EQ(container->info().page_size, 0x200u);
+    CHECK_EQ(container->info().revision, static_cast<std::uint32_t>(expected.size()));
+    CHECK_EQ(container->info().element_count, expected.size());
+    CHECK_EQ(container->elements().size(), expected.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        const v8::storage::ContainerElement* element = container->at(i);
+        CHECK(element != nullptr);
+        if (element == nullptr) {
+            continue;
+        }
+        CHECK_EQ(element->name, expected[i].name);
+        CHECK_EQ(element->header_address, readU64AtRaw(bytes, kToc16DataOffset + i * 24));
+        std::vector<std::uint8_t> payload;
+        if (expected[i].payload.empty()) {
+            CHECK(!element->has_data);
+            CHECK(container->readPayload(*element, payload, nullptr, &error));
+            CHECK(payload.empty());
+        } else {
+            bool compressed = false;
+            CHECK(element->has_data);
+            CHECK(container->readPayload(*element, payload, &compressed, &error));
+            CHECK_EQ(compressed, expected[i].compress);
+            CHECK(payload == expected[i].payload);
+            CHECK_EQ(element->data_size,
+                     expected[i].compress ? storedDeflate(expected[i].payload).size()
+                                          : expected[i].payload.size());
+        }
+    }
+}
+
+V8_TEST(container_builds_v16_with_only_empty_elements) {
+    const std::vector<v8::storage::ContainerWriteElement> elements = {
+        {u"empty-a", {}, true},
+        {u"empty-b", {}, false},
+    };
+    std::u16string error;
+    const std::vector<std::uint8_t> bytes =
+        v8::storage::buildContainer(v8::storage::ContainerFormat::Format16, elements, &error);
+    CHECK(!bytes.empty());
+    if (bytes.empty()) {
+        return;
+    }
+    CHECK_EQ(readU64AtRaw(bytes, kToc16DataOffset + 8), 0xffffffffffffffffULL);
+    CHECK_EQ(readU64AtRaw(bytes, kToc16DataOffset + 24 + 8), 0xffffffffffffffffULL);
+    const auto container = v8::storage::Container::fromBytes(bytes, &error);
+    CHECK(container != nullptr);
+    if (container == nullptr) {
+        return;
+    }
+    CHECK_EQ(container->elements().size(), 2u);
+    for (const v8::storage::ContainerElement& element : container->elements()) {
+        CHECK(!element.has_data);
+        std::vector<std::uint8_t> payload;
+        CHECK(container->readPayload(element, payload, nullptr, &error));
+        CHECK(payload.empty());
+    }
+    CHECK(container->find(u"empty-a") != nullptr);
+    CHECK(container->find(u"empty-b") != nullptr);
+}
+
+V8_TEST(container_builds_rejects_unknown_format_and_duplicates) {
+    std::u16string error;
+    const std::vector<v8::storage::ContainerWriteElement> single = {{u"x", {1, 2}, false}};
+    CHECK(v8::storage::buildContainer(v8::storage::ContainerFormat::Unknown, single, &error).empty());
+    CHECK(!error.empty());
+
+    error.clear();
+    const std::vector<v8::storage::ContainerWriteElement> duplicates = {
+        {u"x", {1}, false}, {u"x", {2}, true}};
+    CHECK(v8::storage::buildContainer(v8::storage::ContainerFormat::Format16, duplicates, &error)
+              .empty());
+    CHECK(!error.empty());
+}
+
+// The 1.5 layout must stay byte-for-byte where it was: no prelude, 16-byte
+// header with the historical revision 1, lowercase 8-digit block headers.
+V8_TEST(container_builds_v15_layout_unchanged) {
+    const std::vector<v8::storage::ContainerWriteElement> elements = {
+        {u"root", bytesOf("{1,}"), false},
+        {u"version", bytesOf("{216,0,{80315,0}}"), true},
+    };
+    std::u16string error;
+    const std::vector<std::uint8_t> bytes =
+        v8::storage::buildContainer(v8::storage::ContainerFormat::Format15, elements, &error);
+    CHECK(!bytes.empty());
+    if (bytes.empty()) {
+        return;
+    }
+    CHECK(bytes.size() > 16 + 31);
+    CHECK_EQ(readU32AtRaw(bytes, 0), 0x7fffffffu);
+    CHECK_EQ(readU32AtRaw(bytes, 4), 0x200u);
+    CHECK_EQ(readU32AtRaw(bytes, 8), 1u);
+    CHECK_EQ(readU32AtRaw(bytes, 12), 0u);
+    const std::string tocHeader(bytes.begin() + 16, bytes.begin() + 16 + 31);
+    CHECK_EQ(tocHeader, std::string("\r\n") + hexField(24, 8) + " " + hexField(24, 8) + " " +
+                            hexField(0x7fffffffULL, 8) + " \r\n");
+
+    v8::storage::ContainerFormat format = v8::storage::ContainerFormat::Unknown;
+    CHECK(v8::storage::Container::looksLikeContainer(bytes, &format));
+    CHECK(format == v8::storage::ContainerFormat::Format15);
+    const auto container = v8::storage::Container::fromBytes(bytes, &error);
+    CHECK(container != nullptr);
+    if (container == nullptr) {
+        return;
+    }
+    CHECK(container->info().format == v8::storage::ContainerFormat::Format15);
+    CHECK_EQ(container->info().base_offset, 0u);
+    CHECK_EQ(container->info().revision, 1u);
+    CHECK_EQ(container->elements().size(), 2u);
+    const auto* root = container->find(u"root");
+    const auto* version = container->find(u"version");
+    CHECK(root != nullptr);
+    CHECK(version != nullptr);
+    if (root != nullptr && version != nullptr) {
+        std::vector<std::uint8_t> payload;
+        bool compressed = true;
+        CHECK(container->readPayload(*root, payload, &compressed, &error));
+        CHECK(!compressed);
+        CHECK(payload == bytesOf("{1,}"));
+        CHECK(container->readPayload(*version, payload, &compressed, &error));
+        CHECK(compressed);
+        CHECK(payload == bytesOf("{216,0,{80315,0}}"));
+    }
+}
+
+// Optional differential check against a real 1.6 file: the built prelude must
+// be byte-identical to the one the platform wrote. Run with
+// V8TOOLKIT_CF16_FIXTURE set to a genuine 1.6 `.cf`.
+V8_TEST(container_builds_v16_prefix_matches_real_fixture_when_available) {
+    const std::string path = envValue("V8TOOLKIT_CF16_FIXTURE");
+    if (path.empty()) {
+        return; // no external fixture configured
+    }
+    std::u16string error;
+    const auto real = v8::storage::Container::open(std::filesystem::path(path), &error);
+    CHECK(real != nullptr);
+    if (real == nullptr) {
+        std::cerr << v8::base::toUtf8(error) << '\n';
+        return;
+    }
+    CHECK(real->info().format == v8::storage::ContainerFormat::Format16);
+    CHECK_EQ(real->info().base_offset, kBase16);
+    CHECK(!real->elements().empty());
+
+    std::ifstream stream(std::filesystem::path(path), std::ios::binary);
+    CHECK(static_cast<bool>(stream));
+    if (!stream) {
+        return;
+    }
+    const std::vector<std::uint8_t> fixture((std::istreambuf_iterator<char>(stream)),
+                                            std::istreambuf_iterator<char>());
+    CHECK(fixture.size() > kBase16);
+    if (fixture.size() <= kBase16) {
+        return;
+    }
+    const std::vector<std::uint8_t> built = v8::storage::buildContainer(
+        v8::storage::ContainerFormat::Format16,
+        {{u"root", bytesOf("{2,}"), false}}, &error);
+    CHECK(built.size() > kBase16);
+    if (built.size() <= kBase16) {
+        return;
+    }
+    CHECK(std::equal(built.begin(), built.begin() + static_cast<std::ptrdiff_t>(kBase16),
+                     fixture.begin()));
 }
 
 V8_TEST(container_reads_nested_container) {

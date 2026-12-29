@@ -4013,6 +4013,13 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
                     continue;
                 }
                 command.synonym = localizedText(*entry);
+                // Обработчик команды — восьмое поле записи (сразу после
+                // блока контекстного меню): у шаблона платформы на этом
+                // месте стоит имя процедуры (`{"ACTION"}`).
+                if (const TextNode* action = entry->child(8);
+                    action != nullptr && action->isScalar()) {
+                    command.action = action->scalar();
+                }
                 // Картинку команды читает тот же разбор, что у кнопки: у
                 // кнопки с Representation=Picture её записи нет, платформа
                 // берёт рисунок у команды.

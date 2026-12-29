@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -241,6 +242,31 @@ public:
     /// Реквизит управляемой формы внешнего объекта пишется прямо в payload
     /// формы и перечитывает уже открытую вкладку.
     bool addExternalFormAttribute(const QString& formName);
+    /// Правка и удаление реквизита управляемой формы внешнего объекта: те же
+    /// пути, что у вкладки «Реквизиты» FormView.  `interactive == false` —
+    /// без вопросов подтверждения (smoke-прогоны).
+    bool editExternalFormAttribute(const QString& formName, const QString& attributeName,
+                                   bool interactive = true);
+    bool removeExternalFormAttribute(const QString& formName, const QString& attributeName,
+                                     bool interactive = true, QString* error = nullptr);
+    /// Правка и удаление команды формы внешнего объекта: имя, синоним и
+    /// процедура-обработчик (диалог), удаление — с подтверждением; команда,
+    /// на которую ссылается кнопка, не удаляется.
+    bool editExternalFormCommand(const QString& formName, const QString& commandName,
+                                 bool interactive = true);
+    bool removeExternalFormCommand(const QString& formName, const QString& commandName,
+                                   bool interactive = true, QString* error = nullptr);
+    /// Скриптовый путь правки команды без диалога: те же проверки и запись,
+    /// что у `editExternalFormCommand` (smoke-прогон `--form-command-set`).
+    bool setExternalFormCommand(const QString& formName, const QString& commandName,
+                                const QString& newName, const QString& synonym,
+                                const QString& action);
+    /// Сохранение текста модуля формы внешнего объекта в файл .epf/.erf.
+    bool saveExternalFormModule(const QString& formName, const QString& text,
+                                QString* error = nullptr);
+    /// Показывает вкладку FormView открытой формы («Форма», «Реквизиты»,
+    /// «Команды», «Модуль») — для smoke-снимков.
+    bool showOpenFormTab(const QString& tabName);
     /// Табличная часть выводится на форму внешнего объекта таблицей с
     /// колонками (ADR-0238).  Из дерева форма выбирается диалогом, если её
     /// несколько; запись идёт тем же `addExternalFormTable`, что и в CLI.
@@ -729,6 +755,68 @@ private:
                                     const QString& itemName, QString* error);
     bool moveFormItemInDatabase(const QString& objectName, const QString& formName,
                                 const QString& itemName, int offset, QString* error);
+    /// Внешняя управляемая форма (.epf/.erf): те же DTO, что у формы из базы,
+    /// но запись идёт в контейнер внешними функциями external_object.h.
+    bool updateFormItemInExternal(const QString& formName, const v8::form::Item& item,
+                                  bool eventsChanged, QString* error);
+    bool updateFormSettingsInExternal(const QString& formName, const v8::form::Form& form,
+                                      bool headerChanged, bool eventsChanged,
+                                      QString* error);
+    bool writeGroupToFormInExternal(const QString& formName, const QString& name,
+                                    const QString& title, int orientation, int behavior,
+                                    int representation, int showTitle, int collapsed,
+                                    QString* error);
+    void addGroupToFormInExternal(const QString& formName);
+    bool writeButtonToFormInExternal(const QString& formName, const QString& name,
+                                     const QString& title, const QString& command,
+                                     const QString& action, const QString& container,
+                                     QString* error);
+    bool writeDecorationToFormInExternal(const QString& formName, const QString& name,
+                                         const QString& title, const QString& container,
+                                         QString* error);
+    bool writePagesToFormInExternal(const QString& formName, const QString& name,
+                                    const QString& title, const QString& container,
+                                    QString* error);
+    bool writePageToFormInExternal(const QString& formName, const QString& pages,
+                                   const QString& name, const QString& title, QString* error);
+    bool removeFormItemFromExternal(const QString& formName, const QString& itemName,
+                                    QString* error);
+    bool moveFormItemFromExternal(const QString& formName, const QString& itemName,
+                                  int offset, QString* error);
+    bool writeFieldToFormInExternal(const QString& formName, const QString& fieldName,
+                                    const QString& attribute, const QString& title,
+                                    const QString& groupName, QString* error);
+    bool writeFieldToGroupInExternal(const QString& formName, const QString& field,
+                                     const QString& group, QString* error);
+    bool writeFieldOutOfGroupInExternal(const QString& formName, const QString& field,
+                                        const QString& group, QString* error);
+    bool writeFieldOrderInExternal(const QString& formName, const QString& group,
+                                   const QString& field, bool up, QString* error);
+    /// Открытая вкладка FormView внешней формы по имени формы в составе
+    /// внешнего объекта (nullptr, если форма не открыта).
+    FormView* openExternalFormView(const QString& formName) const;
+    /// UUID формы внешнего объекта по её имени в текущей конфигурации.
+    std::u16string externalFormUuid(const QString& formName) const;
+    /// Сохраняет несохранённый текст модуля открытой внешней формы перед
+    /// правкой, которая перечитает форму (иначе правки модуля потерялись бы).
+    bool flushOpenFormModuleBeforeWrite(const QString& formName, QString* error);
+    /// Общая запись команды внешней формы (диалог и `--form-command-set`).
+    bool applyExternalFormCommandUpdate(const QString& formName, const QString& commandName,
+                                        const QString& newName, const QString& synonym,
+                                        const QString& action, QString* error);
+    bool writeExternalFormCommandUpdate(const QString& formName, const QString& commandName,
+                                        const std::optional<std::u16string>& newName,
+                                        const std::optional<std::u16string>& synonym,
+                                        const std::optional<std::u16string>& action,
+                                        std::u16string formUuid, QString* error);
+    /// Закрытие вкладки с несохранённым модулем внешней формы: спросить,
+    /// сохранять ли его.  false — пользователь отменил закрытие.
+    bool maybeCloseFormView(FormView* view);
+    bool confirmDiscardOpenFormModules();
+    /// Читает разобранную форму внешнего объекта (для диалогов команд и
+    /// проверки ссылок на команды).
+    bool readExternalFormForEdit(const QString& formName, v8::form::Form* form,
+                                 std::u16string* formUuid, QString* error);
     /// Перечитывает открытую вкладку формы после правки в базе: FormView
     /// держит разобранную модель, а не ссылку на базу.
     void refreshOpenFormView(const std::u16string& formUuid, const QString& formName,

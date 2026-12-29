@@ -414,15 +414,20 @@ void printUsage() {
     printLine(u"                                                или отчёт (--synonym, --comment)");
     printLine(u"  v8tool ext set <файл> [--name имя] [--synonym текст] [--comment текст]");
     printLine(u"  v8tool ext attr add|set|remove <файл> <имя>  реквизиты объекта");
-    printLine(u"                                                (--type string|number|date|boolean, "
-              u"--length, --digits, --fraction)");
+    printLine(u"                                                (--type string|number|date|boolean|"
+              u"reference,");
+    printLine(u"                                                --length, --digits, --fraction, "
+              u"--ref-guid <GUID>)");
     printLine(u"  v8tool ext tab add|set|remove <файл> <имя>  табличные части");
     printLine(u"  v8tool ext tab-attr add|set|remove <файл> <табличная часть> <имя>");
+    printLine(u"                                                тип и --ref-guid — как у attr");
     printLine(u"  v8tool ext form add|set|remove <файл> <имя>  управляемые формы "
               u"(--synonym, --comment)");
-    printLine(u"  v8tool ext form-attr add <файл> <форма> <имя>  реквизит управляемой формы");
-    printLine(u"                                                (--type string|number|date|boolean, "
-              u"--length, --digits, --fraction)");
+    printLine(u"  v8tool ext form-attr add|set|remove|list <файл> <форма> [<имя>]");
+    printLine(u"                                                реквизиты управляемой формы "
+              u"(--type, --length, --digits,");
+    printLine(u"                                                --fraction, --ref-guid; list — "
+              u"список реквизитов)");
     printLine(u"  v8tool ext form-field add <файл> <форма> <реквизит>  поле ввода на форме");
     printLine(u"                                                (--name <поле>, "
               u"--title <заголовок>, --source form|object|column, --tabular <ТЧ>)");
@@ -430,8 +435,34 @@ void printUsage() {
               u"форме");
     printLine(u"                                                (--name <таблица>, "
               u"--title <заголовок>, --no-line-number)");
+    printLine(u"  v8tool ext form set-item <файл> <форма> <элемент>  свойства элемента формы");
+    printLine(u"                                                (--title, --tooltip, --visible, "
+              u"--enabled, --read-only,");
+    printLine(u"                                                --font, --title-font, --event "
+              u"Имя=Процедура, --remove-event,");
+    printLine(u"                                                --clear-events, --no-handlers; "
+              u"остальные свойства — как у");
+    printLine(u"                                                form set-item-db)");
+    printLine(u"  v8tool ext form set-group <файл> <форма> <группа> [<новое имя>] "
+              u"[--title текст]");
+    printLine(u"  v8tool ext form set-events|set-header <файл> <форма> …");
+    printLine(u"                                                события и заголовок формы — "
+              u"как у form *-db");
+    printLine(u"  v8tool ext form add-group|add-button|add-decoration|add-pages|add-page "
+              u"<файл> <форма> …");
+    printLine(u"                                                свойства и контейнеры — как у "
+              u"form *-db");
+    printLine(u"  v8tool ext form remove-item|move-item|move-field-to-group|");
+    printLine(u"    move-field-out-of-group|move-field-in-group <файл> <форма> …");
+    printLine(u"                                                состав, порядок и вложенность "
+              u"элементов");
+    printLine(u"  v8tool ext form command list|set|remove <файл> <форма> [<команда>]");
+    printLine(u"                                                команды формы (--new-name, "
+              u"--synonym, --action, --no-handlers)");
+    printLine(u"  v8tool ext form-module get|set <файл> <форма> [<файл.bsl>] [--out <файл>]");
+    printLine(u"                                                модуль управляемой формы");
     printLine(u"  v8tool ext template add|set|remove <файл> <имя>  макеты объекта "
-              u"(--type, --file <тело>)");
+              u"(--type spreadsheet|text|dcs|html|active|graphic|binary, --file <тело>)");
     printLine(u"  v8tool ext module get|set <файл> [<файл.bsl>]  модуль объекта "
               u"(--out <файл> для get)");
     printLine(u"  v8tool mxl <файл.mxl>                       сводка отдельного табличного "
@@ -13603,6 +13634,10 @@ bool parseExternalValueKind(const std::string& text,
         *kind = v8::metadata::cf::ExternalValueKind::Boolean;
         return true;
     }
+    if (name == "reference" || name == "ref" || name == "ссылка") {
+        *kind = v8::metadata::cf::ExternalValueKind::Reference;
+        return true;
+    }
     return false;
 }
 
@@ -13615,9 +13650,26 @@ bool parseExternalUint32(const std::string& text, std::uint32_t* value) {
     return true;
 }
 
+/// GUID-ы типов ссылочного реквизита в выводе CLI: «Ссылка (guid, guid)».
+std::u16string externalReferenceSuffix(const std::vector<std::u16string>& referenceTypes) {
+    if (referenceTypes.empty()) {
+        return {};
+    }
+    std::u16string suffix = u" (";
+    for (std::size_t i = 0; i < referenceTypes.size(); ++i) {
+        if (i != 0) {
+            suffix += u", ";
+        }
+        suffix += referenceTypes[i];
+    }
+    suffix += u")";
+    return suffix;
+}
+
 void printExternalAttribute(const v8::metadata::cf::ExternalAttributeInfo& attribute,
                             const std::u16string& indent) {
-    std::u16string line = indent + attribute.name + u" — " + attribute.typeText;
+    std::u16string line = indent + attribute.name + u" — " + attribute.typeText +
+                          externalReferenceSuffix(attribute.referenceTypes);
     if (!attribute.synonym.empty() && attribute.synonym != attribute.name) {
         line += u" («" + attribute.synonym + u"»)";
     }
@@ -13625,6 +13677,17 @@ void printExternalAttribute(const v8::metadata::cf::ExternalAttributeInfo& attri
         line += u" # " + attribute.comment;
     }
     line += u"  [" + attribute.uuid + u"]";
+    printLine(line);
+}
+
+void printExternalFormAttribute(const v8::metadata::cf::ExternalFormAttributeInfo& attribute,
+                                const std::u16string& indent) {
+    std::u16string line = indent + attribute.name + u" — " + attribute.typeText +
+                          externalReferenceSuffix(attribute.referenceTypes);
+    if (!attribute.synonym.empty() && attribute.synonym != attribute.name) {
+        line += u" («" + attribute.synonym + u"»)";
+    }
+    line += u" [id " + u16Number(attribute.id) + u"]";
     printLine(line);
 }
 
@@ -13667,16 +13730,101 @@ struct ExternalFieldOptions {
     std::optional<std::uint32_t> length;
     std::optional<std::uint32_t> digits;
     std::optional<std::uint32_t> fraction;
+    /// GUID-ы типов ссылочного реквизита (`--ref-guid`).
+    std::vector<std::u16string> referenceTypes;
+    bool referenceTypesGiven = false;
     bool any() const {
         return newName.has_value() || synonym.has_value() || comment.has_value() ||
                kind.has_value() || length.has_value() || digits.has_value() ||
-               fraction.has_value();
+               fraction.has_value() || referenceTypesGiven;
     }
     bool anyType() const {
         return kind.has_value() || length.has_value() || digits.has_value() ||
-               fraction.has_value();
+               fraction.has_value() || referenceTypesGiven;
     }
 };
+
+/// `--ref-guid GUID[,GUID…]` (повторяемый; `--ref` — синоним).  Каждый GUID
+/// проверяется и приводится к нижнему регистру: составные типы ссылок 1C
+/// задаёт несколькими GUID-ами, а без конфигурации CLI взять их неоткуда.
+bool parseExternalReferenceOption(const std::vector<std::string>& args, std::size_t& i,
+                                  ExternalFieldOptions* options, bool* matched, bool* ok) {
+    *matched = false;
+    std::string value;
+    bool hit = false;
+    bool guids = takeExternalOption(args, i, "--ref-guid", &value, &hit);
+    if (!guids && hit) {
+        printError(u"Не указано значение --ref-guid");
+        *matched = true;
+        *ok = false;
+        return true;
+    }
+    if (!guids) {
+        bool refHit = false;
+        guids = takeExternalOption(args, i, "--ref", &value, &refHit);
+        if (!guids && refHit) {
+            printError(u"Не указано значение --ref");
+            *matched = true;
+            *ok = false;
+            return true;
+        }
+    }
+    if (!guids) {
+        return false;
+    }
+    *matched = true;
+    const std::u16string raw = v8::base::fromUtf8(value);
+    std::size_t start = 0;
+    std::size_t added = 0;
+    while (start <= raw.size()) {
+        const std::size_t separator = raw.find_first_of(u",;", start);
+        const std::u16string piece = v8::base::trim(raw.substr(
+            start, separator == std::u16string::npos ? std::u16string::npos
+                                                     : separator - start));
+        if (!piece.empty()) {
+            if (!v8::metadata::cf::isGuidText(piece)) {
+                printError(u"Для --ref-guid ожидается GUID, получено «" + piece + u"»");
+                *ok = false;
+                return true;
+            }
+            options->referenceTypes.push_back(v8::metadata::cf::normalizeGuidText(piece));
+            ++added;
+        }
+        if (separator == std::u16string::npos) {
+            break;
+        }
+        start = separator + 1;
+    }
+    if (added == 0) {
+        printError(u"Для --ref-guid нужен хотя бы один GUID");
+        *ok = false;
+        return true;
+    }
+    options->referenceTypesGiven = true;
+    return true;
+}
+
+/// Согласует --type и --ref-guid: --ref-guid допустим только вместе с
+/// --type reference, а ссылочному реквизиту нужен хотя бы один GUID типа.
+bool validateExternalReferenceOptions(const ExternalFieldOptions& options,
+                                      std::u16string* error) {
+    if (options.referenceTypesGiven) {
+        if (!options.kind.has_value()) {
+            *error = u"Для --ref-guid укажите --type reference (ссылка)";
+            return false;
+        }
+        if (*options.kind != v8::metadata::cf::ExternalValueKind::Reference) {
+            *error = u"Параметр --ref-guid допустим только с типом reference (ссылка)";
+            return false;
+        }
+    }
+    if (options.kind == v8::metadata::cf::ExternalValueKind::Reference &&
+        options.referenceTypes.empty()) {
+        *error = u"Для типа reference (ссылка) нужен хотя бы один --ref-guid <GUID>";
+        return false;
+    }
+    return true;
+}
 
 bool parseExternalFieldOption(const std::vector<std::string>& args, std::size_t& i,
                                ExternalFieldOptions* options, bool* matched, bool* ok) {
@@ -13740,14 +13888,1365 @@ bool parseExternalFieldOption(const std::vector<std::string>& args, std::size_t&
             return true;
         }
     }
+    if (parseExternalReferenceOption(args, i, options, matched, ok)) {
+        return true;
+    }
     return false;
+}
+
+// ---- внешние управляемые формы: общие помощники правки ----
+
+/// Команда формы для `ext form command list`.  Действие (обработчик) в
+/// `v8::form::Command` не читается, поэтому список берётся из узла формы:
+/// запись команды — `{9,{номер,коллекция},"Имя",{…синоним…},…,"Обработчик",…}`.
+struct ExternalFormCommandEntry {
+    std::u16string id;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string action;
+};
+
+/// Текст двоичной записи формы внешнего объекта.  Форма ищется по имени в
+/// составе объекта через `cf`-ридер — тем же путём, что `cf form`.
+bool readExternalFormPayloadText(const std::filesystem::path& path,
+                                 std::u16string_view formName, std::u16string* text,
+                                 std::u16string* error) {
+    std::u16string readerError;
+    const std::unique_ptr<v8::metadata::cf::Reader> reader =
+        v8::metadata::cf::Reader::open(path, &readerError);
+    if (reader == nullptr) {
+        *error = readerError.empty() ? u"Не удалось открыть внешний файл" : readerError;
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = reader->configuration();
+    std::u16string formUuid;
+    for (v8::metadata::cf::Category& category : configuration.categories) {
+        for (v8::metadata::cf::Object& object : category.objects) {
+            if (!object.sectionsLoaded && !reader->loadSections(object)) {
+                continue;
+            }
+            const v8::metadata::cf::Section* forms =
+                object.section(v8::metadata::cf::SectionKind::Forms);
+            if (forms == nullptr) {
+                continue;
+            }
+            for (const v8::metadata::cf::Entry& entry : forms->entries) {
+                if (v8::base::equalsIgnoreCase(entry.name, formName)) {
+                    formUuid = entry.guid;
+                    break;
+                }
+            }
+            if (!formUuid.empty()) {
+                break;
+            }
+        }
+        if (!formUuid.empty()) {
+            break;
+        }
+    }
+    if (formUuid.empty() || formUuid == u"0") {
+        *error = u"Форма «" + std::u16string(formName) + u"» не найдена";
+        return false;
+    }
+    const std::u16string elementName = v8::metadata::cf::referencePayloadName(formUuid);
+    std::vector<std::uint8_t> payload;
+    if (!reader->readElementPayload(elementName, &payload, &readerError)) {
+        *error = readerError.empty()
+                     ? u"У формы «" + std::u16string(formName) + u"» не найден payload"
+                     : readerError;
+        return false;
+    }
+    const std::optional<std::u16string> decoded = v8::metadata::cf::decodeText(payload);
+    if (!decoded.has_value()) {
+        *error = u"Не удалось определить кодировку записи формы «" +
+                 std::u16string(formName) + u"»";
+        return false;
+    }
+    *text = *decoded;
+    return true;
+}
+
+bool readExternalFormCommands(const std::filesystem::path& path, std::u16string_view formName,
+                              std::vector<ExternalFormCommandEntry>* result,
+                              std::u16string* error) {
+    std::u16string text;
+    if (!readExternalFormPayloadText(path, formName, &text, error)) {
+        return false;
+    }
+    v8::metadata::cf::TextNode root;
+    v8::metadata::cf::TextError parseError;
+    if (!v8::metadata::cf::parseText(text, root, &parseError)) {
+        *error = u"Запись формы не разобрана: " + parseError.toString();
+        return false;
+    }
+    const v8::metadata::cf::TextNode* commands = root.child(5);
+    if (commands == nullptr || !commands->isList()) {
+        *error = u"В форме нет раздела команд";
+        return false;
+    }
+    result->clear();
+    for (std::size_t i = 2; i < commands->children.size(); ++i) {
+        const v8::metadata::cf::TextNode& node = commands->children[i];
+        if (!node.isList() || node.children.size() < 3) {
+            continue;
+        }
+        ExternalFormCommandEntry entry;
+        if (node.children[1].isList() && !node.children[1].children.empty()) {
+            entry.id = node.children[1].children[0].scalar();
+        }
+        entry.name = node.children[2].scalar();
+        if (node.children.size() > 3 && node.children[3].isList()) {
+            for (const v8::metadata::cf::TextNode& part : node.children[3].children) {
+                if (part.isList() && part.children.size() >= 2 &&
+                    part.children[0].scalar() == u"ru") {
+                    entry.synonym = part.children[1].scalar();
+                }
+            }
+        }
+        if (node.children.size() > 8) {
+            entry.action = node.children[8].scalar();
+        }
+        if (!entry.name.empty()) {
+            result->push_back(std::move(entry));
+        }
+    }
+    return true;
+}
+
+/// Итог правки формы внешнего объекта: строка о выполненном действии, UUID
+/// формы и дописанные заготовки обработчиков.
+void printExternalFormResult(const v8::metadata::FormWriteResult& result,
+                             std::u16string_view message) {
+    printLine(message);
+    if (!result.uuid.empty()) {
+        printField(u"UUID формы:", result.uuid);
+    }
+    printHandlersCreated(result.handlersCreated);
+}
+
+/// Свойства элемента формы из общей таблицы параметров группы: та же
+/// раскладка, что у `form set-item-db` (замеры ADR-0184…ADR-0190).
+void applyExternalGroupPropertiesToItem(const GroupCliProperties& groupProps,
+                                        v8::metadata::FormItemUpdate* draft) {
+    if (groupProps.orientation >= 0) {
+        draft->updateOrientation = true;
+        draft->orientation = groupProps.orientation;
+    }
+    if (groupProps.behavior >= 0) {
+        draft->updateBehavior = true;
+        draft->behavior = groupProps.behavior;
+    }
+    if (groupProps.representation >= 0) {
+        draft->updateRepresentation = true;
+        draft->representation = groupProps.representation;
+    }
+    if (groupProps.showTitle >= 0) {
+        draft->updateShowTitle = true;
+        draft->showTitle = groupProps.showTitle != 0;
+    }
+    if (groupProps.collapsed >= 0) {
+        draft->updateCollapsed = true;
+        draft->collapsed = groupProps.collapsed != 0;
+    }
+    if (groupProps.horizontalSpacing >= 0) {
+        draft->updateHorizontalSpacing = true;
+        draft->horizontalSpacing = groupProps.horizontalSpacing;
+    }
+    if (groupProps.verticalSpacing >= 0) {
+        draft->updateVerticalSpacing = true;
+        draft->verticalSpacing = groupProps.verticalSpacing;
+    }
+    if (groupProps.horizontalAlign >= 0) {
+        draft->updateHorizontalAlign = true;
+        draft->horizontalAlign = groupProps.horizontalAlign;
+    }
+    if (groupProps.verticalAlign >= 0) {
+        draft->updateVerticalAlign = true;
+        draft->verticalAlign = groupProps.verticalAlign;
+    }
+    if (groupProps.groupHorizontalAlign >= 0) {
+        draft->updateGroupHorizontalAlign = true;
+        draft->groupHorizontalAlign = groupProps.groupHorizontalAlign;
+    }
+    if (groupProps.groupVerticalAlign >= 0) {
+        draft->updateGroupVerticalAlign = true;
+        draft->groupVerticalAlign = groupProps.groupVerticalAlign;
+    }
+    if (groupProps.throughAlign >= 0) {
+        draft->updateThroughAlign = true;
+        draft->throughAlign = groupProps.throughAlign;
+    }
+    if (groupProps.showLeftMargin >= 0) {
+        draft->updateShowLeftMargin = true;
+        draft->showLeftMargin = groupProps.showLeftMargin != 0;
+    }
+    if (groupProps.childItemsWidth >= 0) {
+        draft->updateChildItemsWidth = true;
+        draft->childItemsWidth = groupProps.childItemsWidth;
+    }
+    if (groupProps.childrenAlign >= 0) {
+        draft->updateChildrenAlign = true;
+        draft->childrenAlign = groupProps.childrenAlign;
+    }
+    if (groupProps.controlRepresentation >= 0) {
+        draft->updateControlRepresentation = true;
+        draft->controlRepresentation = groupProps.controlRepresentation;
+    }
+    if (groupProps.horizontalStretch >= 0 || groupProps.verticalStretch >= 0) {
+        draft->updateStretch = true;
+        if (groupProps.horizontalStretch >= 0) {
+            draft->horizontalStretch = groupProps.horizontalStretch;
+        }
+        if (groupProps.verticalStretch >= 0) {
+            draft->verticalStretch = groupProps.verticalStretch;
+        }
+    }
+    if (groupProps.toolTipRepresentation >= 0) {
+        draft->updateToolTipRepresentation = true;
+        draft->toolTipRepresentation = groupProps.toolTipRepresentation;
+    }
+    if (groupProps.enabled >= 0) {
+        draft->updateEnabled = true;
+        draft->enabled = groupProps.enabled != 0;
+    }
+    if (groupProps.readOnly >= 0) {
+        draft->updateReadOnly = true;
+        draft->readOnly = groupProps.readOnly != 0;
+    }
+    if (groupProps.visible >= 0) {
+        draft->updateVisible = true;
+        draft->visible = groupProps.visible != 0;
+    }
+    if (groupProps.width >= 0) {
+        draft->updateWidth = true;
+        draft->width = groupProps.width;
+    }
+    if (groupProps.height >= 0) {
+        draft->updateHeight = true;
+        draft->height = groupProps.height;
+    }
+    if (groupProps.writeBackColor) {
+        draft->updateBackColor = true;
+        draft->backColor = groupProps.backColor;
+    }
+    if (groupProps.writeTitleTextColor) {
+        draft->updateTitleTextColor = true;
+        draft->titleTextColor = groupProps.titleTextColor;
+    }
+    if (groupProps.writeCollapsedTitle) {
+        draft->updateCollapsedTitle = true;
+        draft->collapsedTitle = groupProps.collapsedTitle;
+    }
+    if (groupProps.titleFont.write) {
+        draft->titleFont = groupProps.titleFont;
+    }
+    if (groupProps.writeShortcut) {
+        draft->updateShortcut = true;
+        draft->shortcut = groupProps.shortcut;
+    }
+    if (groupProps.writeFormat) {
+        draft->updateFormat = true;
+        draft->format = groupProps.format;
+    }
+    if (groupProps.currentRowUse >= 0) {
+        draft->updateCurrentRowUse = true;
+        draft->currentRowUse = groupProps.currentRowUse;
+    }
+    if (groupProps.pagesRepresentation >= 0) {
+        draft->updatePagesRepresentation = true;
+        draft->pagesRepresentation = groupProps.pagesRepresentation;
+    }
+    if (groupProps.buttonGroupRepresentation >= 0) {
+        draft->updateButtonGroupRepresentation = true;
+        draft->buttonGroupRepresentation = groupProps.buttonGroupRepresentation;
+    }
+    if (groupProps.writeCommandSource) {
+        draft->updateCommandSource = true;
+        draft->commandSource = groupProps.commandSource;
+    }
+    if (groupProps.writeTitleDataPath) {
+        draft->updateTitleDataPath = true;
+        draft->titleDataPath = groupProps.titleDataPath;
+    }
+}
+
+/// Свойства новой группы: та же раскладка, что у `form add-group-db`.
+void applyExternalGroupPropertiesToDraft(const GroupCliProperties& groupProps,
+                                         v8::metadata::FormGroupDraft* draft) {
+    if (groupProps.orientation >= 0) {
+        draft->orientation = groupProps.orientation;
+    }
+    draft->behavior = groupProps.behavior;
+    draft->representation = groupProps.representation;
+    draft->showTitle = groupProps.showTitle;
+    draft->collapsed = groupProps.collapsed;
+    draft->horizontalSpacing = groupProps.horizontalSpacing;
+    draft->verticalSpacing = groupProps.verticalSpacing;
+    draft->horizontalAlign = groupProps.horizontalAlign;
+    draft->verticalAlign = groupProps.verticalAlign;
+    draft->groupHorizontalAlign = groupProps.groupHorizontalAlign;
+    draft->groupVerticalAlign = groupProps.groupVerticalAlign;
+    draft->throughAlign = groupProps.throughAlign;
+    draft->showLeftMargin = groupProps.showLeftMargin;
+    draft->childItemsWidth = groupProps.childItemsWidth;
+    draft->childrenAlign = groupProps.childrenAlign;
+    draft->controlRepresentation = groupProps.controlRepresentation;
+    draft->horizontalStretch = groupProps.horizontalStretch;
+    draft->verticalStretch = groupProps.verticalStretch;
+    draft->width = groupProps.width;
+    draft->height = groupProps.height;
+    draft->toolTipRepresentation = groupProps.toolTipRepresentation;
+    draft->enabled = groupProps.enabled;
+    draft->readOnly = groupProps.readOnly;
+    draft->writeBackColor = groupProps.writeBackColor;
+    draft->backColor = groupProps.backColor;
+    draft->writeTitleTextColor = groupProps.writeTitleTextColor;
+    draft->titleTextColor = groupProps.titleTextColor;
+    draft->writeCollapsedTitle = groupProps.writeCollapsedTitle;
+    draft->collapsedTitle = groupProps.collapsedTitle;
+    draft->titleFont = groupProps.titleFont;
+    draft->writeShortcut = groupProps.writeShortcut;
+    draft->shortcut = groupProps.shortcut;
+    draft->writeFormat = groupProps.writeFormat;
+    draft->format = groupProps.format;
+    draft->currentRowUse = groupProps.currentRowUse;
+    draft->writeTitleDataPath = groupProps.writeTitleDataPath;
+    draft->titleDataPath = groupProps.titleDataPath;
+}
+
+/// Параметры `ext form set-item`: те же, что у `form set-item-db`, кроме
+/// `--apply` — внешний файл сохраняется сразу.  При ошибке печатает сообщение.
+bool parseExternalFormItemOptions(const std::vector<std::string>& args, std::size_t start,
+                                  v8::metadata::FormItemUpdate* draft) {
+    const auto parseBool = [](const std::string& value, bool* out) {
+        if (value == "true" || value == "1") {
+            *out = true;
+            return true;
+        }
+        if (value == "false" || value == "0") {
+            *out = false;
+            return true;
+        }
+        return false;
+    };
+    const auto parseInt = [](const std::string& value, int* out) {
+        try {
+            *out = std::stoi(value);
+            return true;
+        } catch (...) {
+            return false;
+        }
+    };
+    GroupCliProperties groupProps;
+    std::u16string optionError;
+    for (std::size_t i = start; i < args.size(); ++i) {
+        const std::string& option = args[i];
+        if (option == "--apply") {
+            printError(u"Параметр --apply внешнему файлу не нужен: изменения сохраняются сразу");
+            return false;
+        }
+        if (option == "--clear-events") {
+            draft->events.clear = true;
+            continue;
+        }
+        if (option == "--no-handlers") {
+            // Заготовки процедур в модуль формы не дописываются (ADR-0193).
+            draft->createHandlers = false;
+            continue;
+        }
+        if (i + 1 >= args.size()) {
+            printError(u"Не хватает значения для " + v8::base::fromUtf8(option));
+            return false;
+        }
+        const std::string value = args[++i];
+        if (option == "--event") {
+            // `--event Имя=Процедура`: ставит или заменяет обработчик события
+            // элемента в двоичной форме (замер ADR-0192).
+            const std::size_t separator = value.find('=');
+            if (separator == std::string::npos || separator == 0 ||
+                separator + 1 >= value.size()) {
+                printError(u"Для --event ожидается Имя=Процедура, например "
+                           u"OnChange=НаименованиеПриИзменении");
+                return false;
+            }
+            v8::metadata::FormEventBinding binding;
+            binding.name = v8::base::trim(v8::base::fromUtf8(value.substr(0, separator)));
+            binding.handler =
+                v8::base::trim(v8::base::fromUtf8(value.substr(separator + 1)));
+            if (binding.name.empty() || binding.handler.empty()) {
+                printError(u"Для --event ожидается Имя=Процедура");
+                return false;
+            }
+            draft->events.set.push_back(std::move(binding));
+            continue;
+        }
+        if (option == "--remove-event") {
+            draft->events.remove.push_back(v8::base::trim(v8::base::fromUtf8(value)));
+            continue;
+        }
+        if (option == "--title") {
+            draft->title = v8::base::fromUtf8(value);
+            draft->updateTitle = true;
+        } else if (option == "--tooltip") {
+            draft->tooltip = v8::base::fromUtf8(value);
+            draft->updateTooltip = true;
+        } else if (option == "--multi-line") {
+            if (!parseBool(value, &draft->multiLine)) {
+                printError(u"Для --multi-line ожидается true или false");
+                return false;
+            }
+            draft->updateMultiLine = true;
+        } else if (option == "--title-location") {
+            if (!parseInt(value, &draft->titleLocation)) {
+                printError(u"Для --title-location ожидается число 0..5");
+                return false;
+            }
+            draft->updateTitleLocation = true;
+        } else if (option == "--font") {
+            // Шрифт элемента: у поля ввода, кнопки и надписи (ADR-0187).
+            std::u16string fontError;
+            if (!parseFontOption(value, &draft->font, &fontError, "--font")) {
+                printError(fontError);
+                return false;
+            }
+        } else {
+            // Остальные свойства — общая таблица группы (ADR-0185).
+            const GroupOptionResult parsed =
+                parseGroupCliOption(option, value, &groupProps, &optionError);
+            if (parsed == GroupOptionResult::Failed) {
+                printError(optionError);
+                return false;
+            }
+            if (parsed == GroupOptionResult::Unknown) {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(option));
+                return false;
+            }
+        }
+    }
+    applyExternalGroupPropertiesToItem(groupProps, draft);
+    return true;
+}
+
+/// Параметры `ext form set-events`: как у `form set-events-db`, без `--apply`.
+/// `changed` сообщает, задано ли хоть одно изменение событий.
+bool parseExternalFormEventsOptions(const std::vector<std::string>& args, std::size_t start,
+                                    v8::metadata::FormEventsUpdate* draft, bool* changed) {
+    if (changed != nullptr) {
+        *changed = false;
+    }
+    for (std::size_t i = start; i < args.size(); ++i) {
+        const std::string& option = args[i];
+        if (option == "--apply") {
+            printError(u"Параметр --apply внешнему файлу не нужен: изменения сохраняются сразу");
+            return false;
+        }
+        if (option == "--no-handlers") {
+            draft->createHandlers = false;
+            continue;
+        }
+        if (option == "--clear-events") {
+            draft->events.clear = true;
+            if (changed != nullptr) {
+                *changed = true;
+            }
+            continue;
+        }
+        if (i + 1 >= args.size()) {
+            printError(u"Не хватает значения для " + v8::base::fromUtf8(option));
+            return false;
+        }
+        const std::string value = args[++i];
+        if (option == "--event") {
+            const std::size_t separator = value.find('=');
+            if (separator == std::string::npos || separator == 0 ||
+                separator + 1 >= value.size()) {
+                printError(u"Для --event ожидается Имя=Процедура, например "
+                           u"OnCreateAtServer=ПриСозданииНаСервере");
+                return false;
+            }
+            v8::metadata::FormEventBinding binding;
+            binding.name = v8::base::trim(v8::base::fromUtf8(value.substr(0, separator)));
+            binding.handler =
+                v8::base::trim(v8::base::fromUtf8(value.substr(separator + 1)));
+            if (binding.name.empty() || binding.handler.empty()) {
+                printError(u"Для --event ожидается Имя=Процедура");
+                return false;
+            }
+            draft->events.set.push_back(std::move(binding));
+            if (changed != nullptr) {
+                *changed = true;
+            }
+            continue;
+        }
+        if (option == "--remove-event") {
+            draft->events.remove.push_back(v8::base::trim(v8::base::fromUtf8(value)));
+            if (changed != nullptr) {
+                *changed = true;
+            }
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(option));
+        return false;
+    }
+    return true;
+}
+
+/// Параметры `ext form set-header`: как у `form set-header-db`, без `--apply`.
+bool parseExternalFormHeaderOptions(const std::vector<std::string>& args, std::size_t start,
+                                    v8::metadata::FormHeaderUpdate* draft) {
+    bool changed = false;
+    const auto parseSwitch = [](const std::string& value, bool* out) {
+        if (value == "true" || value == "1") {
+            *out = true;
+            return true;
+        }
+        if (value == "false" || value == "0") {
+            *out = false;
+            return true;
+        }
+        return false;
+    };
+    for (std::size_t i = start; i < args.size(); ++i) {
+        const std::string& option = args[i];
+        if (option == "--apply") {
+            printError(u"Параметр --apply внешнему файлу не нужен: изменения сохраняются сразу");
+            return false;
+        }
+        if (i + 1 >= args.size()) {
+            printError(u"Не хватает значения для " + v8::base::fromUtf8(option));
+            return false;
+        }
+        const std::string value = args[++i];
+        if (option == "--title") {
+            draft->updateTitle = true;
+            draft->title = v8::base::fromUtf8(value);
+            changed = true;
+            continue;
+        }
+        if (option == "--auto-title") {
+            bool flag = true;
+            if (!parseSwitch(value, &flag)) {
+                printError(u"Для --auto-title ожидается true или false");
+                return false;
+            }
+            draft->updateAutoTitle = true;
+            draft->autoTitle = flag;
+            changed = true;
+            continue;
+        }
+        if (option == "--command-bar") {
+            int code = 1;
+            if (value == "none") {
+                code = 0;
+            } else if (value == "auto") {
+                code = 1;
+            } else if (value == "top") {
+                code = 2;
+            } else if (value == "bottom") {
+                code = 3;
+            } else {
+                printError(u"Для --command-bar ожидается none, auto, top или bottom");
+                return false;
+            }
+            draft->updateCommandBarLocation = true;
+            draft->commandBarLocation = code;
+            changed = true;
+            continue;
+        }
+        if (option == "--vertical-scroll") {
+            int code = 0;
+            if (value == "auto") {
+                code = 0;
+            } else if (value == "use") {
+                code = 1;
+            } else if (value == "use-if-necessary") {
+                code = 2;
+            } else if (value == "use-without-stretch") {
+                code = 3;
+            } else {
+                printError(u"Для --vertical-scroll ожидается auto, use, "
+                           u"use-if-necessary или use-without-stretch");
+                return false;
+            }
+            draft->updateVerticalScroll = true;
+            draft->verticalScroll = code;
+            changed = true;
+            continue;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(option));
+        return false;
+    }
+    if (!changed) {
+        printError(u"Не указаны изменения заголовка формы: нужен --title, "
+                   u"--auto-title, --command-bar или --vertical-scroll");
+        return false;
+    }
+    return true;
+}
+
+/// `ext form command list|set|remove`: команды управляемой формы внешнего
+/// объекта.  Ссылки кнопок на команду хранят её номер, поэтому переименование
+/// команды и смена обработчика кнопку не ломают; занятую кнопкой команду
+/// удалить нельзя (проверяет библиотека).
+int runExternalFormCommand(const std::vector<std::string>& args) {
+    if (args.size() < 7) {
+        printError(u"Использование: v8tool ext form command list|set|remove <файл> <форма> "
+                   u"[<команда>] [--new-name имя] [--synonym текст] "
+                   u"[--action обработчик] [--no-handlers]");
+        return 2;
+    }
+    const std::string& operation = args[4];
+    const std::filesystem::path path(v8::base::fromUtf8(args[5]));
+    const std::u16string form = v8::base::fromUtf8(args[6]);
+    std::u16string error;
+    if (operation == "list") {
+        if (args.size() != 7) {
+            printError(u"Использование: v8tool ext form command list <файл> <форма>");
+            return 2;
+        }
+        std::vector<ExternalFormCommandEntry> commands;
+        if (!readExternalFormCommands(path, form, &commands, &error)) {
+            printError(error);
+            return 1;
+        }
+        if (commands.empty()) {
+            printLine(u"У формы «" + form + u"» нет команд");
+            return 0;
+        }
+        printLine(u"Команды формы «" + form + u"»: " +
+                  u16Number(static_cast<std::uint32_t>(commands.size())));
+        for (const ExternalFormCommandEntry& command : commands) {
+            std::u16string line = u"  " + command.name;
+            if (!command.synonym.empty() && command.synonym != command.name) {
+                line += u" («" + command.synonym + u"»)";
+            }
+            if (!command.id.empty()) {
+                line += u" [id " + command.id + u"]";
+            }
+            line += u" → действие: " + (command.action.empty()
+                                             ? std::u16string(u"(не задано)")
+                                             : command.action);
+            printLine(line);
+        }
+        return 0;
+    }
+    if (args.size() < 8) {
+        printError(u"Использование: v8tool ext form command set|remove <файл> <форма> "
+                   u"<команда> [--new-name имя] [--synonym текст] "
+                   u"[--action обработчик] [--no-handlers]");
+        return 2;
+    }
+    const std::u16string name = v8::base::fromUtf8(args[7]);
+    if (operation == "remove") {
+        if (args.size() != 8) {
+            printError(u"Использование: v8tool ext form command remove <файл> <форма> "
+                       u"<команда>");
+            return 2;
+        }
+        if (!v8::metadata::cf::removeExternalFormCommand(path, form, name, &error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Команда формы удалена: " + name);
+        return 0;
+    }
+    if (operation != "set") {
+        printError(u"Неизвестная операция команды формы: " + v8::base::fromUtf8(operation));
+        return 2;
+    }
+    v8::metadata::cf::ExternalFormCommandUpdate update;
+    update.form = form;
+    update.name = name;
+    for (std::size_t i = 8; i < args.size(); ++i) {
+        std::string value;
+        bool matched = false;
+        if (args[i] == "--no-handlers") {
+            update.createHandlers = false;
+            continue;
+        }
+        if (args[i] == "--apply") {
+            printError(u"Параметр --apply внешнему файлу не нужен: изменения сохраняются сразу");
+            return 2;
+        }
+        if (takeExternalOption(args, i, "--new-name", &value, &matched)) {
+            update.newName = v8::base::fromUtf8(value);
+            continue;
+        }
+        if (matched) {
+            printError(u"Не указано значение --new-name");
+            return 2;
+        }
+        if (takeExternalOption(args, i, "--synonym", &value, &matched)) {
+            update.synonym = v8::base::fromUtf8(value);
+            continue;
+        }
+        if (matched) {
+            printError(u"Не указано значение --synonym");
+            return 2;
+        }
+        if (takeExternalOption(args, i, "--action", &value, &matched)) {
+            update.action = v8::base::fromUtf8(value);
+            continue;
+        }
+        if (matched) {
+            printError(u"Не указано значение --action");
+            return 2;
+        }
+        printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+        return 2;
+    }
+    if (!update.newName.has_value() && !update.synonym.has_value() &&
+        !update.action.has_value()) {
+        printError(u"Не указано, что менять у команды: --new-name, --synonym или --action");
+        return 2;
+    }
+    if (!v8::metadata::cf::updateExternalFormCommand(path, update, &error)) {
+        printError(error);
+        return 1;
+    }
+    printLine(u"Команда формы сохранена: " + update.newName.value_or(name));
+    if (update.synonym.has_value()) {
+        printField(u"Синоним:", update.synonym->empty() ? std::u16string(u"(снят)")
+                                                        : *update.synonym);
+    }
+    if (update.action.has_value()) {
+        printField(u"Обработчик:", update.action->empty() ? std::u16string(u"(снят)")
+                                                         : *update.action);
+    }
+    return 0;
+}
+
+/// Правка состава, порядка и свойств элементов внешней управляемой формы:
+/// `ext form set-item|set-group|set-events|set-header|add-group|add-button|
+/// add-decoration|add-pages|add-page|remove-item|move-item|move-field-to-group|
+/// move-field-out-of-group|move-field-in-group`.  Параметры повторяют
+/// `form *-db`, но `--apply` не нужен — внешний файл сохраняется сразу.
+int runExternalFormItemEdit(const std::string& operation,
+                            const std::vector<std::string>& args) {
+    const std::filesystem::path path(v8::base::fromUtf8(args[4]));
+    const std::u16string form = v8::base::fromUtf8(args[5]);
+    std::u16string error;
+
+    if (operation == "set-item") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool ext form set-item <файл> <форма> <элемент> "
+                       u"[--title текст] [--tooltip текст] [--visible true|false] "
+                       u"[--enabled true|false] [--read-only true|false] "
+                       u"[--multi-line true|false] [--show-title true|false] "
+                       u"[--title-location 0..5] [--width N] [--height N] "
+                       u"[--orientation 0..3] [--representation 0..3] [--behavior 0..2] "
+                       u"[--collapsed true|false] [--hspacing 0..5] [--vspacing 0..5] "
+                       u"[--halign 0..3] [--valign 0..3] [--group-halign 0..3] "
+                       u"[--group-valign 0..3] [--through-align 0..2] "
+                       u"[--left-margin true|false] [--child-items-width 0..5] "
+                       u"[--children-align 1,2,3,5,6] [--hstretch true|false|auto] "
+                       u"[--vstretch true|false|auto] [--tooltip-representation 0..3,5..8] "
+                       u"[--back-color #RRGGBB|auto] [--title-text-color #RRGGBB|auto] "
+                       u"[--collapsed-title текст] [--title-font спека] [--font спека] "
+                       u"[--shortcut сочетание] [--format текст] "
+                       u"[--current-row-use Use|DontUse|Auto] [--title-data-path путь] "
+                       u"[--pages-representation None|TabsOnTop|TabsOnBottom] "
+                       u"[--button-group-representation Auto|Compact] "
+                       u"[--command-source None|Form|FormCommandPanelGlobalCommands|"
+                       u"Item.<имя>] [--event Имя=Процедура] [--remove-event Имя] "
+                       u"[--clear-events] [--no-handlers]");
+            return 2;
+        }
+        v8::metadata::FormItemUpdate draft;
+        draft.form = form;
+        draft.name = v8::base::fromUtf8(args[6]);
+        if (!parseExternalFormItemOptions(args, 7, &draft)) {
+            return 2;
+        }
+        v8::metadata::FormWriteResult result;
+        if (!v8::metadata::cf::updateExternalFormItem(path, draft, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        printExternalFormResult(result, u"Элемент формы сохранён: " + draft.name);
+        return 0;
+    }
+    if (operation == "set-group") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool ext form set-group <файл> <форма> <группа> "
+                       u"[<новое имя>] [--new-name имя] [--title текст]");
+            return 2;
+        }
+        v8::metadata::FormGroupUpdate draft;
+        draft.form = form;
+        draft.name = v8::base::fromUtf8(args[6]);
+        draft.newName = draft.name;
+        bool haveName = false;
+        bool haveTitle = false;
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            std::string value;
+            bool matched = false;
+            if (args[i] == "--apply") {
+                printError(u"Параметр --apply внешнему файлу не нужен: изменения "
+                           u"сохраняются сразу");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--new-name", &value, &matched)) {
+                if (haveName) {
+                    printError(u"Новое имя группы указано дважды");
+                    return 2;
+                }
+                draft.newName = v8::base::fromUtf8(value);
+                haveName = true;
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --new-name");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--title", &value, &matched)) {
+                draft.title = v8::base::fromUtf8(value);
+                haveTitle = true;
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --title");
+                return 2;
+            }
+            if (args[i].rfind("--", 0) == 0) {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+            if (haveName) {
+                printError(u"Новое имя группы указано дважды");
+                return 2;
+            }
+            draft.newName = v8::base::fromUtf8(args[i]);
+            haveName = true;
+        }
+        if (!haveName && !haveTitle) {
+            printError(u"Не указано, что менять у группы: новое имя или --title");
+            return 2;
+        }
+        v8::metadata::FormWriteResult result;
+        if (!v8::metadata::cf::updateExternalFormGroup(path, draft, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        printExternalFormResult(result, u"Группа формы сохранена: " + draft.newName);
+        return 0;
+    }
+    if (operation == "set-events") {
+        v8::metadata::FormEventsUpdate draft;
+        draft.form = form;
+        bool changed = false;
+        if (!parseExternalFormEventsOptions(args, 6, &draft, &changed)) {
+            return 2;
+        }
+        if (!changed) {
+            printError(u"Не указаны события: нужен --event, --remove-event или "
+                       u"--clear-events");
+            return 2;
+        }
+        v8::metadata::FormWriteResult result;
+        if (!v8::metadata::cf::updateExternalFormEvents(path, draft, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        printExternalFormResult(result, u"События формы сохранены");
+        return 0;
+    }
+    if (operation == "set-header") {
+        v8::metadata::FormHeaderUpdate draft;
+        draft.form = form;
+        if (!parseExternalFormHeaderOptions(args, 6, &draft)) {
+            return 2;
+        }
+        v8::metadata::FormWriteResult result;
+        if (!v8::metadata::cf::updateExternalFormHeader(path, draft, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        printExternalFormResult(result, u"Заголовок формы сохранён");
+        if (draft.updateTitle) {
+            printField(u"Заголовок:", draft.title.empty() ? std::u16string(u"(снят)")
+                                                          : draft.title);
+        }
+        if (draft.updateAutoTitle) {
+            printField(u"Автозаголовок:", draft.autoTitle ? u"да" : u"нет");
+        }
+        if (draft.updateCommandBarLocation) {
+            printField(u"Командная панель:",
+                       v8::form::commandBarLocationTitle(draft.commandBarLocation));
+        }
+        if (draft.updateVerticalScroll) {
+            printField(u"Прокрутка:", v8::form::scrollPolicyTitle(
+                                          v8::form::scrollPolicyFromCode(draft.verticalScroll)));
+        }
+        return 0;
+    }
+    if (operation == "add-group") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool ext form add-group <файл> <форма> <группа> "
+                       u"[--title текст] [--orientation Vertical|Horizontal|"
+                       u"AlwaysHorizontal|HorizontalIfPossible] "
+                       u"[--behavior Usual|Collapsible|PopUp] "
+                       u"[--representation None|Strong|Weak|Normal] "
+                       u"[--show-title true|false] [--collapsed true|false] "
+                       u"[--hspacing 0..5] [--vspacing 0..5] [--halign 0..3] "
+                       u"[--valign 0..3] [--group-halign 0..3] [--group-valign 0..3] "
+                       u"[--through-align 0..2] [--left-margin true|false] "
+                       u"[--child-items-width 0..5] [--children-align 1,2,3,5,6] "
+                       u"[--hstretch true|false|auto] [--vstretch true|false|auto] "
+                       u"[--enabled true|false] [--read-only true|false] "
+                       u"[--tooltip-representation 0..3,5..8] "
+                       u"[--back-color #RRGGBB|auto] [--title-text-color #RRGGBB|auto] "
+                       u"[--collapsed-title текст] [--title-font спека] "
+                       u"[--shortcut сочетание] [--format текст] "
+                       u"[--current-row-use Use|DontUse|Auto] [--title-data-path путь]");
+            return 2;
+        }
+        v8::metadata::FormGroupDraft draft;
+        draft.form = form;
+        draft.name = v8::base::fromUtf8(args[6]);
+        GroupCliProperties groupProps;
+        std::u16string optionError;
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            if (args[i] == "--apply") {
+                printError(u"Параметр --apply внешнему файлу не нужен: изменения "
+                           u"сохраняются сразу");
+                return 2;
+            }
+            std::string value;
+            bool matched = false;
+            if (takeExternalOption(args, i, "--title", &value, &matched)) {
+                draft.title = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --title");
+                return 2;
+            }
+            if (i + 1 >= args.size()) {
+                printError(u"Не хватает значения для " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+            const std::string option = args[i];
+            const std::string optionValue = args[++i];
+            const GroupOptionResult parsed =
+                parseGroupCliOption(option, optionValue, &groupProps, &optionError);
+            if (parsed == GroupOptionResult::Failed) {
+                printError(optionError);
+                return 2;
+            }
+            if (parsed == GroupOptionResult::Unknown) {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(option));
+                return 2;
+            }
+        }
+        applyExternalGroupPropertiesToDraft(groupProps, &draft);
+        v8::metadata::FormWriteResult result;
+        if (!v8::metadata::cf::addExternalFormGroup(path, draft, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        printExternalFormResult(result, u"Группа добавлена: " + draft.name);
+        return 0;
+    }
+    if (operation == "add-button") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool ext form add-button <файл> <форма> <кнопка> "
+                       u"[--title текст] [--command команда] [--action обработчик] "
+                       u"[--group контейнер] [--no-handlers]");
+            return 2;
+        }
+        v8::metadata::FormButtonDraft draft;
+        draft.form = form;
+        draft.name = v8::base::fromUtf8(args[6]);
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            if (args[i] == "--no-handlers") {
+                draft.createHandlers = false;
+                continue;
+            }
+            if (args[i] == "--apply") {
+                printError(u"Параметр --apply внешнему файлу не нужен: изменения "
+                           u"сохраняются сразу");
+                return 2;
+            }
+            std::string value;
+            bool matched = false;
+            if (takeExternalOption(args, i, "--title", &value, &matched)) {
+                draft.title = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --title");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--command", &value, &matched)) {
+                draft.command = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --command");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--action", &value, &matched)) {
+                draft.action = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --action");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--group", &value, &matched)) {
+                draft.group = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --group");
+                return 2;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+        v8::metadata::FormWriteResult result;
+        if (!v8::metadata::cf::addExternalFormButton(path, draft, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        printExternalFormResult(result, u"Кнопка добавлена: " + draft.name);
+        return 0;
+    }
+    if (operation == "add-decoration") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool ext form add-decoration <файл> <форма> "
+                       u"<надпись> [--title текст] [--group группа]");
+            return 2;
+        }
+        v8::metadata::FormDecorationDraft draft;
+        draft.form = form;
+        draft.name = v8::base::fromUtf8(args[6]);
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            if (args[i] == "--apply") {
+                printError(u"Параметр --apply внешнему файлу не нужен: изменения "
+                           u"сохраняются сразу");
+                return 2;
+            }
+            std::string value;
+            bool matched = false;
+            if (takeExternalOption(args, i, "--title", &value, &matched)) {
+                draft.title = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --title");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--group", &value, &matched)) {
+                draft.group = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --group");
+                return 2;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+        v8::metadata::FormWriteResult result;
+        if (!v8::metadata::cf::addExternalFormDecoration(path, draft, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        printExternalFormResult(result, u"Надпись добавлена: " + draft.name);
+        return 0;
+    }
+    if (operation == "add-pages") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool ext form add-pages <файл> <форма> <страницы> "
+                       u"[--title текст] [--group группа]");
+            return 2;
+        }
+        v8::metadata::FormPagesDraft draft;
+        draft.form = form;
+        draft.name = v8::base::fromUtf8(args[6]);
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            if (args[i] == "--apply") {
+                printError(u"Параметр --apply внешнему файлу не нужен: изменения "
+                           u"сохраняются сразу");
+                return 2;
+            }
+            std::string value;
+            bool matched = false;
+            if (takeExternalOption(args, i, "--title", &value, &matched)) {
+                draft.title = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --title");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--group", &value, &matched)) {
+                draft.group = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --group");
+                return 2;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+        v8::metadata::FormWriteResult result;
+        if (!v8::metadata::cf::addExternalFormPages(path, draft, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        printExternalFormResult(result, u"Группа страниц добавлена: " + draft.name);
+        return 0;
+    }
+    if (operation == "add-page") {
+        if (args.size() < 8) {
+            printError(u"Использование: v8tool ext form add-page <файл> <форма> <страницы> "
+                       u"<страница> [--title текст]");
+            return 2;
+        }
+        v8::metadata::FormPageDraft draft;
+        draft.form = form;
+        draft.pages = v8::base::fromUtf8(args[6]);
+        draft.name = v8::base::fromUtf8(args[7]);
+        for (std::size_t i = 8; i < args.size(); ++i) {
+            if (args[i] == "--apply") {
+                printError(u"Параметр --apply внешнему файлу не нужен: изменения "
+                           u"сохраняются сразу");
+                return 2;
+            }
+            std::string value;
+            bool matched = false;
+            if (takeExternalOption(args, i, "--title", &value, &matched)) {
+                draft.title = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --title");
+                return 2;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+        v8::metadata::FormWriteResult result;
+        if (!v8::metadata::cf::addExternalFormPage(path, draft, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        printExternalFormResult(result, u"Страница добавлена: " + draft.name);
+        return 0;
+    }
+    if (operation == "remove-item") {
+        if (args.size() != 7) {
+            printError(u"Использование: v8tool ext form remove-item <файл> <форма> <элемент>");
+            return 2;
+        }
+        v8::metadata::FormItemDelete draft;
+        draft.form = form;
+        draft.name = v8::base::fromUtf8(args[6]);
+        v8::metadata::FormWriteResult result;
+        if (!v8::metadata::cf::removeExternalFormItem(path, draft, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        printExternalFormResult(result, u"Элемент формы удалён: " + draft.name);
+        return 0;
+    }
+    if (operation == "move-item") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool ext form move-item <файл> <форма> <элемент> "
+                       u"--up|--down");
+            return 2;
+        }
+        v8::metadata::FormItemMove draft;
+        draft.form = form;
+        draft.name = v8::base::fromUtf8(args[6]);
+        draft.offset = 0;
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            if (args[i] == "--up") {
+                draft.offset = -1;
+                continue;
+            }
+            if (args[i] == "--down") {
+                draft.offset = 1;
+                continue;
+            }
+            if (args[i] == "--apply") {
+                printError(u"Параметр --apply внешнему файлу не нужен: изменения "
+                           u"сохраняются сразу");
+                return 2;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+        if (draft.offset == 0) {
+            printError(u"Укажите --up или --down");
+            return 2;
+        }
+        v8::metadata::FormWriteResult result;
+        if (!v8::metadata::cf::moveExternalFormItem(path, draft, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        printExternalFormResult(result, u"Элемент формы переставлен: " + draft.name);
+        return 0;
+    }
+    if (operation == "move-field-to-group") {
+        if (args.size() < 8) {
+            printError(u"Использование: v8tool ext form move-field-to-group <файл> <форма> "
+                       u"<поле> <группа|страница>");
+            return 2;
+        }
+        v8::metadata::FormFieldGroupMove draft;
+        draft.form = form;
+        draft.field = v8::base::fromUtf8(args[6]);
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            if (args[i] == "--apply") {
+                printError(u"Параметр --apply внешнему файлу не нужен: изменения "
+                           u"сохраняются сразу");
+                return 2;
+            }
+            std::string value;
+            bool matched = false;
+            if (takeExternalOption(args, i, "--group", &value, &matched)) {
+                if (!draft.group.empty()) {
+                    printError(u"Группа указана дважды");
+                    return 2;
+                }
+                draft.group = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --group");
+                return 2;
+            }
+            if (args[i].rfind("--", 0) == 0) {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+            if (!draft.group.empty()) {
+                printError(u"Группа указана дважды");
+                return 2;
+            }
+            draft.group = v8::base::fromUtf8(args[i]);
+        }
+        if (draft.group.empty()) {
+            printError(u"Не указана группа или страница: <группа|страница>");
+            return 2;
+        }
+        v8::metadata::FormWriteResult result;
+        if (!v8::metadata::cf::moveExternalFormFieldToGroup(path, draft, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        printExternalFormResult(result, u"Поле перенесено в группу: " + draft.field +
+                                             u" → " + draft.group);
+        return 0;
+    }
+    if (operation == "move-field-out-of-group") {
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool ext form move-field-out-of-group <файл> "
+                       u"<форма> <поле> [<группа|страница>]");
+            return 2;
+        }
+        v8::metadata::FormFieldGroupOut draft;
+        draft.form = form;
+        draft.field = v8::base::fromUtf8(args[6]);
+        for (std::size_t i = 7; i < args.size(); ++i) {
+            if (args[i] == "--apply") {
+                printError(u"Параметр --apply внешнему файлу не нужен: изменения "
+                           u"сохраняются сразу");
+                return 2;
+            }
+            std::string value;
+            bool matched = false;
+            if (takeExternalOption(args, i, "--group", &value, &matched)) {
+                if (!draft.group.empty()) {
+                    printError(u"Группа указана дважды");
+                    return 2;
+                }
+                draft.group = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --group");
+                return 2;
+            }
+            if (args[i].rfind("--", 0) == 0) {
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+            if (!draft.group.empty()) {
+                printError(u"Группа указана дважды");
+                return 2;
+            }
+            draft.group = v8::base::fromUtf8(args[i]);
+        }
+        v8::metadata::FormWriteResult result;
+        if (!v8::metadata::cf::moveExternalFormFieldOutOfGroup(path, draft, &result,
+                                                               &error)) {
+            printError(error);
+            return 1;
+        }
+        std::u16string message = u"Поле возвращено на верхний уровень: " + draft.field;
+        if (!draft.group.empty()) {
+            message += u" (из «" + draft.group + u"»)";
+        }
+        printExternalFormResult(result, message);
+        return 0;
+    }
+    if (operation == "move-field-in-group") {
+        if (args.size() < 8) {
+            printError(u"Использование: v8tool ext form move-field-in-group <файл> "
+                       u"<форма> <группа|страница> <поле> --up|--down");
+            return 2;
+        }
+        v8::metadata::FormFieldGroupReorder draft;
+        draft.form = form;
+        draft.group = v8::base::fromUtf8(args[6]);
+        draft.field = v8::base::fromUtf8(args[7]);
+        draft.offset = 0;
+        for (std::size_t i = 8; i < args.size(); ++i) {
+            if (args[i] == "--up") {
+                draft.offset = -1;
+                continue;
+            }
+            if (args[i] == "--down") {
+                draft.offset = 1;
+                continue;
+            }
+            if (args[i] == "--apply") {
+                printError(u"Параметр --apply внешнему файлу не нужен: изменения "
+                           u"сохраняются сразу");
+                return 2;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+        if (draft.offset == 0) {
+            printError(u"Укажите --up или --down");
+            return 2;
+        }
+        v8::metadata::FormWriteResult result;
+        if (!v8::metadata::cf::moveExternalFormFieldInGroup(path, draft, &result, &error)) {
+            printError(error);
+            return 1;
+        }
+        printExternalFormResult(result, u"Поле переставлено в группе «" + draft.group +
+                                             u"»: " + draft.field);
+        return 0;
+    }
+    printError(u"Неизвестная операция формы: " + v8::base::fromUtf8(operation));
+    return 2;
 }
 
 int runExternal(const std::vector<std::string>& args) {
     if (args.size() < 3) {
         printError(u"Использование: v8tool ext "
                    u"info|new|set|attr|tab|tab-attr|form|form-attr|form-field|form-table|"
-                   u"template|module …");
+                   u"form-module|template|module …");
         return 2;
     }
     const std::string& action = args[2];
@@ -13910,6 +15409,11 @@ int runExternal(const std::vector<std::string>& args) {
                     return 2;
                 }
             }
+            std::u16string referenceError;
+            if (!validateExternalReferenceOptions(options, &referenceError)) {
+                printError(referenceError);
+                return 2;
+            }
             if (operation == "add") {
                 if (options.newName.has_value()) {
                     printError(u"Для добавления имя задаётся позиционно, а не --new-name");
@@ -13923,12 +15427,14 @@ int runExternal(const std::vector<std::string>& args) {
                 draft.length = options.length.value_or(20);
                 draft.digits = options.digits.value_or(10);
                 draft.fraction = options.fraction.value_or(2);
+                draft.referenceTypes = options.referenceTypes;
                 v8::metadata::cf::ExternalAttributeInfo result;
                 if (!v8::metadata::cf::addExternalAttribute(path, draft, &result, &error)) {
                     printError(error);
                     return 1;
                 }
-                printLine(u"Реквизит добавлен: " + result.name + u" — " + result.typeText);
+                printLine(u"Реквизит добавлен: " + result.name + u" — " + result.typeText +
+                          externalReferenceSuffix(result.referenceTypes));
                 return 0;
             }
             v8::metadata::cf::ExternalAttributeUpdate update;
@@ -13940,10 +15446,13 @@ int runExternal(const std::vector<std::string>& args) {
             update.length = options.length;
             update.digits = options.digits;
             update.fraction = options.fraction;
+            if (options.referenceTypesGiven) {
+                update.referenceTypes = options.referenceTypes;
+            }
             if (!update.newName.has_value() && !update.synonym.has_value() &&
                 !update.comment.has_value() && !update.kind.has_value() &&
                 !update.length.has_value() && !update.digits.has_value() &&
-                !update.fraction.has_value()) {
+                !update.fraction.has_value() && !update.referenceTypes.has_value()) {
                 printError(u"Не указано, что менять у реквизита");
                 return 2;
             }
@@ -13952,7 +15461,8 @@ int runExternal(const std::vector<std::string>& args) {
                 printError(error);
                 return 1;
             }
-            printLine(u"Реквизит сохранён: " + result.name);
+            printLine(u"Реквизит сохранён: " + result.name + u" — " + result.typeText +
+                      externalReferenceSuffix(result.referenceTypes));
             return 0;
         }
         if (action == "tab") {
@@ -14075,6 +15585,11 @@ int runExternal(const std::vector<std::string>& args) {
                 return 2;
             }
         }
+        std::u16string referenceError;
+        if (!validateExternalReferenceOptions(options, &referenceError)) {
+            printError(referenceError);
+            return 2;
+        }
         if (operation == "add") {
             if (options.newName.has_value()) {
                 printError(u"Для добавления имя задаётся позиционно, а не --new-name");
@@ -14089,13 +15604,14 @@ int runExternal(const std::vector<std::string>& args) {
             draft.length = options.length.value_or(20);
             draft.digits = options.digits.value_or(10);
             draft.fraction = options.fraction.value_or(2);
+            draft.referenceTypes = options.referenceTypes;
             v8::metadata::cf::ExternalAttributeInfo result;
             if (!v8::metadata::cf::addExternalTabularAttribute(path, draft, &result, &error)) {
                 printError(error);
                 return 1;
             }
             printLine(u"Реквизит табличной части добавлен: " + result.name + u" — " +
-                      result.typeText);
+                      result.typeText + externalReferenceSuffix(result.referenceTypes));
             return 0;
         }
         v8::metadata::cf::ExternalTabularAttributeUpdate update;
@@ -14108,10 +15624,13 @@ int runExternal(const std::vector<std::string>& args) {
         update.length = options.length;
         update.digits = options.digits;
         update.fraction = options.fraction;
+        if (options.referenceTypesGiven) {
+            update.referenceTypes = options.referenceTypes;
+        }
         if (!update.newName.has_value() && !update.synonym.has_value() &&
             !update.comment.has_value() && !update.kind.has_value() &&
             !update.length.has_value() && !update.digits.has_value() &&
-            !update.fraction.has_value()) {
+            !update.fraction.has_value() && !update.referenceTypes.has_value()) {
             printError(u"Не указано, что менять у реквизита табличной части");
             return 2;
         }
@@ -14120,15 +15639,38 @@ int runExternal(const std::vector<std::string>& args) {
             printError(error);
             return 1;
         }
-        printLine(u"Реквизит табличной части сохранён: " + result.name);
+        printLine(u"Реквизит табличной части сохранён: " + result.name + u" — " +
+                  result.typeText + externalReferenceSuffix(result.referenceTypes));
         return 0;
     }
     if (action == "form") {
         if (args.size() < 6) {
+            if (args.size() >= 4 && args[3] == "command") {
+                printError(u"Использование: v8tool ext form command list|set|remove <файл> "
+                           u"<форма> [<команда>] [--new-name имя] [--synonym текст] "
+                           u"[--action обработчик] [--no-handlers]");
+                return 2;
+            }
             printError(u"Использование: v8tool ext form add|set|remove <файл> <имя> …");
             return 2;
         }
         const std::string& operation = args[3];
+        if (operation == "command") {
+            return runExternalFormCommand(args);
+        }
+        // Правка элементов, команд и заголовка внешней формы: параметры те же,
+        // что у `form *-db`, но без --apply — файл сохраняется сразу.
+        const bool itemOperation =
+            operation == "set-item" || operation == "set-group" ||
+            operation == "set-events" || operation == "set-header" ||
+            operation == "add-group" || operation == "add-button" ||
+            operation == "add-decoration" || operation == "add-pages" ||
+            operation == "add-page" || operation == "remove-item" ||
+            operation == "move-item" || operation == "move-field-to-group" ||
+            operation == "move-field-out-of-group" || operation == "move-field-in-group";
+        if (itemOperation) {
+            return runExternalFormItemEdit(operation, args);
+        }
         const std::filesystem::path path(v8::base::fromUtf8(args[4]));
         const std::u16string name = v8::base::fromUtf8(args[5]);
         std::u16string error;
@@ -14212,15 +15754,64 @@ int runExternal(const std::vector<std::string>& args) {
         return 0;
     }
     if (action == "form-attr") {
-        if (args.size() < 7 || args[3] != "add") {
-            printError(u"Использование: v8tool ext form-attr add <файл> <форма> <имя> "
-                       u"[--type string|number|date|boolean] [--length N] [--digits N] "
-                       u"[--fraction N] [--synonym текст]");
+        if (args.size() < 6) {
+            printError(u"Использование: v8tool ext form-attr add|set|remove|list <файл> "
+                       u"<форма> [<имя>] [--type string|number|date|boolean|reference] "
+                       u"[--length N] [--digits N] [--fraction N] [--ref-guid GUID] "
+                       u"[--synonym текст] [--new-name имя]");
             return 2;
         }
+        const std::string& operation = args[3];
         const std::filesystem::path path(v8::base::fromUtf8(args[4]));
         const std::u16string form = v8::base::fromUtf8(args[5]);
+        std::u16string error;
+        if (operation == "list") {
+            if (args.size() != 6) {
+                printError(u"Использование: v8tool ext form-attr list <файл> <форма>");
+                return 2;
+            }
+            std::vector<v8::metadata::cf::ExternalFormAttributeInfo> attributes;
+            if (!v8::metadata::cf::readExternalFormAttributes(path, form, &attributes,
+                                                              &error)) {
+                printError(error);
+                return 1;
+            }
+            if (attributes.empty()) {
+                printLine(u"У формы «" + form + u"» нет реквизитов");
+                return 0;
+            }
+            printLine(u"Реквизиты формы «" + form + u"»: " +
+                      u16Number(static_cast<std::uint32_t>(attributes.size())));
+            for (const v8::metadata::cf::ExternalFormAttributeInfo& attribute : attributes) {
+                printExternalFormAttribute(attribute, u"  ");
+            }
+            return 0;
+        }
+        if (args.size() < 7) {
+            printError(u"Использование: v8tool ext form-attr add|set|remove <файл> <форма> "
+                       u"<имя> [--type string|number|date|boolean|reference] [--length N] "
+                       u"[--digits N] [--fraction N] [--ref-guid GUID] [--synonym текст] "
+                       u"[--new-name имя]");
+            return 2;
+        }
         const std::u16string name = v8::base::fromUtf8(args[6]);
+        if (operation == "remove") {
+            if (args.size() != 7) {
+                printError(u"Использование: v8tool ext form-attr remove <файл> <форма> "
+                           u"<имя>");
+                return 2;
+            }
+            if (!v8::metadata::cf::removeExternalFormAttribute(path, form, name, &error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"Реквизит формы удалён: " + name);
+            return 0;
+        }
+        if (operation != "add" && operation != "set") {
+            printError(u"Неизвестная операция: " + v8::base::fromUtf8(operation));
+            return 2;
+        }
         ExternalFieldOptions options;
         for (std::size_t i = 7; i < args.size(); ++i) {
             bool matched = false;
@@ -14236,12 +15827,48 @@ int runExternal(const std::vector<std::string>& args) {
                 return 2;
             }
         }
-        if (options.newName.has_value()) {
-            printError(u"Для добавления имя задаётся позиционно, а не --new-name");
+        std::u16string referenceError;
+        if (!validateExternalReferenceOptions(options, &referenceError)) {
+            printError(referenceError);
             return 2;
         }
         if (options.comment.has_value()) {
             printError(u"У реквизита формы нет комментария");
+            return 2;
+        }
+        if (operation == "set") {
+            v8::metadata::cf::ExternalFormAttributeUpdate update;
+            update.form = form;
+            update.name = name;
+            update.newName = options.newName;
+            update.synonym = options.synonym;
+            update.kind = options.kind;
+            update.length = options.length;
+            update.digits = options.digits;
+            update.fraction = options.fraction;
+            if (options.referenceTypesGiven) {
+                update.referenceTypes = options.referenceTypes;
+            }
+            if (!update.newName.has_value() && !update.synonym.has_value() &&
+                !update.kind.has_value() && !update.length.has_value() &&
+                !update.digits.has_value() && !update.fraction.has_value() &&
+                !update.referenceTypes.has_value()) {
+                printError(u"Не указано, что менять у реквизита формы");
+                return 2;
+            }
+            v8::metadata::cf::ExternalFormAttributeInfo result;
+            if (!v8::metadata::cf::updateExternalFormAttribute(path, update, &result,
+                                                               &error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"Реквизит формы сохранён: " + result.name + u" — " +
+                      result.typeText + externalReferenceSuffix(result.referenceTypes) +
+                      u" [id " + u16Number(result.id) + u"]");
+            return 0;
+        }
+        if (options.newName.has_value()) {
+            printError(u"Для добавления имя задаётся позиционно, а не --new-name");
             return 2;
         }
         v8::metadata::cf::ExternalFormAttributeDraft draft;
@@ -14252,14 +15879,15 @@ int runExternal(const std::vector<std::string>& args) {
         draft.length = options.length.value_or(20);
         draft.digits = options.digits.value_or(10);
         draft.fraction = options.fraction.value_or(2);
-        std::u16string error;
+        draft.referenceTypes = options.referenceTypes;
         v8::metadata::cf::ExternalFormAttributeInfo result;
         if (!v8::metadata::cf::addExternalFormAttribute(path, draft, &result, &error)) {
             printError(error);
             return 1;
         }
         printLine(u"Реквизит формы добавлен: " + result.name + u" — " + result.typeText +
-                  u" [id " + u16Number(result.id) + u"]");
+                  externalReferenceSuffix(result.referenceTypes) + u" [id " +
+                  u16Number(result.id) + u"]");
         return 0;
     }
     if (action == "form-field") {
@@ -14450,6 +16078,9 @@ int runExternal(const std::vector<std::string>& args) {
                     kind = v8::metadata::cf::ExternalTemplateKind::ActiveDocument;
                 } else if (type == "graphic" || type == "graphicalschema") {
                     kind = v8::metadata::cf::ExternalTemplateKind::GraphicalSchema;
+                } else if (type == "binary" || type == "binarydata" ||
+                           type == "двоичныеданные") {
+                    kind = v8::metadata::cf::ExternalTemplateKind::BinaryData;
                 } else {
                     printError(u"Неизвестный тип макета: " + v8::base::fromUtf8(value));
                     return 2;
@@ -14598,6 +16229,95 @@ int runExternal(const std::vector<std::string>& args) {
             return 0;
         }
         printError(u"Неизвестная операция модуля: " + v8::base::fromUtf8(operation));
+        return 2;
+    }
+    if (action == "form-module") {
+        if (args.size() < 5) {
+            printError(u"Использование: v8tool ext form-module get <файл> <форма> "
+                       u"[--out <файл>] | set <файл> <форма> <файл.bsl>");
+            return 2;
+        }
+        const std::string& operation = args[3];
+        if (operation == "get") {
+            if (args.size() < 6) {
+                printError(u"Использование: v8tool ext form-module get <файл> <форма> "
+                           u"[--out <файл>]");
+                return 2;
+            }
+            const std::filesystem::path path(v8::base::fromUtf8(args[4]));
+            const std::u16string form = v8::base::fromUtf8(args[5]);
+            std::filesystem::path output;
+            for (std::size_t i = 6; i < args.size(); ++i) {
+                std::string value;
+                bool matched = false;
+                if (takeExternalOption(args, i, "--out", &value, &matched)) {
+                    output = std::filesystem::path(v8::base::fromUtf8(value));
+                    continue;
+                }
+                if (matched) {
+                    printError(u"Не указано значение --out");
+                    return 2;
+                }
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+            v8::metadata::FormModuleInfo info;
+            std::u16string error;
+            if (!v8::metadata::cf::readExternalFormModule(path, form, &info, &error)) {
+                printError(error);
+                return 1;
+            }
+            if (!info.present) {
+                printLine(u"Модуль формы не заполнен");
+            }
+            if (!output.empty()) {
+                std::vector<std::uint8_t> bytes;
+                const std::string utf8 = v8::base::toUtf8(info.text);
+                bytes.assign(utf8.begin(), utf8.end());
+                if (!writeBytes(output, bytes, &error)) {
+                    printError(error);
+                    return 1;
+                }
+                printLine(u"Модуль формы выгружен: " + output.u16string());
+                return 0;
+            }
+            if (!info.text.empty()) {
+                printLine(info.text);
+            }
+            return 0;
+        }
+        if (operation == "set") {
+            if (args.size() != 7) {
+                printError(u"Использование: v8tool ext form-module set <файл> <форма> "
+                           u"<файл.bsl>");
+                return 2;
+            }
+            const std::filesystem::path path(v8::base::fromUtf8(args[4]));
+            const std::u16string form = v8::base::fromUtf8(args[5]);
+            std::ifstream source(std::filesystem::path(v8::base::fromUtf8(args[6])),
+                                 std::ios::binary);
+            if (!source) {
+                printError(u"Не удалось открыть файл модуля: " +
+                           v8::base::fromUtf8(args[6]));
+                return 1;
+            }
+            std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(source)),
+                                            std::istreambuf_iterator<char>());
+            const std::optional<std::u16string> text =
+                v8::metadata::cf::decodeText(bytes, nullptr);
+            if (!text.has_value()) {
+                printError(u"Не удалось определить кодировку файла модуля");
+                return 1;
+            }
+            std::u16string error;
+            if (!v8::metadata::cf::writeExternalFormModule(path, form, *text, &error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"Модуль формы сохранён");
+            return 0;
+        }
+        printError(u"Неизвестная операция модуля формы: " + v8::base::fromUtf8(operation));
         return 2;
     }
     printError(u"Неизвестная команда ext: " + v8::base::fromUtf8(action));

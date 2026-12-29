@@ -97,6 +97,8 @@ public:
     /// Показывает вкладку «Форма» или «Реквизиты» самого редактора формы.
     void showFormTab();
     void showAttributesTab();
+    void showCommandsTab();
+    void showModuleTab();
 
     /// Поиск по структуре формы: Ctrl+F ставит курсор в поле, Esc/Ctrl+Shift+F
     /// снимают фильтр (как в конструкторе форм).
@@ -165,6 +167,11 @@ public:
     /// Добавление реквизита формы внешнего объекта: кнопка на вкладке
     /// «Реквизиты» показывает обработчик только тогда, когда запись возможна.
     void setAddAttributeHandler(std::function<void()> handler);
+    /// Правка и удаление реквизита на вкладке «Реквизиты» (внешние формы):
+    /// обработчики получают имя реквизита формы.
+    void setEditAttributeHandler(std::function<void(const QString&)> handler);
+    void setRemoveAttributeHandler(
+        std::function<bool(const QString&, QString*)> handler);
 
     /// То же для кнопки «Группа…»: у формы из базы группа пишется в её
     /// бинарный payload тем же писателем, что у справочника (ADR-0067).
@@ -219,6 +226,38 @@ public:
     };
     void setAddPageHandler(std::function<void(const NewPage&)> handler);
 
+    /// Команды формы: правка (имя, синоним, обработчик) и удаление из вкладки
+    /// «Команды».  Двойной клик и контекстное меню активны только у внешней
+    /// формы, где оболочка дала эти обработчики.
+    void setEditCommandHandler(std::function<void(const QString&)> handler);
+    void setRemoveCommandHandler(std::function<bool(const QString&, QString*)> handler);
+
+    /// Модуль внешней формы правится прямо во вкладке «Модуль»: обработчик
+    /// получает текст и пишет его через writeExternalFormModule.
+    void setSaveModuleHandler(std::function<bool(const QString&, QString*)> handler);
+    void setModuleModifiedHandler(std::function<void(bool)> handler);
+    /// Внешняя форма (.epf/.erf): модуль, реквизиты и команды доступны правке.
+    /// Для формы из базы и XML-выгрузки поведение остаётся прежним.
+    void setExternalEditing(bool editable);
+    bool isExternalEditing() const {
+        return externalEditing_;
+    }
+    /// Имя формы в составе внешнего объекта (не заголовок вкладки).
+    void setFormName(const QString& name) {
+        formName_ = name;
+    }
+    QString formName() const {
+        return formName_;
+    }
+    QString formTitle() const {
+        return title_;
+    }
+    QString selectedItemName() const;
+    QString moduleEditorText() const;
+    bool isModuleModified() const;
+    /// Сохраняет модуль формы обработчиком оболочки; false — ошибка/отмена.
+    bool saveModuleEditor();
+
     /// Удаление и порядок элемента формы из базы.  Обработчик получает имя
     /// элемента и возвращает false с текстом ошибки; открытую вкладку после
     /// правки перечитывает MainWindow, поэтому элемент передаётся именем, а
@@ -261,6 +300,16 @@ private:
     void fillAttributes();
     void fillCommands();
     void fillModule();
+    void updateModuleDirtyUi(bool dirty);
+    void updateAttributeButtons();
+    QString selectedAttributeName() const;
+    QString selectedCommandName() const;
+    void editSelectedAttribute();
+    void removeSelectedAttribute();
+    void showAttributesMenu(const QPoint& position);
+    void editCommand(const QString& name);
+    void removeCommand(const QString& name);
+    void showCommandsMenu(const QPoint& position);
     void addTreeItem(QTreeWidgetItem* parent, const v8::form::Item& item);
     void registerWidget(const v8::form::Item& item, QWidget* widget);
     void selectItem(const v8::form::Item* item);
@@ -442,7 +491,20 @@ private:
     ObjectInspector* objectInspector_ = nullptr;
     QPushButton* saveXmlButton_ = nullptr;
     QPushButton* addAttributeButton_ = nullptr;
+    QPushButton* editAttributeButton_ = nullptr;
+    QPushButton* removeAttributeButton_ = nullptr;
+    QPushButton* saveModuleButton_ = nullptr;
+    QLabel* moduleHint_ = nullptr;
+    /// Внешняя форма: вкладки «Реквизиты», «Команды» и «Модуль» правятся.
+    bool externalEditing_ = false;
+    QString formName_;
     std::function<void()> addAttributeHandler_;
+    std::function<void(const QString&)> editAttributeHandler_;
+    std::function<bool(const QString&, QString*)> removeAttributeHandler_;
+    std::function<void(const QString&)> editCommandHandler_;
+    std::function<bool(const QString&, QString*)> removeCommandHandler_;
+    std::function<bool(const QString&, QString*)> saveModuleHandler_;
+    std::function<void(bool)> moduleModifiedHandler_;
     std::function<void(const QString&)> addFieldHandler_;
     std::function<void(const QString&)> addGroupHandler_;
     std::function<void(const NewButton&)> addButtonHandler_;

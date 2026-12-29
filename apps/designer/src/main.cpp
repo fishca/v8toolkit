@@ -381,6 +381,20 @@ int main(int argc, char** argv) {
             i += 4;
             continue;
         }
+        if (argument == QStringLiteral("--form-tab")) {
+            ++i;
+            continue;
+        }
+        if (argument == QStringLiteral("--form-command-rename") ||
+            argument == QStringLiteral("--form-command-action")) {
+            i += 3;
+            continue;
+        }
+        if (argument == QStringLiteral("--form-command-remove") ||
+            argument == QStringLiteral("--form-attribute-remove")) {
+            i += 2;
+            continue;
+        }
         if (argument == QStringLiteral("--add-journal-column")) {
             i += 3;
             continue;
@@ -756,6 +770,59 @@ int main(int argc, char** argv) {
         }
     }
 
+    // `--form-command-rename <форма> <команда> <новое имя>` и
+    // `--form-command-action <форма> <команда> <обработчик>`: правка команды
+    // внешней формы тем же писателем, что диалог вкладки «Команды»;
+    // `--form-command-remove <форма> <команда>` удаляет команду без кнопок.
+    const int formCommandRenameIndex =
+        arguments.indexOf(QStringLiteral("--form-command-rename"));
+    if (formCommandRenameIndex >= 0 && formCommandRenameIndex + 3 < arguments.size()) {
+        if (!window.setExternalFormCommand(arguments.at(formCommandRenameIndex + 1),
+                                           arguments.at(formCommandRenameIndex + 2),
+                                           arguments.at(formCommandRenameIndex + 3),
+                                           QString(), QString())) {
+            catalogFailed = true;
+        }
+    }
+    const int formCommandActionIndex =
+        arguments.indexOf(QStringLiteral("--form-command-action"));
+    if (formCommandActionIndex >= 0 && formCommandActionIndex + 3 < arguments.size()) {
+        if (!window.setExternalFormCommand(arguments.at(formCommandActionIndex + 1),
+                                           arguments.at(formCommandActionIndex + 2),
+                                           QString(), QString(),
+                                           arguments.at(formCommandActionIndex + 3))) {
+            catalogFailed = true;
+        }
+    }
+    const int formCommandRemoveIndex =
+        arguments.indexOf(QStringLiteral("--form-command-remove"));
+    if (formCommandRemoveIndex >= 0 && formCommandRemoveIndex + 2 < arguments.size()) {
+        QString error;
+        if (!window.removeExternalFormCommand(arguments.at(formCommandRemoveIndex + 1),
+                                              arguments.at(formCommandRemoveIndex + 2),
+                                              false, &error)) {
+            if (!error.isEmpty()) {
+                qWarning("v8designer: %s", qUtf8Printable(error));
+            }
+            catalogFailed = true;
+        }
+    }
+    // `--form-attribute-remove <форма> <реквизит>`: удаление реквизита формы
+    // внешнего объекта тем же методом, что кнопка вкладки «Реквизиты».
+    const int formAttributeRemoveIndex =
+        arguments.indexOf(QStringLiteral("--form-attribute-remove"));
+    if (formAttributeRemoveIndex >= 0 && formAttributeRemoveIndex + 2 < arguments.size()) {
+        QString error;
+        if (!window.removeExternalFormAttribute(arguments.at(formAttributeRemoveIndex + 1),
+                                                arguments.at(formAttributeRemoveIndex + 2),
+                                                false, &error)) {
+            if (!error.isEmpty()) {
+                qWarning("v8designer: %s", qUtf8Printable(error));
+            }
+            catalogFailed = true;
+        }
+    }
+
     // `--add-journal-column <журнал> <имя> <ссылки>`: создание графы журнала
     // тем же путём, что и пункт меню (ADR-0117).
     const int addJournalColumnIndex =
@@ -1056,6 +1123,13 @@ int main(int argc, char** argv) {
         window.openFormXmlFile(arguments.at(formXmlIndex + 1), page, itemName,
                                titleEdit,
                                arguments.contains(QStringLiteral("--form-save")));
+    }
+
+    // `--form-tab <Форма|Реквизиты|Команды|Модуль>` переключает вкладку
+    // открытой формы — для снимков и smoke-проверки правленых вкладок.
+    const int formTabIndex = arguments.indexOf(QStringLiteral("--form-tab"));
+    if (formTabIndex >= 0 && formTabIndex + 1 < arguments.size()) {
+        window.showOpenFormTab(arguments.at(formTabIndex + 1));
     }
 
     // `--form-preview-width <px>` фиксирует ширину поверхности формы.  Без него

@@ -37,6 +37,16 @@ public:
     /// Реквизит управляемой формы внешнего объекта.  Комментария у записи
     /// реквизита формы нет, поэтому соответствующее поле не показывается.
     void setExternalFormAttributeMode(const QString& formName);
+    /// GUID типов ссылки внешнего реквизита: один или несколько через запятую,
+    /// точку с запятой или пробел (у внешнего объекта нет конфигурации, из
+    /// которой можно было бы вывести типы ссылки).
+    void setExternalReferenceGuids(const QStringList& guids);
+    /// GUID типов ссылки в нормализованном виде (нижний регистр, без скобок).
+    /// Нераспознанные строки возвращаются как введены — для проверки.
+    QStringList referenceGuids() const;
+    /// Показывать ли флажок «Добавить поле ввода на форму»: при правке
+    /// существующего реквизита формы поле уже есть и создавать его не нужно.
+    void setAddFieldOptionVisible(bool visible);
     /// Создавать ли поле ввода на форме вместе с реквизитом.  Есть только в
     /// режиме реквизита формы; по умолчанию включено.
     bool addField() const;
@@ -59,10 +69,15 @@ private:
     QFormLayout* form_ = nullptr;
     QLabel* hint_ = nullptr;
     QComboBox* target_ = nullptr;
+    QLineEdit* referenceGuids_ = nullptr;
     QSpinBox* length_ = nullptr;
     QSpinBox* digits_ = nullptr;
     QSpinBox* fraction_ = nullptr;
     QLineEdit* synonym_ = nullptr;
     QCheckBox* addField_ = nullptr;
     QPlainTextEdit* comment_ = nullptr;
+    /// Диалог открыт для реквизита внешнего объекта: вместо списка объектов
+    /// конфигурации тип «Ссылка» задаётся GUID-ами типов.
+    bool externalMode_ = false;
+    bool externalFormAttribute_ = false;
 };

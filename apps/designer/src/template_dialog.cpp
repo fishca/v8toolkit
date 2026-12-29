@@ -61,13 +61,10 @@ TemplateForm TemplateDialog::form() const {
 }
 
 void TemplateDialog::setExternalObjectMode() {
-    const int binary = type_->findData(QStringLiteral("BinaryData"));
-    if (binary >= 0) {
-        type_->removeItem(binary);
-    }
     if (hint_ != nullptr) {
         hint_->setText(QStringLiteral("Табличный документ открывается в редакторе макета. "
-                                      "Текстовый документ и схема компоновки сохраняются в "
-                                      "файл без правки тела."));
+                                      "Для текстового документа, двоичных данных и схемы "
+                                      "компоновки тело берётся из выбранного файла и "
+                                      "сохраняется в .epf/.erf без правки."));
     }
 }
