@@ -88,8 +88,25 @@ fs::path v8toolPath() {
         }
         if (length < buffer.size()) {
             buffer.resize(length);
-            // .../build/apps/cli/tests/v8_cli_tests.exe -> .../build/apps/cli/v8tool.exe
-            return fs::path(buffer).parent_path().parent_path() / L"v8tool.exe";
+            const fs::path self(buffer);
+            const fs::path testsDir = self.parent_path();
+            const fs::path buildCliDir = testsDir.parent_path();
+            // Одноконфигурационные генераторы (MinGW Makefiles, Ninja, Unix
+            // Makefiles): .../build/apps/cli/tests/v8_cli_tests.exe ->
+            // .../build/apps/cli/v8tool.exe.  Visual Studio кладёт оба exe в
+            // подпапку конфигурации: .../tests/Release/v8_cli_tests.exe ->
+            // .../cli/Release/v8tool.exe.
+            const fs::path candidates[] = {
+                buildCliDir / L"v8tool.exe",
+                buildCliDir.parent_path() / testsDir.filename() / L"v8tool.exe",
+            };
+            std::error_code code;
+            for (const fs::path& candidate : candidates) {
+                if (fs::exists(candidate, code)) {
+                    return candidate;
+                }
+            }
+            return candidates[0];
         }
         buffer.resize(buffer.size() * 2);
     }
@@ -1035,14 +1052,19 @@ V8_TEST(cli_ext_template_binary_data) {
     CHECK_RUN_OK(extract);
     const std::string expected = base64Encode(bytes);
     bool found = false;
-    for (const fs::directory_entry& entry :
-         fs::recursive_directory_iterator(extractDir)) {
-        if (!entry.is_regular_file()) {
-            continue;
-        }
-        if (readText(entry.path()).find(expected) != std::string::npos) {
-            found = true;
-            break;
+    // Если запуск `cf extract` не удался, каталога нет: не роняем весь
+    // процесс исключением из recursive_directory_iterator, а показываем
+    // обычное падение проверки.
+    if (fs::is_directory(extractDir)) {
+        for (const fs::directory_entry& entry :
+             fs::recursive_directory_iterator(extractDir)) {
+            if (!entry.is_regular_file()) {
+                continue;
+            }
+            if (readText(entry.path()).find(expected) != std::string::npos) {
+                found = true;
+                break;
+            }
         }
     }
     CHECK(found);
@@ -1059,14 +1081,16 @@ V8_TEST(cli_ext_template_binary_data) {
     CHECK_RUN_OK(extract2);
     const std::string expected2 = base64Encode(replacement);
     bool found2 = false;
-    for (const fs::directory_entry& entry :
-         fs::recursive_directory_iterator(extractDir2)) {
-        if (!entry.is_regular_file()) {
-            continue;
-        }
-        if (readText(entry.path()).find(expected2) != std::string::npos) {
-            found2 = true;
-            break;
+    if (fs::is_directory(extractDir2)) {
+        for (const fs::directory_entry& entry :
+             fs::recursive_directory_iterator(extractDir2)) {
+            if (!entry.is_regular_file()) {
+                continue;
+            }
+            if (readText(entry.path()).find(expected2) != std::string::npos) {
+                found2 = true;
+                break;
+            }
         }
     }
     CHECK(found2);
