@@ -15,6 +15,7 @@
 #include <QFile>
 #include <QIcon>
 #include <QImageWriter>
+#include <QLabel>
 #include <QLibraryInfo>
 #include <QLineEdit>
 #include <QMenu>
@@ -23,8 +24,10 @@
 #include <QPainter>
 #include <QPixmap>
 #include <QScrollArea>
+#include <QStatusBar>
 #include <QStringList>
 #include <QTabWidget>
+#include <QTableWidget>
 #include <QTimer>
 #include <QTranslator>
 #include <QTreeWidget>
@@ -43,6 +46,7 @@
 #include "mxledit/mxl_editor.h"
 #include "object_dialog.h"
 #include "object_inspector.h"
+#include "open_file_texts.h"
 #include "shell/build_info.h"
 #include "shell/theme.h"
 #include "template_dialog.h"
@@ -1729,6 +1733,62 @@ int main(int argc, char** argv) {
             if (!externalCreateMenu) {
                 qWarning("v8designer: в меню «Файл» нет создания внешней обработки/отчёта");
             }
+            // Единый пункт открытия обслуживает 1CD, .cf/.cfe и .epf/.erf;
+            // смоук не даёт вернуть подпись «только 1CD» ни в меню, ни в
+            // подсказках стартового экрана (шаг A1 плана внешних объектов).
+            QAction* openFileAction =
+                window.findChild<QAction*>(QStringLiteral("openFileAction"));
+            const bool openFileMenu =
+                openFileAction != nullptr &&
+                openFileAction->text() == v8::designer::texts::openFileAction() &&
+                openFileAction->statusTip() == v8::designer::texts::openFileStatusTip();
+            if (!openFileMenu) {
+                qWarning("v8designer: пункт «Открыть файл…» отсутствует "
+                         "или подписан по-старому");
+            }
+            QStringList openFileUiTexts;
+            QLabel* navHint = window.findChild<QLabel*>(QStringLiteral("navHint"));
+            if (navHint != nullptr) {
+                openFileUiTexts << navHint->text();
+            }
+            if (window.statusBar() != nullptr) {
+                openFileUiTexts << window.statusBar()->currentMessage();
+            }
+            if (QTreeWidget* tree =
+                    window.findChild<QTreeWidget*>(QStringLiteral("metadataTree"))) {
+                for (int index = 0; index < tree->topLevelItemCount(); ++index) {
+                    openFileUiTexts << tree->topLevelItem(index)->toolTip(0);
+                }
+            }
+            if (QTableWidget* properties =
+                    window.findChild<QTableWidget*>(QStringLiteral("propertiesTable"))) {
+                for (int row = 0; row < properties->rowCount(); ++row) {
+                    for (int column = 0; column < properties->columnCount(); ++column) {
+                        if (QTableWidgetItem* item = properties->item(row, column)) {
+                            openFileUiTexts << item->text();
+                        }
+                    }
+                }
+            }
+            bool oldOpenFileTextFound = false;
+            for (const QString& text : openFileUiTexts) {
+                if (text.contains(QStringLiteral("Открыть файл базы 1CD"))) {
+                    oldOpenFileTextFound = true;
+                    break;
+                }
+            }
+            if (oldOpenFileTextFound) {
+                qWarning("v8designer: в интерфейсе осталась старая подпись «Открыть файл базы 1CD»");
+            }
+            const bool startupHintOk =
+                navHint == nullptr ||
+                !navHint->text().startsWith(QStringLiteral("Конфигурация не открыта")) ||
+                navHint->text() ==
+                    QStringLiteral("Конфигурация не открыта\n") +
+                        v8::designer::texts::openFileHint();
+            if (!startupHintOk) {
+                qWarning("v8designer: подсказка стартового экрана не перечисляет форматы");
+            }
             // Qt 6.11 ставит редактор ячейки по рамке
             // subElementRect(SE_ItemViewItemText), а Qlementine для ячейки без
             // текста возвращала пустую рамку — ровно так выглядит ячейка под
@@ -1755,7 +1815,8 @@ int main(int argc, char** argv) {
                 qWarning("v8designer: редактор в ячейке дерева схлопнулся в ноль");
             }
             application.exit(catalogFailed || !styleSheetFree || !qlementine || !commandMenu ||
-                                     !externalCreateMenu || !cellEditorSized
+                                     !externalCreateMenu || !openFileMenu ||
+                                     oldOpenFileTextFound || !startupHintOk || !cellEditorSized
                                  ? 1
                                  : 0);
         });

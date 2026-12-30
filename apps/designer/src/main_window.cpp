@@ -90,6 +90,7 @@
 #include "mxl_view.h"
 #include "object_palette.h"
 #include "object_inspector.h"
+#include "open_file_texts.h"
 #include "shell/build_info.h"
 #include "shell/chrome.h"
 #include "shell/theme.h"
@@ -112,6 +113,8 @@
 #include "v8/mxl/mxl_validate.h"
 #include "v8/storage/database_create.h"
 #include "v8/storage/database_writer.h"
+
+namespace texts = v8::designer::texts;
 
 namespace {
 
@@ -674,9 +677,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     statusBar()->addPermanentWidget(themeStatus_);
 
     applyAppearance(false);
-    statusBar()->showMessage(
-        QStringLiteral("Готово. База не открыта — откройте файл базы 1CD (Ctrl+O) "
-                       "или создайте новую (Ctrl+N)."));
+    statusBar()->showMessage(texts::openFileStartupStatus());
     // QDockWidget, добавленный до первого show(), иногда остаётся свёрнутым;
     // после запуска цикла событий показываем панель сообщений внизу.  Если
     // раскладка восстановлена из настроек, высоту и видимость панели задаёт
@@ -781,7 +782,9 @@ void MainWindow::buildMenu() {
     connect(saveMxlAsAction_, &QAction::triggered, this, [this] { saveCurrentMxlAs(); });
 
     fileMenu->addSeparator();
-    QAction* openAction = fileMenu->addAction(QStringLiteral("Открыть файл базы 1CD…"));
+    QAction* openAction = fileMenu->addAction(texts::openFileAction());
+    openAction->setObjectName(QStringLiteral("openFileAction"));
+    openAction->setStatusTip(texts::openFileStatusTip());
     openAction->setShortcut(QKeySequence::Open);
     connect(openAction, &QAction::triggered, this, [this] { openDatabase(); });
     // Файловая база 1С — это папка, поэтому её можно открыть и как папку.
@@ -1788,10 +1791,11 @@ void MainWindow::populateEmptyTree() {
     root->setText(0, QStringLiteral("Конфигурация"));
     root->setIcon(0, MetadataIcons::rootIcon());
     root->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Root));
-    root->setToolTip(0, QStringLiteral("Конфигурация не открыта\n"
-                                       "Файл → Открыть файл базы 1CD… (Ctrl+O)\n"
-                                       "Файл → Создать базу… (Ctrl+N)\n"
-                                       "Файл → Создать внешнюю обработку… / внешний отчёт…"));
+    root->setToolTip(
+        0, QStringLiteral("Конфигурация не открыта\n") + texts::openFileHint() +
+               QStringLiteral("\n"
+                              "Файл → Создать базу… (Ctrl+N)\n"
+                              "Файл → Создать внешнюю обработку… / внешний отчёт…"));
     QFont rootFont = root->font(0);
     rootFont.setBold(true);
     root->setFont(0, rootFont);
@@ -1836,7 +1840,7 @@ void MainWindow::populateEmptyTree() {
 
 void MainWindow::openDatabase() {
     const QString path = QFileDialog::getOpenFileName(
-        this, QStringLiteral("Открыть файл базы 1CD"), QString(),
+        this, texts::openFileDialogTitle(), QString(),
         QStringLiteral("Файловые базы 1С (*.1CD *.1cd);;"
                        "Конфигурации (*.cf *.cfe *.epf *.erf);;Все файлы (*)"));
     if (path.isEmpty()) {
@@ -2604,8 +2608,8 @@ void MainWindow::updateTreeHint() {
     }
 
     if (cfReader_ == nullptr) {
-        treeHint_->setText(QStringLiteral("Конфигурация не открыта\n"
-                                          "Файл → Открыть файл базы 1CD… (Ctrl+O)"));
+        treeHint_->setText(QStringLiteral("Конфигурация не открыта\n") +
+                           texts::openFileHint());
         return;
     }
 
@@ -2692,7 +2696,7 @@ void MainWindow::showEmptyConfigurationProperties() {
     addRow(QStringLiteral("Имя"), QStringLiteral("Конфигурация"));
     addRow(QStringLiteral("База данных"), QStringLiteral("не открыта"));
     addRow(QStringLiteral("Объектов"), QStringLiteral("0"));
-    addRow(QStringLiteral("Открыть"), QStringLiteral("Файл → Открыть файл базы 1CD… (Ctrl+O)"));
+    addRow(QStringLiteral("Открыть"), texts::openFileHint());
     addRow(QStringLiteral("Создать"), QStringLiteral("Файл → Создать базу… (Ctrl+N)"));
     addRow(QStringLiteral("Внешняя обработка"),
            QStringLiteral("Файл → Создать внешнюю обработку…"));

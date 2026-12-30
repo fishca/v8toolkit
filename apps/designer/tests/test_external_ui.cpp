@@ -7,6 +7,7 @@
 #include <QLineEdit>
 
 #include "catalog_attribute_dialog.h"
+#include "open_file_texts.h"
 #include "test_framework.h"
 #include "v8/form/form.h"
 
@@ -89,6 +90,31 @@ V8_TEST(external_form_attribute_dialog_keeps_reference) {
     if (parsed.size() == 1) {
         CHECK_EQ(parsed.at(0).toStdString(), "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
     }
+}
+
+V8_TEST(external_open_file_texts_are_not_1cd_only) {
+    // Шаг A1 плана внешних обработок: один пункт открывает 1CD, .cf/.cfe и
+    // .epf/.erf.  Подпись меню остаётся нейтральной, а форматы перечислены в
+    // заголовке диалога, подсказке и строке состояния, без старой привязки к 1CD.
+    const QString action = v8::designer::texts::openFileAction();
+    CHECK_EQ(action, QStringLiteral("Открыть файл…"));
+    CHECK(!action.contains(QStringLiteral("1CD")));
+    CHECK(v8::designer::texts::openFileDialogTitle().contains(QStringLiteral("1CD")));
+    for (const QString& suffix : {QStringLiteral(".cf"), QStringLiteral(".cfe"),
+                                  QStringLiteral(".epf"), QStringLiteral(".erf")}) {
+        CHECK(v8::designer::texts::openFileDialogTitle().contains(suffix));
+    }
+    for (const QString& text :
+         {v8::designer::texts::openFileStatusTip(), v8::designer::texts::openFileHint(),
+          v8::designer::texts::openFileStartupStatus()}) {
+        CHECK(!text.contains(QStringLiteral("Открыть файл базы 1CD")));
+        CHECK(!text.contains(QStringLiteral("файл базы 1CD")));
+        CHECK(!text.contains(QStringLiteral("файла базы 1CD")));
+    }
+    CHECK(v8::designer::texts::openFileHint().contains(
+        QStringLiteral("Файл → Открыть файл… (Ctrl+O)")));
+    CHECK(v8::designer::texts::openFileHint().contains(QStringLiteral(".epf")));
+    CHECK(v8::designer::texts::openFileHint().contains(QStringLiteral(".erf")));
 }
 
 V8_TEST(form_command_action_is_read_from_xml) {
