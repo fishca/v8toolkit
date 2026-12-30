@@ -393,6 +393,8 @@ struct Attribute {
     /// Имя типа по GUID знает конфигурация, и по нему вид значения уточняется
     /// (см. applyAttributeTypeNames): «ДенежнаяСумма» становится числом.
     std::u16string typeGuid;
+    /// Главный реквизит формы («Объект»/«Отчет»): не удаляется.
+    bool isMain = false;
     bool multiLine = false;
     /// Для реквизита-таблицы значений — колонки из XML-выгрузки.
     std::vector<Attribute> columns;

@@ -315,6 +315,7 @@ private:
     void updateModuleDirtyUi(bool dirty);
     void updateAttributeButtons();
     QString selectedAttributeName() const;
+    bool selectedAttributeIsMain() const;
     QString selectedCommandName() const;
     void editSelectedAttribute();
     void removeSelectedAttribute();

@@ -157,6 +157,9 @@ struct ExternalFormAttributeInfo {
     std::uint32_t fraction = 2;
     std::vector<std::u16string> referenceTypes;
     std::u16string typeText;
+    /// True for the automatic main attribute of the form («Объект»/«Отчет»).
+    /// It stores the bound object and cannot be removed.
+    bool isMain = false;
 };
 
 /// Changes to an attribute of a managed external form.  `form` and `name`
@@ -269,6 +272,26 @@ struct ExternalObjectInfo {
     std::vector<ExternalTabularSectionInfo> tabularSections;
 };
 
+/// A managed-form link to an attribute, tabular section or column that is
+/// being removed.  `form` is empty for the external object's `copyinfo`
+/// bookkeeping; `item` then names that service element.
+struct ExternalReferenceInfo {
+    std::u16string form;
+    std::u16string item;
+};
+
+/// What to do when a removed attribute is still referenced by a managed form.
+/// The default (`clearReferences = false`) refuses the deletion and reports
+/// the references in `error` (and in `references` when supplied).  With
+/// `clearReferences = true` the direct DataPath links and matching `copyinfo`
+/// records are cleared in the same save as the attribute removal.
+struct ExternalRemoveOptions {
+    bool clearReferences = false;
+    /// Optional output: the references found.  It is filled both when the
+    /// removal is refused and when `clearReferences` is true.
+    std::vector<ExternalReferenceInfo>* references = nullptr;
+};
+
 /// Reads the editable properties of an external processing/report.
 bool readExternalObject(const std::filesystem::path& path, ExternalObjectInfo* result,
                         std::u16string* error = nullptr);
@@ -295,6 +318,9 @@ bool updateExternalAttribute(const std::filesystem::path& path,
                              std::u16string* error = nullptr);
 bool removeExternalAttribute(const std::filesystem::path& path, std::u16string_view name,
                              std::u16string* error = nullptr);
+bool removeExternalAttribute(const std::filesystem::path& path, std::u16string_view name,
+                             const ExternalRemoveOptions& options,
+                             std::u16string* error = nullptr);
 
 bool addExternalTabularSection(const std::filesystem::path& path,
                                const ExternalTabularSectionDraft& draft,
@@ -305,6 +331,9 @@ bool updateExternalTabularSection(const std::filesystem::path& path,
                                   ExternalTabularSectionInfo* result = nullptr,
                                   std::u16string* error = nullptr);
 bool removeExternalTabularSection(const std::filesystem::path& path, std::u16string_view name,
+                                  std::u16string* error = nullptr);
+bool removeExternalTabularSection(const std::filesystem::path& path, std::u16string_view name,
+                                  const ExternalRemoveOptions& options,
                                   std::u16string* error = nullptr);
 
 /// Adds a column to a tabular section.  The section itself is addressed by
@@ -327,6 +356,10 @@ bool updateExternalTabularAttribute(const std::filesystem::path& path,
                                     std::u16string* error = nullptr);
 bool removeExternalTabularAttribute(const std::filesystem::path& path, std::u16string_view tabular,
                                     std::u16string_view name, std::u16string* error = nullptr);
+bool removeExternalTabularAttribute(const std::filesystem::path& path, std::u16string_view tabular,
+                                    std::u16string_view name,
+                                    const ExternalRemoveOptions& options,
+                                    std::u16string* error = nullptr);
 
 /// Creates a new empty managed form.  The first form becomes the default form
 /// of the external object; an existing default form is left as is.
@@ -356,11 +389,15 @@ bool updateExternalFormAttribute(const std::filesystem::path& path,
                                  const ExternalFormAttributeUpdate& update,
                                  ExternalFormAttributeInfo* result = nullptr,
                                  std::u16string* error = nullptr);
-/// Removes a form attribute record.  Form items that reference the attribute
-/// by its numeric id are left as is, matching how the writer treats removed
-/// object attributes and tabular columns (ADR-0238).
+/// Removes a form attribute record.  The main attribute of the form cannot be
+/// removed.  Other attributes referenced by form items are refused by default;
+/// `ExternalRemoveOptions::clearReferences` clears those DataPath links first.
 bool removeExternalFormAttribute(const std::filesystem::path& path, std::u16string_view form,
                                  std::u16string_view name,
+                                 std::u16string* error = nullptr);
+bool removeExternalFormAttribute(const std::filesystem::path& path, std::u16string_view form,
+                                 std::u16string_view name,
+                                 const ExternalRemoveOptions& options,
                                  std::u16string* error = nullptr);
 /// Reads the attributes of a managed form in record order.
 bool readExternalFormAttributes(const std::filesystem::path& path, std::u16string_view form,

@@ -811,6 +811,11 @@ private:
     /// Сохраняет несохранённый текст модуля открытой внешней формы перед
     /// правкой, которая перечитает форму (иначе правки модуля потерялись бы).
     bool flushOpenFormModuleBeforeWrite(const QString& formName, QString* error);
+    /// Сохраняет несохранённые модули всех открытых внешних форм перед
+    /// правкой, которая переписывает несколько форм (очистка ссылок).
+    bool flushOpenFormModulesBeforeWrite(QString* error);
+    /// Перечитывает все открытые вкладки внешних форм после такой правки.
+    void refreshOpenExternalFormViews();
     /// Общая запись команды внешней формы (диалог и `--form-command-set`).
     bool applyExternalFormCommandUpdate(const QString& formName, const QString& commandName,
                                         const QString& newName, const QString& synonym,

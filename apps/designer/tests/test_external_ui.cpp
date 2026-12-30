@@ -14,6 +14,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QStringList>
+#include <QTableWidget>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
@@ -636,4 +637,46 @@ V8_TEST(external_form_default_tree_marker_and_menu) {
     CHECK(disabled != nullptr);
     CHECK(!disabled->isEnabled());
     CHECK_EQ(disabled->toolTip(), QStringLiteral("Форма уже основная"));
+}
+
+V8_TEST(external_form_main_attribute_is_marked_and_protected) {
+    v8::form::Form form;
+    form.title = u"Форма";
+    v8::form::Attribute mainAttribute;
+    mainAttribute.name = u"Объект";
+    mainAttribute.synonym = u"Объект";
+    mainAttribute.typeHint = u"Ссылка";
+    mainAttribute.isMain = true;
+    v8::form::Attribute userAttribute;
+    userAttribute.name = u"Заголовок";
+    userAttribute.synonym = u"Заголовок";
+    userAttribute.typeHint = u"Строка";
+    form.attributes.push_back(mainAttribute);
+    form.attributes.push_back(userAttribute);
+
+    FormView view;
+    view.setExternalEditing(true);
+    view.setForm(form, QStringLiteral("Форма"), QStringLiteral("Форма.epf"));
+    view.setRemoveAttributeHandler(
+        [](const QString&, QString*) { return true; });
+    auto* table = view.findChild<QTableWidget*>(QStringLiteral("formAttributesTable"));
+    auto* removeButton =
+        view.findChild<QPushButton*>(QStringLiteral("removeFormAttributeButton"));
+    CHECK(table != nullptr);
+    CHECK(removeButton != nullptr);
+    if (table == nullptr || removeButton == nullptr) {
+        return;
+    }
+    CHECK_EQ(table->rowCount(), 2);
+    CHECK_EQ(table->item(0, 0)->text(), QStringLiteral("Объект (главный)"));
+    CHECK_EQ(table->item(0, 0)->data(Qt::UserRole).toString(), QStringLiteral("Объект"));
+    CHECK(table->item(0, 0)->data(Qt::UserRole + 1).toBool());
+    CHECK_EQ(table->item(1, 0)->text(), QStringLiteral("Заголовок"));
+    CHECK(!table->item(1, 0)->data(Qt::UserRole + 1).toBool());
+
+    table->selectRow(0);
+    CHECK(!removeButton->isEnabled());
+    table->selectRow(1);
+    CHECK(removeButton->isEnabled());
+    view.close();
 }

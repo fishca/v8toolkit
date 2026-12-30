@@ -3918,6 +3918,7 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
                 attribute.id = pathRecordId(entry->child(1));
                 attribute.kind = typePatternKind(entry->child(5));
                 attribute.typeGuid = typePatternGuid(entry->child(5));
+                attribute.isMain = integerChild(*entry, 10) != 0;
                 // Динамический список записан ссылкой на встроенный тип
                 // платформы; подсказка та же, что у XML-выгрузки, — по ней
                 // раскладка отличает список от таблицы значений (ADR-0203).

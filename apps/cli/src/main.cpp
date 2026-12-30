@@ -421,6 +421,8 @@ void printUsage() {
     printLine(u"  v8tool ext tab add|set|remove <файл> <имя>  табличные части");
     printLine(u"  v8tool ext tab-attr add|set|remove <файл> <табличная часть> <имя>");
     printLine(u"                                                тип и --ref-guid — как у attr");
+    printLine(u"                                                remove --clear-references — "
+              u"очистить ссылки в формах и copyinfo");
     printLine(u"  v8tool ext form add|set|remove <файл> <имя>  управляемые формы "
               u"(--synonym, --comment)");
     printLine(u"  v8tool ext form set-default <файл> <форма>  назначить основную форму");
@@ -429,6 +431,8 @@ void printUsage() {
               u"(--type, --length, --digits,");
     printLine(u"                                                --fraction, --ref-guid; list — "
               u"список реквизитов)");
+    printLine(u"                                                remove --clear-references — "
+              u"очистить ссылки в форме");
     printLine(u"  v8tool ext form-field add <файл> <форма> <реквизит>  поле ввода на форме");
     printLine(u"                                                (--name <поле>, "
               u"--title <заголовок>, --source form|object|column, --tabular <ТЧ>)");
@@ -13690,7 +13694,17 @@ void printExternalFormAttribute(const v8::metadata::cf::ExternalFormAttributeInf
         line += u" («" + attribute.synonym + u"»)";
     }
     line += u" [id " + u16Number(attribute.id) + u"]";
+    if (attribute.isMain) {
+        line += u" (главный)";
+    }
     printLine(line);
+}
+
+void printExternalRemoveError(const std::u16string& error, bool clearReferences) {
+    printError(error);
+    if (!clearReferences && error.find(u"используется") != std::u16string::npos) {
+        printError(u"Повторите с --clear-references, чтобы очистить ссылки и удалить.");
+    }
 }
 
 void printExternalInfo(const v8::metadata::cf::ExternalObjectInfo& info,
@@ -15459,16 +15473,29 @@ int runExternal(const std::vector<std::string>& args) {
         std::u16string error;
         if (action == "attr") {
             if (operation == "remove") {
-                if (args.size() != 6) {
-                    printError(u"Использование: v8tool ext attr remove <файл> <имя>");
+                bool clearReferences = false;
+                for (std::size_t i = 6; i < args.size(); ++i) {
+                    if (args[i] == "--clear-references") {
+                        clearReferences = true;
+                        continue;
+                    }
+                    printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
                     return 2;
                 }
+                std::vector<v8::metadata::cf::ExternalReferenceInfo> references;
+                v8::metadata::cf::ExternalRemoveOptions removeOptions;
+                removeOptions.clearReferences = clearReferences;
+                removeOptions.references = &references;
                 if (!v8::metadata::cf::removeExternalAttribute(
-                        path, v8::base::fromUtf8(args[5]), &error)) {
-                    printError(error);
+                        path, v8::base::fromUtf8(args[5]), removeOptions, &error)) {
+                    printExternalRemoveError(error, clearReferences);
                     return 1;
                 }
                 printLine(u"Реквизит удалён: " + v8::base::fromUtf8(args[5]));
+                if (clearReferences && !references.empty()) {
+                    printLine(u"Ссылки очищены: " +
+                              u16Number(static_cast<std::uint64_t>(references.size())));
+                }
                 return 0;
             }
             if (operation != "add" && operation != "set") {
@@ -15548,16 +15575,29 @@ int runExternal(const std::vector<std::string>& args) {
         }
         if (action == "tab") {
             if (operation == "remove") {
-                if (args.size() != 6) {
-                    printError(u"Использование: v8tool ext tab remove <файл> <имя>");
+                bool clearReferences = false;
+                for (std::size_t i = 6; i < args.size(); ++i) {
+                    if (args[i] == "--clear-references") {
+                        clearReferences = true;
+                        continue;
+                    }
+                    printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
                     return 2;
                 }
+                std::vector<v8::metadata::cf::ExternalReferenceInfo> references;
+                v8::metadata::cf::ExternalRemoveOptions removeOptions;
+                removeOptions.clearReferences = clearReferences;
+                removeOptions.references = &references;
                 if (!v8::metadata::cf::removeExternalTabularSection(
-                        path, v8::base::fromUtf8(args[5]), &error)) {
-                    printError(error);
+                        path, v8::base::fromUtf8(args[5]), removeOptions, &error)) {
+                    printExternalRemoveError(error, clearReferences);
                     return 1;
                 }
                 printLine(u"Табличная часть удалена: " + v8::base::fromUtf8(args[5]));
+                if (clearReferences && !references.empty()) {
+                    printLine(u"Ссылки очищены: " +
+                              u16Number(static_cast<std::uint64_t>(references.size())));
+                }
                 return 0;
             }
             if (operation != "add" && operation != "set") {
@@ -15634,17 +15674,29 @@ int runExternal(const std::vector<std::string>& args) {
         const std::u16string tabular = v8::base::fromUtf8(args[5]);
         const std::string& name = args[6];
         if (operation == "remove") {
-            if (args.size() != 7) {
-                printError(u"Использование: v8tool ext tab-attr remove <файл> "
-                           u"<табличная часть> <имя>");
+            bool clearReferences = false;
+            for (std::size_t i = 7; i < args.size(); ++i) {
+                if (args[i] == "--clear-references") {
+                    clearReferences = true;
+                    continue;
+                }
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
                 return 2;
             }
+            std::vector<v8::metadata::cf::ExternalReferenceInfo> references;
+            v8::metadata::cf::ExternalRemoveOptions removeOptions;
+            removeOptions.clearReferences = clearReferences;
+            removeOptions.references = &references;
             if (!v8::metadata::cf::removeExternalTabularAttribute(
-                    path, tabular, v8::base::fromUtf8(name), &error)) {
-                printError(error);
+                    path, tabular, v8::base::fromUtf8(name), removeOptions, &error)) {
+                printExternalRemoveError(error, clearReferences);
                 return 1;
             }
             printLine(u"Реквизит табличной части удалён: " + v8::base::fromUtf8(name));
+            if (clearReferences && !references.empty()) {
+                printLine(u"Ссылки очищены: " +
+                          u16Number(static_cast<std::uint64_t>(references.size())));
+            }
             return 0;
         }
         if (operation != "add" && operation != "set") {
@@ -15891,16 +15943,29 @@ int runExternal(const std::vector<std::string>& args) {
         }
         const std::u16string name = v8::base::fromUtf8(args[6]);
         if (operation == "remove") {
-            if (args.size() != 7) {
-                printError(u"Использование: v8tool ext form-attr remove <файл> <форма> "
-                           u"<имя>");
+            bool clearReferences = false;
+            for (std::size_t i = 7; i < args.size(); ++i) {
+                if (args[i] == "--clear-references") {
+                    clearReferences = true;
+                    continue;
+                }
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
                 return 2;
             }
-            if (!v8::metadata::cf::removeExternalFormAttribute(path, form, name, &error)) {
-                printError(error);
+            std::vector<v8::metadata::cf::ExternalReferenceInfo> references;
+            v8::metadata::cf::ExternalRemoveOptions removeOptions;
+            removeOptions.clearReferences = clearReferences;
+            removeOptions.references = &references;
+            if (!v8::metadata::cf::removeExternalFormAttribute(path, form, name, removeOptions,
+                                                              &error)) {
+                printExternalRemoveError(error, clearReferences);
                 return 1;
             }
             printLine(u"Реквизит формы удалён: " + name);
+            if (clearReferences && !references.empty()) {
+                printLine(u"Ссылки очищены: " +
+                          u16Number(static_cast<std::uint64_t>(references.size())));
+            }
             return 0;
         }
         if (operation != "add" && operation != "set") {

@@ -428,6 +428,15 @@ TextNode* attributeDescriptor(TextNode& item) {
     return &fields.children[1];
 }
 
+std::u16string attributeUuid(TextNode& item) {
+    TextNode* descriptor = attributeDescriptor(item);
+    if (descriptor == nullptr || descriptor->children.size() < 3 ||
+        !descriptor->children[1].isList() || descriptor->children[1].children.size() < 3) {
+        return {};
+    }
+    return descriptor->children[1].children[2].scalar();
+}
+
 /// The whole `{"Pattern",<type>,…}` node, including all composite siblings.
 TextNode* attributePatternWrapper(TextNode& item) {
     if (!item.isList() || item.children.size() < 2 || !item.children[0].isList() ||
@@ -950,6 +959,16 @@ bool applyAttributeUpdate(TextNode& item, const ExternalAttributeUpdate& update,
     return true;
 }
 
+/// Collects managed-form links to the given object-attribute/tabular GUIDs.
+/// With `clear` it rewrites direct DataPath nodes to `{0}` and removes the
+/// matching `copyinfo` bookkeeping.  With `clear == false` the document is
+/// never modified: a non-empty result is reported through `error`.
+bool reconcileExternalGuidReferences(Document& document,
+                                     const std::vector<std::u16string>& guids,
+                                     std::u16string_view subject, bool clear,
+                                     std::vector<ExternalReferenceInfo>* references,
+                                     std::u16string* error);
+
 } // namespace
 
 std::u16string_view externalKindTitle(ExternalKind kind) {
@@ -1221,6 +1240,14 @@ bool updateExternalAttribute(const std::filesystem::path& path,
 
 bool removeExternalAttribute(const std::filesystem::path& path, std::u16string_view nameIn,
                              std::u16string* error) {
+    return removeExternalAttribute(path, nameIn, ExternalRemoveOptions{}, error);
+}
+
+bool removeExternalAttribute(const std::filesystem::path& path, std::u16string_view nameIn,
+                             const ExternalRemoveOptions& options, std::u16string* error) {
+    if (options.references != nullptr) {
+        options.references->clear();
+    }
     const std::u16string name = v8::base::trim(nameIn);
     Document document;
     if (!loadDocument(path, &document, error)) {
@@ -1233,6 +1260,16 @@ bool removeExternalAttribute(const std::filesystem::path& path, std::u16string_v
     }
     for (std::size_t i = 2; i < collection->children.size(); ++i) {
         if (sameText(attributeName(collection->children[i]), name)) {
+            const std::u16string uuid = attributeUuid(collection->children[i]);
+            if (uuid.empty()) {
+                setError(error, u"Не удалось определить GUID реквизита «" + name + u"»");
+                return false;
+            }
+            if (!reconcileExternalGuidReferences(
+                    document, {uuid}, u"Реквизит «" + name + u"»", options.clearReferences,
+                    options.references, error)) {
+                return false;
+            }
             collection->children.erase(collection->children.begin() +
                                        static_cast<std::ptrdiff_t>(i));
             collection->children[1] = tokenNode(collection->children.size() - 2);
@@ -1346,6 +1383,15 @@ bool updateExternalTabularSection(const std::filesystem::path& path,
 
 bool removeExternalTabularSection(const std::filesystem::path& path, std::u16string_view nameIn,
                                   std::u16string* error) {
+    return removeExternalTabularSection(path, nameIn, ExternalRemoveOptions{}, error);
+}
+
+bool removeExternalTabularSection(const std::filesystem::path& path, std::u16string_view nameIn,
+                                  const ExternalRemoveOptions& options,
+                                  std::u16string* error) {
+    if (options.references != nullptr) {
+        options.references->clear();
+    }
     const std::u16string name = v8::base::trim(nameIn);
     Document document;
     if (!loadDocument(path, &document, error)) {
@@ -1358,6 +1404,30 @@ bool removeExternalTabularSection(const std::filesystem::path& path, std::u16str
     }
     for (std::size_t i = 2; i < collection->children.size(); ++i) {
         if (sameText(tabularName(collection->children[i]), name)) {
+            std::vector<std::u16string> guids;
+            TextNode* descriptor = tabularDescriptor(collection->children[i]);
+            if (descriptor != nullptr && descriptor->children.size() > 1 &&
+                descriptor->children[1].isList() &&
+                descriptor->children[1].children.size() > 2) {
+                guids.push_back(descriptor->children[1].children[2].scalar());
+            }
+            if (TextNode* columns = tabularAttributes(collection->children[i])) {
+                for (std::size_t j = 2; j < columns->children.size(); ++j) {
+                    const std::u16string uuid = attributeUuid(columns->children[j]);
+                    if (!uuid.empty()) {
+                        guids.push_back(uuid);
+                    }
+                }
+            }
+            if (guids.empty()) {
+                setError(error, u"Не удалось определить GUID табличной части «" + name + u"»");
+                return false;
+            }
+            if (!reconcileExternalGuidReferences(
+                    document, guids, u"Табличная часть «" + name + u"»",
+                    options.clearReferences, options.references, error)) {
+                return false;
+            }
             collection->children.erase(collection->children.begin() +
                                        static_cast<std::ptrdiff_t>(i));
             collection->children[1] = tokenNode(collection->children.size() - 2);
@@ -1511,6 +1581,17 @@ bool updateExternalTabularAttribute(const std::filesystem::path& path,
 bool removeExternalTabularAttribute(const std::filesystem::path& path,
                                     std::u16string_view tabularNameIn, std::u16string_view nameIn,
                                     std::u16string* error) {
+    return removeExternalTabularAttribute(path, tabularNameIn, nameIn, ExternalRemoveOptions{},
+                                          error);
+}
+
+bool removeExternalTabularAttribute(const std::filesystem::path& path,
+                                    std::u16string_view tabularNameIn, std::u16string_view nameIn,
+                                    const ExternalRemoveOptions& options,
+                                    std::u16string* error) {
+    if (options.references != nullptr) {
+        options.references->clear();
+    }
     const std::u16string tabularNameWanted = v8::base::trim(tabularNameIn);
     const std::u16string name = v8::base::trim(nameIn);
     Document document;
@@ -1534,6 +1615,18 @@ bool removeExternalTabularAttribute(const std::filesystem::path& path,
         }
         for (std::size_t j = 2; j < columns->children.size(); ++j) {
             if (sameText(attributeName(columns->children[j]), name)) {
+                const std::u16string uuid = attributeUuid(columns->children[j]);
+                if (uuid.empty()) {
+                    setError(error, u"Не удалось определить GUID реквизита «" + name + u"»");
+                    return false;
+                }
+                if (!reconcileExternalGuidReferences(
+                        document, {uuid},
+                        u"Реквизит «" + name + u"» табличной части «" +
+                            tabularNameWanted + u"»",
+                        options.clearReferences, options.references, error)) {
+                    return false;
+                }
                 columns->children.erase(columns->children.begin() + static_cast<std::ptrdiff_t>(j));
                 columns->children[1] = tokenNode(columns->children.size() - 2);
                 return saveDocument(document, error);
@@ -1999,6 +2092,11 @@ std::int64_t formAttributeId(const TextNode& record) {
     return reference->isInteger() ? reference->toInteger() : -1;
 }
 
+bool formAttributeIsMain(const TextNode& record) {
+    const TextNode* flag = record.child(10);
+    return flag != nullptr && flag->isInteger() && flag->toInteger() != 0;
+}
+
 bool isFormItemNode(const TextNode& node) {
     if (!node.isList() || node.children.size() < 7 || !node.children[0].isInteger() ||
         !node.children[1].isList() || node.children[1].children.size() < 2 ||
@@ -2155,7 +2253,417 @@ std::optional<ExternalFormAttributeInfo> externalFormAttributeInfo(const TextNod
     info.fraction = parsed.fraction;
     info.referenceTypes = std::move(parsed.referenceTypes);
     info.typeText = externalValueTypeText(info.kind, info.length, info.digits, info.fraction);
+    info.isMain = formAttributeIsMain(record);
     return info;
+}
+
+bool formReferenceNameToken(const TextNode& node) {
+    if (!node.isScalar()) {
+        return false;
+    }
+    const std::u16string value = node.scalar();
+    if (value.empty()) {
+        return false;
+    }
+    const char16_t first = value[0];
+    if ((first >= u'0' && first <= u'9') || first == u'-' || node.isGuid()) {
+        return false;
+    }
+    return value != u"Pattern" && value != u"S" && value != u"#" && value != u"B" &&
+           value != u"N" && value != u"D" && value != u"U" && value != u"G" &&
+           value != u"L" && value != u"T" && value != u"F" && value != u"P";
+}
+
+std::u16string formReferenceItemName(const TextNode& node) {
+    for (std::size_t i = 2; i < node.children.size(); ++i) {
+        if (formReferenceNameToken(node.children[i])) {
+            return node.children[i].scalar();
+        }
+    }
+    return {};
+}
+
+bool isFormReferenceItemNode(const TextNode& node) {
+    return node.isList() && node.children.size() >= 2 && node.children[0].isInteger() &&
+           node.children[1].isList() && node.children[1].children.size() == 2 &&
+           node.children[1].children[0].isInteger() &&
+           node.children[1].children[1].isGuid();
+}
+
+void addExternalReference(std::vector<ExternalReferenceInfo>* references,
+                          std::u16string form, std::u16string item) {
+    if (references == nullptr) {
+        return;
+    }
+    if (item.empty()) {
+        item = u"(путь данных)";
+    }
+    for (const ExternalReferenceInfo& existing : *references) {
+        if (sameText(existing.form, form) && sameText(existing.item, item)) {
+            return;
+        }
+    }
+    references->push_back(ExternalReferenceInfo{std::move(form), std::move(item)});
+}
+
+std::u16string externalReferenceSummary(const std::vector<ExternalReferenceInfo>& references) {
+    constexpr std::size_t kLimit = 12;
+    std::u16string result;
+    const std::size_t shown = references.size() < kLimit ? references.size() : kLimit;
+    for (std::size_t i = 0; i < shown; ++i) {
+        if (!result.empty()) {
+            result += u"; ";
+        }
+        if (!references[i].form.empty()) {
+            result += u"форма «" + references[i].form + u"»: ";
+        }
+        result += u"«" + references[i].item + u"»";
+    }
+    if (references.size() > shown) {
+        result += u"; и ещё " + numberText(references.size() - shown);
+    }
+    return result;
+}
+
+void setExternalReferenceError(std::u16string* error, std::u16string_view subject,
+                               const std::vector<ExternalReferenceInfo>& references) {
+    setError(error, std::u16string(subject) + u" используется: " +
+                        externalReferenceSummary(references) + u". Удаление отменено.");
+}
+
+bool nodeContainsAnyGuid(const TextNode& node, const std::vector<std::u16string>& guids) {
+    if (!node.isList()) {
+        if (!node.isGuid()) {
+            return false;
+        }
+        const std::u16string guid = node.normalizedGuid();
+        for (const std::u16string& target : guids) {
+            if (sameText(guid, target)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    for (const TextNode& child : node.children) {
+        if (nodeContainsAnyGuid(child, guids)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool pathNodeContainsAnyGuid(const TextNode& node, const std::vector<std::u16string>& guids) {
+    if (!node.isList() || node.children.empty() || !node.children[0].isInteger()) {
+        return false;
+    }
+    const std::int64_t kind = node.children[0].toInteger();
+    if (kind < 2 || kind > 5) {
+        return false;
+    }
+    for (const TextNode& child : node.children) {
+        if (!child.isList() || child.children.size() != 2 ||
+            !child.children[0].isInteger() || child.children[0].toInteger() != 0 ||
+            !child.children[1].isGuid()) {
+            continue;
+        }
+        const std::u16string guid = child.children[1].normalizedGuid();
+        for (const std::u16string& target : guids) {
+            if (sameText(guid, target)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void clearGuidPathsInForm(TextNode& node, const std::vector<std::u16string>& guids,
+                          const std::u16string& parentPath, const std::u16string& formName,
+                          bool clear, bool* changed,
+                          std::vector<ExternalReferenceInfo>* references) {
+    std::u16string path = parentPath;
+    if (isFormReferenceItemNode(node)) {
+        const std::u16string itemName = formReferenceItemName(node);
+        if (!itemName.empty()) {
+            path = parentPath.empty() ? itemName : parentPath + u"/" + itemName;
+        }
+    }
+    if (pathNodeContainsAnyGuid(node, guids)) {
+        addExternalReference(references, formName, path);
+        if (clear) {
+            node = listNode({tokenNode(u"0")});
+            if (changed != nullptr) {
+                *changed = true;
+            }
+            return;
+        }
+    }
+    for (TextNode& child : node.children) {
+        clearGuidPathsInForm(child, guids, path, formName, clear, changed, references);
+    }
+}
+
+void clearFormAttributePaths(TextNode& node, std::uint64_t attributeId,
+                             const std::u16string& parentPath, const std::u16string& formName,
+                             bool clear, bool* changed,
+                             std::vector<ExternalReferenceInfo>* references) {
+    std::u16string path = parentPath;
+    if (isFormReferenceItemNode(node)) {
+        const std::u16string itemName = formReferenceItemName(node);
+        if (!itemName.empty()) {
+            path = parentPath.empty() ? itemName : parentPath + u"/" + itemName;
+        }
+    }
+    bool referencesAttribute = false;
+    if (node.isList() && node.children.size() == 2 && node.children[0].isInteger() &&
+        node.children[0].toInteger() == 1 && node.children[1].isList() &&
+        node.children[1].children.size() == 1 &&
+        node.children[1].children[0].isInteger()) {
+        referencesAttribute = node.children[1].children[0].toInteger() ==
+                              static_cast<std::int64_t>(attributeId);
+    } else if (node.isList() && node.children.size() == 3 && node.children[0].isInteger() &&
+               node.children[0].toInteger() == 2 && node.children[1].isList() &&
+               node.children[1].children.size() == 1 &&
+               node.children[1].children[0].isInteger()) {
+        referencesAttribute = node.children[1].children[0].toInteger() ==
+                                  static_cast<std::int64_t>(attributeId) &&
+                              node.children[2].isList() &&
+                              node.children[2].children.size() == 1 &&
+                              node.children[2].children[0].isInteger();
+    }
+    if (referencesAttribute) {
+        addExternalReference(references, formName, path);
+        if (clear) {
+            node = listNode({tokenNode(u"0")});
+            if (changed != nullptr) {
+                *changed = true;
+            }
+            return;
+        }
+    }
+    for (TextNode& child : node.children) {
+        clearFormAttributePaths(child, attributeId, path, formName, clear, changed, references);
+    }
+}
+
+struct ExternalFormReferencePayload {
+    std::u16string name;
+    Element* element = nullptr;
+};
+
+void collectExternalFormReferencePayloads(
+    Document& document, std::vector<ExternalFormReferencePayload>* forms) {
+    forms->clear();
+    TextNode* collection = findCollection(document.wrapper, formCollectionGuid(document.kind));
+    if (collection == nullptr) {
+        return;
+    }
+    for (std::size_t i = 2; i < collection->children.size(); ++i) {
+        const std::u16string uuid = collection->children[i].scalar();
+        Element* payload = findElement(document.elements, uuid + u".0");
+        if (payload == nullptr) {
+            continue;
+        }
+        std::u16string name = uuid;
+        if (Element* descriptorElement = findElement(document.elements, uuid)) {
+            TextNode descriptorNode;
+            if (formDescriptorFromElement(*descriptorElement, uuid, &descriptorNode, nullptr)) {
+                TextNode* descriptor = findDescriptor(descriptorNode, uuid);
+                if (descriptor != nullptr && descriptor->children.size() > 2) {
+                    const std::u16string descriptorName = descriptor->children[2].scalar();
+                    if (!descriptorName.empty()) {
+                        name = descriptorName;
+                    }
+                }
+            }
+        }
+        forms->push_back(ExternalFormReferencePayload{std::move(name), payload});
+    }
+}
+
+bool clearCopyInfoReferences(TextNode& copyRoot, const std::vector<std::u16string>& guids) {
+    bool changed = false;
+    TextNode& metadata = copyRoot.children[1];
+    TextNode& roots = copyRoot.children[2];
+    TextNode& paths = copyRoot.children[3];
+    const auto prune = [&](TextNode& list, const std::function<bool(const TextNode&)>& remove) {
+        if (list.children.empty()) {
+            return;
+        }
+        const std::size_t oldSize = list.children.size();
+        list.children.erase(
+            std::remove_if(list.children.begin() + 1, list.children.end(), remove),
+            list.children.end());
+        if (list.children.size() != oldSize) {
+            list.children[0] = tokenNode(list.children.size() - 1);
+            changed = true;
+        }
+    };
+
+    std::vector<std::u16string> removedContexts;
+    for (std::size_t i = 1; i < roots.children.size(); ++i) {
+        const TextNode& entry = roots.children[i];
+        if (nodeContainsAnyGuid(entry, guids) && entry.isList() &&
+            !entry.children.empty() && entry.children[0].isGuid()) {
+            removedContexts.push_back(entry.children[0].normalizedGuid());
+        }
+    }
+    prune(metadata, [&](const TextNode& entry) { return nodeContainsAnyGuid(entry, guids); });
+    prune(roots, [&](const TextNode& entry) { return nodeContainsAnyGuid(entry, guids); });
+    std::vector<std::u16string> vanishedContexts;
+    for (const std::u16string& context : removedContexts) {
+        bool stillUsed = false;
+        for (std::size_t i = 1; i < roots.children.size(); ++i) {
+            const TextNode& entry = roots.children[i];
+            if (entry.isList() && !entry.children.empty() && entry.children[0].isGuid() &&
+                sameText(entry.children[0].normalizedGuid(), context)) {
+                stillUsed = true;
+                break;
+            }
+        }
+        if (!stillUsed) {
+            vanishedContexts.push_back(context);
+        }
+    }
+    prune(paths, [&](const TextNode& entry) {
+        if (nodeContainsAnyGuid(entry, guids)) {
+            return true;
+        }
+        if (!entry.isList() || entry.children.size() < 2 || !entry.children[1].isGuid()) {
+            return false;
+        }
+        const std::u16string context = entry.children[1].normalizedGuid();
+        for (const std::u16string& gone : vanishedContexts) {
+            if (sameText(context, gone)) {
+                return true;
+            }
+        }
+        return false;
+    });
+    return changed;
+}
+
+bool reconcileExternalGuidReferences(Document& document,
+                                     const std::vector<std::u16string>& guids,
+                                     std::u16string_view subject, bool clear,
+                                     std::vector<ExternalReferenceInfo>* references,
+                                     std::u16string* error) {
+    if (references != nullptr) {
+        references->clear();
+    }
+    if (guids.empty()) {
+        return true;
+    }
+    std::vector<ExternalReferenceInfo> collected;
+    std::vector<ExternalReferenceInfo>* found = references != nullptr ? references : &collected;
+    bool leftovers = false;
+    bool changedAny = false;
+
+    std::vector<ExternalFormReferencePayload> forms;
+    collectExternalFormReferencePayloads(document, &forms);
+    for (ExternalFormReferencePayload& form : forms) {
+        std::u16string ignored;
+        const std::optional<std::u16string> text =
+            decodeElement(form.element->payload, &ignored);
+        if (!text.has_value()) {
+            continue;
+        }
+        TextNode root;
+        if (!parseDocumentText(*text, &root, &ignored)) {
+            continue;
+        }
+        bool changed = false;
+        clearGuidPathsInForm(root, guids, u"", form.name, clear, &changed, found);
+        if (changed) {
+            form.element->payload = textBytes(serializeText1C(root));
+            changedAny = true;
+        }
+        if (clear && nodeContainsAnyGuid(root, guids)) {
+            addExternalReference(found, form.name, u"(прочие данные формы)");
+            leftovers = true;
+        }
+    }
+
+    Element* copyInfoElement = findElement(document.elements, u"copyinfo");
+    if (copyInfoElement != nullptr) {
+        std::u16string copyError;
+        const std::optional<std::u16string> copyText =
+            decodeElement(copyInfoElement->payload, &copyError);
+        TextNode copyRoot;
+        if (!copyText.has_value() || !parseDocumentText(*copyText, &copyRoot, &copyError)) {
+            setError(error, u"Не удалось разобрать copyinfo: " + copyError);
+            return false;
+        }
+        if (!copyRoot.isList() || copyRoot.children.size() < 4 ||
+            copyRoot.children[0].scalar() != u"4" || !copyRoot.children[1].isList() ||
+            !copyRoot.children[2].isList() || !copyRoot.children[3].isList()) {
+            setError(error, u"Элемент copyinfo имеет неожиданный формат");
+            return false;
+        }
+        const bool hadReferences = nodeContainsAnyGuid(copyRoot, guids);
+        if (hadReferences) {
+            addExternalReference(found, u"", u"copyinfo");
+        }
+        if (clear && hadReferences) {
+            if (clearCopyInfoReferences(copyRoot, guids)) {
+                copyInfoElement->payload = textBytes(serializeText1C(copyRoot));
+                changedAny = true;
+            }
+            if (nodeContainsAnyGuid(copyRoot, guids)) {
+                leftovers = true;
+            }
+        }
+    }
+
+    if (!clear) {
+        if (!found->empty()) {
+            setExternalReferenceError(error, subject, *found);
+            return false;
+        }
+        return true;
+    }
+    if (leftovers) {
+        setError(error, u"Не удалось полностью очистить ссылки: " +
+                            externalReferenceSummary(*found));
+        return false;
+    }
+    (void)changedAny;
+    return true;
+}
+
+bool reconcileExternalFormAttributeReferences(
+    ExternalFormPayload& form, std::u16string_view formName, std::uint64_t attributeId,
+    std::u16string_view subject, bool clear,
+    std::vector<ExternalReferenceInfo>* references, std::u16string* error) {
+    if (references != nullptr) {
+        references->clear();
+    }
+    std::vector<ExternalReferenceInfo> collected;
+    std::vector<ExternalReferenceInfo>* found = references != nullptr ? references : &collected;
+    bool changed = false;
+    clearFormAttributePaths(form.root, attributeId, u"", std::u16string(formName), clear,
+                            &changed, found);
+    if (clear && changed) {
+        form.element->payload = textBytes(serializeText1C(form.root));
+    }
+    if (!clear) {
+        if (!found->empty()) {
+            setExternalReferenceError(error, subject, *found);
+            return false;
+        }
+        return true;
+    }
+    // Rewriting every matching path to `{0}` must leave none behind.  Detect
+    // unexpected path shapes instead of deleting an attribute they still name.
+    bool leftovers = false;
+    std::vector<ExternalReferenceInfo> ignored;
+    clearFormAttributePaths(form.root, attributeId, u"", std::u16string(formName), false,
+                            &leftovers, &ignored);
+    if (!ignored.empty()) {
+        setError(error, u"Не удалось полностью очистить ссылки: " +
+                            externalReferenceSummary(ignored));
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -2383,6 +2891,15 @@ bool updateExternalFormAttribute(const std::filesystem::path& path,
 
 bool removeExternalFormAttribute(const std::filesystem::path& path, std::u16string_view formNameIn,
                                  std::u16string_view nameIn, std::u16string* error) {
+    return removeExternalFormAttribute(path, formNameIn, nameIn, ExternalRemoveOptions{}, error);
+}
+
+bool removeExternalFormAttribute(const std::filesystem::path& path, std::u16string_view formNameIn,
+                                 std::u16string_view nameIn, const ExternalRemoveOptions& options,
+                                 std::u16string* error) {
+    if (options.references != nullptr) {
+        options.references->clear();
+    }
     const std::u16string formName = v8::base::trim(formNameIn);
     const std::u16string name = v8::base::trim(nameIn);
     if (formName.empty()) {
@@ -2413,6 +2930,21 @@ bool removeExternalFormAttribute(const std::filesystem::path& path, std::u16stri
         }
         const TextNode* recordName = record.child(3);
         if (recordName != nullptr && sameText(recordName->scalar(), name)) {
+            if (formAttributeIsMain(record)) {
+                setError(error, u"Главный реквизит формы «" + name + u"» удалить нельзя");
+                return false;
+            }
+            const std::int64_t id = formAttributeId(record);
+            if (id < 0) {
+                setError(error, u"Не удалось определить номер реквизита формы «" + name + u"»");
+                return false;
+            }
+            if (!reconcileExternalFormAttributeReferences(
+                    form, formName, static_cast<std::uint64_t>(id),
+                    u"Реквизит формы «" + name + u"»", options.clearReferences,
+                    options.references, error)) {
+                return false;
+            }
             attributes->children.erase(attributes->children.begin() +
                                        static_cast<std::ptrdiff_t>(i + 2));
             attributes->children[1] = tokenNode(count - 1);

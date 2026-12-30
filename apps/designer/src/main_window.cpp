@@ -13496,16 +13496,45 @@ bool MainWindow::removeExternalAttribute(int categoryIndex, int objectIndex, int
         QMessageBox::question(
             this, QStringLiteral("Удалить реквизит"),
             QStringLiteral("Удалить реквизит «%1» из внешнего объекта?\n\n"
-                           "Поля форм, привязанные к нему, автоматически не удаляются.")
+                           "Если он используется в формах, ссылки будут очищены только "
+                           "после отдельного подтверждения.")
                 .arg(name)) != QMessageBox::Yes) {
         return false;
     }
     const std::filesystem::path path(cfPath_.toStdU16String());
+    std::vector<v8::metadata::cf::ExternalReferenceInfo> references;
+    v8::metadata::cf::ExternalRemoveOptions options;
+    options.references = &references;
     cfReader_.reset();
     std::u16string failure;
-    const bool written =
-        v8::metadata::cf::removeExternalAttribute(path, name.toStdU16String(), &failure);
+    bool written = v8::metadata::cf::removeExternalAttribute(
+        path, name.toStdU16String(), options, &failure);
     reloadConfigurationSilently();
+    bool cleared = false;
+    if (!written && interactive && !references.empty()) {
+        if (QMessageBox::question(
+                this, QStringLiteral("Очистить ссылки"),
+                toQString(failure) +
+                    QStringLiteral("\n\nОчистить ссылки в формах и copyinfo и удалить?")) !=
+            QMessageBox::Yes) {
+            appendOutput(toQString(failure));
+            return false;
+        }
+        QString moduleError;
+        if (!flushOpenFormModulesBeforeWrite(&moduleError)) {
+            appendOutput(moduleError);
+            QMessageBox::warning(this, QStringLiteral("Очистить ссылки"), moduleError);
+            return false;
+        }
+        references.clear();
+        options.clearReferences = true;
+        failure.clear();
+        cfReader_.reset();
+        written = v8::metadata::cf::removeExternalAttribute(
+            path, name.toStdU16String(), options, &failure);
+        reloadConfigurationSilently();
+        cleared = written && !references.empty();
+    }
     if (!written) {
         appendOutput(toQString(failure));
         if (interactive) {
@@ -13514,7 +13543,11 @@ bool MainWindow::removeExternalAttribute(int categoryIndex, int objectIndex, int
         }
         return false;
     }
-    appendOutput(QStringLiteral("Реквизит удалён: %1").arg(name));
+    if (cleared) {
+        refreshOpenExternalFormViews();
+    }
+    appendOutput(QStringLiteral("Реквизит удалён: %1%2")
+                     .arg(name, cleared ? QStringLiteral(" (ссылки очищены)") : QString()));
     statusBar()->showMessage(QStringLiteral("Реквизит удалён из файла"));
     return true;
 }
@@ -13607,16 +13640,45 @@ bool MainWindow::removeExternalTabularSection(int categoryIndex, int objectIndex
         QMessageBox::question(
             this, QStringLiteral("Удалить табличную часть"),
             QStringLiteral("Удалить табличную часть «%1»?\n\n"
-                           "Таблица и колонки, уже добавленные на форму, останутся в форме.")
+                           "Если она используется в формах, ссылки будут очищены только "
+                           "после отдельного подтверждения.")
                 .arg(name)) != QMessageBox::Yes) {
         return false;
     }
     const std::filesystem::path path(cfPath_.toStdU16String());
+    std::vector<v8::metadata::cf::ExternalReferenceInfo> references;
+    v8::metadata::cf::ExternalRemoveOptions options;
+    options.references = &references;
     cfReader_.reset();
     std::u16string failure;
-    const bool written =
-        v8::metadata::cf::removeExternalTabularSection(path, name.toStdU16String(), &failure);
+    bool written = v8::metadata::cf::removeExternalTabularSection(
+        path, name.toStdU16String(), options, &failure);
     reloadConfigurationSilently();
+    bool cleared = false;
+    if (!written && interactive && !references.empty()) {
+        if (QMessageBox::question(
+                this, QStringLiteral("Очистить ссылки"),
+                toQString(failure) +
+                    QStringLiteral("\n\nОчистить ссылки в формах и copyinfo и удалить?")) !=
+            QMessageBox::Yes) {
+            appendOutput(toQString(failure));
+            return false;
+        }
+        QString moduleError;
+        if (!flushOpenFormModulesBeforeWrite(&moduleError)) {
+            appendOutput(moduleError);
+            QMessageBox::warning(this, QStringLiteral("Очистить ссылки"), moduleError);
+            return false;
+        }
+        references.clear();
+        options.clearReferences = true;
+        failure.clear();
+        cfReader_.reset();
+        written = v8::metadata::cf::removeExternalTabularSection(
+            path, name.toStdU16String(), options, &failure);
+        reloadConfigurationSilently();
+        cleared = written && !references.empty();
+    }
     if (!written) {
         appendOutput(toQString(failure));
         if (interactive) {
@@ -13625,7 +13687,11 @@ bool MainWindow::removeExternalTabularSection(int categoryIndex, int objectIndex
         }
         return false;
     }
-    appendOutput(QStringLiteral("Табличная часть удалена: %1").arg(name));
+    if (cleared) {
+        refreshOpenExternalFormViews();
+    }
+    appendOutput(QStringLiteral("Табличная часть удалена: %1%2")
+                     .arg(name, cleared ? QStringLiteral(" (ссылки очищены)") : QString()));
     statusBar()->showMessage(QStringLiteral("Табличная часть удалена из файла"));
     return true;
 }
@@ -13788,19 +13854,50 @@ bool MainWindow::removeExternalTabularAttribute(int categoryIndex, int objectInd
         return false;
     }
     const QString name = toQString(section.children[childIndex].name);
+    const QString sectionName = toQString(section.name);
     if (interactive &&
         QMessageBox::question(
             this, QStringLiteral("Удалить реквизит табличной части"),
-            QStringLiteral("Удалить реквизит «%1» из табличной части «%2»?")
-                .arg(name, toQString(section.name))) != QMessageBox::Yes) {
+            QStringLiteral("Удалить реквизит «%1» из табличной части «%2»?\n\n"
+                           "Если он используется в формах, ссылки будут очищены только "
+                           "после отдельного подтверждения.")
+                .arg(name, sectionName)) != QMessageBox::Yes) {
         return false;
     }
     const std::filesystem::path path(cfPath_.toStdU16String());
+    std::vector<v8::metadata::cf::ExternalReferenceInfo> references;
+    v8::metadata::cf::ExternalRemoveOptions options;
+    options.references = &references;
     cfReader_.reset();
     std::u16string failure;
-    const bool written = v8::metadata::cf::removeExternalTabularAttribute(
-        path, section.name, name.toStdU16String(), &failure);
+    bool written = v8::metadata::cf::removeExternalTabularAttribute(
+        path, sectionName.toStdU16String(), name.toStdU16String(), options, &failure);
     reloadConfigurationSilently();
+    bool cleared = false;
+    if (!written && interactive && !references.empty()) {
+        if (QMessageBox::question(
+                this, QStringLiteral("Очистить ссылки"),
+                toQString(failure) +
+                    QStringLiteral("\n\nОчистить ссылки в формах и copyinfo и удалить?")) !=
+            QMessageBox::Yes) {
+            appendOutput(toQString(failure));
+            return false;
+        }
+        QString moduleError;
+        if (!flushOpenFormModulesBeforeWrite(&moduleError)) {
+            appendOutput(moduleError);
+            QMessageBox::warning(this, QStringLiteral("Очистить ссылки"), moduleError);
+            return false;
+        }
+        references.clear();
+        options.clearReferences = true;
+        failure.clear();
+        cfReader_.reset();
+        written = v8::metadata::cf::removeExternalTabularAttribute(
+            path, sectionName.toStdU16String(), name.toStdU16String(), options, &failure);
+        reloadConfigurationSilently();
+        cleared = written && !references.empty();
+    }
     if (!written) {
         appendOutput(toQString(failure));
         if (interactive) {
@@ -13809,7 +13906,11 @@ bool MainWindow::removeExternalTabularAttribute(int categoryIndex, int objectInd
         }
         return false;
     }
-    appendOutput(QStringLiteral("Реквизит табличной части удалён: %1").arg(name));
+    if (cleared) {
+        refreshOpenExternalFormViews();
+    }
+    appendOutput(QStringLiteral("Реквизит табличной части удалён: %1%2")
+                     .arg(name, cleared ? QStringLiteral(" (ссылки очищены)") : QString()));
     statusBar()->showMessage(QStringLiteral("Реквизит табличной части удалён из файла"));
     return true;
 }
@@ -14395,6 +14496,57 @@ bool MainWindow::flushOpenFormModuleBeforeWrite(const QString& formName, QString
     appendOutput(QStringLiteral("Несохранённый модуль формы «%1» сохранён перед правкой.")
                      .arg(formName));
     return true;
+}
+
+bool MainWindow::flushOpenFormModulesBeforeWrite(QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty()) {
+        return true;
+    }
+    std::vector<QString> names;
+    for (QWidget* widget : contentTabs_) {
+        auto* view = dynamic_cast<FormView*>(widget);
+        if (view == nullptr || !view->isExternalEditing() || !view->isModuleModified()) {
+            continue;
+        }
+        const QString name = view->formName();
+        if (std::find(names.begin(), names.end(), name) == names.end()) {
+            names.push_back(name);
+        }
+    }
+    for (const QString& name : names) {
+        if (!flushOpenFormModuleBeforeWrite(name, error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void MainWindow::refreshOpenExternalFormViews() {
+    if (cfReader_ == nullptr) {
+        return;
+    }
+    struct ViewRef {
+        QString uuid;
+        QString name;
+    };
+    std::vector<ViewRef> views;
+    for (auto it = contentTabs_.constBegin(); it != contentTabs_.constEnd(); ++it) {
+        auto* view = dynamic_cast<FormView*>(it.value());
+        if (view == nullptr || !view->isExternalEditing()) {
+            continue;
+        }
+        QString uuid = it.key();
+        if (uuid.endsWith(QStringLiteral(".0"))) {
+            uuid.chop(2);
+        }
+        views.push_back(ViewRef{uuid, view->formName()});
+    }
+    for (const ViewRef& view : views) {
+        refreshOpenFormView(view.uuid.toStdU16String(), view.name, QString());
+    }
 }
 
 bool MainWindow::updateFormItemInExternal(const QString& formName, const v8::form::Item& item,
@@ -15313,7 +15465,8 @@ bool MainWindow::removeExternalFormAttribute(const QString& formName, const QStr
         QMessageBox::question(
             this, QStringLiteral("Удалить реквизит формы"),
             QStringLiteral("Удалить реквизит формы «%1» из формы «%2»?\n\n"
-                           "Поля формы, привязанные к нему, автоматически не удаляются.")
+                           "Если он используется в элементах формы, ссылки будут очищены "
+                           "только после отдельного подтверждения.")
                 .arg(attributeName, formName)) != QMessageBox::Yes) {
         return false;
     }
@@ -15322,11 +15475,32 @@ bool MainWindow::removeExternalFormAttribute(const QString& formName, const QStr
         return false;
     }
     const std::filesystem::path path(cfPath_.toStdU16String());
+    std::vector<v8::metadata::cf::ExternalReferenceInfo> references;
+    v8::metadata::cf::ExternalRemoveOptions options;
+    options.references = &references;
     cfReader_.reset();
     std::u16string failure;
-    const bool removed = v8::metadata::cf::removeExternalFormAttribute(
-        path, formName.toStdU16String(), attributeName.toStdU16String(), &failure);
+    bool removed = v8::metadata::cf::removeExternalFormAttribute(
+        path, formName.toStdU16String(), attributeName.toStdU16String(), options, &failure);
     reloadConfigurationSilently();
+    bool cleared = false;
+    if (!removed && interactive && !references.empty()) {
+        if (QMessageBox::question(
+                this, QStringLiteral("Очистить ссылки"),
+                toQString(failure) +
+                    QStringLiteral("\n\nОчистить ссылки в форме и удалить?")) !=
+            QMessageBox::Yes) {
+            return false;
+        }
+        references.clear();
+        options.clearReferences = true;
+        failure.clear();
+        cfReader_.reset();
+        removed = v8::metadata::cf::removeExternalFormAttribute(
+            path, formName.toStdU16String(), attributeName.toStdU16String(), options, &failure);
+        reloadConfigurationSilently();
+        cleared = removed && !references.empty();
+    }
     if (!removed) {
         appendOutput(toQString(failure));
         if (error != nullptr) {
@@ -15340,7 +15514,9 @@ bool MainWindow::removeExternalFormAttribute(const QString& formName, const QStr
     if (FormView* view = openExternalFormView(formName)) {
         view->showAttributesTab();
     }
-    appendOutput(QStringLiteral("Реквизит формы удалён: %1").arg(attributeName));
+    appendOutput(QStringLiteral("Реквизит формы удалён: %1%2")
+                     .arg(attributeName,
+                          cleared ? QStringLiteral(" (ссылки очищены)") : QString()));
     statusBar()->showMessage(QStringLiteral("Реквизит формы удалён из файла"));
     return true;
 }

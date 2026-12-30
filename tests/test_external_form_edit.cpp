@@ -91,6 +91,35 @@ bool readFormRoot(const std::filesystem::path& path, std::u16string_view formNam
     return true;
 }
 
+bool readCopyInfoText(const std::filesystem::path& path, std::u16string* text,
+                      std::u16string* error) {
+    const auto reader = v8::metadata::cf::Reader::open(path, error);
+    if (reader == nullptr) {
+        return false;
+    }
+    std::vector<std::uint8_t> payload;
+    if (!reader->readElementPayload(u"copyinfo", &payload, error)) {
+        return false;
+    }
+    const std::optional<std::u16string> decoded = v8::metadata::cf::decodeText(payload);
+    if (!decoded.has_value()) {
+        *error = u"Не удалось декодировать copyinfo";
+        return false;
+    }
+    *text = *decoded;
+    return true;
+}
+
+bool hasReference(const std::vector<v8::metadata::cf::ExternalReferenceInfo>& references,
+                  std::u16string_view form, std::u16string_view item) {
+    for (const v8::metadata::cf::ExternalReferenceInfo& reference : references) {
+        if (reference.form == form && reference.item == item) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// Parses a form with the public form library, the same way the viewer does.
 bool readParsedForm(const std::filesystem::path& path, std::u16string_view formName,
                     v8::form::Form* form, std::u16string* error) {
@@ -2537,6 +2566,350 @@ V8_TEST(external_report_form_edit_roundtrip) {
         CHECK(form.commands.empty());
         CHECK(findItem(form.items, u"КнопкаОтчета") == nullptr);
         CHECK(findItem(form.items, u"НадписьОтчета") != nullptr);
+    }
+
+    removeExternalFormTestFile(path);
+}
+
+V8_TEST(external_remove_referenced_attributes_requires_clear) {
+    const std::filesystem::path path =
+        externalFormTestPath("v8_external_remove_referenced_attributes.epf");
+    std::u16string error;
+    CHECK(v8::metadata::cf::createExternalObject(
+        path, v8::metadata::cf::ExternalKind::DataProcessor, u"УдалениеСсылок", u"", u"", nullptr,
+        &error));
+
+    const auto addObjectAttribute = [&](const std::u16string& name) {
+        v8::metadata::cf::ExternalAttributeDraft draft;
+        draft.name = name;
+        draft.kind = v8::metadata::cf::ExternalValueKind::String;
+        draft.length = 40;
+        v8::metadata::cf::ExternalAttributeInfo info;
+        CHECK(v8::metadata::cf::addExternalAttribute(path, draft, &info, &error));
+        return info;
+    };
+    const v8::metadata::cf::ExternalAttributeInfo nameInfo = addObjectAttribute(u"Наименование");
+    const v8::metadata::cf::ExternalAttributeInfo noteInfo = addObjectAttribute(u"Примечание");
+
+    v8::metadata::cf::ExternalTabularSectionDraft tabularDraft;
+    tabularDraft.name = u"Строки";
+    v8::metadata::cf::ExternalTabularSectionInfo tabularInfo;
+    CHECK(v8::metadata::cf::addExternalTabularSection(path, tabularDraft, &tabularInfo, &error));
+    const auto addColumn = [&](const std::u16string& name) {
+        v8::metadata::cf::ExternalTabularAttributeDraft draft;
+        draft.tabular = u"Строки";
+        draft.name = name;
+        draft.kind = v8::metadata::cf::ExternalValueKind::Number;
+        draft.digits = 10;
+        draft.fraction = 2;
+        v8::metadata::cf::ExternalAttributeInfo info;
+        CHECK(v8::metadata::cf::addExternalTabularAttribute(path, draft, &info, &error));
+        return info;
+    };
+    const v8::metadata::cf::ExternalAttributeInfo quantityInfo = addColumn(u"Количество");
+    const v8::metadata::cf::ExternalAttributeInfo commentInfo = addColumn(u"Комментарий");
+
+    v8::metadata::cf::ExternalFormDraft formDraft;
+    formDraft.name = u"Форма";
+    v8::metadata::cf::ExternalFormInfo formInfo;
+    CHECK(v8::metadata::cf::addExternalForm(path, formDraft, &formInfo, &error));
+    v8::metadata::cf::ExternalFormAttributeDraft formAttribute;
+    formAttribute.form = u"Форма";
+    formAttribute.name = u"Заголовок";
+    formAttribute.kind = v8::metadata::cf::ExternalValueKind::String;
+    formAttribute.length = 30;
+    CHECK(v8::metadata::cf::addExternalFormAttribute(path, formAttribute, nullptr, &error));
+
+    const auto addField = [&](const std::u16string& attribute,
+                              v8::metadata::cf::ExternalFormFieldSource source,
+                              const std::u16string& tabular, const std::u16string& fieldName) {
+        v8::metadata::cf::ExternalFormFieldDraft draft;
+        draft.form = u"Форма";
+        draft.attribute = attribute;
+        draft.source = source;
+        draft.tabular = tabular;
+        draft.name = fieldName;
+        CHECK(v8::metadata::cf::addExternalFormField(path, draft, nullptr, &error));
+    };
+    addField(u"Наименование", v8::metadata::cf::ExternalFormFieldSource::ObjectAttribute, u"",
+             u"ПолеНаименование");
+    addField(u"Примечание", v8::metadata::cf::ExternalFormFieldSource::ObjectAttribute, u"",
+             u"ПолеПримечание");
+    addField(u"Количество", v8::metadata::cf::ExternalFormFieldSource::TabularColumn, u"Строки",
+             u"ПолеКоличество");
+    addField(u"Заголовок", v8::metadata::cf::ExternalFormFieldSource::FormAttribute, u"",
+             u"ПолеЗаголовок");
+    addField(u"Заголовок", v8::metadata::cf::ExternalFormFieldSource::FormAttribute, u"",
+             u"ПолеЗаголовок2");
+    v8::metadata::cf::ExternalFormTableDraft tableDraft;
+    tableDraft.form = u"Форма";
+    tableDraft.tabularSection = u"Строки";
+    tableDraft.name = u"ТаблицаСтроки";
+    CHECK(v8::metadata::cf::addExternalFormTable(path, tableDraft, nullptr, &error));
+
+    std::vector<v8::metadata::cf::ExternalFormAttributeInfo> formAttributes;
+    CHECK(v8::metadata::cf::readExternalFormAttributes(path, u"Форма", &formAttributes, &error));
+    CHECK_EQ(formAttributes.size(), std::size_t{2});
+    if (formAttributes.size() == 2) {
+        CHECK_EQ(formAttributes[0].name, u"Объект");
+        CHECK(formAttributes[0].isMain);
+        CHECK_EQ(formAttributes[1].name, u"Заголовок");
+        CHECK(!formAttributes[1].isMain);
+    }
+    {
+        v8::form::Form parsedForMain;
+        CHECK(readParsedForm(path, u"Форма", &parsedForMain, &error));
+        CHECK_EQ(parsedForMain.attributes.size(), std::size_t{2});
+        CHECK_EQ(parsedForMain.attributes[0].name, u"Объект");
+        CHECK(parsedForMain.attributes[0].isMain);
+        CHECK_EQ(parsedForMain.attributes[1].name, u"Заголовок");
+        CHECK(!parsedForMain.attributes[1].isMain);
+    }
+
+    std::vector<v8::metadata::cf::ExternalReferenceInfo> references;
+    v8::metadata::cf::ExternalRemoveOptions options;
+    options.references = &references;
+
+    // An object attribute used by a field and by copyinfo is not removed by
+    // default: the caller gets the field names and the service bookkeeping.
+    error.clear();
+    CHECK(!v8::metadata::cf::removeExternalAttribute(path, u"Наименование", options, &error));
+    CHECK(hasReference(references, u"Форма", u"ПолеНаименование"));
+    CHECK(hasReference(references, u"", u"copyinfo"));
+    CHECK(error.find(u"ПолеНаименование") != std::u16string::npos);
+    CHECK(error.find(u"copyinfo") != std::u16string::npos);
+    v8::metadata::cf::ExternalObjectInfo objectAfterRefusal;
+    CHECK(v8::metadata::cf::readExternalObject(path, &objectAfterRefusal, &error));
+    CHECK_EQ(objectAfterRefusal.attributes.size(), std::size_t{2});
+
+    references.clear();
+    options.clearReferences = true;
+    error.clear();
+    CHECK(v8::metadata::cf::removeExternalAttribute(path, u"Наименование", options, &error));
+    CHECK(hasReference(references, u"Форма", u"ПолеНаименование"));
+    CHECK(hasReference(references, u"", u"copyinfo"));
+
+    v8::form::Form form;
+    CHECK(readParsedForm(path, u"Форма", &form, &error));
+    const v8::form::Item* nameField = findItem(form.items, u"ПолеНаименование");
+    CHECK(nameField != nullptr);
+    if (nameField != nullptr) {
+        CHECK(nameField->dataPath.empty());
+    }
+    const v8::form::Item* noteField = findItem(form.items, u"ПолеПримечание");
+    CHECK(noteField != nullptr);
+    if (noteField != nullptr) {
+        CHECK_EQ(noteField->dataPath, u"Объект." + noteInfo.uuid);
+    }
+    const v8::form::Item* columnField = findItem(form.items, u"ПолеКоличество");
+    CHECK(columnField != nullptr);
+    if (columnField != nullptr) {
+        CHECK_EQ(columnField->dataPath,
+                 u"Объект." + tabularInfo.uuid + u"." + quantityInfo.uuid);
+    }
+    const v8::form::Item* tableItem = findItem(form.items, u"ТаблицаСтроки");
+    CHECK(tableItem != nullptr);
+    if (tableItem != nullptr) {
+        CHECK_EQ(tableItem->dataPath, u"Объект." + tabularInfo.uuid);
+    }
+    {
+        v8::metadata::cf::TextNode root;
+        CHECK(readFormRoot(path, u"Форма", &root, &error));
+        CHECK(!textContains(v8::metadata::cf::serializeText1C(root), nameInfo.uuid));
+    }
+    {
+        std::u16string copyInfo;
+        CHECK(readCopyInfoText(path, &copyInfo, &error));
+        CHECK(copyInfo.find(nameInfo.uuid) == std::u16string::npos);
+        CHECK(copyInfo.find(noteInfo.uuid) != std::u16string::npos);
+    }
+    v8::metadata::cf::ExternalObjectInfo objectAfterClear;
+    CHECK(v8::metadata::cf::readExternalObject(path, &objectAfterClear, &error));
+    CHECK_EQ(objectAfterClear.attributes.size(), std::size_t{1});
+    if (objectAfterClear.attributes.size() == 1) {
+        CHECK_EQ(objectAfterClear.attributes[0].name, u"Примечание");
+    }
+    CHECK_EQ(objectAfterClear.tabularSections.size(), std::size_t{1});
+
+    // A form attribute with two field references behaves the same.
+    references.clear();
+    options.clearReferences = false;
+    error.clear();
+    CHECK(!v8::metadata::cf::removeExternalFormAttribute(path, u"Форма", u"Заголовок", options,
+                                                         &error));
+    CHECK(hasReference(references, u"Форма", u"ПолеЗаголовок"));
+    CHECK(hasReference(references, u"Форма", u"ПолеЗаголовок2"));
+    CHECK(error.find(u"ПолеЗаголовок") != std::u16string::npos);
+    CHECK(!error.empty());
+
+    references.clear();
+    options.clearReferences = true;
+    error.clear();
+    CHECK(v8::metadata::cf::removeExternalFormAttribute(path, u"Форма", u"Заголовок", options,
+                                                       &error));
+    CHECK(hasReference(references, u"Форма", u"ПолеЗаголовок"));
+    CHECK(readParsedForm(path, u"Форма", &form, &error));
+    const v8::form::Item* firstTitleField = findItem(form.items, u"ПолеЗаголовок");
+    const v8::form::Item* secondTitleField = findItem(form.items, u"ПолеЗаголовок2");
+    CHECK(firstTitleField != nullptr && firstTitleField->dataPath.empty());
+    CHECK(secondTitleField != nullptr && secondTitleField->dataPath.empty());
+    formAttributes.clear();
+    CHECK(v8::metadata::cf::readExternalFormAttributes(path, u"Форма", &formAttributes, &error));
+    CHECK_EQ(formAttributes.size(), std::size_t{1});
+    if (formAttributes.size() == 1) {
+        CHECK_EQ(formAttributes[0].name, u"Объект");
+        CHECK(formAttributes[0].isMain);
+    }
+
+    // The automatic main attribute is never removable, even with force.
+    references.clear();
+    options.clearReferences = false;
+    error.clear();
+    CHECK(!v8::metadata::cf::removeExternalFormAttribute(path, u"Форма", u"Объект", options,
+                                                         &error));
+    CHECK(error.find(u"Главный реквизит") != std::u16string::npos);
+    CHECK(references.empty());
+    options.clearReferences = true;
+    error.clear();
+    CHECK(!v8::metadata::cf::removeExternalFormAttribute(path, u"Форма", u"Объект", options,
+                                                         &error));
+    CHECK(error.find(u"Главный реквизит") != std::u16string::npos);
+    CHECK(v8::metadata::cf::readExternalFormAttributes(path, u"Форма", &formAttributes, &error));
+    CHECK_EQ(formAttributes.size(), std::size_t{1});
+    (void)commentInfo;
+    (void)formInfo;
+
+    removeExternalFormTestFile(path);
+}
+
+V8_TEST(external_remove_tabular_references_requires_clear) {
+    const std::filesystem::path path =
+        externalFormTestPath("v8_external_remove_tabular_references.epf");
+    std::u16string error;
+    CHECK(v8::metadata::cf::createExternalObject(
+        path, v8::metadata::cf::ExternalKind::DataProcessor, u"УдалениеТЧ", u"", u"", nullptr,
+        &error));
+
+    v8::metadata::cf::ExternalTabularSectionDraft tabularDraft;
+    tabularDraft.name = u"Строки";
+    v8::metadata::cf::ExternalTabularSectionInfo tabularInfo;
+    CHECK(v8::metadata::cf::addExternalTabularSection(path, tabularDraft, &tabularInfo, &error));
+    const auto addColumn = [&](const std::u16string& name,
+                               v8::metadata::cf::ExternalValueKind kind) {
+        v8::metadata::cf::ExternalTabularAttributeDraft draft;
+        draft.tabular = u"Строки";
+        draft.name = name;
+        draft.kind = kind;
+        draft.length = 30;
+        draft.digits = 10;
+        draft.fraction = 2;
+        v8::metadata::cf::ExternalAttributeInfo info;
+        CHECK(v8::metadata::cf::addExternalTabularAttribute(path, draft, &info, &error));
+        return info;
+    };
+    const v8::metadata::cf::ExternalAttributeInfo quantityInfo =
+        addColumn(u"Количество", v8::metadata::cf::ExternalValueKind::Number);
+    const v8::metadata::cf::ExternalAttributeInfo commentInfo =
+        addColumn(u"Комментарий", v8::metadata::cf::ExternalValueKind::String);
+
+    v8::metadata::cf::ExternalFormDraft formDraft;
+    formDraft.name = u"Форма";
+    CHECK(v8::metadata::cf::addExternalForm(path, formDraft, nullptr, &error));
+    v8::metadata::cf::ExternalFormTableDraft tableDraft;
+    tableDraft.form = u"Форма";
+    tableDraft.tabularSection = u"Строки";
+    tableDraft.name = u"ТаблицаСтроки";
+    CHECK(v8::metadata::cf::addExternalFormTable(path, tableDraft, nullptr, &error));
+
+    std::vector<v8::metadata::cf::ExternalReferenceInfo> references;
+    v8::metadata::cf::ExternalRemoveOptions options;
+    options.references = &references;
+
+    error.clear();
+    CHECK(!v8::metadata::cf::removeExternalTabularAttribute(path, u"Строки", u"Количество",
+                                                            options, &error));
+    CHECK(hasReference(references, u"Форма", u"ТаблицаСтроки/ТаблицаСтрокиКоличество"));
+    CHECK(hasReference(references, u"", u"copyinfo"));
+    CHECK(error.find(u"ТаблицаСтрокиКоличество") != std::u16string::npos);
+
+    references.clear();
+    options.clearReferences = true;
+    error.clear();
+    CHECK(v8::metadata::cf::removeExternalTabularAttribute(path, u"Строки", u"Количество",
+                                                            options, &error));
+    CHECK(hasReference(references, u"Форма", u"ТаблицаСтроки/ТаблицаСтрокиКоличество"));
+    v8::form::Form form;
+    CHECK(readParsedForm(path, u"Форма", &form, &error));
+    const v8::form::Item* quantityField = findItem(form.items, u"ТаблицаСтрокиКоличество");
+    CHECK(quantityField != nullptr);
+    if (quantityField != nullptr) {
+        CHECK(quantityField->dataPath.empty());
+    }
+    const v8::form::Item* commentField = findItem(form.items, u"ТаблицаСтрокиКомментарий");
+    CHECK(commentField != nullptr);
+    if (commentField != nullptr) {
+        CHECK_EQ(commentField->dataPath,
+                 u"Объект." + tabularInfo.uuid + u"." + commentInfo.uuid);
+    }
+    const v8::form::Item* tableItem = findItem(form.items, u"ТаблицаСтроки");
+    CHECK(tableItem != nullptr);
+    if (tableItem != nullptr) {
+        CHECK_EQ(tableItem->dataPath, u"Объект." + tabularInfo.uuid);
+    }
+    {
+        std::u16string copyInfo;
+        CHECK(readCopyInfoText(path, &copyInfo, &error));
+        CHECK(copyInfo.find(quantityInfo.uuid) == std::u16string::npos);
+        CHECK(copyInfo.find(tabularInfo.uuid) != std::u16string::npos);
+        CHECK(copyInfo.find(commentInfo.uuid) != std::u16string::npos);
+    }
+    v8::metadata::cf::ExternalObjectInfo objectAfterColumn;
+    CHECK(v8::metadata::cf::readExternalObject(path, &objectAfterColumn, &error));
+    CHECK_EQ(objectAfterColumn.tabularSections.size(), std::size_t{1});
+    if (objectAfterColumn.tabularSections.size() == 1) {
+        CHECK_EQ(objectAfterColumn.tabularSections[0].attributes.size(), std::size_t{1});
+    }
+
+    references.clear();
+    options.clearReferences = false;
+    error.clear();
+    CHECK(!v8::metadata::cf::removeExternalTabularSection(path, u"Строки", options, &error));
+    CHECK(hasReference(references, u"Форма", u"ТаблицаСтроки"));
+    CHECK(hasReference(references, u"Форма", u"ТаблицаСтроки/ТаблицаСтрокиНомерСтроки"));
+    CHECK(hasReference(references, u"", u"copyinfo"));
+    CHECK(error.find(u"ТаблицаСтроки") != std::u16string::npos);
+
+    references.clear();
+    options.clearReferences = true;
+    error.clear();
+    CHECK(v8::metadata::cf::removeExternalTabularSection(path, u"Строки", options, &error));
+    CHECK(hasReference(references, u"Форма", u"ТаблицаСтроки"));
+    v8::metadata::cf::ExternalObjectInfo objectAfterSection;
+    CHECK(v8::metadata::cf::readExternalObject(path, &objectAfterSection, &error));
+    CHECK(objectAfterSection.tabularSections.empty());
+    CHECK(readParsedForm(path, u"Форма", &form, &error));
+    const v8::form::Item* clearedTable = findItem(form.items, u"ТаблицаСтроки");
+    CHECK(clearedTable != nullptr);
+    if (clearedTable != nullptr) {
+        CHECK(clearedTable->dataPath.empty());
+        for (const v8::form::Item& child : clearedTable->children) {
+            if (child.type == v8::form::ItemType::Field) {
+                CHECK(child.dataPath.empty());
+            }
+        }
+    }
+    {
+        v8::metadata::cf::TextNode root;
+        CHECK(readFormRoot(path, u"Форма", &root, &error));
+        const std::u16string raw = v8::metadata::cf::serializeText1C(root);
+        CHECK(raw.find(tabularInfo.uuid) == std::u16string::npos);
+        CHECK(raw.find(commentInfo.uuid) == std::u16string::npos);
+    }
+    {
+        std::u16string copyInfo;
+        CHECK(readCopyInfoText(path, &copyInfo, &error));
+        CHECK(copyInfo.find(tabularInfo.uuid) == std::u16string::npos);
+        CHECK(copyInfo.find(commentInfo.uuid) == std::u16string::npos);
     }
 
     removeExternalFormTestFile(path);

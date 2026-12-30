@@ -1307,6 +1307,92 @@ V8_TEST(cli_ext_template_get_body) {
     CHECK(badOption.has("Неизвестный параметр"));
 }
 
+// ---- Удаление ссылочных реквизитов ------------------------------------------------
+
+V8_TEST(cli_ext_remove_referenced_requires_clear_references) {
+    TempDir dir;
+    const std::string epf = utf8(dir.file("reference-removal.epf"));
+    expectOk(dir, {"ext", "new", epf, "CLIСсылки"}, "ext new");
+    expectOk(dir, {"ext", "attr", "add", epf, "УдаляемыйРеквизит", "--type", "string",
+                   "--length", "20"},
+             "ext attr add");
+    expectOk(dir, {"ext", "tab", "add", epf, "Строки"}, "ext tab add");
+    expectOk(dir, {"ext", "tab-attr", "add", epf, "Строки", "Кол1", "--type", "number",
+                   "--digits", "10", "--fraction", "2"},
+             "ext tab-attr add");
+    expectOk(dir, {"ext", "form", "add", epf, "Форма"}, "ext form add");
+    expectOk(dir, {"ext", "form-attr", "add", epf, "Форма", "УдаляемыйЗаголовок", "--type",
+                   "string", "--length", "20"},
+             "ext form-attr add");
+    expectOk(dir, {"ext", "form-field", "add", epf, "Форма", "УдаляемыйРеквизит", "--name",
+                   "ПолеРеквизит", "--source", "object"},
+             "ext form-field add");
+    expectOk(dir, {"ext", "form-table", "add", epf, "Форма", "Строки", "--name",
+                   "ТаблицаСтроки"},
+             "ext form-table add");
+    expectOk(dir, {"ext", "form-field", "add", epf, "Форма", "УдаляемыйЗаголовок", "--name",
+                   "ПолеЗаголовок"},
+             "ext form-field add");
+
+    Run refusedAttribute =
+        runTool(dir, {"ext", "attr", "remove", epf, "УдаляемыйРеквизит"});
+    CHECK_EQ(refusedAttribute.exitCode, 1);
+    CHECK(refusedAttribute.has("ПолеРеквизит"));
+    CHECK(refusedAttribute.has("copyinfo"));
+    CHECK(refusedAttribute.has("--clear-references"));
+    expectOk(dir, {"ext", "attr", "remove", epf, "УдаляемыйРеквизит",
+                   "--clear-references"},
+             "ext attr remove --clear-references");
+    Run infoAfterAttribute = runTool(dir, {"ext", "info", epf});
+    CHECK_RUN_OK(infoAfterAttribute);
+    CHECK(!infoAfterAttribute.has("УдаляемыйРеквизит"));
+
+    Run refusedFormAttribute =
+        runTool(dir, {"ext", "form-attr", "remove", epf, "Форма", "УдаляемыйЗаголовок"});
+    CHECK_EQ(refusedFormAttribute.exitCode, 1);
+    CHECK(refusedFormAttribute.has("ПолеЗаголовок"));
+    CHECK(refusedFormAttribute.has("--clear-references"));
+    Run clearedFormAttribute =
+        runTool(dir, {"ext", "form-attr", "remove", epf, "Форма", "УдаляемыйЗаголовок",
+                      "--clear-references"});
+    CHECK_RUN_OK(clearedFormAttribute);
+    CHECK(clearedFormAttribute.has("Ссылки очищены"));
+    Run formAttributeList = runTool(dir, {"ext", "form-attr", "list", epf, "Форма"});
+    CHECK_RUN_OK(formAttributeList);
+    CHECK(formAttributeList.has("Объект"));
+    CHECK(formAttributeList.has("(главный)"));
+    CHECK(!formAttributeList.has("УдаляемыйЗаголовок"));
+
+    Run mainAttribute = runTool(dir, {"ext", "form-attr", "remove", epf, "Форма", "Объект",
+                                      "--clear-references"});
+    CHECK_EQ(mainAttribute.exitCode, 1);
+    CHECK(mainAttribute.has("Главный реквизит"));
+
+    Run refusedColumn =
+        runTool(dir, {"ext", "tab-attr", "remove", epf, "Строки", "Кол1"});
+    CHECK_EQ(refusedColumn.exitCode, 1);
+    CHECK(refusedColumn.has("ТаблицаСтрокиКол1"));
+    CHECK(refusedColumn.has("--clear-references"));
+    Run clearedColumn = runTool(dir, {"ext", "tab-attr", "remove", epf, "Строки", "Кол1",
+                                      "--clear-references"});
+    CHECK_RUN_OK(clearedColumn);
+    CHECK(clearedColumn.has("Ссылки очищены"));
+
+    Run refusedSection = runTool(dir, {"ext", "tab", "remove", epf, "Строки"});
+    CHECK_EQ(refusedSection.exitCode, 1);
+    CHECK(refusedSection.has("ТаблицаСтроки"));
+    CHECK(refusedSection.has("--clear-references"));
+    Run clearedSection = runTool(dir, {"ext", "tab", "remove", epf, "Строки",
+                                       "--clear-references"});
+    CHECK_RUN_OK(clearedSection);
+    CHECK(clearedSection.has("Ссылки очищены"));
+
+    Run finalInfo = runTool(dir, {"ext", "info", epf});
+    CHECK_RUN_OK(finalInfo);
+    CHECK(finalInfo.has("Реквизиты:  0"));
+    CHECK(finalInfo.has("Табличные части: 0"));
+}
+
 // ---- Справка -------------------------------------------------------------------
 
 V8_TEST(cli_ext_help_lists_full_editor) {
@@ -1322,4 +1408,5 @@ V8_TEST(cli_ext_help_lists_full_editor) {
     CHECK(help.has("ext template add|set|remove|get"));
     CHECK(help.has("--ref-guid"));
     CHECK(help.has("binary"));
+    CHECK(help.has("--clear-references"));
 }

@@ -939,6 +939,7 @@ Attribute parseXmlAttribute(const Node* node) {
     Attribute attribute;
     attribute.name = node->attributeValue(u"name");
     attribute.synonym = titleOf(node);
+    attribute.isMain = boolOf(node, u"MainAttribute", false);
     attribute.multiLine = boolOf(node, u"MultiLine", false);
     const Node* type = elementChild(node, u"Type");
     if (type != nullptr) {

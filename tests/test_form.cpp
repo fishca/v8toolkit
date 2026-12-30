@@ -4069,6 +4069,9 @@ V8_TEST(object_info_titles_dynamic_list_columns) {
     v8::form::Form form;
     std::u16string error;
     CHECK(v8::form::parseFormXml(formXml, &form, &error));
+    CHECK_EQ(form.attributes.size(), std::size_t{2});
+    CHECK(form.attributes[0].isMain);
+    CHECK(!form.attributes[1].isMain);
     CHECK_EQ(form.items.size(), 2u);
     if (form.items.size() != 2u) {
         return;

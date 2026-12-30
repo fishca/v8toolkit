@@ -2726,6 +2726,18 @@ QString FormView::selectedAttributeName() const {
     return item != nullptr ? item->data(Qt::UserRole).toString() : QString();
 }
 
+bool FormView::selectedAttributeIsMain() const {
+    if (attributes_ == nullptr) {
+        return false;
+    }
+    const int row = attributes_->currentRow();
+    if (row < 0) {
+        return false;
+    }
+    const QTableWidgetItem* item = attributes_->item(row, 0);
+    return item != nullptr && item->data(Qt::UserRole + 1).toBool();
+}
+
 void FormView::updateAttributeButtons() {
     const QString name = selectedAttributeName();
     if (editAttributeButton_ != nullptr) {
@@ -2736,7 +2748,8 @@ void FormView::updateAttributeButtons() {
     if (removeAttributeButton_ != nullptr) {
         const bool show = externalEditing_ && removeAttributeHandler_ != nullptr;
         removeAttributeButton_->setVisible(show);
-        removeAttributeButton_->setEnabled(show && !name.isEmpty());
+        removeAttributeButton_->setEnabled(show && !name.isEmpty() &&
+                                           !selectedAttributeIsMain());
     }
 }
 
@@ -2772,7 +2785,8 @@ void FormView::showAttributesMenu(const QPoint& position) {
     edit->setEnabled(editAttributeHandler_ != nullptr && !name.isEmpty());
     connect(edit, &QAction::triggered, this, [this] { editSelectedAttribute(); });
     QAction* remove = menu.addAction(QStringLiteral("Удалить реквизит…"));
-    remove->setEnabled(removeAttributeHandler_ != nullptr && !name.isEmpty());
+    remove->setEnabled(removeAttributeHandler_ != nullptr && !name.isEmpty() &&
+                       !selectedAttributeIsMain());
     connect(remove, &QAction::triggered, this, [this] { removeSelectedAttribute(); });
     menu.exec(attributes_->viewport()->mapToGlobal(position));
 }
@@ -6191,8 +6205,14 @@ void FormView::fillAttributes() {
     for (const v8::form::Attribute& attribute : form_.attributes) {
         const int row = attributes_->rowCount();
         attributes_->insertRow(row);
-        auto* nameItem = new QTableWidgetItem(toQString(attribute.name));
+        auto* nameItem = new QTableWidgetItem(
+            toQString(attribute.name) +
+            (attribute.isMain ? QStringLiteral(" (главный)") : QString()));
         nameItem->setData(Qt::UserRole, toQString(attribute.name));
+        nameItem->setData(Qt::UserRole + 1, attribute.isMain);
+        if (attribute.isMain) {
+            nameItem->setToolTip(QStringLiteral("Главный реквизит формы удалить нельзя"));
+        }
         attributes_->setItem(row, 0, nameItem);
         attributes_->setItem(row, 1, new QTableWidgetItem(toQString(attribute.synonym)));
         // A binary form stores the type pattern without a human-readable
