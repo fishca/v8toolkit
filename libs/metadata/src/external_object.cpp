@@ -3501,6 +3501,67 @@ std::u16string externalBinaryTemplateText(const std::vector<std::uint8_t>& bytes
     return text;
 }
 
+int externalBase64Value(char16_t ch) {
+    if (ch >= u'A' && ch <= u'Z') {
+        return static_cast<int>(ch - u'A');
+    }
+    if (ch >= u'a' && ch <= u'z') {
+        return static_cast<int>(ch - u'a') + 26;
+    }
+    if (ch >= u'0' && ch <= u'9') {
+        return static_cast<int>(ch - u'0') + 52;
+    }
+    if (ch == u'+') {
+        return 62;
+    }
+    if (ch == u'/') {
+        return 63;
+    }
+    return -1;
+}
+
+std::optional<std::u16string_view> externalBinaryBase64Body(std::u16string_view text) {
+    const std::size_t open = text.find(u"{#base64:");
+    if (open == std::u16string_view::npos) {
+        return std::nullopt;
+    }
+    const std::size_t start = open + 9;
+    const std::size_t close = text.find(u'}', start);
+    if (close == std::u16string_view::npos) {
+        return std::nullopt;
+    }
+    return text.substr(start, close - start);
+}
+
+bool decodeExternalBase64(std::u16string_view text, std::vector<std::uint8_t>* bytes,
+                          std::u16string* error) {
+    std::vector<std::uint8_t> result;
+    result.reserve(text.size() * 3 / 4 + 1);
+    std::uint32_t buffer = 0;
+    int bits = 0;
+    for (const char16_t ch : text) {
+        if (ch == u'=') {
+            break;
+        }
+        const int value = externalBase64Value(ch);
+        if (value < 0) {
+            if (ch == u' ' || ch == u'\t' || ch == u'\r' || ch == u'\n') {
+                continue;
+            }
+            setError(error, u"В base64-теле двоичного макета недопустимый символ");
+            return false;
+        }
+        buffer = (buffer << 6) | static_cast<std::uint32_t>(value);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            result.push_back(static_cast<std::uint8_t>((buffer >> bits) & 0xFFu));
+        }
+    }
+    *bytes = std::move(result);
+    return true;
+}
+
 std::uint64_t templateKindCode(ExternalTemplateKind kind) {
     switch (kind) {
     case ExternalTemplateKind::SpreadsheetDocument:
@@ -3763,6 +3824,70 @@ bool updateExternalTemplate(const std::filesystem::path& path, const ExternalTem
         result->synonym =
             update.synonym.has_value() ? *update.synonym : synonymText(descriptor->children[3]);
         result->comment = descriptor->children[4].scalar();
+    }
+    return true;
+}
+
+bool readExternalTemplateBody(const std::filesystem::path& path, std::u16string_view nameIn,
+                              ExternalTemplateKind* kind, std::vector<std::uint8_t>* raw,
+                              std::u16string* error) {
+    if (raw != nullptr) {
+        raw->clear();
+    }
+    const std::u16string name = v8::base::trim(nameIn);
+    if (name.empty()) {
+        setError(error, u"Не указано имя макета");
+        return false;
+    }
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    const std::optional<std::u16string> uuid = templateUuidByName(document, name, error);
+    if (!uuid.has_value()) {
+        setError(error, u"Макет «" + name + u"» не найден");
+        return false;
+    }
+    const Element* element = findElement(document.elements, *uuid);
+    if (element == nullptr) {
+        setError(error, u"В контейнере нет описателя макета " + *uuid);
+        return false;
+    }
+    TextNode node;
+    if (!templateDescriptorFromElement(*element, *uuid, &node, error)) {
+        setError(error, u"Не удалось разобрать описатель макета «" + name + u"»");
+        return false;
+    }
+    const ExternalTemplateKind templateKind = templateInfo(node, *uuid).kind;
+    if (kind != nullptr) {
+        *kind = templateKind;
+    }
+    const Element* body = findElement(document.elements, *uuid + u".0");
+    if (body == nullptr || body->payload.empty()) {
+        return true;
+    }
+    if (templateKind != ExternalTemplateKind::BinaryData) {
+        if (raw != nullptr) {
+            *raw = body->payload;
+        }
+        return true;
+    }
+    const std::optional<std::u16string> text = decodeText(body->payload);
+    if (!text.has_value()) {
+        setError(error, u"Не удалось декодировать текст base64-обёртки двоичного макета");
+        return false;
+    }
+    const std::optional<std::u16string_view> base64 = externalBinaryBase64Body(*text);
+    if (!base64.has_value()) {
+        setError(error, u"Тело двоичного макета не содержит base64-обёртки");
+        return false;
+    }
+    std::vector<std::uint8_t> decoded;
+    if (!decodeExternalBase64(*base64, &decoded, error)) {
+        return false;
+    }
+    if (raw != nullptr) {
+        *raw = std::move(decoded);
     }
     return true;
 }

@@ -11571,19 +11571,41 @@ void MainWindow::openTemplateTab(const QString& title, const QString& elementNam
 
     // Остальные макеты 1С держит в двоичном виде: конфигуратор открывает их
     // редактором двоичных данных.  Показываем размер и начало данных.
+    std::vector<std::uint8_t> previewBytes = payload;
+    std::optional<v8::metadata::cf::ExternalTemplateKind> externalKind;
+    if (ref.external) {
+        v8::metadata::cf::ExternalTemplateKind kind =
+            v8::metadata::cf::ExternalTemplateKind::SpreadsheetDocument;
+        std::u16string readError;
+        if (!v8::metadata::cf::readExternalTemplateBody(
+                std::filesystem::path(cfPath_.toStdU16String()), ref.name, &kind, &previewBytes,
+                &readError)) {
+            appendOutput(toQString(readError));
+            showContentMessage(elementName, title + QStringLiteral(" — ошибка"),
+                               QStringLiteral("Не удалось прочитать тело макета %1:\n%2")
+                                   .arg(elementName, toQString(readError)));
+            return;
+        }
+        externalKind = kind;
+    }
+
     auto* page = new QWidget(tabs_);
     auto* layout = new QVBoxLayout(page);
-    const QString bodySize = QString::number(static_cast<qulonglong>(payload.size()));
+    const QString bodySize = QString::number(static_cast<qulonglong>(previewBytes.size()));
+    const QString externalKindName =
+        externalKind.has_value()
+            ? toQString(std::u16string(v8::metadata::cf::externalTemplateKindName(*externalKind)))
+            : QString();
     const QString hintText =
-        ref.external ? (payload.empty()
-                            ? QStringLiteral("Тело внешнего макета не задано (0 байт). "
-                                             "Замените его из файла.")
-                            : QStringLiteral("Тело внешнего макета: %1 байт. Замените его из файла "
-                                             "или очистите.")
-                                  .arg(bodySize))
-                     : QStringLiteral("Двоичные данные макета: %1 байт. "
-                                      "Табличный документ MXL не найден.")
-                           .arg(bodySize);
+        ref.external
+            ? (previewBytes.empty()
+                   ? QStringLiteral("Макет %1: тело не задано (0 байт). Замените его из файла.")
+                         .arg(externalKindName)
+                   : QStringLiteral("Макет %1: тело %2 байт. Замените его из файла или очистите.")
+                         .arg(externalKindName, bodySize))
+            : QStringLiteral("Двоичные данные макета: %1 байт. "
+                             "Табличный документ MXL не найден.")
+                  .arg(bodySize);
     auto* hint = v8::shell::label(hintText, v8::shell::LabelRole::Hint, page);
     hint->setWordWrap(true);
     hint->setObjectName(QStringLiteral("contentHint"));
@@ -11594,23 +11616,38 @@ void MainWindow::openTemplateTab(const QString& title, const QString& elementNam
     font.setPointSize(10);
     edit->setFont(font);
     edit->setLineWrapMode(QPlainTextEdit::NoWrap);
-    edit->setPlainText(hexPreview(payload, 4096));
+    if (externalKind == v8::metadata::cf::ExternalTemplateKind::TextDocument) {
+        std::u16string text;
+        std::u16string readError;
+        if (cfReader_ != nullptr && cfReader_->readPayloadText(previewBytes, &text, &readError)) {
+            edit->setPlainText(toQString(text));
+            edit->setLineWrapMode(QPlainTextEdit::WidgetWidth);
+        } else {
+            edit->setPlainText(hexPreview(previewBytes, 4096));
+        }
+    } else {
+        edit->setPlainText(hexPreview(previewBytes, 4096));
+    }
     layout->addWidget(hint);
     layout->addWidget(edit, 1);
     if (ref.external) {
         auto* actions = new QHBoxLayout();
         auto* replace = new QPushButton(QStringLiteral("Заменить тело из файла…"), page);
         replace->setObjectName(QStringLiteral("externalTemplateReplaceBodyButton"));
+        auto* save = new QPushButton(QStringLiteral("Сохранить тело в файл…"), page);
+        save->setObjectName(QStringLiteral("externalTemplateSaveBodyButton"));
         auto* clear = new QPushButton(QStringLiteral("Очистить тело"), page);
         clear->setObjectName(QStringLiteral("externalTemplateClearBodyButton"));
-        clear->setEnabled(!payload.empty());
+        clear->setEnabled(!previewBytes.empty());
         actions->addWidget(replace);
+        actions->addWidget(save);
         actions->addWidget(clear);
         actions->addStretch(1);
         layout->addLayout(actions);
 
         const QString templateKey = elementName;
         const BaseTemplateRef templateRef = ref;
+        const std::vector<std::uint8_t> previewData = previewBytes;
         connect(replace, &QPushButton::clicked, this, [this, templateKey, templateRef] {
             const QString bodyPath = QFileDialog::getOpenFileName(
                 this, QStringLiteral("Заменить тело макета"), QFileInfo(cfPath_).absolutePath(),
@@ -11628,6 +11665,40 @@ void MainWindow::openTemplateTab(const QString& title, const QString& elementNam
             const QByteArray bytes = bodyFile.readAll();
             const std::vector<std::uint8_t> body(bytes.begin(), bytes.end());
             replaceExternalTemplateBody(templateKey, templateRef, body);
+        });
+        connect(save, &QPushButton::clicked, this, [this, previewData] {
+            const QString suggested =
+                QFileInfo(cfPath_).absoluteDir().filePath(QStringLiteral("template-body.bin"));
+            const QString savePath =
+                QFileDialog::getSaveFileName(this, QStringLiteral("Сохранить тело макета"),
+                                             suggested, QStringLiteral("Все файлы (*)"));
+            if (savePath.isEmpty()) {
+                return;
+            }
+            QFile bodyFile(savePath);
+            if (!bodyFile.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                QMessageBox::warning(
+                    this, QStringLiteral("Тело макета"),
+                    QStringLiteral("Не удалось создать файл тела макета:\n%1").arg(savePath));
+                return;
+            }
+            bool ok = true;
+            if (!previewData.empty()) {
+                const qint64 written =
+                    bodyFile.write(reinterpret_cast<const char*>(previewData.data()),
+                                   static_cast<qint64>(previewData.size()));
+                ok = written == static_cast<qint64>(previewData.size());
+            }
+            bodyFile.close();
+            if (!ok) {
+                QMessageBox::warning(
+                    this, QStringLiteral("Тело макета"),
+                    QStringLiteral("Не удалось записать файл тела макета:\n%1").arg(savePath));
+                return;
+            }
+            appendOutput(QStringLiteral("Тело макета сохранено в файл: %1 (%2 байт).")
+                             .arg(savePath)
+                             .arg(static_cast<qulonglong>(previewData.size())));
         });
         connect(clear, &QPushButton::clicked, this, [this, templateKey, templateRef] {
             if (QMessageBox::question(

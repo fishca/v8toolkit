@@ -461,8 +461,9 @@ void printUsage() {
               u"--synonym, --action, --no-handlers)");
     printLine(u"  v8tool ext form-module get|set <файл> <форма> [<файл.bsl>] [--out <файл>]");
     printLine(u"                                                модуль управляемой формы");
-    printLine(u"  v8tool ext template add|set|remove <файл> <имя>  макеты объекта "
-              u"(--type spreadsheet|text|dcs|html|active|graphic|binary, --file <тело>)");
+    printLine(u"  v8tool ext template add|set|remove|get <файл> <имя>  макеты объекта "
+              u"(--type spreadsheet|text|dcs|html|active|graphic|binary, --file <тело>; "
+              u"get --out <файл>)");
     printLine(u"  v8tool ext module get|set <файл> [<файл.bsl>]  модуль объекта "
               u"(--out <файл> для get)");
     printLine(u"  v8tool mxl <файл.mxl>                       сводка отдельного табличного "
@@ -16007,13 +16008,48 @@ int runExternal(const std::vector<std::string>& args) {
     }
     if (action == "template") {
         if (args.size() < 6) {
-            printError(u"Использование: v8tool ext template add|set|remove <файл> <имя> …");
+            printError(u"Использование: v8tool ext template add|set|remove|get <файл> <имя> …");
             return 2;
         }
         const std::string& operation = args[3];
         const std::filesystem::path path(v8::base::fromUtf8(args[4]));
         const std::u16string name = v8::base::fromUtf8(args[5]);
         std::u16string error;
+        if (operation == "get") {
+            std::filesystem::path output;
+            for (std::size_t i = 6; i < args.size(); ++i) {
+                std::string value;
+                bool matched = false;
+                if (takeExternalOption(args, i, "--out", &value, &matched)) {
+                    output = std::filesystem::path(v8::base::fromUtf8(value));
+                    continue;
+                }
+                if (matched) {
+                    printError(u"Не указано значение --out");
+                    return 2;
+                }
+                printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+                return 2;
+            }
+            v8::metadata::cf::ExternalTemplateKind kind =
+                v8::metadata::cf::ExternalTemplateKind::SpreadsheetDocument;
+            std::vector<std::uint8_t> body;
+            if (!v8::metadata::cf::readExternalTemplateBody(path, name, &kind, &body, &error)) {
+                printError(error);
+                return 1;
+            }
+            if (!output.empty()) {
+                if (!writeBytes(output, body, &error)) {
+                    printError(error);
+                    return 1;
+                }
+                printLine(u"Тело макета выгружено: " + output.u16string());
+            }
+            printLine(u"Макет: " + name + u" — " +
+                      std::u16string(v8::metadata::cf::externalTemplateKindName(kind)) +
+                      u", тело: " + u16Number(static_cast<std::uint64_t>(body.size())) + u" байт");
+            return 0;
+        }
         if (operation == "remove") {
             if (args.size() != 6) {
                 printError(u"Использование: v8tool ext template remove <файл> <имя>");

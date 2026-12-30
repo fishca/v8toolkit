@@ -1162,6 +1162,41 @@ V8_TEST(cli_ext_template_binary_data) {
     CHECK(badType.has("Неизвестный тип макета"));
 }
 
+V8_TEST(cli_ext_template_get_body) {
+    TempDir dir;
+    const std::string epf = utf8(dir.file("get-template.epf"));
+    expectOk(dir, {"ext", "new", epf, "Проба"}, "ext new");
+
+    const std::vector<std::uint8_t> bytes = {0x00, 0xFF, 0x80, 0x41, 0x0A};
+    const fs::path body = dir.file("get-template-body.bin");
+    writeBytes(body, bytes);
+    Run add = runTool(
+        dir, {"ext", "template", "add", epf, "Данные", "--type", "binary", "--file", utf8(body)});
+    CHECK_RUN_OK(add);
+
+    const fs::path out = dir.file("extracted-template-body.bin");
+    Run get = runTool(dir, {"ext", "template", "get", epf, "Данные", "--out", utf8(out)});
+    CHECK_RUN_OK(get);
+    CHECK(get.has("BinaryData"));
+    CHECK(get.has("тело: 5 байт"));
+    CHECK(readText(out) == std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+
+    Run addEmpty = runTool(dir, {"ext", "template", "add", epf, "Пустой", "--type", "text"});
+    CHECK_RUN_OK(addEmpty);
+    Run getEmpty = runTool(dir, {"ext", "template", "get", epf, "Пустой"});
+    CHECK_RUN_OK(getEmpty);
+    CHECK(getEmpty.has("TextDocument"));
+    CHECK(getEmpty.has("тело: 0 байт"));
+
+    Run missing = runTool(dir, {"ext", "template", "get", epf, "НетМакета"});
+    CHECK_EQ(missing.exitCode, 1);
+    CHECK(missing.has("не найден"));
+
+    Run badOption = runTool(dir, {"ext", "template", "get", epf, "Данные", "--bad"});
+    CHECK_EQ(badOption.exitCode, 2);
+    CHECK(badOption.has("Неизвестный параметр"));
+}
+
 // ---- Справка -------------------------------------------------------------------
 
 V8_TEST(cli_ext_help_lists_full_editor) {
@@ -1173,6 +1208,7 @@ V8_TEST(cli_ext_help_lists_full_editor) {
     CHECK(help.has("ext form command list|set|remove"));
     CHECK(help.has("ext form-module get|set"));
     CHECK(help.has("ext form-attr add|set|remove|list"));
+    CHECK(help.has("ext template add|set|remove|get"));
     CHECK(help.has("--ref-guid"));
     CHECK(help.has("binary"));
 }

@@ -2399,6 +2399,85 @@ V8_TEST(external_template_body_optional_clear_and_replace) {
     removeExternalTestFile(path);
 }
 
+V8_TEST(external_template_read_body_raw) {
+    using Kind = v8::metadata::cf::ExternalTemplateKind;
+    const std::filesystem::path path = externalTestPath("v8_external_template_read_body_test.epf");
+    std::u16string error;
+    CHECK(v8::metadata::cf::createExternalObject(path,
+                                                 v8::metadata::cf::ExternalKind::DataProcessor,
+                                                 u"Чтение_Тел", u"", u"", nullptr, &error));
+
+    auto addTemplate = [&](std::u16string_view name, Kind kind,
+                           const std::vector<std::uint8_t>& body) {
+        v8::metadata::cf::ExternalTemplateDraft draft;
+        draft.name = name;
+        draft.kind = kind;
+        draft.body = body;
+        CHECK(v8::metadata::cf::addExternalTemplate(path, draft, nullptr, &error));
+    };
+
+    const std::vector<std::uint8_t> textBytes = {'p', 'r', 'i', 'v', 'e', 't'};
+    addTemplate(u"Текст", Kind::TextDocument, textBytes);
+    {
+        Kind kind = Kind::SpreadsheetDocument;
+        std::vector<std::uint8_t> raw;
+        CHECK(v8::metadata::cf::readExternalTemplateBody(path, u"Текст", &kind, &raw, &error));
+        CHECK(kind == Kind::TextDocument);
+        CHECK(raw == textBytes);
+    }
+
+    const std::vector<std::uint8_t> binaryBytes = {0x00, 0xFF, 0x80, 0x0A, 0x41};
+    addTemplate(u"Двоичные", Kind::BinaryData, binaryBytes);
+    {
+        Kind kind = Kind::SpreadsheetDocument;
+        std::vector<std::uint8_t> raw;
+        CHECK(v8::metadata::cf::readExternalTemplateBody(path, u"Двоичные", &kind, &raw, &error));
+        CHECK(kind == Kind::BinaryData);
+        CHECK(raw == binaryBytes);
+        CHECK(v8::metadata::cf::readExternalTemplateBody(path, u"Двоичные", nullptr, &raw, &error));
+        CHECK(raw == binaryBytes);
+    }
+
+    // После очистки тела (A4) чтение возвращает пустой вектор, а не ошибку.
+    v8::metadata::cf::ExternalTemplateUpdate clearBinary;
+    clearBinary.name = u"Двоичные";
+    clearBinary.body = std::vector<std::uint8_t>{};
+    CHECK(v8::metadata::cf::updateExternalTemplate(path, clearBinary, nullptr, &error));
+    {
+        Kind kind = Kind::TextDocument;
+        std::vector<std::uint8_t> raw = {1, 2, 3};
+        CHECK(v8::metadata::cf::readExternalTemplateBody(path, u"Двоичные", &kind, &raw, &error));
+        CHECK(kind == Kind::BinaryData);
+        CHECK(raw.empty());
+    }
+
+    const std::vector<std::uint8_t> schemaBytes = {'<', 'x', '/', '>'};
+    addTemplate(u"Схема", Kind::DataCompositionSchema, schemaBytes);
+    {
+        Kind kind = Kind::SpreadsheetDocument;
+        std::vector<std::uint8_t> raw;
+        CHECK(v8::metadata::cf::readExternalTemplateBody(path, u"Схема", &kind, &raw, &error));
+        CHECK(kind == Kind::DataCompositionSchema);
+        CHECK(raw == schemaBytes);
+    }
+
+    addTemplate(u"БезТела", Kind::TextDocument, {});
+    {
+        Kind kind = Kind::BinaryData;
+        std::vector<std::uint8_t> raw = {1};
+        CHECK(v8::metadata::cf::readExternalTemplateBody(path, u"БезТела", &kind, &raw, &error));
+        CHECK(kind == Kind::TextDocument);
+        CHECK(raw.empty());
+    }
+
+    error.clear();
+    CHECK(
+        !v8::metadata::cf::readExternalTemplateBody(path, u"НетМакета", nullptr, nullptr, &error));
+    CHECK(error.find(u"не найден") != std::u16string::npos);
+
+    removeExternalTestFile(path);
+}
+
 V8_TEST(external_save_preserves_container_format_16) {
     const std::filesystem::path sourcePath =
         externalTestPath("v8_external_format16_source.epf");

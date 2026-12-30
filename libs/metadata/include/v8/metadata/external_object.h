@@ -510,6 +510,13 @@ bool addExternalTemplate(const std::filesystem::path& path, const ExternalTempla
 bool updateExternalTemplate(const std::filesystem::path& path, const ExternalTemplateUpdate& update,
                             ExternalTemplateInfo* result = nullptr,
                             std::u16string* error = nullptr);
+/// Reads a template's kind and raw body.  For `BinaryData` the platform base64
+/// wrapper is decoded; other kinds return the `<uuid>.0` bytes as they are.
+/// A template without a body is a normal state: `raw` is cleared and the call
+/// succeeds.  `kind` and `raw` may be null when only one of them is needed.
+bool readExternalTemplateBody(const std::filesystem::path& path, std::u16string_view name,
+                              ExternalTemplateKind* kind, std::vector<std::uint8_t>* raw = nullptr,
+                              std::u16string* error = nullptr);
 bool removeExternalTemplate(const std::filesystem::path& path, std::u16string_view name,
                             std::u16string* error = nullptr);
 

@@ -33,6 +33,13 @@
   внешнего макета появились кнопки «Заменить тело из файла…» и «Очистить
   тело»; после записи вкладка открывается заново. Макет без тела больше не
   тупик: та же страница позволяет задать тело.
+- **Чтение и экспорт тела макета (A5).** Добавлена
+  `readExternalTemplateBody`: тип и сырые байты; у `BinaryData`
+  base64-обёртка декодируется, отсутствие тела — успех с пустым вектором.
+  CLI `ext template get <файл> <имя> [--out <файл>]` печатает тип и размер
+  и умеет сохранить тело. В GUI внешний нетабличный макет показывает
+  `TextDocument` текстом, остальные — hex; `BinaryData` больше не показывает
+  base64-обёртку, а кнопка «Сохранить тело в файл…» пишет сырые байты.
 
 ### Проверка
 
@@ -45,6 +52,8 @@
   `external_template_properties_update_roundtrip` (переименование, синоним и
   комментарий, ошибки, сохранность тела) и
   `external_template_body_optional_clear_and_replace` (пустой `body` удаляет
-  `<uuid>.0`, `nullopt` сохраняет тело, BinaryData, повторное появление тела);
-  `v8_cli_tests` — `ext template add` для `html`, `graphic`, `active`, `text`,
-  `dcs` без `--file` и пустой `--file` в `ext template set`.
+  `<uuid>.0`, `nullopt` сохраняет тело, BinaryData, повторное появление тела),
+  `external_template_read_body_raw` (сырое text/DCS, BinaryData, пустое тело и
+  отсутствующий макет); `v8_cli_tests` — `ext template add` для `html`,
+  `graphic`, `active`, `text`, `dcs` без `--file`, пустой `--file` в
+  `ext template set` и `ext template get --out`.
