@@ -696,6 +696,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
             }
             return;
         }
+        if (currentFormView() != nullptr) {
+            // Форма уже открыта при старте: рабочему месту нужна высота под
+            // предпросмотр.  Панель сообщений вернётся по команде или при
+            // первой ошибке/сообщении (showMessagesDock()).
+            outputDockHiddenForForm_ = true;
+            outputDock_->hide();
+            return;
+        }
         outputDock_->show();
         resizeDocks({outputDock_}, {170}, Qt::Vertical);
     });
@@ -801,6 +809,21 @@ void MainWindow::buildMenu() {
     QAction* createAction = fileMenu->addAction(QStringLiteral("Создать базу…"));
     createAction->setShortcut(QKeySequence::New);
     connect(createAction, &QAction::triggered, this, [this] { createDatabase(); });
+    fileMenu->addSeparator();
+    QAction* openProcessingAction = fileMenu->addAction(texts::openExternalAction(false));
+    openProcessingAction->setObjectName(QStringLiteral("openExternalProcessingAction"));
+    openProcessingAction->setStatusTip(
+        QStringLiteral("Открыть внешнюю обработку 1С (*.epf)"));
+    connect(openProcessingAction, &QAction::triggered, this, [this] {
+        openExternalObject(false);
+    });
+    QAction* openReportAction = fileMenu->addAction(texts::openExternalAction(true));
+    openReportAction->setObjectName(QStringLiteral("openExternalReportAction"));
+    openReportAction->setStatusTip(
+        QStringLiteral("Открыть внешний отчёт 1С (*.erf)"));
+    connect(openReportAction, &QAction::triggered, this, [this] {
+        openExternalObject(true);
+    });
     fileMenu->addSeparator();
     QAction* newProcessingAction =
         fileMenu->addAction(QStringLiteral("Создать внешнюю обработку…"));
@@ -916,9 +939,14 @@ void MainWindow::buildMenu() {
     structureDockAction_->setCheckable(true);
     structureDockAction_->setChecked(true);
     structureDockAction_->setToolTip(
-        QStringLiteral("Дерево элементов открытой формы. Панель можно отстыковать "
-                       "и унести в отдельное окно, как любую док-панель"));
+        QStringLiteral("Показывать дерево элементов: в рабочем месте формы это "
+                       "встроенная левая колонка, у конструктора .v8form — "
+                       "отдельная док-панель"));
     connect(structureDockAction_, &QAction::toggled, this, [this](bool checked) {
+        if (FormView* view = currentFormView()) {
+            view->setStructurePanelVisible(checked);
+            return;
+        }
         if (structureDock_ != nullptr) {
             structureDock_->setVisible(checked);
         }
@@ -1452,6 +1480,42 @@ void MainWindow::detachDocumentPanels(QWidget* document) {
 
 void MainWindow::updateDocumentPanels() {
     QWidget* current = (tabs_ != nullptr) ? tabs_->currentWidget() : nullptr;
+    FormView* formView = dynamic_cast<FormView*>(current);
+    const bool isForm = formView != nullptr;
+    const bool wasForm = dynamic_cast<FormView*>(lastPanelDocument_) != nullptr;
+    lastPanelDocument_ = current;
+    if (isForm && !wasForm) {
+        // В форме сейчас две панели дерева (объекты метаданных и встроенная
+        // структура), поэтому оставляем только рабочее место.  Пункт «Вид»
+        // по-прежнему может вернуть док или сообщения; выбор пользователя не
+        // сбрасывается, пока он остаётся на этой форме.
+        if (metadataDock_ != nullptr && metadataDock_->isVisible()) {
+            metadataDockHiddenForForm_ = true;
+            metadataDock_->hide();
+        }
+        if (structureDock_ != nullptr && structureDock_->isVisible()) {
+            structureDockHiddenForForm_ = true;
+            structureDock_->hide();
+        }
+        if (outputDock_ != nullptr && outputDock_->isVisible() && output_ != nullptr &&
+            output_->toPlainText().isEmpty()) {
+            outputDockHiddenForForm_ = true;
+            outputDock_->hide();
+        }
+    } else if (!isForm && wasForm) {
+        if (metadataDockHiddenForForm_) {
+            metadataDockHiddenForForm_ = false;
+            if (metadataDock_ != nullptr) {
+                metadataDock_->show();
+            }
+        }
+        if (outputDockHiddenForForm_) {
+            outputDockHiddenForForm_ = false;
+            if (outputDock_ != nullptr) {
+                outputDock_->show();
+            }
+        }
+    }
     QWidget* structure =
         (current != nullptr) ? structurePages_.value(current, nullptr) : nullptr;
 
@@ -1459,14 +1523,29 @@ void MainWindow::updateDocumentPanels() {
         structureStack_->setCurrentWidget(structure);
         if (structureDock_ != nullptr) {
             if (structureDock_->isHidden() &&
-                (structureDockAction_ == nullptr || structureDockAction_->isChecked())) {
+                (structureDockAction_ == nullptr || structureDockAction_->isChecked() ||
+                 structureDockHiddenForForm_)) {
                 structureDock_->show();
             }
+            structureDockHiddenForForm_ = false;
             structureDock_->raise();
         }
-    } else if (metadataDock_ != nullptr) {
+    } else if (metadataDock_ != nullptr && !isForm) {
         // У документа без структуры (модуль, макет) — снова дерево метаданных.
         metadataDock_->raise();
+    }
+    if (isForm) {
+        // У FormView структура встроена в рабочую область.  Старый док нужен
+        // только JSON-конструктору; скрываем его, а пункт «Вид → Структура
+        // формы» переключает встроенную левую колонку.
+        if (structureDock_ != nullptr && structureDock_->isVisible()) {
+            structureDockHiddenForForm_ = true;
+            structureDock_->hide();
+        }
+        if (structureDockAction_ != nullptr) {
+            const QSignalBlocker blocker(structureDockAction_);
+            structureDockAction_->setChecked(formView->isStructurePanelVisible());
+        }
     }
     updateObjectInspectorForCurrentTab();
 }
@@ -1853,8 +1932,18 @@ void MainWindow::populateEmptyTree() {
 void MainWindow::openDatabase() {
     const QString path = QFileDialog::getOpenFileName(
         this, texts::openFileDialogTitle(), QString(),
-        QStringLiteral("Файловые базы 1С (*.1CD *.1cd);;"
-                       "Конфигурации (*.cf *.cfe *.epf *.erf);;Все файлы (*)"));
+        texts::openFileFilters());
+    if (path.isEmpty()) {
+        return;
+    }
+    openPath(path, FailureReport::Dialog);
+}
+
+void MainWindow::openExternalObject(bool report) {
+    const QString path = QFileDialog::getOpenFileName(
+        this, texts::openExternalDialogTitle(report),
+        cfPath_.isEmpty() ? QString() : QFileInfo(cfPath_).absolutePath(),
+        texts::openExternalFilters());
     if (path.isEmpty()) {
         return;
     }
@@ -11330,7 +11419,7 @@ bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
         directory.cdUp();
     }
     const QString title = form.title.empty() ? directory.dirName() : toQString(form.title);
-    auto* view = new FormView(tabs_, objectInspector_, true);
+    auto* view = new FormView(tabs_, objectInspector_);
     // Картинки общих картинок 1С лежат в той же выгрузке, что и форма.
     const QString dumpRoot = dumpRootForForm(path);
     view->setPictureResolver([dumpRoot](const std::u16string& reference) {
@@ -11339,7 +11428,6 @@ bool MainWindow::openFormXmlFile(const QString& path, int pageIndex,
     view->setForm(form, title, path);
     view->setSelectionHandler([this] { updateDocumentPanels(); });
     addContentTab(path, title, view);
-    attachDocumentPanels(view, view->structurePanel());
     if (QMdiSubWindow* sub = tabs_->subWindowFor(view)) {
         sub->showMaximized();
     }
@@ -11459,7 +11547,7 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
             &form);
     }
 
-    auto* view = new FormView(tabs_, objectInspector_, true);
+    auto* view = new FormView(tabs_, objectInspector_);
     if (objectInfo != nullptr) {
         view->setObjectInfo(*objectInfo);
     }
@@ -11728,7 +11816,6 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
     view->setForm(form, title, elementName);
     view->setSelectionHandler([this] { updateDocumentPanels(); });
     addContentTab(elementName, title, view);
-    attachDocumentPanels(view, view->structurePanel());
     if (QMdiSubWindow* sub = tabs_->subWindowFor(view)) {
         sub->showMaximized();
     }

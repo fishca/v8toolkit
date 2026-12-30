@@ -326,7 +326,15 @@ int declaredFieldWidth(const v8::form::Item& item, v8::form::ValueKind kind) {
 }
 
 bool hasZeroWidth(const v8::form::Item& item) {
-    if (item.type != v8::form::ItemType::Field) {
+    // Правило про поле-надпись: у `LabelField` с выключенной
+    // автомаксимальной шириной и без `MaxWidth` платформе действительно не из
+    // чего считать ширину, и «Основание» преамбулы не выводится (ADR-0155).
+    // Для полей ввода это не так: в форме YellowPacker они записаны точно с
+    // такими же `AutoMaxWidth=false` без `Width`/`MaxWidth`, но 1С показывает
+    // их обычными полями.  Общее правило скрывало там все поля ввода — на
+    // экране оставались только переключатель и кнопка.
+    if (item.type != v8::form::ItemType::Field ||
+        item.fieldKind != v8::form::FieldKind::Label) {
         return false;
     }
     // Растягиваемому полю ширину даёт контейнер, а не автомаксимальная

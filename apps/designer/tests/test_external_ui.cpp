@@ -3,6 +3,7 @@
 // форм (.epf/.erf): раньше тип «Ссылка» у внешнего реквизита убирался из
 // списка, а восьмое поле записи команды (`<Action>`) не читалось.
 
+#include <QAbstractButton>
 #include <QAction>
 #include <QApplication>
 #include <QByteArray>
@@ -18,6 +19,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMimeData>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -339,6 +341,34 @@ V8_TEST(external_open_file_texts_are_not_1cd_only) {
         QStringLiteral("Файл → Открыть файл… (Ctrl+O)")));
     CHECK(v8::designer::texts::openFileHint().contains(QStringLiteral(".epf")));
     CHECK(v8::designer::texts::openFileHint().contains(QStringLiteral(".erf")));
+}
+
+V8_TEST(external_open_file_actions_and_filters_are_discoverable) {
+    // Общий фильтр начинается со всех форматов: иначе .epf/.erf скрыты
+    // стартовым фильтром 1CD.  Отдельные пункты меню дают прямой способ
+    // открыть внешнюю обработку или отчёт, не разыскивая их среди баз.
+    const QStringList commonGroups =
+        v8::designer::texts::openFileFilters().split(QStringLiteral(";;"));
+    CHECK(!commonGroups.isEmpty());
+    if (!commonGroups.isEmpty()) {
+        for (const QString& mask : {QStringLiteral("*.1CD"), QStringLiteral("*.1cd"),
+                                    QStringLiteral("*.cf"), QStringLiteral("*.cfe"),
+                                    QStringLiteral("*.epf"), QStringLiteral("*.erf")}) {
+            CHECK(commonGroups.first().contains(mask));
+        }
+    }
+
+    const QString externalFilters = v8::designer::texts::openExternalFilters();
+    CHECK(externalFilters.section(QStringLiteral(";;"), 0, 0).contains(QStringLiteral("*.epf")));
+    CHECK(externalFilters.section(QStringLiteral(";;"), 0, 0).contains(QStringLiteral("*.erf")));
+    CHECK_EQ(v8::designer::texts::openExternalAction(false),
+             QStringLiteral("Открыть внешнюю обработку…"));
+    CHECK_EQ(v8::designer::texts::openExternalAction(true),
+             QStringLiteral("Открыть внешний отчёт…"));
+    CHECK_EQ(v8::designer::texts::openExternalDialogTitle(false),
+             QStringLiteral("Открыть внешнюю обработку"));
+    CHECK_EQ(v8::designer::texts::openExternalDialogTitle(true),
+             QStringLiteral("Открыть внешний отчёт"));
 }
 
 V8_TEST(external_template_dialog_lists_all_kinds_and_no_body) {
@@ -679,6 +709,134 @@ V8_TEST(external_form_field_group_menu) {
     view.close();
 }
 
+V8_TEST(external_form_binary_item_actions_use_name_handlers) {
+    // У формы из .epf у элементов нет XML-атрибута `id`: разбор двоичной
+    // формы заполняет только `binaryId`.  Обработчики оболочки адресуют
+    // элементы по имени, поэтому пункты меню не должны отсекаться проверкой
+    // id ещё до вызова обработчика.
+    v8::form::Form form;
+    form.title = u"Форма";
+    v8::form::Item group;
+    group.type = v8::form::ItemType::Group;
+    group.groupKind = 5;
+    group.name = u"Распаковка";
+    group.title = u"Распаковка";
+    group.children.push_back(testField(u"СписокФайлов"));
+    v8::form::Item button;
+    button.type = v8::form::ItemType::Button;
+    button.name = u"Разобрать";
+    button.title = u"Разобрать";
+    group.children.push_back(button);
+    form.items.push_back(group);
+
+    FormView view;
+    view.setExternalEditing(true);
+    int moveCalls = 0;
+    QString movedItem;
+    int movedOffset = 0;
+    view.setMoveItemHandler([&](const QString& item, int offset, QString*) {
+        ++moveCalls;
+        movedItem = item;
+        movedOffset = offset;
+        return true;
+    });
+    int removeCalls = 0;
+    QString removedItem;
+    view.setRemoveItemHandler([&](const QString& item, QString*) {
+        ++removeCalls;
+        removedItem = item;
+        return true;
+    });
+    int buttonCalls = 0;
+    QString addedName;
+    QString addedTitle;
+    QString addedContainer;
+    view.setAddButtonHandler([&](const FormView::NewButton& request) {
+        ++buttonCalls;
+        addedName = request.name;
+        addedTitle = request.title;
+        addedContainer = request.container;
+    });
+    view.setForm(form, QStringLiteral("Форма"), QStringLiteral("Форма1.epf"));
+    view.resize(1000, 700);
+    view.show();
+    QApplication::processEvents();
+
+    QTreeWidget* tree = structureTree(view);
+    CHECK(tree != nullptr);
+    if (tree == nullptr) {
+        view.close();
+        return;
+    }
+    QTreeWidgetItem* buttonNode = findTreeNode(tree, QStringLiteral("Разобрать"));
+    CHECK(buttonNode != nullptr);
+    if (buttonNode == nullptr) {
+        view.close();
+        return;
+    }
+
+    const StructureMenuSnapshot itemMenu = structureMenu(tree, buttonNode);
+    CHECK(itemMenu.opened);
+    CHECK(itemMenu.enabled.contains(QStringLiteral("Переместить вверх")));
+
+    structureMenu(tree, buttonNode, QStringLiteral("Переместить вверх"));
+    CHECK_EQ(moveCalls, 1);
+    CHECK_EQ(movedItem, QStringLiteral("Разобрать"));
+    CHECK_EQ(movedOffset, -1);
+
+    QTimer confirmTimer;
+    confirmTimer.setInterval(10);
+    QObject::connect(&confirmTimer, &QTimer::timeout, [&] {
+        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (box == nullptr) {
+            return;
+        }
+        confirmTimer.stop();
+        if (QAbstractButton* yes = box->button(QMessageBox::Yes)) {
+            yes->click();
+        } else {
+            box->reject();
+        }
+    });
+    confirmTimer.start();
+    structureMenu(tree, buttonNode, QStringLiteral("Удалить"));
+    confirmTimer.stop();
+    CHECK_EQ(removeCalls, 1);
+    CHECK_EQ(removedItem, QStringLiteral("Разобрать"));
+
+    bool sawButtonDialog = false;
+    QTimer buttonDialogTimer;
+    buttonDialogTimer.setInterval(10);
+    QObject::connect(&buttonDialogTimer, &QTimer::timeout, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (dialog == nullptr) {
+            return;
+        }
+        const QList<QLineEdit*> fields = dialog->findChildren<QLineEdit*>();
+        if (fields.size() < 2) {
+            // Ошибочное информационное окно вместо диалога кнопки не должно
+            // оставить тест в модальном цикле.
+            dialog->close();
+            return;
+        }
+        buttonDialogTimer.stop();
+        sawButtonDialog = true;
+        fields[0]->setText(QStringLiteral("НоваяКнопка"));
+        fields[1]->setText(QStringLiteral("Новая кнопка"));
+        dialog->accept();
+    });
+    view.selectFormItem(QStringLiteral("Распаковка"));
+    buttonDialogTimer.start();
+    CHECK(view.addElementOfKind(FormView::ElementKind::Button));
+    buttonDialogTimer.stop();
+    CHECK(sawButtonDialog);
+    CHECK_EQ(buttonCalls, 1);
+    CHECK_EQ(addedName, QStringLiteral("НоваяКнопка"));
+    CHECK_EQ(addedTitle, QStringLiteral("Новая кнопка"));
+    CHECK_EQ(addedContainer, QStringLiteral("Распаковка"));
+    view.close();
+}
+
 V8_TEST(external_form_default_tree_marker_and_menu) {
     QTreeWidget tree;
     auto* row = new QTreeWidgetItem(&tree);
@@ -923,6 +1081,11 @@ V8_TEST(form_view_workbench_layout_and_xml_tab) {
     CHECK_EQ(tabs->currentIndex(), 0);
     CHECK(attributes->isVisible());
     CHECK(preview->isVisible());
+    CHECK(view.isAncestorOf(view.structurePanel()));
+    CHECK(view.structurePanel()->isVisible());
+    // Форма подстраивается под окно конструктора: жёсткий минимум 620 px
+    // заставлял прокручивать её целиком даже при свободной высоте.
+    CHECK_EQ(preview->widget()->minimumHeight(), 0);
 
     view.showCommandsTab();
     CHECK_EQ(tabs->currentIndex(), 0);
@@ -942,6 +1105,59 @@ V8_TEST(form_view_workbench_layout_and_xml_tab) {
     view.showXmlTab();
     CHECK(xml->toPlainText().contains(QStringLiteral("двоичном")));
     CHECK(xml->toPlainText().contains(QStringLiteral("Form.xml")));
+    view.close();
+}
+
+V8_TEST(form_view_radio_caption_and_auto_max_width_input_are_visible) {
+    // Форма YellowPacker: у полей ввода `AutoMaxWidth=false` без ширины.
+    // Это не нулевая ширина (скрывать по ней можно только поле-надпись), а
+    // обычное поле ввода.  У переключателя заголовок должен выводиться,
+    // иначе на экране остаются безымянные «Клиенте / Сервере».
+    v8::form::Form form;
+    form.title = u"Форма";
+
+    v8::form::Item input = testField(u"Путь");
+    input.fieldKind = v8::form::FieldKind::Input;
+    input.hasAutoMaxWidth = true;
+    input.autoMaxWidth = false;
+    input.valueKind = v8::form::ValueKind::String;
+    form.items.push_back(input);
+
+    v8::form::Item radio = testField(u"Режим");
+    radio.fieldKind = v8::form::FieldKind::RadioButton;
+    radio.titleLocation = v8::form::TitleLocation::Left;
+    radio.choiceItems = {u"Первый", u"Второй"};
+    form.items.push_back(radio);
+
+    FormView view;
+    view.setExternalEditing(true);
+    view.setForm(form, QStringLiteral("Форма"), QStringLiteral("Форма.epf"));
+    view.resize(1000, 700);
+    view.show();
+    QApplication::processEvents();
+
+    auto* preview = view.findChild<QScrollArea*>(QStringLiteral("formPreviewArea"));
+    CHECK(preview != nullptr);
+    if (preview == nullptr || preview->widget() == nullptr) {
+        view.close();
+        return;
+    }
+    bool inputVisible = false;
+    for (QLineEdit* edit : preview->widget()->findChildren<QLineEdit*>()) {
+        if (edit->isVisible()) {
+            inputVisible = true;
+            break;
+        }
+    }
+    CHECK(inputVisible);
+    bool radioCaptionVisible = false;
+    for (QLabel* label : preview->widget()->findChildren<QLabel*>()) {
+        if (label->isVisible() && label->text() == QStringLiteral("Режим:")) {
+            radioCaptionVisible = true;
+            break;
+        }
+    }
+    CHECK(radioCaptionVisible);
     view.close();
 }
 

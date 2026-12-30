@@ -199,6 +199,22 @@ int main(int argc, char** argv) {
     // Тёмная шапка ставится после показа: до создания нативного окна DWM
     // атрибут применить некуда.
     v8::shell::applyWindowFrame(&window);
+    // `--window-size <ширина>x<высота>` фиксирует окно для снимков рабочего
+    // места на экране конкретного размера, не меняя сохранённую раскладку.
+    const int windowSizeIndex = arguments.indexOf(QStringLiteral("--window-size"));
+    if (windowSizeIndex >= 0 && windowSizeIndex + 1 < arguments.size()) {
+        const QStringList size =
+            arguments.at(windowSizeIndex + 1).split(QLatin1Char('x'), Qt::SkipEmptyParts);
+        bool widthOk = false;
+        bool heightOk = false;
+        if (size.size() == 2) {
+            const int width = size.at(0).toInt(&widthOk);
+            const int height = size.at(1).toInt(&heightOk);
+            if (widthOk && heightOk && width > 0 && height > 0) {
+                window.resize(width, height);
+            }
+        }
+    }
 
     // Смоук-переключатель темы: включает тот же пункт меню, что и пользователь,
     // поэтому проверяет полный путь «пункт → перекраска → пересборка» (ADR-0169).
@@ -245,7 +261,8 @@ int main(int argc, char** argv) {
             argument == QStringLiteral("--form-event") ||
             argument == QStringLiteral("--form-header") ||
             argument == QStringLiteral("--form-filter") ||
-            argument == QStringLiteral("--form-preview-width")) {
+            argument == QStringLiteral("--form-preview-width") ||
+            argument == QStringLiteral("--window-size")) {
             ++i;
             continue;
         }
@@ -1732,6 +1749,14 @@ int main(int argc, char** argv) {
                 window.findChild<QAction*>(QStringLiteral("newExternalReportAction")) != nullptr;
             if (!externalCreateMenu) {
                 qWarning("v8designer: в меню «Файл» нет создания внешней обработки/отчёта");
+            }
+            const bool externalOpenMenu =
+                window.findChild<QAction*>(QStringLiteral("openExternalProcessingAction")) !=
+                    nullptr &&
+                window.findChild<QAction*>(QStringLiteral("openExternalReportAction")) !=
+                    nullptr;
+            if (!externalOpenMenu) {
+                qWarning("v8designer: в меню «Файл» нет открытия внешней обработки/отчёта");
             }
             // Единый пункт открытия обслуживает 1CD, .cf/.cfe и .epf/.erf;
             // смоук не даёт вернуть подпись «только 1CD» ни в меню, ни в

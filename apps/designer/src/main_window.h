@@ -553,6 +553,9 @@ private:
     void updateThemeChecks();
     void openDatabase();
     void openDatabaseFolder();
+    /// «Файл → Открыть внешнюю обработку…» / «…внешний отчёт…»: спрашивает
+    /// файл .epf/.erf и открывает его тем же путём, что общий «Открыть файл…».
+    void openExternalObject(bool report);
     /// Создаёт пустую файловую базу без платформы 1С (ADR-0084) и открывает её.
     void createDatabase();
     bool openPath(const QString& path, FailureReport report);
@@ -1024,4 +1027,13 @@ private:
     /// открытого пользователем, даже если после получения результата представление 
     /// переключается на вкладку «Сообщения».    
     QWidget* lastModuleTab_ = nullptr;
+    /// Для какого документа прошлый updateDocumentPanels() выбирал доки.
+    /// При входе в форму дерево метаданных и пустая панель сообщений
+    /// временно убираются: в верхней панели уже есть встроенное дерево формы,
+    /// а предпросмотру нужна высота.  При выходе из формы прежняя видимость
+    /// возвращается.
+    QWidget* lastPanelDocument_ = nullptr;
+    bool metadataDockHiddenForForm_ = false;
+    bool structureDockHiddenForForm_ = false;
+    bool outputDockHiddenForForm_ = false;
 };

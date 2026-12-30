@@ -844,8 +844,7 @@ private:
     bool active_ = false;
 };
 
-FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool externalPanels)
-    : QWidget(parent) {
+FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector) : QWidget(parent) {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(12, 10, 12, 10);
     layout->setSpacing(v8::shell::spacing());
@@ -867,13 +866,14 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     auto* formLayout = new QVBoxLayout(formPage_);
     formLayout->setContentsMargins(0, 0, 0, 0);
 
-    auto* designSplitter = new QSplitter(Qt::Vertical, formPage_);
-    auto* splitter = new QSplitter(Qt::Horizontal, designSplitter);
+    designSplitter_ = new QSplitter(Qt::Vertical, formPage_);
+    designSplitter_->setObjectName(QStringLiteral("formDesignSplitter"));
+    auto* splitter = new QSplitter(Qt::Horizontal, designSplitter_);
 
-    // Панель элементов по умолчанию живёт в доке оболочки: в MDI-окне формы
-    // (а оно на 1280 px шириной ~570 px) боковая колонка оставляла макету
-    // меньше трети ширины.  Без доков (одиночное использование вида) панель
-    // остаётся слева, как раньше.
+    // Дерево элементов — левая половина верхней панели, таблицы реквизитов и
+    // команд — правая.  Это компоновка Nexo BSL и Конфигуратора 1С; в
+    // отличие от отдельного дока она не отнимает высоту у предпросмотра и не
+    // исчезает, если открыть закладку объектов метаданных.
     structurePanel_ = new QWidget(this);
     auto* leftPanel = structurePanel_;
     // 260, а не 460: в окне 1280 конфигуратор отдаёт форме подокно ~560 px, и
@@ -948,10 +948,7 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
         objectInspector_->setObjectName(QStringLiteral("objectInspector"));
     }
 
-    if (externalPanels) {
-        // Док-режим: дерево живёт прямо в панели, своей закладки у него нет.
-        leftLayout->addWidget(elementsPage, 1);
-    } else {
+    if (sharedInspector == nullptr) {
         // Одиночный вид формы: дерево и инспектор — закладки одного окна,
         // как в Конфигураторе 1С; вкладки снизу, чтобы не отнимать высоту
         // у списка.  Рисует их Qlementine: своих таблиц стилей у закладок
@@ -967,9 +964,13 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
             leftTabs_->addTab(objectInspector_, QStringLiteral("Свойства"));
         }
         leftLayout->addWidget(leftTabs_, 1);
+    } else {
+        // В рабочем месте оболочки у инспектора уже есть своя правая панель:
+        // дереву элементов закладка не нужна, оно занимает всю левую колонку.
+        leftLayout->addWidget(elementsPage, 1);
     }
 
-    previewPanel_ = new QWidget(designSplitter);
+    previewPanel_ = new QWidget(designSplitter_);
     previewPanel_->setMinimumWidth(280);
     auto* previewPanelLayout = new QVBoxLayout(previewPanel_);
     previewPanelLayout->setContentsMargins(0, 0, 0, 0);
@@ -980,24 +981,31 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     previewPanelLayout->addWidget(previewArea_);
     selectionOverlay_ = new FormSelectionOverlay(previewArea_->viewport());
 
-    if (externalPanels) {
-        // Панель уходит в левый док MainWindow; в окне формы — только макет.
-        leftPanel->hide();
-        splitter->addWidget(dataTabs_);
-        splitter->setStretchFactor(0, 1);
-    } else {
-        splitter->addWidget(leftPanel);
-        splitter->addWidget(dataTabs_);
-        splitter->setStretchFactor(0, 0);
-        splitter->setStretchFactor(1, 1);
-        splitter->setSizes({320, 640});
-    }
-    designSplitter->addWidget(splitter);
-    designSplitter->addWidget(previewPanel_);
-    designSplitter->setStretchFactor(0, 0);
-    designSplitter->setStretchFactor(1, 1);
-    designSplitter->setSizes({280, 480});
-    formLayout->addWidget(designSplitter);
+    splitter->addWidget(leftPanel);
+    splitter->addWidget(dataTabs_);
+    splitter->setStretchFactor(0, 0);
+    splitter->setStretchFactor(1, 1);
+    splitter->setSizes({300, 760});
+    designSplitter_->addWidget(splitter);
+    designSplitter_->addWidget(previewPanel_);
+    designSplitter_->setStretchFactor(0, 0);
+    designSplitter_->setStretchFactor(1, 1);
+    // Стартовую границу выберем по фактической высоте окна ниже: таблице
+    // реквизитов на 1920×1034 хватает всех строк, а на 1280×840 предпросмотр
+    // сохраняет достаточную высоту.  Пользователь может перетащить границу.
+    designSplitter_->setSizes({220, 600});
+    formLayout->addWidget(designSplitter_);
+    QTimer::singleShot(0, this, [this] {
+        if (designSplitter_ == nullptr || !designSplitter_->isVisible()) {
+            return;
+        }
+        const int total = designSplitter_->height();
+        if (total < 300) {
+            return;
+        }
+        const int top = std::clamp(total - 470, 180, 340);
+        designSplitter_->setSizes({top, total - top});
+    });
     tabs_->addTab(formPage_, QStringLiteral("Форма"));
 
     connect(tree_, &QTreeWidget::itemSelectionChanged, this, [this] {
@@ -3682,7 +3690,7 @@ void FormView::addButtonToForm() {
     const bool canAdd = selectedItem_ != nullptr &&
                         (selectedItem_->type == v8::form::ItemType::Group ||
                          selectedItem_->type == v8::form::ItemType::AutoCommandBar) &&
-                        !selectedItem_->id.empty();
+                        (addButtonHandler_ != nullptr || !selectedItem_->id.empty());
     if (!canAdd) {
         QMessageBox::information(
             this, QStringLiteral("Новая кнопка"),
@@ -3960,7 +3968,7 @@ void FormView::updateAddElementUi() {
 
 void FormView::removeSelectedItem() {
     const HistoryGuard history(this);
-    if (selectedItem_ == nullptr || selectedItem_->id.empty()) {
+    if (selectedItem_ == nullptr) {
         return;
     }
     const QString name = toQString(selectedItem_->name);
@@ -3998,6 +4006,12 @@ void FormView::removeSelectedItem() {
         hint_->setText(QStringLiteral("Элемент «%1» удалён из формы «%2»").arg(name, title_));
         return;
     }
+    // Писатель XML-выгрузки адресует элемент своим `id`.  У бинарной формы
+    // такого атрибута нет: её обработчик ищет элемент по имени, поэтому
+    // проверка id стоит только на пути Form.xml.
+    if (selectedItem_->id.empty()) {
+        return;
+    }
     if (QMessageBox::question(
             this, QStringLiteral("Удалить элемент"),
             QStringLiteral("Удалить «%1» из Form.xml?%2 Действие можно отменить "
@@ -4030,7 +4044,7 @@ void FormView::removeSelectedItem() {
 
 void FormView::moveSelectedItem(int offset) {
     const HistoryGuard history(this);
-    if (selectedItem_ == nullptr || selectedItem_->id.empty()) {
+    if (selectedItem_ == nullptr) {
         return;
     }
     const QString name = toQString(selectedItem_->name);
@@ -4047,6 +4061,11 @@ void FormView::moveSelectedItem(int offset) {
         hint_->setText(QStringLiteral("Элемент «%1» перемещён %2")
                            .arg(name, offset < 0 ? QStringLiteral("выше")
                                                  : QStringLiteral("ниже")));
+        return;
+    }
+    // У XML-выгрузки элемент адресуется атрибутом `id`; у бинарной формы
+    // атрибута нет, а её обработчик переставляет элемент по имени.
+    if (selectedItem_->id.empty()) {
         return;
     }
     v8::form::FormSaveResult result;
@@ -4766,10 +4785,13 @@ void FormView::fillPreview() {
     // распределяет — элементы держат естественный размер.
     const v8::formui::layout::ScrollLayout scroll =
         v8::formui::layout::scrollLayout(form_.verticalScroll);
-    // Сжатие — это отсутствие «несжимаемой» минимальной высоты поверхности:
-    // `QScrollArea` ужимает содержимое до минимума раскладки, а полосу
-    // показывает, только если не помещается и он.
-    previewContent_->setMinimumHeight(scroll.compresses ? 0 : 620);
+    // Поверхность формы подстраивается под окно конструктора: фиксированный
+    // минимум 620 px (высота окна клиента) в нижней половине редактора не
+    // помещался и заставлял прокручивать всю форму, хотя её собственный
+    // минимум раскладки меньше.  Прокрутка остаётся только когда содержимое
+    // действительно не помещается.  Политика VerticalScroll по-прежнему
+    // решает, растягивать ли свободную высоту.
+    previewContent_->setMinimumHeight(0);
     previewArea_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
 
     if (previewLayout_->count() == 0) {
@@ -6714,7 +6736,12 @@ QWidget* FormView::buildFieldWidget(const v8::form::Item& item) {
                 layout->addWidget(radio);
             }
         }
-        return group;
+        // Подпись переключателя выводится той же общей веткой, что и у
+        // остальных полей.  Раньше ранний return терял «Выполнять на:» и
+        // «Режим извлечения:» — а без заголовка группа радиокнопок выглядела
+        // безымянной.
+        editor = group;
+        break;
     }
     case v8::form::FieldKind::Calendar: {
         auto* date = new v8::formui::DateField(previewContent_);

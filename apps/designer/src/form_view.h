@@ -25,6 +25,7 @@ class QPushButton;
 class ObjectInspector;
 class QSpinBox;
 class QScrollArea;
+class QSplitter;
 class QTabWidget;
 class QTableWidget;
 class QTreeWidget;
@@ -55,17 +56,28 @@ public:
         Page,
     };
 
-    /// `externalPanels` — панель «Элементы» (дерево + кнопки правки) не входит
-    /// в раскладку окна формы, а живёт в док-панели MainWindow: в MDI-окне
-    /// остаётся только макет, и форма из базы не оказывается обрезанной.
+    /// Рабочее место формы сам содержит дерево элементов слева вверху:
+    /// рядом с ним таблица реквизитов/команд, ниже — предпросмотр на всю
+    /// ширину.  Для отдельного вида без общего инспектора дерево и инспектор
+    /// становятся двумя страницами его левой панели.
     explicit FormView(QWidget* parent = nullptr,
-                      ObjectInspector* sharedInspector = nullptr,
-                      bool externalPanels = false);
+                      ObjectInspector* sharedInspector = nullptr);
 
     /// Панель «Элементы формы»: дерево и кнопки добавления/перемещения.
-    /// Владелец — FormView, раскладкой распоряжается MainWindow.
+    /// Владелец — FormView: панель уже стоит в его верхней левой части.
     QWidget* structurePanel() const {
         return structurePanel_;
+    }
+    /// Показывать ли встроенную панель «Элементы формы».  Управляется пунктом
+    /// меню «Вид → Структура формы»: у рабочего места она уже не QDockWidget,
+    /// поэтому пункт должен скрывать эту колонку, а не открывать пустой док.
+    void setStructurePanelVisible(bool visible) {
+        if (structurePanel_ != nullptr) {
+            structurePanel_->setVisible(visible);
+        }
+    }
+    bool isStructurePanelVisible() const {
+        return structurePanel_ != nullptr && !structurePanel_->isHidden();
     }
 
     /// Выбран ли элемент (в дереве или кликом по макету).  По этому признаку
@@ -623,6 +635,7 @@ private:
     std::function<bool(const v8::form::Form& form, bool headerChanged,
                        bool eventsChanged, QString*)>
         saveFormSettingsHandler_;
+    QSplitter* designSplitter_ = nullptr;
     QScrollArea* previewArea_ = nullptr;
     QWidget* previewContent_ = nullptr;
     QVBoxLayout* previewLayout_ = nullptr;

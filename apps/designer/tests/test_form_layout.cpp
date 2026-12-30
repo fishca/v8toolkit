@@ -683,6 +683,15 @@ V8_TEST(form_layout_zero_width_field_is_not_drawn) {
     wide.widthUnits = 9;
     CHECK(!v8::formui::layout::hasZeroWidth(wide));
 
+    // Выключенная AutoMaxWidth без MaxWidth не скрывает поле ввода: так
+    // записаны поля формы YellowPacker, и 1С показывает их обычными
+    // текстовыми полями.  Скрывать по этому признаку можно только надпись.
+    v8::form::Item input = item(v8::form::ItemType::Field);
+    input.fieldKind = v8::form::FieldKind::Input;
+    input.hasAutoMaxWidth = true;
+    input.autoMaxWidth = false;
+    CHECK(!v8::formui::layout::hasZeroWidth(input));
+
     // Растягиваемому полю ширину даёт контейнер, а не объявленный размер.
     v8::form::Item stretching = item(v8::form::ItemType::Field);
     stretching.hasAutoMaxWidth = true;
