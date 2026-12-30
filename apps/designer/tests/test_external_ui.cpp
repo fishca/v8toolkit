@@ -3,17 +3,27 @@
 // форм (.epf/.erf): раньше тип «Ссылка» у внешнего реквизита убирался из
 // списка, а восьмое поле записи команды (`<Action>`) не читалось.
 
+#include <QAction>
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QInputDialog>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QStringList>
+#include <QTimer>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
+
+#include <functional>
 
 #include "catalog_attribute_dialog.h"
 #include "external_object_dialog.h"
 #include "form_command_dialog.h"
+#include "form_view.h"
 #include "open_file_texts.h"
 #include "template_dialog.h"
 #include "test_framework.h"
@@ -25,6 +35,145 @@ QComboBox* kindCombo(CatalogAttributeDialog& dialog) {
     // kind_ создаётся раньше target_, поэтому это первый QComboBox диалога.
     const QList<QComboBox*> combos = dialog.findChildren<QComboBox*>();
     return combos.isEmpty() ? nullptr : combos.front();
+}
+
+v8::form::Item testField(const char16_t* name) {
+    v8::form::Item item;
+    item.type = v8::form::ItemType::Field;
+    item.name = name;
+    item.title = name;
+    item.dataPath = std::u16string(u"Объект.") + name;
+    return item;
+}
+
+/// Форма для меню переносов: обычная группа с двумя полями, вложенная
+/// группа страниц со страницей и полем, а также поле верхнего уровня.
+v8::form::Form fieldGroupMenuForm() {
+    v8::form::Form form;
+    form.title = u"Форма";
+
+    v8::form::Item group;
+    group.type = v8::form::ItemType::Group;
+    group.groupKind = 5;
+    group.name = u"Группа1";
+    group.title = u"Группа1";
+    group.children.push_back(testField(u"Поле1"));
+    group.children.push_back(testField(u"Поле2"));
+
+    v8::form::Item pages;
+    pages.type = v8::form::ItemType::Group;
+    pages.groupKind = 3;
+    pages.name = u"Страницы";
+    pages.title = u"Страницы";
+    v8::form::Item page;
+    page.type = v8::form::ItemType::Group;
+    page.groupKind = 4;
+    page.name = u"Страница1";
+    page.title = u"Страница1";
+    page.children.push_back(testField(u"ПолеСтраницы"));
+    pages.children.push_back(page);
+    group.children.push_back(pages);
+
+    form.items.push_back(group);
+    form.items.push_back(testField(u"ПолеВерх"));
+    return form;
+}
+
+QTreeWidget* structureTree(FormView& view) {
+    for (QTreeWidget* tree : view.findChildren<QTreeWidget*>()) {
+        if (tree->columnCount() == 2 && tree->headerItem() != nullptr &&
+            tree->headerItem()->text(0) == QStringLiteral("Элемент") &&
+            tree->headerItem()->text(1) == QStringLiteral("Вид")) {
+            return tree;
+        }
+    }
+    return nullptr;
+}
+
+QTreeWidgetItem* findTreeNode(QTreeWidgetItem* node, const QString& text) {
+    if (node == nullptr) {
+        return nullptr;
+    }
+    if (node->text(0) == text) {
+        return node;
+    }
+    for (int index = 0; index < node->childCount(); ++index) {
+        if (QTreeWidgetItem* found = findTreeNode(node->child(index), text)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+QTreeWidgetItem* findTreeNode(QTreeWidget* tree, const QString& text) {
+    for (int index = 0; index < tree->topLevelItemCount(); ++index) {
+        if (QTreeWidgetItem* found = findTreeNode(tree->topLevelItem(index), text)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+struct StructureMenuSnapshot {
+    bool opened = false;
+    QStringList all;
+    QStringList enabled;
+};
+
+/// Открывает контекстное меню дерева и снимает его пункты.  `trigger`
+/// запускает выбранный пункт после закрытия меню — так виджет-тест проходит
+/// путь «пункт → обработчик» без модального выбора группы.
+StructureMenuSnapshot structureMenu(QTreeWidget* tree, QTreeWidgetItem* node,
+                                    const QString& trigger = QString(),
+                                    const std::function<void(QInputDialog*)>& choose = {}) {
+    StructureMenuSnapshot snapshot;
+    tree->setCurrentItem(node);
+    node->setSelected(true);
+    QTimer chooserTimer;
+    if (choose) {
+        chooserTimer.setInterval(10);
+        QObject::connect(&chooserTimer, &QTimer::timeout, [&] {
+            auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            if (dialog == nullptr) {
+                return;
+            }
+            chooserTimer.stop();
+            choose(dialog);
+        });
+        chooserTimer.start();
+    }
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, [&] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (menu == nullptr) {
+            return;
+        }
+        snapshot.opened = true;
+        QAction* chosen = nullptr;
+        for (QAction* action : menu->actions()) {
+            if (action->isSeparator()) {
+                continue;
+            }
+            snapshot.all.append(action->text());
+            if (action->isEnabled()) {
+                snapshot.enabled.append(action->text());
+            }
+            if (!trigger.isEmpty() && action->text() == trigger && action->isEnabled()) {
+                chosen = action;
+            }
+        }
+        menu->close();
+        if (chosen != nullptr) {
+            chosen->trigger();
+        }
+    });
+    timer.start(0);
+    QMetaObject::invokeMethod(tree, "customContextMenuRequested", Qt::DirectConnection,
+                              Q_ARG(QPoint, QPoint(-1, -1)));
+    timer.stop();
+    chooserTimer.stop();
+    return snapshot;
 }
 
 } // namespace
@@ -301,4 +450,164 @@ V8_TEST(form_command_dialog_creation_mode) {
     CHECK_EQ(edit.commandName(), QStringLiteral("Команда1"));
     CHECK_EQ(edit.commandSynonym(), QStringLiteral("Первая"));
     CHECK_EQ(edit.commandAction(), QStringLiteral("Действие1"));
+}
+
+V8_TEST(external_form_field_group_menu) {
+    FormView view;
+    view.setExternalEditing(true);
+    view.setForm(fieldGroupMenuForm(), QStringLiteral("Форма"),
+                 QStringLiteral("Форма1.epf"));
+    view.resize(1000, 700);
+    view.show();
+    QApplication::processEvents();
+
+    QTreeWidget* tree = structureTree(view);
+    CHECK(tree != nullptr);
+    if (tree == nullptr) {
+        view.close();
+        return;
+    }
+    QTreeWidgetItem* groupNode = findTreeNode(tree, QStringLiteral("Группа1"));
+    QTreeWidgetItem* firstFieldNode = findTreeNode(tree, QStringLiteral("Поле1"));
+    QTreeWidgetItem* secondFieldNode = findTreeNode(tree, QStringLiteral("Поле2"));
+    QTreeWidgetItem* pageFieldNode = findTreeNode(tree, QStringLiteral("ПолеСтраницы"));
+    QTreeWidgetItem* topFieldNode = findTreeNode(tree, QStringLiteral("ПолеВерх"));
+    CHECK(groupNode != nullptr);
+    CHECK(firstFieldNode != nullptr);
+    CHECK(secondFieldNode != nullptr);
+    CHECK(pageFieldNode != nullptr);
+    CHECK(topFieldNode != nullptr);
+    if (groupNode == nullptr || firstFieldNode == nullptr || secondFieldNode == nullptr ||
+        pageFieldNode == nullptr || topFieldNode == nullptr) {
+        view.close();
+        return;
+    }
+
+    // Без обработчиков оболочки пункты есть, но переносы недоступны.
+    const StructureMenuSnapshot noHandlers = structureMenu(tree, firstFieldNode);
+    CHECK(noHandlers.opened);
+    CHECK(noHandlers.all.contains(QStringLiteral("В группу…")));
+    CHECK(noHandlers.all.contains(QStringLiteral("Из группы")));
+    CHECK(noHandlers.all.contains(QStringLiteral("В группе выше")));
+    CHECK(noHandlers.all.contains(QStringLiteral("В группе ниже")));
+    CHECK(!noHandlers.enabled.contains(QStringLiteral("В группу…")));
+    CHECK(!noHandlers.enabled.contains(QStringLiteral("Из группы")));
+    CHECK(!noHandlers.enabled.contains(QStringLiteral("В группе выше")));
+    CHECK(!noHandlers.enabled.contains(QStringLiteral("В группе ниже")));
+
+    int toGroupCalls = 0;
+    int outCalls = 0;
+    int inGroupCalls = 0;
+    QString lastField;
+    QString lastGroup;
+    bool lastUp = false;
+    view.setMoveFieldToGroupHandler(
+        [&](const QString& field, const QString& group, QString*) {
+            ++toGroupCalls;
+            lastField = field;
+            lastGroup = group;
+            return true;
+        });
+    view.setMoveFieldOutOfGroupHandler(
+        [&](const QString& field, const QString& group, QString*) {
+            ++outCalls;
+            lastField = field;
+            lastGroup = group;
+            return true;
+        });
+    view.setMoveFieldInGroupHandler(
+        [&](const QString& field, const QString& group, bool up, QString*) {
+            ++inGroupCalls;
+            lastField = field;
+            lastGroup = group;
+            lastUp = up;
+            return true;
+        });
+
+    // У группы переносы полей неприменимы: пункты остаются выключенными.
+    const StructureMenuSnapshot groupMenu = structureMenu(tree, groupNode);
+    CHECK(groupMenu.opened);
+    CHECK(groupMenu.all.contains(QStringLiteral("В группу…")));
+    CHECK(!groupMenu.enabled.contains(QStringLiteral("В группу…")));
+    CHECK(!groupMenu.enabled.contains(QStringLiteral("Из группы")));
+    CHECK(!groupMenu.enabled.contains(QStringLiteral("В группе выше")));
+    CHECK(!groupMenu.enabled.contains(QStringLiteral("В группе ниже")));
+
+    // Первое из двух полей группы: в другую группу — можно, вернуть на
+    // верхний уровень — можно, в группе выше — край, ниже — есть сосед.
+    const StructureMenuSnapshot firstFieldMenu = structureMenu(tree, firstFieldNode);
+    CHECK(firstFieldMenu.opened);
+    CHECK(firstFieldMenu.enabled.contains(QStringLiteral("В группу…")));
+    CHECK(firstFieldMenu.enabled.contains(QStringLiteral("Из группы")));
+    CHECK(!firstFieldMenu.enabled.contains(QStringLiteral("В группе выше")));
+    CHECK(firstFieldMenu.enabled.contains(QStringLiteral("В группе ниже")));
+
+    // «В группу…» строит список по модели: текущая группа не предлагается,
+    // вложенная страница — предлагается, и выбор возвращает её имя.
+    QStringList offeredGroups;
+    structureMenu(tree, firstFieldNode, QStringLiteral("В группу…"),
+                  [&](QInputDialog* dialog) {
+                      QComboBox* combo = dialog->findChild<QComboBox*>();
+                      if (combo == nullptr) {
+                          dialog->reject();
+                          return;
+                      }
+                      for (int index = 0; index < combo->count(); ++index) {
+                          const QString text = combo->itemText(index);
+                          offeredGroups.append(text);
+                          if (text.contains(QStringLiteral("Страница1"))) {
+                              combo->setCurrentIndex(index);
+                          }
+                      }
+                      dialog->accept();
+                  });
+    CHECK_EQ(offeredGroups.size(), 1);
+    const QString offeredText = offeredGroups.join(QLatin1Char(' '));
+    CHECK(offeredText.contains(QStringLiteral("Страница1")));
+    CHECK(offeredText.contains(QStringLiteral("страница")));
+    CHECK(!offeredText.contains(QStringLiteral("Группа1")));
+    CHECK_EQ(toGroupCalls, 1);
+    CHECK_EQ(lastField, QStringLiteral("Поле1"));
+    CHECK_EQ(lastGroup, QStringLiteral("Страница1"));
+
+    structureMenu(tree, firstFieldNode, QStringLiteral("В группе ниже"));
+    CHECK_EQ(inGroupCalls, 1);
+    CHECK_EQ(lastField, QStringLiteral("Поле1"));
+    CHECK_EQ(lastGroup, QStringLiteral("Группа1"));
+    CHECK(!lastUp);
+
+    const StructureMenuSnapshot secondFieldMenu = structureMenu(tree, secondFieldNode);
+    CHECK(secondFieldMenu.enabled.contains(QStringLiteral("В группе выше")));
+    CHECK(!secondFieldMenu.enabled.contains(QStringLiteral("В группе ниже")));
+    structureMenu(tree, secondFieldNode, QStringLiteral("В группе выше"));
+    CHECK_EQ(inGroupCalls, 2);
+    CHECK_EQ(lastField, QStringLiteral("Поле2"));
+    CHECK_EQ(lastGroup, QStringLiteral("Группа1"));
+    CHECK(lastUp);
+
+    structureMenu(tree, firstFieldNode, QStringLiteral("Из группы"));
+    CHECK_EQ(outCalls, 1);
+    CHECK_EQ(lastField, QStringLiteral("Поле1"));
+    CHECK_EQ(lastGroup, QStringLiteral("Группа1"));
+
+    // Поле верхнего уровня можно положить в выбранную группу или страницу,
+    // но не вынести «из группы» и не переставить среди полей группы.
+    const StructureMenuSnapshot topMenu = structureMenu(tree, topFieldNode);
+    CHECK(topMenu.enabled.contains(QStringLiteral("В группу…")));
+    CHECK(!topMenu.enabled.contains(QStringLiteral("Из группы")));
+    CHECK(!topMenu.enabled.contains(QStringLiteral("В группе выше")));
+    CHECK(!topMenu.enabled.contains(QStringLiteral("В группе ниже")));
+
+    // Единственное поле страницы: вернуть можно, переставлять не с чем.
+    const StructureMenuSnapshot pageFieldMenu = structureMenu(tree, pageFieldNode);
+    CHECK(pageFieldMenu.enabled.contains(QStringLiteral("Из группы")));
+    CHECK(!pageFieldMenu.enabled.contains(QStringLiteral("В группе выше")));
+    CHECK(!pageFieldMenu.enabled.contains(QStringLiteral("В группе ниже")));
+    structureMenu(tree, pageFieldNode, QStringLiteral("Из группы"));
+    CHECK_EQ(outCalls, 2);
+    CHECK_EQ(lastField, QStringLiteral("ПолеСтраницы"));
+    CHECK_EQ(lastGroup, QStringLiteral("Страница1"));
+
+    CHECK_EQ(toGroupCalls, 1);
+    view.close();
 }

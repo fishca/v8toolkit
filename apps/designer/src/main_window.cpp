@@ -11374,6 +11374,19 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
             [this, formName](const QString& item, int offset, QString* error) {
                 return moveFormItemFromExternal(formName, item, offset, error);
             });
+        view->setMoveFieldToGroupHandler(
+            [this, formName](const QString& field, const QString& group, QString* error) {
+                return writeFieldToGroupInExternal(formName, field, group, error);
+            });
+        view->setMoveFieldOutOfGroupHandler(
+            [this, formName](const QString& field, const QString& group, QString* error) {
+                return writeFieldOutOfGroupInExternal(formName, field, group, error);
+            });
+        view->setMoveFieldInGroupHandler(
+            [this, formName](const QString& field, const QString& group, bool up,
+                             QString* error) {
+                return writeFieldOrderInExternal(formName, group, field, up, error);
+            });
         view->setSaveItemHandler([this, formName](const v8::form::Item& item,
                                                   bool eventsChanged, QString* error) {
             return updateFormItemInExternal(formName, item, eventsChanged, error);

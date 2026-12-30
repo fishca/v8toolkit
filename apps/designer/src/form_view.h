@@ -266,6 +266,17 @@ public:
     void setRemoveItemHandler(std::function<bool(const QString&, QString*)> handler);
     void setMoveItemHandler(
         std::function<bool(const QString&, int offset, QString*)> handler);
+    /// Перенос поля внешней формы в выбранную группу/страницу, на верхний
+    /// уровень или на соседнее место среди полей своей группы.  Обработчики
+    /// получают имя поля и группы (пустая группа у возврата снимает проверку
+    /// контейнера) и возвращают false с текстом ошибки.
+    void setMoveFieldToGroupHandler(
+        std::function<bool(const QString& field, const QString& group, QString*)> handler);
+    void setMoveFieldOutOfGroupHandler(
+        std::function<bool(const QString& field, const QString& group, QString*)> handler);
+    void setMoveFieldInGroupHandler(
+        std::function<bool(const QString& field, const QString& group, bool up,
+                           QString*)> handler);
 
     /// Сохранение изменённых свойств выбранного элемента в бинарную форму
     /// базы.  Обработчик вызывается кнопкой инспектора; он получает копию
@@ -349,6 +360,11 @@ private:
     void addPageToForm();
     void removeSelectedItem();
     void moveSelectedItem(int offset);
+    void moveSelectedFieldToGroup();
+    void moveSelectedFieldOutOfGroup();
+    void moveSelectedFieldInGroup(bool up);
+    /// Ближайший родительский элемент в дереве формы (для поля — его группа).
+    const v8::form::Item* parentGroupOf(const v8::form::Item* item) const;
     /// Правка элемента формы из дерева: контекстное меню правой кнопкой,
     /// Del — удалить, F2 — свойства, Ctrl+Up/Down — порядок.
     void showStructureMenu(const QPoint& position);
@@ -516,6 +532,10 @@ private:
     std::function<void(const NewPage&)> addPageHandler_;
     std::function<bool(const QString&, QString*)> removeItemHandler_;
     std::function<bool(const QString&, int, QString*)> moveItemHandler_;
+    std::function<bool(const QString&, const QString&, QString*)> moveFieldToGroupHandler_;
+    std::function<bool(const QString&, const QString&, QString*)> moveFieldOutOfGroupHandler_;
+    std::function<bool(const QString&, const QString&, bool, QString*)>
+        moveFieldInGroupHandler_;
     std::function<bool(const v8::form::Item&, bool eventsChanged, QString*)> saveItemHandler_;
     std::function<bool(const v8::form::Form& form, bool headerChanged,
                        bool eventsChanged, QString*)>

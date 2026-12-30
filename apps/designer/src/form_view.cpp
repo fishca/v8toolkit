@@ -39,6 +39,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -84,6 +85,37 @@ QString itemLabel(const v8::form::Item& item) {
         return toQString(item.name);
     }
     return QStringLiteral("(без имени)");
+}
+
+/// Группа или страница, которую принимает перенос поля.  Список строится по
+/// всему дереву с отступами по вложенности: цель можно выбрать и внутри
+/// соседней группы страниц, а не только на верхнем уровне формы.
+QString fieldGroupLabel(const v8::form::Item& item, int depth) {
+    const QString name = toQString(item.name);
+    const QString title = toQString(item.title);
+    QString label = title.isEmpty() || title == name
+                        ? name
+                        : title + QStringLiteral(" — ") + name;
+    label += item.groupKind == 4 ? QStringLiteral(" · страница") : QStringLiteral(" · группа");
+    if (depth > 0) {
+        label.prepend(QString(depth * 2, QLatin1Char(' ')));
+    }
+    return label;
+}
+
+void collectFieldGroupTargets(const std::vector<v8::form::Item>& items,
+                              const v8::form::Item* currentGroup, int depth,
+                              QStringList* labels,
+                              std::vector<const v8::form::Item*>* targets) {
+    for (const v8::form::Item& item : items) {
+        if (item.type == v8::form::ItemType::Group &&
+            (item.groupKind == 4 || item.groupKind == 5) && !item.name.empty() &&
+            &item != currentGroup) {
+            labels->append(fieldGroupLabel(item, depth));
+            targets->push_back(&item);
+        }
+        collectFieldGroupTargets(item.children, currentGroup, depth + 1, labels, targets);
+    }
 }
 
 /// Подпись поля: Title из формы, затем синоним реквизита формы по DataPath,
@@ -2531,6 +2563,21 @@ void FormView::setMoveItemHandler(
     moveItemHandler_ = std::move(handler);
 }
 
+void FormView::setMoveFieldToGroupHandler(
+    std::function<bool(const QString&, const QString&, QString*)> handler) {
+    moveFieldToGroupHandler_ = std::move(handler);
+}
+
+void FormView::setMoveFieldOutOfGroupHandler(
+    std::function<bool(const QString&, const QString&, QString*)> handler) {
+    moveFieldOutOfGroupHandler_ = std::move(handler);
+}
+
+void FormView::setMoveFieldInGroupHandler(
+    std::function<bool(const QString&, const QString&, bool, QString*)> handler) {
+    moveFieldInGroupHandler_ = std::move(handler);
+}
+
 void FormView::setSaveItemHandler(
     std::function<bool(const v8::form::Item&, bool, QString*)> handler) {
     saveItemHandler_ = std::move(handler);
@@ -3180,6 +3227,117 @@ void FormView::moveSelectedItem(int offset) {
                               QFileInfo(QString::fromStdString(result.backup)).fileName()));
 }
 
+const v8::form::Item* FormView::parentGroupOf(const v8::form::Item* item) const {
+    if (item == nullptr) {
+        return nullptr;
+    }
+    const auto found = treeNodes_.constFind(reinterpret_cast<quintptr>(item));
+    if (found == treeNodes_.constEnd()) {
+        return nullptr;
+    }
+    QTreeWidgetItem* parent = found.value()->parent();
+    if (parent == nullptr) {
+        return nullptr;
+    }
+    const qulonglong pointer = parent->data(0, Qt::UserRole).value<qulonglong>();
+    return pointer != 0 ? reinterpret_cast<const v8::form::Item*>(pointer) : nullptr;
+}
+
+void FormView::moveSelectedFieldToGroup() {
+    if (selectedItem_ == nullptr || moveFieldToGroupHandler_ == nullptr ||
+        selectedItem_->type != v8::form::ItemType::Field) {
+        return;
+    }
+    const QString fieldName = toQString(selectedItem_->name);
+    if (fieldName.isEmpty()) {
+        return;
+    }
+    const v8::form::Item* currentGroup = parentGroupOf(selectedItem_);
+    QStringList labels;
+    std::vector<const v8::form::Item*> targets;
+    collectFieldGroupTargets(form_.items, currentGroup, 0, &labels, &targets);
+    if (labels.isEmpty()) {
+        hint_->setText(
+            QStringLiteral("В форме нет другой группы или страницы для этого поля."));
+        return;
+    }
+    bool ok = false;
+    const QString selected = QInputDialog::getItem(
+        this, QStringLiteral("Поле в группу"),
+        QStringLiteral("Куда перенести поле «%1»?").arg(fieldName), labels, 0, false, &ok);
+    if (!ok || selected.isEmpty()) {
+        return;
+    }
+    const int index = labels.indexOf(selected);
+    if (index < 0 || static_cast<std::size_t>(index) >= targets.size()) {
+        return;
+    }
+    const QString groupName = toQString(targets[static_cast<std::size_t>(index)]->name);
+    QString error;
+    if (!moveFieldToGroupHandler_(fieldName, groupName, &error)) {
+        QMessageBox::warning(
+            this, QStringLiteral("Поле в группу"),
+            error.isEmpty() ? QStringLiteral("Не удалось перенести поле.") : error);
+        return;
+    }
+    hint_->setText(QStringLiteral("Поле «%1» помещено в «%2»").arg(fieldName, groupName));
+}
+
+void FormView::moveSelectedFieldOutOfGroup() {
+    if (selectedItem_ == nullptr || moveFieldOutOfGroupHandler_ == nullptr ||
+        selectedItem_->type != v8::form::ItemType::Field) {
+        return;
+    }
+    const v8::form::Item* parent = parentGroupOf(selectedItem_);
+    const QString fieldName = toQString(selectedItem_->name);
+    if (parent == nullptr || parent->type != v8::form::ItemType::Group ||
+        fieldName.isEmpty()) {
+        return;
+    }
+    // Имя необязательно в API и проверяется только для группы/страницы.  Если
+    // поле лежит глубже в служебном контейнере, пустое имя всё равно вернёт
+    // его на верхний уровень.
+    QString groupName;
+    if ((parent->groupKind == 4 || parent->groupKind == 5) && !parent->name.empty()) {
+        groupName = toQString(parent->name);
+    }
+    QString error;
+    if (!moveFieldOutOfGroupHandler_(fieldName, groupName, &error)) {
+        QMessageBox::warning(
+            this, QStringLiteral("Поле из группы"),
+            error.isEmpty() ? QStringLiteral("Не удалось вернуть поле на верхний уровень.")
+                            : error);
+        return;
+    }
+    hint_->setText(QStringLiteral("Поле «%1» возвращено на верхний уровень формы")
+                       .arg(fieldName));
+}
+
+void FormView::moveSelectedFieldInGroup(bool up) {
+    if (selectedItem_ == nullptr || moveFieldInGroupHandler_ == nullptr ||
+        selectedItem_->type != v8::form::ItemType::Field) {
+        return;
+    }
+    const v8::form::Item* parent = parentGroupOf(selectedItem_);
+    const QString fieldName = toQString(selectedItem_->name);
+    if (parent == nullptr || parent->type != v8::form::ItemType::Group ||
+        (parent->groupKind != 4 && parent->groupKind != 5) || parent->name.empty() ||
+        fieldName.isEmpty()) {
+        return;
+    }
+    const QString groupName = toQString(parent->name);
+    QString error;
+    if (!moveFieldInGroupHandler_(fieldName, groupName, up, &error)) {
+        QMessageBox::warning(
+            this, QStringLiteral("Порядок в группе"),
+            error.isEmpty() ? QStringLiteral("Не удалось переставить поле.") : error);
+        return;
+    }
+    hint_->setText(QStringLiteral("Поле «%1» перемещено %2 в «%3»")
+                       .arg(fieldName, up ? QStringLiteral("выше") : QStringLiteral("ниже"),
+                            groupName));
+}
+
 void FormView::showStructureMenu(const QPoint& position) {
     QTreeWidgetItem* node = tree_->itemAt(position);
     if (node == nullptr) {
@@ -3212,6 +3370,48 @@ void FormView::showStructureMenu(const QPoint& position) {
     // (ADR-0177), у XML-выгрузки — редактор Form.xml.
     const bool canRemove = xmlSource || removeItemHandler_ != nullptr;
     const bool canMove = xmlSource || moveItemHandler_ != nullptr;
+
+    // Переносы между группами — только для поля: так их адресуют писатели
+    // внешней формы.  Группа/страница выбирается из дерева модели, текущий
+    // контейнер в список не попадает (он уже выбран).
+    const bool isField = item->type == v8::form::ItemType::Field;
+    const v8::form::Item* parent = parentGroupOf(item);
+    const bool inGroup = parent != nullptr && parent->type == v8::form::ItemType::Group;
+    const bool inNamedGroup =
+        inGroup && (parent->groupKind == 4 || parent->groupKind == 5) && !parent->name.empty();
+    const QString fieldName = toQString(item->name);
+    QStringList targetLabels;
+    std::vector<const v8::form::Item*> targetGroups;
+    if (isField && !fieldName.isEmpty() && moveFieldToGroupHandler_ != nullptr) {
+        collectFieldGroupTargets(form_.items, inGroup ? parent : nullptr, 0, &targetLabels,
+                                 &targetGroups);
+    }
+    bool hasFieldBefore = false;
+    bool hasFieldAfter = false;
+    if (isField && inNamedGroup) {
+        bool current = false;
+        for (const v8::form::Item& child : parent->children) {
+            if (child.type != v8::form::ItemType::Field) {
+                continue;
+            }
+            if (&child == item) {
+                current = true;
+            } else if (current) {
+                hasFieldAfter = true;
+            } else {
+                hasFieldBefore = true;
+            }
+        }
+    }
+    const bool canMoveToGroup =
+        isField && !fieldName.isEmpty() && moveFieldToGroupHandler_ != nullptr &&
+        !targetGroups.empty();
+    const bool canMoveOutOfGroup =
+        isField && !fieldName.isEmpty() && inGroup && moveFieldOutOfGroupHandler_ != nullptr;
+    const bool canMoveInGroupUp = isField && inNamedGroup &&
+                                  moveFieldInGroupHandler_ != nullptr && hasFieldBefore;
+    const bool canMoveInGroupDown = isField && inNamedGroup &&
+                                    moveFieldInGroupHandler_ != nullptr && hasFieldAfter;
 
     QMenu menu(this);
     QAction* addField = menu.addAction(QStringLiteral("Добавить поле…"));
@@ -3255,6 +3455,19 @@ void FormView::showStructureMenu(const QPoint& position) {
     QAction* down = menu.addAction(QStringLiteral("Переместить вниз"));
     down->setEnabled(canMove);
     connect(down, &QAction::triggered, this, [this] { moveSelectedItem(1); });
+    menu.addSeparator();
+    QAction* toGroup = menu.addAction(QStringLiteral("В группу…"));
+    toGroup->setEnabled(canMoveToGroup);
+    connect(toGroup, &QAction::triggered, this, [this] { moveSelectedFieldToGroup(); });
+    QAction* outOfGroup = menu.addAction(QStringLiteral("Из группы"));
+    outOfGroup->setEnabled(canMoveOutOfGroup);
+    connect(outOfGroup, &QAction::triggered, this, [this] { moveSelectedFieldOutOfGroup(); });
+    QAction* inGroupUp = menu.addAction(QStringLiteral("В группе выше"));
+    inGroupUp->setEnabled(canMoveInGroupUp);
+    connect(inGroupUp, &QAction::triggered, this, [this] { moveSelectedFieldInGroup(true); });
+    QAction* inGroupDown = menu.addAction(QStringLiteral("В группе ниже"));
+    inGroupDown->setEnabled(canMoveInGroupDown);
+    connect(inGroupDown, &QAction::triggered, this, [this] { moveSelectedFieldInGroup(false); });
 
     menu.exec(tree_->viewport()->mapToGlobal(position));
 }
