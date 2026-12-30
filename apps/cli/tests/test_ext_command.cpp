@@ -954,6 +954,76 @@ V8_TEST(cli_ext_form_buttons_and_commands) {
     CHECK(noChange.has("Не указано, что менять у команды"));
 }
 
+V8_TEST(cli_ext_form_command_add) {
+    TempDir dir;
+    const std::string epf = utf8(dir.file("commands-add.epf"));
+    expectOk(dir, {"ext", "new", epf, "Проба"}, "ext new");
+    expectOk(dir, {"ext", "form", "add", epf, "Форма1"}, "ext form add");
+
+    // A command can be created without a button; an omitted action defaults to
+    // the command name and the module receives the handler stub.
+    Run added = runTool(dir, {"ext", "form", "command", "add", epf, "Форма1",
+                              "Выполнить"});
+    CHECK_RUN_OK(added);
+    CHECK(added.has("Команда формы добавлена: Выполнить"));
+    CHECK(added.has("Обработчик:"));
+    Run list = runTool(dir, {"ext", "form", "command", "list", epf, "Форма1"});
+    CHECK_RUN_OK(list);
+    CHECK(list.has("Выполнить"));
+    CHECK(list.has("действие: Выполнить"));
+    Run module = runTool(dir, {"ext", "form-module", "get", epf, "Форма1"});
+    CHECK_RUN_OK(module);
+    CHECK(module.has("Процедура Выполнить(Команда)"));
+
+    Run custom = runTool(dir, {"ext", "form", "command", "add", epf, "Форма1",
+                               "Своя", "--synonym", "Своя команда", "--action",
+                               "СвойОбработчик"});
+    CHECK_RUN_OK(custom);
+    CHECK(custom.has("Своя команда"));
+    module = runTool(dir, {"ext", "form-module", "get", epf, "Форма1"});
+    CHECK_RUN_OK(module);
+    CHECK(module.has("Процедура СвойОбработчик(Команда)"));
+
+    Run silent = runTool(dir, {"ext", "form", "command", "add", epf, "Форма1",
+                               "Тихая", "--action", "БезЗаготовки", "--no-handlers"});
+    CHECK_RUN_OK(silent);
+    module = runTool(dir, {"ext", "form-module", "get", epf, "Форма1"});
+    CHECK_RUN_OK(module);
+    CHECK(!module.has("БезЗаготовки"));
+
+    Run duplicate = runTool(dir, {"ext", "form", "command", "add", epf, "Форма1",
+                                  "выполнить"});
+    CHECK_EQ(duplicate.exitCode, 1);
+    CHECK(duplicate.has("уже есть в форме"));
+    Run badName = runTool(dir, {"ext", "form", "command", "add", epf, "Форма1",
+                                "1Плохая"});
+    CHECK_EQ(badName.exitCode, 1);
+    CHECK(badName.has("Недопустимое имя команды"));
+    Run badAction = runTool(dir, {"ext", "form", "command", "add", epf, "Форма1",
+                                  "ПлохаяКоманда", "--action", "Плохое Имя"});
+    CHECK_EQ(badAction.exitCode, 1);
+    CHECK(badAction.has("Недопустимое имя обработчика"));
+    Run missingValue = runTool(dir, {"ext", "form", "command", "add", epf, "Форма1",
+                                     "БезЗначения", "--action"});
+    CHECK_EQ(missingValue.exitCode, 2);
+    CHECK(missingValue.has("Не указано значение --action"));
+    Run unknown = runTool(dir, {"ext", "form", "command", "add", epf, "Форма1",
+                                "СЛишним", "--title", "Заголовок"});
+    CHECK_EQ(unknown.exitCode, 2);
+    CHECK(unknown.has("Неизвестный параметр"));
+    Run missingName = runTool(dir, {"ext", "form", "command", "add", epf, "Форма1"});
+    CHECK_EQ(missingName.exitCode, 2);
+
+    // No button owns the command: it is removed directly.
+    Run removed = runTool(dir, {"ext", "form", "command", "remove", epf, "Форма1",
+                                "Выполнить"});
+    CHECK_RUN_OK(removed);
+    list = runTool(dir, {"ext", "form", "command", "list", epf, "Форма1"});
+    CHECK_RUN_OK(list);
+    CHECK(!list.has("Выполнить"));
+    CHECK(list.has("Своя"));
+}
+
 V8_TEST(cli_ext_form_decoration_and_pages) {
     TempDir dir;
     const std::string epf = utf8(dir.file("pages.epf"));
@@ -1205,7 +1275,7 @@ V8_TEST(cli_ext_help_lists_full_editor) {
     CHECK_RUN_OK(help);
     CHECK(help.has("ext form set-item"));
     CHECK(help.has("ext form set-group"));
-    CHECK(help.has("ext form command list|set|remove"));
+    CHECK(help.has("ext form command list|add|set|remove"));
     CHECK(help.has("ext form-module get|set"));
     CHECK(help.has("ext form-attr add|set|remove|list"));
     CHECK(help.has("ext template add|set|remove|get"));

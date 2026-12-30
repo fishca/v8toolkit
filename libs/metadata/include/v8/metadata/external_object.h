@@ -207,6 +207,18 @@ struct ExternalFormFieldInfo {
     std::u16string tabular;
 };
 
+/// A form command to add to an external object without creating a button.
+/// An empty `synonym` defaults to the command name and an empty `action` to
+/// the command name, so a new command gets the usual handler stub by default.
+/// `createHandlers = false` keeps the module untouched.
+struct ExternalFormCommandDraft {
+    std::u16string form;
+    std::u16string name;
+    std::u16string synonym;
+    std::u16string action;
+    bool createHandlers = true;
+};
+
 /// A form command of an external object.  `action` is the name of the module
 /// procedure the command calls.  `newName` renames the command; references
 /// from buttons use the numeric command id, so they stay valid.
@@ -449,6 +461,12 @@ bool moveExternalFormFieldInGroup(const std::filesystem::path& path,
                                   v8::metadata::FormWriteResult* result = nullptr,
                                   std::u16string* error = nullptr);
 
+/// Adds a command to the form command collection without a button.  The
+/// command receives the next numeric id and, when requested, an `&НаКлиенте`
+/// handler stub is appended to the form module.
+bool addExternalFormCommand(const std::filesystem::path& path,
+                            const ExternalFormCommandDraft& draft,
+                            std::u16string* error = nullptr);
 /// Changes a form command (rename, synonym and/or action handler).  Changing
 /// the action optionally appends a handler stub to the form module.  Buttons
 /// reference commands by numeric id, so renaming a command does not break

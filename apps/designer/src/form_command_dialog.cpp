@@ -9,13 +9,14 @@
 
 #include "shell/chrome.h"
 
-FormCommandDialog::FormCommandDialog(QWidget* parent) : FormCommandDialog(QString(), QString(),
-                                                                          QString(), parent) {}
+FormCommandDialog::FormCommandDialog(QWidget* parent)
+    : FormCommandDialog(Mode::Edit, parent) {}
 
-FormCommandDialog::FormCommandDialog(const QString& name, const QString& synonym,
-                                     const QString& action, QWidget* parent)
-    : QDialog(parent) {
-    setWindowTitle(QStringLiteral("Команда формы"));
+FormCommandDialog::FormCommandDialog(Mode mode, QWidget* parent)
+    : QDialog(parent), mode_(mode) {
+    const bool creating = mode_ == Mode::Create;
+    setWindowTitle(creating ? QStringLiteral("Новая команда")
+                            : QStringLiteral("Команда формы"));
     setModal(true);
     resize(460, 250);
 
@@ -24,9 +25,13 @@ FormCommandDialog::FormCommandDialog(const QString& name, const QString& synonym
     layout->setSpacing(8);
 
     auto* hint = v8::shell::hintLabel(
-        QStringLiteral("Команда формы вызывает процедуру модуля формы. Переименование "
-                       "безопасно: кнопки ссылаются на команду по номеру. Для нового "
-                       "обработчика в модуль дописывается заготовка процедуры."),
+        creating
+            ? QStringLiteral("Новая команда формы вызывает процедуру модуля формы. Пустые "
+                             "синоним и обработчик получат имя команды; для нового "
+                             "обработчика в модуль дописывается заготовка процедуры.")
+            : QStringLiteral("Команда формы вызывает процедуру модуля формы. Переименование "
+                             "безопасно: кнопки ссылаются на команду по номеру. Для нового "
+                             "обработчика в модуль дописывается заготовка процедуры."),
         this);
     hint->setWordWrap(true);
     layout->addWidget(hint);
@@ -43,17 +48,23 @@ FormCommandDialog::FormCommandDialog(const QString& name, const QString& synonym
     form->addRow(QStringLiteral("Синоним:"), synonym_);
     action_ = new QLineEdit(this);
     action_->setObjectName(QStringLiteral("formCommandAction"));
-    action_->setPlaceholderText(QStringLiteral("Имя процедуры в модуле формы"));
+    action_->setPlaceholderText(creating ? QStringLiteral("Пусто — имя команды")
+                                         : QStringLiteral("Имя процедуры в модуле формы"));
     form->addRow(QStringLiteral("Обработчик:"), action_);
     layout->addLayout(form);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
-    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Записать"));
+    buttons->button(QDialogButtonBox::Ok)->setText(creating ? QStringLiteral("Добавить")
+                                                            : QStringLiteral("Записать"));
     buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("Отмена"));
     connect(buttons, &QDialogButtonBox::accepted, this, [this] { accept(); });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     layout->addWidget(buttons);
+}
 
+FormCommandDialog::FormCommandDialog(const QString& name, const QString& synonym,
+                                     const QString& action, QWidget* parent)
+    : FormCommandDialog(Mode::Edit, parent) {
     setValues(name, synonym, action);
 }
 
@@ -82,7 +93,7 @@ void FormCommandDialog::accept() {
                              QStringLiteral("Имя команды не может быть пустым."));
         return;
     }
-    if (commandAction().isEmpty()) {
+    if (mode_ != Mode::Create && commandAction().isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("Команда формы"),
                              QStringLiteral("Укажите имя процедуры-обработчика."));
         return;

@@ -11384,6 +11384,7 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
                 return updateFormSettingsInExternal(formName, form, headerChanged,
                                                     eventsChanged, error);
             });
+        view->setAddCommandHandler([this, formName] { addExternalFormCommand(formName); });
         view->setEditCommandHandler([this, formName](const QString& name) {
             editExternalFormCommand(formName, name, true);
         });
@@ -15245,6 +15246,53 @@ bool MainWindow::removeExternalFormAttribute(const QString& formName, const QStr
     }
     appendOutput(QStringLiteral("Реквизит формы удалён: %1").arg(attributeName));
     statusBar()->showMessage(QStringLiteral("Реквизит формы удалён из файла"));
+    return true;
+}
+
+bool MainWindow::addExternalFormCommand(const QString& formName) {
+    if (cfReader_ == nullptr || formName.isEmpty()) {
+        return false;
+    }
+    if (!isExternalConfiguration(cfReader_->configuration())) {
+        return false;
+    }
+    FormCommandDialog dialog(FormCommandDialog::Mode::Create, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    const QString name = dialog.commandName();
+    v8::metadata::cf::ExternalFormCommandDraft draft;
+    draft.form = formName.toStdU16String();
+    draft.name = name.toStdU16String();
+    draft.synonym = dialog.commandSynonym().toStdU16String();
+    draft.action = dialog.commandAction().toStdU16String();
+    QString moduleError;
+    if (!flushOpenFormModuleBeforeWrite(formName, &moduleError)) {
+        appendOutput(moduleError);
+        QMessageBox::warning(this, QStringLiteral("Команда не добавлена"), moduleError);
+        return false;
+    }
+    const std::u16string formUuid = externalFormUuid(formName);
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool written =
+        v8::metadata::cf::addExternalFormCommand(path, draft, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        QMessageBox::warning(this, QStringLiteral("Команда не добавлена"),
+                             toQString(failure));
+        return false;
+    }
+    if (!formUuid.empty()) {
+        refreshOpenFormView(formUuid, formName, QString());
+    }
+    if (FormView* view = openExternalFormView(formName)) {
+        view->showCommandsTab();
+    }
+    appendOutput(QStringLiteral("Команда «%1» добавлена в форму «%2»").arg(name, formName));
+    statusBar()->showMessage(QStringLiteral("Команда формы записана в файл"));
     return true;
 }
 

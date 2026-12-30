@@ -736,6 +736,19 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     connect(commands_, &QTableWidget::customContextMenuRequested, this,
             [this](const QPoint& position) { showCommandsMenu(position); });
     commandsLayout->addWidget(commands_);
+    auto* commandButtons = new QHBoxLayout();
+    addCommandButton_ =
+        new QPushButton(QStringLiteral("Добавить команду…"), commandsPage);
+    addCommandButton_->setObjectName(QStringLiteral("addFormCommandButton"));
+    addCommandButton_->setVisible(false);
+    commandButtons->addWidget(addCommandButton_);
+    commandButtons->addStretch(1);
+    commandsLayout->addLayout(commandButtons);
+    connect(addCommandButton_, &QPushButton::clicked, this, [this] {
+        if (addCommandHandler_ != nullptr) {
+            addCommandHandler_();
+        }
+    });
     tabs_->addTab(commandsPage, QStringLiteral("Команды"));
 
     auto* modulePage = new QWidget(tabs_);
@@ -2552,6 +2565,13 @@ void FormView::setEditCommandHandler(std::function<void(const QString&)> handler
     editCommandHandler_ = std::move(handler);
 }
 
+void FormView::setAddCommandHandler(std::function<void()> handler) {
+    addCommandHandler_ = std::move(handler);
+    if (addCommandButton_ != nullptr) {
+        addCommandButton_->setVisible(externalEditing_ && addCommandHandler_ != nullptr);
+    }
+}
+
 void FormView::setRemoveCommandHandler(std::function<bool(const QString&, QString*)> handler) {
     removeCommandHandler_ = std::move(handler);
 }
@@ -2581,6 +2601,9 @@ void FormView::setExternalEditing(bool editable) {
     }
     if (moduleHint_ != nullptr) {
         moduleHint_->setVisible(editable);
+    }
+    if (addCommandButton_ != nullptr) {
+        addCommandButton_->setVisible(editable && addCommandHandler_ != nullptr);
     }
     updateAttributeButtons();
 }
@@ -2745,6 +2768,14 @@ void FormView::showCommandsMenu(const QPoint& position) {
     }
     const QString name = selectedCommandName();
     QMenu menu(this);
+    QAction* add = menu.addAction(QStringLiteral("Добавить команду…"));
+    add->setEnabled(addCommandHandler_ != nullptr);
+    connect(add, &QAction::triggered, this, [this] {
+        if (addCommandHandler_ != nullptr) {
+            addCommandHandler_();
+        }
+    });
+    menu.addSeparator();
     QAction* edit = menu.addAction(QStringLiteral("Свойства команды…"));
     edit->setEnabled(editCommandHandler_ != nullptr && !name.isEmpty());
     connect(edit, &QAction::triggered, this, [this, name] { editCommand(name); });

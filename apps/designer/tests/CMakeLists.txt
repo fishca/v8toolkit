@@ -35,6 +35,8 @@ add_executable(v8_designer_tests
     ../src/catalog_attribute_dialog.h
     ../src/external_object_dialog.cpp
     ../src/external_object_dialog.h
+    ../src/form_command_dialog.cpp
+    ../src/form_command_dialog.h
     ../src/template_dialog.cpp
     ../src/template_dialog.h
     ../src/object_inspector.cpp

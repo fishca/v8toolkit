@@ -1830,6 +1830,47 @@ TextNode* findFormCommand(TextNode& root, std::u16string_view name) {
     return nullptr;
 }
 
+/// Appends one command record built from the 8.3.27 template and returns its
+/// numeric id to the caller.  Buttons reference the command by this id and
+/// the collection GUID stored in the template.
+bool appendExternalFormCommand(ExternalFormEdit& edit, std::u16string_view name,
+                               std::u16string_view title, std::u16string_view action,
+                               std::int64_t* commandId, std::u16string* error) {
+    TextNode* commands = edit.root.child(5);
+    if (commands == nullptr || !commands->isList() || commands->children.size() < 2) {
+        setError(error, u"В форме нет раздела команд");
+        return false;
+    }
+    if (findFormCommand(edit.root, name) != nullptr) {
+        setError(error, u"Команда «" + std::u16string(name) + u"» уже есть в форме");
+        return false;
+    }
+    const std::int64_t id = maximumCommandId(*commands) + 1;
+    std::u16string commandText(kFormCommandTemplate);
+    if (!replaceTemplateToken(&commandText, u"CMD", name) ||
+        !replaceTemplateToken(&commandText, u"TITLE", title) ||
+        !replaceTemplateToken(&commandText, u"ACTION", action)) {
+        setError(error, u"Не разобран шаблон команды формы");
+        return false;
+    }
+    TextNode commandNode;
+    if (!parseDocumentText(commandText, &commandNode, error)) {
+        return false;
+    }
+    commandNode.children[1].children[0] =
+        TextNode{TextNode::Kind::Value, numberText(static_cast<std::uint64_t>(id)), {}};
+    const std::int64_t commandCount = commands->children[1].toInteger();
+    commands->children.insert(
+        commands->children.begin() + static_cast<std::ptrdiff_t>(2 + commandCount),
+        commandNode);
+    commands->children[1] = TextNode{
+        TextNode::Kind::Value, numberText(static_cast<std::uint64_t>(commandCount + 1)), {}};
+    if (commandId != nullptr) {
+        *commandId = id;
+    }
+    return true;
+}
+
 /// Button command reference: name index + 3 (`{commandId, collectionGuid}`).
 /// The name sits at field 5 in the template-button record and at field 6 in
 /// platform-written records, so the index is found by the first identifier
@@ -2052,6 +2093,49 @@ bool updateExternalFormHeader(const std::filesystem::path& path,
         setIntegerChild(*header, headerFields - 9, draft.verticalScroll);
     }
     return saveExternalFormEdit(edit, result, error);
+}
+
+bool addExternalFormCommand(const std::filesystem::path& path,
+                            const ExternalFormCommandDraft& draft,
+                            std::u16string* error) {
+    const std::u16string formWanted = v8::base::trim(draft.form);
+    if (formWanted.empty()) {
+        setError(error, u"Не задано имя формы");
+        return false;
+    }
+    const std::u16string name = v8::base::trim(draft.name);
+    if (name.empty()) {
+        setError(error, u"Не задано имя команды");
+        return false;
+    }
+    if (!v8::metadata::isValidCatalogName(name, error)) {
+        setError(error, u"Недопустимое имя команды: «" + name + u"»");
+        return false;
+    }
+    const std::u16string synonymWanted = v8::base::trim(draft.synonym);
+    const std::u16string synonym = synonymWanted.empty() ? name : synonymWanted;
+    const std::u16string actionWanted = v8::base::trim(draft.action);
+    const std::u16string action = actionWanted.empty() ? name : actionWanted;
+    if (!isValidIdentifier(action)) {
+        setError(error, u"Недопустимое имя обработчика команды: «" + action + u"»");
+        return false;
+    }
+    ExternalFormEdit edit;
+    if (!loadExternalFormForEdit(path, formWanted, &edit, error)) {
+        return false;
+    }
+    std::int64_t commandId = 0;
+    if (!appendExternalFormCommand(edit, name, synonym, action, &commandId, error)) {
+        return false;
+    }
+    if (draft.createHandlers) {
+        v8::metadata::FormEventEdit actionEdit;
+        actionEdit.set.push_back(v8::metadata::FormEventBinding{u"Action", action});
+        if (!ensureFormHandlersInRoot(edit.root, u"Command", actionEdit, nullptr, error)) {
+            return false;
+        }
+    }
+    return saveExternalFormEdit(edit, nullptr, error);
 }
 
 bool updateExternalFormCommand(const std::filesystem::path& path,
@@ -2814,19 +2898,6 @@ bool addExternalFormButton(const std::filesystem::path& path,
         setError(error, u"Элемент «" + name + u"» уже есть в форме");
         return false;
     }
-    TextNode* commands = edit.root.child(5);
-    if (commands == nullptr || !commands->isList() || commands->children.size() < 2) {
-        setError(error, u"В форме нет раздела команд");
-        return false;
-    }
-    for (std::size_t i = 2; i < commands->children.size(); ++i) {
-        const TextNode& entry = commands->children[i];
-        if (entry.isList() && entry.children.size() > 2 && entry.children[2].isString() &&
-            v8::base::equalsIgnoreCase(entry.children[2].scalar(), commandName)) {
-            setError(error, u"Команда «" + commandName + u"» уже есть в форме");
-            return false;
-        }
-    }
     if (!hasFormButtons(*header)) {
         patchHeaderForFirstButton(header);
     }
@@ -2863,23 +2934,10 @@ bool addExternalFormButton(const std::filesystem::path& path,
         v8::base::trim(draft.title).empty() ? name : v8::base::trim(draft.title);
     const std::u16string action =
         v8::base::trim(draft.action).empty() ? commandName : v8::base::trim(draft.action);
-    const std::int64_t commandId = maximumCommandId(*commands) + 1;
-    std::u16string commandText(kFormCommandTemplate);
-    replaceTemplateToken(&commandText, u"CMD", commandName);
-    replaceTemplateToken(&commandText, u"TITLE", title);
-    replaceTemplateToken(&commandText, u"ACTION", action);
-    TextNode commandNode;
-    if (!parseDocumentText(commandText, &commandNode, error)) {
+    std::int64_t commandId = 0;
+    if (!appendExternalFormCommand(edit, commandName, title, action, &commandId, error)) {
         return false;
     }
-    commandNode.children[1].children[0] =
-        TextNode{TextNode::Kind::Value, numberText(static_cast<std::uint64_t>(commandId)), {}};
-    const std::int64_t commandCount = commands->children[1].toInteger();
-    commands->children.insert(
-        commands->children.begin() + static_cast<std::ptrdiff_t>(2 + commandCount),
-        commandNode);
-    commands->children[1] = TextNode{
-        TextNode::Kind::Value, numberText(static_cast<std::uint64_t>(commandCount + 1)), {}};
 
     std::u16string buttonText(kFormButtonTemplate);
     replaceTemplateToken(&buttonText, u"BTN_TOOLTIP", name + u"РасширеннаяПодсказка");

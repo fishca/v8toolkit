@@ -456,9 +456,9 @@ void printUsage() {
     printLine(u"    move-field-out-of-group|move-field-in-group <файл> <форма> …");
     printLine(u"                                                состав, порядок и вложенность "
               u"элементов");
-    printLine(u"  v8tool ext form command list|set|remove <файл> <форма> [<команда>]");
-    printLine(u"                                                команды формы (--new-name, "
-              u"--synonym, --action, --no-handlers)");
+    printLine(u"  v8tool ext form command list|add|set|remove <файл> <форма> [<команда>]");
+    printLine(u"                                                команды формы (add: --synonym, "
+              u"--action, --no-handlers; set: --new-name)");
     printLine(u"  v8tool ext form-module get|set <файл> <форма> [<файл.bsl>] [--out <файл>]");
     printLine(u"                                                модуль управляемой формы");
     printLine(u"  v8tool ext template add|set|remove|get <файл> <имя>  макеты объекта "
@@ -14485,13 +14485,14 @@ bool parseExternalFormHeaderOptions(const std::vector<std::string>& args, std::s
     return true;
 }
 
-/// `ext form command list|set|remove`: команды управляемой формы внешнего
-/// объекта.  Ссылки кнопок на команду хранят её номер, поэтому переименование
-/// команды и смена обработчика кнопку не ломают; занятую кнопкой команду
-/// удалить нельзя (проверяет библиотека).
+/// `ext form command list|add|set|remove`: команды управляемой формы внешнего
+/// объекта.  `add` создаёт команду без кнопки; ссылки кнопок на команду
+/// хранят её номер, поэтому переименование команды и смена обработчика
+/// кнопку не ломают; занятую кнопкой команду удалить нельзя (проверяет
+/// библиотека).
 int runExternalFormCommand(const std::vector<std::string>& args) {
     if (args.size() < 7) {
-        printError(u"Использование: v8tool ext form command list|set|remove <файл> <форма> "
+        printError(u"Использование: v8tool ext form command list|add|set|remove <файл> <форма> "
                    u"[<команда>] [--new-name имя] [--synonym текст] "
                    u"[--action обработчик] [--no-handlers]");
         return 2;
@@ -14532,12 +14533,59 @@ int runExternalFormCommand(const std::vector<std::string>& args) {
         return 0;
     }
     if (args.size() < 8) {
-        printError(u"Использование: v8tool ext form command set|remove <файл> <форма> "
+        printError(u"Использование: v8tool ext form command add|set|remove <файл> <форма> "
                    u"<команда> [--new-name имя] [--synonym текст] "
                    u"[--action обработчик] [--no-handlers]");
         return 2;
     }
     const std::u16string name = v8::base::fromUtf8(args[7]);
+    if (operation == "add") {
+        v8::metadata::cf::ExternalFormCommandDraft draft;
+        draft.form = form;
+        draft.name = name;
+        for (std::size_t i = 8; i < args.size(); ++i) {
+            if (args[i] == "--no-handlers") {
+                draft.createHandlers = false;
+                continue;
+            }
+            if (args[i] == "--apply") {
+                printError(u"Параметр --apply внешнему файлу не нужен: изменения "
+                           u"сохраняются сразу");
+                return 2;
+            }
+            std::string value;
+            bool matched = false;
+            if (takeExternalOption(args, i, "--synonym", &value, &matched)) {
+                draft.synonym = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --synonym");
+                return 2;
+            }
+            if (takeExternalOption(args, i, "--action", &value, &matched)) {
+                draft.action = v8::base::fromUtf8(value);
+                continue;
+            }
+            if (matched) {
+                printError(u"Не указано значение --action");
+                return 2;
+            }
+            printError(u"Неизвестный параметр: " + v8::base::fromUtf8(args[i]));
+            return 2;
+        }
+        if (!v8::metadata::cf::addExternalFormCommand(path, draft, &error)) {
+            printError(error);
+            return 1;
+        }
+        printLine(u"Команда формы добавлена: " + name);
+        if (!draft.synonym.empty()) {
+            printField(u"Синоним:", draft.synonym);
+        }
+        printField(u"Обработчик:",
+                   draft.action.empty() ? name : draft.action);
+        return 0;
+    }
     if (operation == "remove") {
         if (args.size() != 8) {
             printError(u"Использование: v8tool ext form command remove <файл> <форма> "
@@ -15647,7 +15695,8 @@ int runExternal(const std::vector<std::string>& args) {
     if (action == "form") {
         if (args.size() < 6) {
             if (args.size() >= 4 && args[3] == "command") {
-                printError(u"Использование: v8tool ext form command list|set|remove <файл> "
+                printError(u"Использование: v8tool ext form command list|add|set|remove "
+                           u"<файл> "
                            u"<форма> [<команда>] [--new-name имя] [--synonym текст] "
                            u"[--action обработчик] [--no-handlers]");
                 return 2;

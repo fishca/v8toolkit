@@ -253,9 +253,10 @@ public:
                                    bool interactive = true);
     bool removeExternalFormAttribute(const QString& formName, const QString& attributeName,
                                      bool interactive = true, QString* error = nullptr);
-    /// Правка и удаление команды формы внешнего объекта: имя, синоним и
-    /// процедура-обработчик (диалог), удаление — с подтверждением; команда,
-    /// на которую ссылается кнопка, не удаляется.
+    /// Добавление, правка и удаление команды формы внешнего объекта: имя,
+    /// синоним и процедура-обработчик (диалог), удаление — с подтверждением;
+    /// команда, на которую ссылается кнопка, не удаляется.
+    bool addExternalFormCommand(const QString& formName);
     bool editExternalFormCommand(const QString& formName, const QString& commandName,
                                  bool interactive = true);
     bool removeExternalFormCommand(const QString& formName, const QString& commandName,

@@ -2124,6 +2124,144 @@ V8_TEST(external_form_commands_roundtrip) {
     removeExternalFormTestFile(path);
 }
 
+V8_TEST(external_form_command_add_roundtrip) {
+    const std::filesystem::path path =
+        externalFormTestPath("v8_external_form_command_add_test.epf");
+    std::u16string error;
+    v8::metadata::cf::ExternalFormInfo formInfo;
+    checkCreateForm(path, v8::metadata::cf::ExternalKind::DataProcessor,
+                    u"КомандыБезКнопок", &formInfo, &error);
+
+    // An empty synonym and action take the command name, as for a button: the
+    // next id is 1 and the module receives the usual &НаКлиенте stub.
+    v8::metadata::cf::ExternalFormCommandDraft draft;
+    draft.form = u"Форма";
+    draft.name = u" Выполнить ";
+    CHECK(v8::metadata::cf::addExternalFormCommand(path, draft, &error));
+    {
+        v8::form::Form form;
+        CHECK(readParsedForm(path, u"Форма", &form, &error));
+        CHECK_EQ(form.commands.size(), std::size_t{1});
+        if (form.commands.size() == 1) {
+            CHECK_EQ(form.commands[0].id, std::int64_t{1});
+            CHECK_EQ(form.commands[0].name, u"Выполнить");
+            CHECK_EQ(form.commands[0].synonym, u"Выполнить");
+            CHECK_EQ(form.commands[0].action, u"Выполнить");
+        }
+        v8::metadata::cf::TextNode root;
+        CHECK(readFormRoot(path, u"Форма", &root, &error));
+        const v8::metadata::cf::TextNode* commands = root.child(5);
+        CHECK(commands != nullptr);
+        if (commands != nullptr) {
+            CHECK_EQ(commands->children.size(), std::size_t{3});
+            CHECK_EQ(commands->children[1].toInteger(), std::int64_t{1});
+            if (commands->children.size() >= 3) {
+                const v8::metadata::cf::TextNode& command = commands->children[2];
+                CHECK_EQ(command.children[2].scalar(), u"Выполнить");
+                CHECK_EQ(command.children[3].children[2].children[1].scalar(), u"Выполнить");
+                CHECK_EQ(command.children[7].children[0].toInteger(), std::int64_t{4});
+                CHECK_EQ(command.children[7].children[1].toInteger(), std::int64_t{0});
+                CHECK_EQ(command.children[8].scalar(), u"Выполнить");
+            }
+        }
+        const std::u16string module = readModule(path, u"Форма", &error);
+        CHECK(textContains(module, u"&НаКлиенте\r\nПроцедура Выполнить(Команда)"));
+    }
+
+    // Custom synonym and action: the next id is 2 and createHandlers=false
+    // leaves the form module untouched.
+    draft = v8::metadata::cf::ExternalFormCommandDraft{};
+    draft.form = u"Форма";
+    draft.name = u"Другая";
+    draft.synonym = u"Другая команда";
+    draft.action = u"СвойОбработчик";
+    draft.createHandlers = false;
+    CHECK(v8::metadata::cf::addExternalFormCommand(path, draft, &error));
+    {
+        v8::form::Form form;
+        CHECK(readParsedForm(path, u"Форма", &form, &error));
+        CHECK_EQ(form.commands.size(), std::size_t{2});
+        if (form.commands.size() == 2) {
+            CHECK_EQ(form.commands[1].id, std::int64_t{2});
+            CHECK_EQ(form.commands[1].name, u"Другая");
+            CHECK_EQ(form.commands[1].synonym, u"Другая команда");
+            CHECK_EQ(form.commands[1].action, u"СвойОбработчик");
+        }
+        const std::u16string module = readModule(path, u"Форма", &error);
+        CHECK(!textContains(module, u"СвойОбработчик"));
+    }
+
+    // Duplicate names are compared case-insensitively; an invalid name or
+    // action is rejected before anything is saved.
+    draft.name = u"выполнить";
+    draft.action.clear();
+    draft.createHandlers = true;
+    error.clear();
+    CHECK(!v8::metadata::cf::addExternalFormCommand(path, draft, &error));
+    CHECK(error.find(u"уже есть в форме") != std::u16string::npos);
+    draft.name = u"1Плохая";
+    error.clear();
+    CHECK(!v8::metadata::cf::addExternalFormCommand(path, draft, &error));
+    CHECK(error.find(u"Недопустимое имя команды") != std::u16string::npos);
+    draft.name = u"Третья";
+    draft.action = u"Плохое Имя";
+    error.clear();
+    CHECK(!v8::metadata::cf::addExternalFormCommand(path, draft, &error));
+    CHECK(error.find(u"Недопустимое имя обработчика") != std::u16string::npos);
+    draft = v8::metadata::cf::ExternalFormCommandDraft{};
+    draft.name = u"БезФормы";
+    error.clear();
+    CHECK(!v8::metadata::cf::addExternalFormCommand(path, draft, &error));
+    CHECK(error.find(u"Не задано имя формы") != std::u16string::npos);
+    draft.form = u"Форма";
+    draft.name.clear();
+    error.clear();
+    CHECK(!v8::metadata::cf::addExternalFormCommand(path, draft, &error));
+    CHECK(error.find(u"Не задано имя команды") != std::u16string::npos);
+    {
+        v8::form::Form form;
+        CHECK(readParsedForm(path, u"Форма", &form, &error));
+        CHECK_EQ(form.commands.size(), std::size_t{2});
+    }
+
+    // A command created without a button can be removed directly.  The next
+    // command continues after the highest remaining id (id 3, not 2).
+    CHECK(v8::metadata::cf::removeExternalFormCommand(path, u"Форма", u"Выполнить", &error));
+    {
+        v8::form::Form form;
+        CHECK(readParsedForm(path, u"Форма", &form, &error));
+        CHECK_EQ(form.commands.size(), std::size_t{1});
+        if (form.commands.size() == 1) {
+            CHECK_EQ(form.commands[0].id, std::int64_t{2});
+            CHECK_EQ(form.commands[0].name, u"Другая");
+        }
+    }
+    draft = v8::metadata::cf::ExternalFormCommandDraft{};
+    draft.form = u"Форма";
+    draft.name = u"Третья";
+    draft.createHandlers = false;
+    CHECK(v8::metadata::cf::addExternalFormCommand(path, draft, &error));
+    {
+        v8::form::Form form;
+        CHECK(readParsedForm(path, u"Форма", &form, &error));
+        CHECK_EQ(form.commands.size(), std::size_t{2});
+        if (form.commands.size() == 2) {
+            CHECK_EQ(form.commands[1].id, std::int64_t{3});
+            CHECK_EQ(form.commands[1].name, u"Третья");
+            CHECK_EQ(form.commands[1].action, u"Третья");
+        }
+        v8::metadata::cf::TextNode root;
+        CHECK(readFormRoot(path, u"Форма", &root, &error));
+        const v8::metadata::cf::TextNode* commands = root.child(5);
+        CHECK(commands != nullptr);
+        if (commands != nullptr) {
+            CHECK_EQ(commands->children.size(), std::size_t{4});
+            CHECK_EQ(commands->children[1].toInteger(), std::int64_t{2});
+        }
+    }
+    removeExternalFormTestFile(path);
+}
+
 // ---------------------------------------------------------------------------
 // The same editing API on an external report (.erf) and its form; the report
 // collections and form ownership must not change the payload rules.

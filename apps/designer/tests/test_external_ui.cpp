@@ -5,12 +5,15 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialogButtonBox>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QStringList>
 
 #include "catalog_attribute_dialog.h"
 #include "external_object_dialog.h"
+#include "form_command_dialog.h"
 #include "open_file_texts.h"
 #include "template_dialog.h"
 #include "test_framework.h"
@@ -251,4 +254,51 @@ V8_TEST(form_command_action_is_read_from_xml) {
     CHECK_EQ(form.commands[0].action, u"ВыполнитьДействие");
     CHECK_EQ(form.commands[0].shortcut, u"Ctrl+S");
     CHECK(form.commands[1].action.empty());
+}
+
+V8_TEST(form_command_dialog_creation_mode) {
+    FormCommandDialog dialog(FormCommandDialog::Mode::Create);
+    CHECK_EQ(dialog.windowTitle(), QStringLiteral("Новая команда"));
+
+    QLineEdit* name = dialog.findChild<QLineEdit*>(QStringLiteral("formCommandName"));
+    QLineEdit* synonym =
+        dialog.findChild<QLineEdit*>(QStringLiteral("formCommandSynonym"));
+    QLineEdit* action = dialog.findChild<QLineEdit*>(QStringLiteral("formCommandAction"));
+    CHECK(name != nullptr);
+    CHECK(synonym != nullptr);
+    CHECK(action != nullptr);
+    if (name == nullptr || synonym == nullptr || action == nullptr) {
+        return;
+    }
+    CHECK(name->isEnabled());
+    CHECK(!name->isReadOnly());
+    name->setText(QStringLiteral("  Выполнить  "));
+    synonym->setText(QStringLiteral("Запустить"));
+    action->setText(QStringLiteral("  ОбработчикЗапуска  "));
+    CHECK_EQ(dialog.commandName(), QStringLiteral("Выполнить"));
+    CHECK_EQ(dialog.commandSynonym(), QStringLiteral("Запустить"));
+    CHECK_EQ(dialog.commandAction(), QStringLiteral("ОбработчикЗапуска"));
+
+    QDialogButtonBox* buttons = dialog.findChild<QDialogButtonBox*>();
+    CHECK(buttons != nullptr);
+    if (buttons != nullptr) {
+        QPushButton* ok = buttons->button(QDialogButtonBox::Ok);
+        CHECK(ok != nullptr);
+        if (ok != nullptr) {
+            CHECK_EQ(ok->text(), QStringLiteral("Добавить"));
+        }
+    }
+
+    // The dialog can be accepted with an empty action: the library takes the
+    // command name as the default handler.
+    action->clear();
+    static_cast<QDialog&>(dialog).accept();
+    CHECK_EQ(dialog.result(), static_cast<int>(QDialog::Accepted));
+
+    FormCommandDialog edit(QStringLiteral("Команда1"), QStringLiteral("Первая"),
+                           QStringLiteral("Действие1"));
+    CHECK_EQ(edit.windowTitle(), QStringLiteral("Команда формы"));
+    CHECK_EQ(edit.commandName(), QStringLiteral("Команда1"));
+    CHECK_EQ(edit.commandSynonym(), QStringLiteral("Первая"));
+    CHECK_EQ(edit.commandAction(), QStringLiteral("Действие1"));
 }

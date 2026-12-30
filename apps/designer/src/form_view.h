@@ -226,9 +226,10 @@ public:
     };
     void setAddPageHandler(std::function<void(const NewPage&)> handler);
 
-    /// Команды формы: правка (имя, синоним, обработчик) и удаление из вкладки
-    /// «Команды».  Двойной клик и контекстное меню активны только у внешней
-    /// формы, где оболочка дала эти обработчики.
+    /// Команды формы: добавление, правка (имя, синоним, обработчик) и удаление
+    /// из вкладки «Команды».  Кнопка, двойной клик и контекстное меню активны
+    /// только у внешней формы, где оболочка дала эти обработчики.
+    void setAddCommandHandler(std::function<void()> handler);
     void setEditCommandHandler(std::function<void(const QString&)> handler);
     void setRemoveCommandHandler(std::function<bool(const QString&, QString*)> handler);
 
@@ -493,6 +494,7 @@ private:
     QPushButton* addAttributeButton_ = nullptr;
     QPushButton* editAttributeButton_ = nullptr;
     QPushButton* removeAttributeButton_ = nullptr;
+    QPushButton* addCommandButton_ = nullptr;
     QPushButton* saveModuleButton_ = nullptr;
     QLabel* moduleHint_ = nullptr;
     /// Внешняя форма: вкладки «Реквизиты», «Команды» и «Модуль» правятся.
@@ -501,6 +503,7 @@ private:
     std::function<void()> addAttributeHandler_;
     std::function<void(const QString&)> editAttributeHandler_;
     std::function<bool(const QString&, QString*)> removeAttributeHandler_;
+    std::function<void()> addCommandHandler_;
     std::function<void(const QString&)> editCommandHandler_;
     std::function<bool(const QString&, QString*)> removeCommandHandler_;
     std::function<bool(const QString&, QString*)> saveModuleHandler_;
