@@ -37,6 +37,7 @@
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
+#include <QSaveFile>
 #include <QSet>
 #include <QSettings>
 #include <QSize>
@@ -820,6 +821,10 @@ void MainWindow::buildMenu() {
             editor->undo();
             return;
         }
+        if (FormView* view = currentFormView()) {
+            view->undo();
+            return;
+        }
         if (auto* designer = currentDesigner()) {
             designer->undo();
         }
@@ -829,6 +834,10 @@ void MainWindow::buildMenu() {
     connect(redoFormAction_, &QAction::triggered, this, [this] {
         if (v8::mxledit::MxlEditor* editor = currentMxlEditor()) {
             editor->redo();
+            return;
+        }
+        if (FormView* view = currentFormView()) {
+            view->redo();
             return;
         }
         if (auto* designer = currentDesigner()) {
@@ -8465,6 +8474,8 @@ void MainWindow::updateDesignerActions() {
     auto* formView = tabs_ != nullptr ? dynamic_cast<FormView*>(tabs_->currentWidget())
                                       : nullptr;
     const bool externalFormTab = formView != nullptr && formView->isExternalEditing();
+    // На вкладке модуля Ctrl+Z — стек текстового редактора, а не снимков формы.
+    const bool formHistoryAllowed = formView != nullptr && !formView->isModuleTabCurrent();
     // Ctrl+S один: когда открыта вкладка модуля, он принадлежит ей, иначе —
     // форме.  Оба одновременно включёнными быть не могут.  У внешней формы
     // вкладка «Модуль» живёт внутри FormView, и Ctrl+S сохраняет её модуль.
@@ -8510,10 +8521,12 @@ void MainWindow::updateDesignerActions() {
         closeFormAction_->setEnabled(active);
     }
     if (undoFormAction_ != nullptr) {
-        undoFormAction_->setEnabled(active && designer->canUndo());
+        undoFormAction_->setEnabled((active && designer->canUndo()) ||
+                                    (formHistoryAllowed && formView->canUndo()));
     }
     if (redoFormAction_ != nullptr) {
-        redoFormAction_->setEnabled(active && designer->canRedo());
+        redoFormAction_->setEnabled((active && designer->canRedo()) ||
+                                    (formHistoryAllowed && formView->canRedo()));
     }
     if (deleteFormAction_ != nullptr) {
         deleteFormAction_->setEnabled(hasSelection);
@@ -11357,6 +11370,49 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
         !formName.isEmpty()) {
         view->setFormName(formName);
         view->setExternalEditing(true);
+        // Снимок — весь файл .epf/.erf: писатели меняют разные части
+        // контейнера, а точная копия возвращает и неразобранные байты.
+        // Восстановление перечитывает файл и все открытые вкладки форм.
+        const QString historyPath = cfPath_;
+        view->setHistoryHandlers(
+            [historyPath](QByteArray* bytes, QString* error) {
+                QFile file(historyPath);
+                if (!file.open(QIODevice::ReadOnly)) {
+                    if (error != nullptr) {
+                        *error = QStringLiteral("Не удалось прочитать файл для отмены: %1")
+                                     .arg(file.errorString());
+                    }
+                    return false;
+                }
+                *bytes = file.readAll();
+                return true;
+            },
+            [this, historyPath](const QByteArray& bytes, QString* error) {
+                // Reader держит файл открытым (как и перед записью писателей);
+                // закрываем его до атомарной замены.
+                cfReader_.reset();
+                QSaveFile file(historyPath);
+                if (!file.open(QIODevice::WriteOnly)) {
+                    reloadConfigurationSilently();
+                    if (error != nullptr) {
+                        *error = QStringLiteral("Не удалось открыть файл для отмены: %1")
+                                     .arg(file.errorString());
+                    }
+                    return false;
+                }
+                const qint64 written = file.write(bytes);
+                if (written != bytes.size() || !file.commit()) {
+                    reloadConfigurationSilently();
+                    if (error != nullptr) {
+                        *error = QStringLiteral("Не удалось восстановить файл: %1")
+                                     .arg(file.errorString());
+                    }
+                    return false;
+                }
+                reloadConfigurationSilently();
+                refreshOpenExternalFormViews();
+                return true;
+            });
         view->setAddAttributeHandler([this, formName] { addExternalFormAttribute(formName); });
         view->setEditAttributeHandler([this, formName](const QString& name) {
             editExternalFormAttribute(formName, name, true);
@@ -11445,6 +11501,7 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
         });
         view->setModuleModifiedHandler([this](bool) { updateDesignerActions(); });
     }
+    view->setHistoryChangedHandler([this] { updateDesignerActions(); });
     view->setStyleNames(styleNames_);
     // Пиктограммы команд — растром из payload общих картинок базы (ADR-0136).
     view->setPictureResolver([this](const std::u16string& reference) {

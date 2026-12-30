@@ -8,12 +8,17 @@
 #include <QByteArray>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
 #include <QDialogButtonBox>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFile>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
+#include <QMimeData>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QScrollArea>
@@ -818,4 +823,306 @@ V8_TEST(form_view_workbench_layout_and_xml_tab) {
     CHECK(xml->toPlainText().contains(QStringLiteral("двоичном")));
     CHECK(xml->toPlainText().contains(QStringLiteral("Form.xml")));
     view.close();
+}
+
+V8_TEST(form_view_element_picker_dispatches_by_kind) {
+    v8::form::Form form = fieldGroupMenuForm();
+    FormView view;
+    view.setExternalEditing(true);
+    QString addedFieldGroup;
+    int groupCalls = 0;
+    view.setAddFieldHandler([&](const QString& group) { addedFieldGroup = group; });
+    view.setAddGroupHandler([&](const QString&) { ++groupCalls; });
+    view.setAddButtonHandler([&](const FormView::NewButton&) {});
+    view.setAddDecorationHandler([&](const FormView::NewDecoration&) {});
+    view.setAddPagesHandler([&](const FormView::NewPages&) {});
+    view.setAddPageHandler([&](const FormView::NewPage&) {});
+    view.setForm(form, QStringLiteral("Форма"), QStringLiteral("Форма1.epf"));
+    view.resize(1000, 700);
+    view.show();
+    QApplication::processEvents();
+
+    auto* button = view.findChild<QPushButton*>(QStringLiteral("formAddElementButton"));
+    QTreeWidget* tree = structureTree(view);
+    CHECK(button != nullptr);
+    CHECK(tree != nullptr);
+    if (button == nullptr || tree == nullptr) {
+        view.close();
+        return;
+    }
+    CHECK(button->isVisible());
+    CHECK(button->isEnabled());
+
+    // Без выбранного контейнера поле/группу/кнопку добавить некуда, но надпись
+    // и страницы пишутся в корень формы и остаются доступными.
+    const QList<FormView::ElementKind> before = view.availableElementKinds();
+    CHECK(!before.contains(FormView::ElementKind::Field));
+    CHECK(!before.contains(FormView::ElementKind::UsualGroup));
+    CHECK(before.contains(FormView::ElementKind::Decoration));
+    CHECK(before.contains(FormView::ElementKind::Pages));
+
+    QTreeWidgetItem* groupNode = findTreeNode(tree, QStringLiteral("Группа1"));
+    CHECK(groupNode != nullptr);
+    if (groupNode == nullptr) {
+        view.close();
+        return;
+    }
+    const StructureMenuSnapshot menu = structureMenu(tree, groupNode);
+    CHECK(menu.all.contains(QStringLiteral("Добавить элемент…")));
+
+    view.selectFormItem(QStringLiteral("Группа1"));
+    const QList<FormView::ElementKind> available = view.availableElementKinds();
+    CHECK(available.contains(FormView::ElementKind::Field));
+    CHECK(available.contains(FormView::ElementKind::UsualGroup));
+    CHECK(available.contains(FormView::ElementKind::Button));
+    CHECK(!available.contains(FormView::ElementKind::Page));
+
+    // Страница доступна только в группе страниц.
+    view.selectFormItem(QStringLiteral("Страницы"));
+    CHECK(view.availableElementKinds().contains(FormView::ElementKind::Page));
+
+    view.selectFormItem(QStringLiteral("Группа1"));
+    bool sawPicker = false;
+    QTimer pickerTimer;
+    pickerTimer.setInterval(10);
+    QObject::connect(&pickerTimer, &QTimer::timeout, [&] {
+        QDialog* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (dialog == nullptr ||
+            dialog->objectName() != QStringLiteral("formElementPickerDialog")) {
+            return;
+        }
+        auto* list = dialog->findChild<QListWidget*>(QStringLiteral("formElementPickerList"));
+        if (list == nullptr) {
+            dialog->close();
+            return;
+        }
+        sawPicker = true;
+        for (int row = 0; row < list->count(); ++row) {
+            if (list->item(row)->text().startsWith(QStringLiteral("Поле ввода"))) {
+                list->setCurrentRow(row);
+                dialog->accept();
+                break;
+            }
+        }
+    });
+    pickerTimer.start();
+    view.openAddElementPicker();
+    pickerTimer.stop();
+    CHECK(sawPicker);
+    CHECK_EQ(addedFieldGroup, QStringLiteral("Группа1"));
+    CHECK_EQ(groupCalls, 0);
+
+    // Прямой путь без диалога использует тот же список видов.
+    CHECK(view.addElementOfKind(FormView::ElementKind::UsualGroup));
+    CHECK_EQ(groupCalls, 1);
+    CHECK(!view.addElementOfKind(FormView::ElementKind::Page));
+    view.close();
+}
+
+V8_TEST(form_view_tree_drag_moves_fields) {
+    v8::form::Form form = fieldGroupMenuForm();
+    FormView view;
+    view.setExternalEditing(true);
+    int toGroupCalls = 0;
+    int outCalls = 0;
+    int inGroupCalls = 0;
+    QString lastField;
+    QString lastGroup;
+    bool lastUp = false;
+    view.setMoveFieldToGroupHandler(
+        [&](const QString& field, const QString& group, QString*) {
+            ++toGroupCalls;
+            lastField = field;
+            lastGroup = group;
+            return true;
+        });
+    view.setMoveFieldOutOfGroupHandler(
+        [&](const QString& field, const QString& group, QString*) {
+            ++outCalls;
+            lastField = field;
+            lastGroup = group;
+            return true;
+        });
+    view.setMoveFieldInGroupHandler(
+        [&](const QString& field, const QString& group, bool up, QString*) {
+            ++inGroupCalls;
+            lastField = field;
+            lastGroup = group;
+            lastUp = up;
+            return true;
+        });
+    view.setForm(form, QStringLiteral("Форма"), QStringLiteral("Форма1.epf"));
+    view.resize(1000, 700);
+    view.show();
+    QApplication::processEvents();
+
+    QTreeWidget* tree = structureTree(view);
+    CHECK(tree != nullptr);
+    if (tree == nullptr) {
+        view.close();
+        return;
+    }
+    QTreeWidgetItem* groupNode = findTreeNode(tree, QStringLiteral("Группа1"));
+    QTreeWidgetItem* pageNode = findTreeNode(tree, QStringLiteral("Страница1"));
+    QTreeWidgetItem* field1Node = findTreeNode(tree, QStringLiteral("Поле1"));
+    QTreeWidgetItem* field2Node = findTreeNode(tree, QStringLiteral("Поле2"));
+    CHECK(groupNode != nullptr);
+    CHECK(pageNode != nullptr);
+    CHECK(field1Node != nullptr);
+    CHECK(field2Node != nullptr);
+    if (groupNode == nullptr || pageNode == nullptr || field1Node == nullptr ||
+        field2Node == nullptr) {
+        view.close();
+        return;
+    }
+    tree->expandAll();
+    QApplication::processEvents();
+
+    auto dropOn = [&](QTreeWidgetItem* target, const QByteArray& field) {
+        const QPoint position = tree->visualItemRect(target).center();
+        QMimeData mime;
+        mime.setData(QStringLiteral("application/x-v8-form-item"), field);
+        QDragEnterEvent enter(position, Qt::MoveAction, &mime, Qt::LeftButton,
+                              Qt::NoModifier);
+        QApplication::sendEvent(tree->viewport(), &enter);
+        CHECK(enter.isAccepted());
+        QDropEvent drop(QPointF(position), Qt::MoveAction, &mime, Qt::LeftButton,
+                        Qt::NoModifier);
+        QApplication::sendEvent(tree->viewport(), &drop);
+        CHECK(drop.isAccepted());
+        QApplication::processEvents();
+        QApplication::processEvents();
+    };
+
+    // На страницу — поле переносится в выбранный контейнер.
+    dropOn(pageNode, QByteArrayLiteral("Поле1"));
+    CHECK_EQ(toGroupCalls, 1);
+    CHECK_EQ(lastField, QStringLiteral("Поле1"));
+    CHECK_EQ(lastGroup, QStringLiteral("Страница1"));
+
+    // На соседнее поле своей группы — меняет порядок в группе.
+    dropOn(field2Node, QByteArrayLiteral("Поле1"));
+    CHECK_EQ(inGroupCalls, 1);
+    CHECK_EQ(lastField, QStringLiteral("Поле1"));
+    CHECK_EQ(lastGroup, QStringLiteral("Группа1"));
+    CHECK(!lastUp);
+
+    // На строку «Форма» — возврат на верхний уровень.
+    dropOn(tree->topLevelItem(0), QByteArrayLiteral("Поле1"));
+    CHECK_EQ(outCalls, 1);
+    CHECK_EQ(lastField, QStringLiteral("Поле1"));
+    CHECK_EQ(lastGroup, QStringLiteral("Группа1"));
+
+    // Падение на собственную группу — не операция: писатель не вызывается.
+    const int before = toGroupCalls + outCalls + inGroupCalls;
+    const QPoint ownPosition = tree->visualItemRect(groupNode).center();
+    QMimeData ownMime;
+    ownMime.setData(QStringLiteral("application/x-v8-form-item"), QByteArrayLiteral("Поле1"));
+    QDragEnterEvent ownEnter(ownPosition, Qt::MoveAction, &ownMime, Qt::LeftButton,
+                             Qt::NoModifier);
+    QApplication::sendEvent(tree->viewport(), &ownEnter);
+    CHECK(ownEnter.isAccepted());
+    QDropEvent ownDrop(QPointF(ownPosition), Qt::MoveAction, &ownMime, Qt::LeftButton,
+                       Qt::NoModifier);
+    QApplication::sendEvent(tree->viewport(), &ownDrop);
+    QApplication::processEvents();
+    QApplication::processEvents();
+    CHECK(!ownDrop.isAccepted());
+    CHECK_EQ(toGroupCalls + outCalls + inGroupCalls, before);
+    view.close();
+}
+
+V8_TEST(form_view_xml_edit_undo_redo_round_trip) {
+    QTemporaryDir directory;
+    CHECK(directory.isValid());
+    const QString path = directory.path() + QStringLiteral("/Form.xml");
+    const QByteArray original =
+        QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                          "<Form xmlns=\"http://v8.1c.ru/8.3/xcf/logform\" "
+                          "xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">\n"
+                          "  <ChildItems>\n"
+                          "    <UsualGroup name=\"Группа\" id=\"3\"><ChildItems/></UsualGroup>\n"
+                          "  </ChildItems>\n"
+                          "</Form>\n");
+    QFile file(path);
+    CHECK(file.open(QIODevice::WriteOnly));
+    CHECK_EQ(file.write(original), static_cast<qint64>(original.size()));
+    file.close();
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(QString::fromUtf8(original).toStdU16String(), &form, &error));
+    FormView view;
+    view.setForm(form, QStringLiteral("Форма"), path);
+    view.selectFormItem(QStringLiteral("Группа"));
+
+    CHECK(!view.canUndo());
+    CHECK(!view.canRedo());
+    CHECK(!view.undo());
+    view.applyExternalInspectorProperty(QStringLiteral("title"),
+                                        QStringLiteral("Новая группа"));
+    CHECK(view.saveExternalInspector());
+
+    QByteArray saved;
+    CHECK(file.open(QIODevice::ReadOnly));
+    saved = file.readAll();
+    file.close();
+    CHECK(saved != original);
+    CHECK(saved.contains("Новая группа"));
+    CHECK(view.canUndo());
+    CHECK(!view.canRedo());
+
+    CHECK(view.undo());
+    CHECK(view.historyError().isEmpty());
+    CHECK(file.open(QIODevice::ReadOnly));
+    const QByteArray restored = file.readAll();
+    file.close();
+    CHECK_EQ(restored, original);
+    CHECK(!view.canUndo());
+    CHECK(view.canRedo());
+
+    CHECK(view.redo());
+    CHECK(file.open(QIODevice::ReadOnly));
+    const QByteArray redone = file.readAll();
+    file.close();
+    CHECK_EQ(redone, saved);
+    CHECK(view.canUndo());
+    CHECK(!view.canRedo());
+}
+
+V8_TEST(form_view_history_handlers_bridge_external_source) {
+    v8::form::Form form = fieldGroupMenuForm();
+    FormView view;
+    view.setExternalEditing(true);
+    QByteArray source = QByteArrayLiteral("initial");
+    view.setHistoryHandlers(
+        [&](QByteArray* bytes, QString*) {
+            *bytes = source;
+            return true;
+        },
+        [&](const QByteArray& bytes, QString*) {
+            source = bytes;
+            return true;
+        });
+    view.setAddFieldHandler([&](const QString& group) {
+        source += "|field:" + group.toUtf8();
+    });
+    view.setForm(form, QStringLiteral("Форма"), QStringLiteral("history.epf"));
+    view.selectFormItem(QStringLiteral("Группа1"));
+    CHECK(!view.canUndo());
+    CHECK(view.addElementOfKind(FormView::ElementKind::Field));
+    const QByteArray edited = source;
+    CHECK(edited != QByteArrayLiteral("initial"));
+    CHECK(view.canUndo());
+    CHECK(!view.canRedo());
+
+    CHECK(view.undo());
+    CHECK_EQ(source, QByteArrayLiteral("initial"));
+    CHECK(view.canRedo());
+    CHECK(!view.canUndo());
+
+    CHECK(view.redo());
+    CHECK_EQ(source, edited);
+    CHECK(view.canUndo());
+    CHECK(!view.canRedo());
 }

@@ -20,10 +20,19 @@
 #include <QAction>
 #include <QBoxLayout>
 #include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDrag>
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QFormLayout>
 #include <QKeyEvent>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
+#include <QMimeData>
 #include <QPainter>
 #include <QScrollBar>
 #include <QSpinBox>
@@ -44,12 +53,14 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QSaveFile>
 #include <QScrollArea>
 #include <QSplitter>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTabWidget>
 #include <QTextDocument>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QTreeWidgetItemIterator>
@@ -510,7 +521,281 @@ const v8::form::Item* findSavedItem(const std::vector<v8::form::Item>& items,
     return nullptr;
 }
 
+const v8::form::Item* findFormItem(const std::vector<v8::form::Item>& items,
+                                   std::u16string_view name) {
+    if (name.empty()) {
+        return nullptr;
+    }
+    for (const v8::form::Item& item : items) {
+        if (v8::base::equalsIgnoreCase(item.name, name)) {
+            return &item;
+        }
+        if (const v8::form::Item* nested = findFormItem(item.children, name)) {
+            return nested;
+        }
+    }
+    return nullptr;
+}
+
 } // namespace
+
+namespace {
+
+/// Имя элемента, который тащат из дерева структуры.  Перенос адресован по
+/// имени: писатели формы не принимают указатель на узел разобранной модели, а
+/// после записи дерево пересобирается заново.
+constexpr char kFormStructureMime[] = "application/x-v8-form-item";
+
+QString draggedStructureItemName(const QMimeData* mime) {
+    if (mime == nullptr || !mime->hasFormat(QLatin1String(kFormStructureMime))) {
+        return {};
+    }
+    return QString::fromUtf8(mime->data(QLatin1String(kFormStructureMime)));
+}
+
+/// Дерево структуры с переносом полей.  Само дерево ничего не пишет: dropEvent
+/// только сообщает FormView имя поля и цель, а FormView вызывает писатель.
+/// Встроенный DragDrop QTreeWidget для этого не подходит — он переставлял бы
+/// строки в памяти, не меняя Form.xml и payload.
+class FormStructureTree final : public QTreeWidget {
+public:
+    explicit FormStructureTree(QWidget* parent = nullptr) : QTreeWidget(parent) {
+        setDragEnabled(true);
+        setAcceptDrops(true);
+        setDropIndicatorShown(false);
+        setDragDropMode(QAbstractItemView::DragDrop);
+        setDefaultDropAction(Qt::MoveAction);
+    }
+
+    /// Можно ли начать перенос строки (обычно только для поля с writer-ом).
+    std::function<bool(const QString&)> canStartDrag;
+    /// (поле, цель, цель — корень, цель — группа, край: -1 выше / 0 внутрь / 1 ниже).
+    std::function<bool(const QString&, const QString&, bool, bool, int)> canDrop;
+    std::function<void(const QString&, const QString&, bool, bool, int)> dropped;
+
+protected:
+    void startDrag(Qt::DropActions supportedActions) override {
+        Q_UNUSED(supportedActions);
+        QTreeWidgetItem* item = currentItem();
+        if (item == nullptr) {
+            return;
+        }
+        const QString name = item->data(0, Qt::UserRole + 2).toString();
+        if (name.isEmpty() || !canStartDrag || !canStartDrag(name)) {
+            return;
+        }
+        auto* mime = new QMimeData();
+        mime->setData(QLatin1String(kFormStructureMime), name.toUtf8());
+        auto* drag = new QDrag(this);
+        drag->setMimeData(mime);
+        const QPixmap pixmap = item->icon(0).pixmap(QSize(16, 16));
+        if (!pixmap.isNull()) {
+            drag->setPixmap(pixmap);
+        }
+        drag->exec(Qt::MoveAction);
+    }
+
+    void dragEnterEvent(QDragEnterEvent* event) override {
+        if (draggedStructureItemName(event->mimeData()).isEmpty()) {
+            event->ignore();
+            return;
+        }
+        event->setDropAction(Qt::MoveAction);
+        event->accept();
+    }
+
+    void dragMoveEvent(QDragMoveEvent* event) override {
+        const QString name = draggedStructureItemName(event->mimeData());
+        if (name.isEmpty()) {
+            event->ignore();
+            return;
+        }
+        QString targetName;
+        bool targetRoot = false;
+        bool targetGroup = false;
+        int edge = 0;
+        if (!targetAt(event->position().toPoint(), &targetName, &targetRoot, &targetGroup,
+                      &edge) ||
+            !canDrop || !canDrop(name, targetName, targetRoot, targetGroup, edge)) {
+            event->ignore();
+            return;
+        }
+        event->setDropAction(Qt::MoveAction);
+        event->accept();
+    }
+
+    void dragLeaveEvent(QDragLeaveEvent* event) override {
+        event->accept();
+    }
+
+    void dropEvent(QDropEvent* event) override {
+        const QString name = draggedStructureItemName(event->mimeData());
+        if (name.isEmpty()) {
+            event->ignore();
+            return;
+        }
+        QString targetName;
+        bool targetRoot = false;
+        bool targetGroup = false;
+        int edge = 0;
+        if (!targetAt(event->position().toPoint(), &targetName, &targetRoot, &targetGroup,
+                      &edge) ||
+            !canDrop || !canDrop(name, targetName, targetRoot, targetGroup, edge)) {
+            event->ignore();
+            return;
+        }
+        event->setDropAction(Qt::MoveAction);
+        event->accept();
+        // Писатель перечитывает форму и пересобирает дерево: вызываем его уже
+        // после возврата из dropEvent, как старый редактор формы (ADR-0168).
+        QTimer::singleShot(0, this, [this, name, targetName, targetRoot, targetGroup, edge] {
+            if (dropped) {
+                dropped(name, targetName, targetRoot, targetGroup, edge);
+            }
+        });
+    }
+
+private:
+    bool targetAt(const QPoint& position, QString* name, bool* root, bool* group,
+                  int* edge) const {
+        QTreeWidgetItem* item = itemAt(position);
+        if (item == nullptr) {
+            return false;
+        }
+        const auto pointer = item->data(0, Qt::UserRole).value<qulonglong>();
+        *root = pointer == 0;
+        *group = pointer != 0 && item->data(0, Qt::UserRole + 3).toInt() ==
+                                     static_cast<int>(v8::form::ItemType::Group);
+        *name = *root ? QString() : item->data(0, Qt::UserRole + 2).toString();
+        *edge = 0;
+        if (!*root) {
+            const QRect rect = visualItemRect(item);
+            const int margin = std::max(4, rect.height() / 4);
+            if (position.y() < rect.top() + margin) {
+                *edge = -1;
+            } else if (position.y() > rect.bottom() - margin) {
+                *edge = 1;
+            }
+        }
+        return true;
+    }
+};
+
+QString elementKindDescription(FormView::ElementKind kind) {
+    switch (kind) {
+    case FormView::ElementKind::Field:
+        return QStringLiteral("поле ввода, связанное с реквизитом формы");
+    case FormView::ElementKind::UsualGroup:
+        return QStringLiteral("обычная группа для будущих элементов");
+    case FormView::ElementKind::Button:
+        return QStringLiteral("кнопка с командой формы");
+    case FormView::ElementKind::Decoration:
+        return QStringLiteral("надпись-декорация");
+    case FormView::ElementKind::Pages:
+        return QStringLiteral("группа страниц с вкладками");
+    case FormView::ElementKind::Page:
+        return QStringLiteral("страница выбранной группы страниц");
+    }
+    return QString();
+}
+
+/// Небольшой диалог «какой вид элемента добавить».  Он не спрашивает имя и
+/// свойства — это делают прежние диалоги писателей; выбор здесь только
+/// направляет в нужный из них, как палитра элементов в Nexo BSL.
+class FormElementPickerDialog final : public QDialog {
+public:
+    FormElementPickerDialog(const QList<FormView::ElementKind>& kinds, QWidget* parent)
+        : QDialog(parent) {
+        setObjectName(QStringLiteral("formElementPickerDialog"));
+        setWindowTitle(QStringLiteral("Добавить элемент формы"));
+        auto* layout = new QVBoxLayout(this);
+        auto* prompt = new QLabel(QStringLiteral("Выберите вид элемента:"), this);
+        layout->addWidget(prompt);
+        list_ = new QListWidget(this);
+        list_->setObjectName(QStringLiteral("formElementPickerList"));
+        list_->setSelectionMode(QAbstractItemView::SingleSelection);
+        for (FormView::ElementKind kind : kinds) {
+            auto* item = new QListWidgetItem(
+                FormView::elementKindLabel(kind) + QStringLiteral(" — ") +
+                    elementKindDescription(kind),
+                list_);
+            item->setData(Qt::UserRole, static_cast<int>(kind));
+        }
+        layout->addWidget(list_, 1);
+        auto* buttons =
+            new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+        buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("Добавить"));
+        buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("Отмена"));
+        layout->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        connect(list_, &QListWidget::itemSelectionChanged, this, [this, buttons] {
+            buttons->button(QDialogButtonBox::Ok)->setEnabled(list_->currentItem() != nullptr);
+        });
+        connect(list_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem*) {
+            accept();
+        });
+        if (list_->count() > 0) {
+            list_->setCurrentRow(0);
+        }
+        resize(520, 330);
+    }
+
+    bool selectedKind(FormView::ElementKind* kind) const {
+        const QListWidgetItem* item = list_->currentItem();
+        if (item == nullptr) {
+            return false;
+        }
+        *kind = static_cast<FormView::ElementKind>(item->data(Qt::UserRole).toInt());
+        return true;
+    }
+
+private:
+    QListWidget* list_ = nullptr;
+};
+
+} // namespace
+
+/// Одна правка формы: снимок до неё снимается до вызова писателя, после
+/// возврата байты сравниваются и при изменении кладутся в undo-стек.  Сами
+/// писатели не меняются: история оборачивает вызов, как раньше оболочка
+/// оборачивала запись формы.
+class FormView::HistoryGuard final {
+public:
+    explicit HistoryGuard(FormView* view, bool savePendingModule = true) : view_(view) {
+        if (!view_->historyAvailable()) {
+            return;
+        }
+        if (savePendingModule && view_->externalEditing_ && view_->isModuleModified()) {
+            // Писатель формы сам сохранит несохранённый модуль.  Снимок файла
+            // до этого текста сделал бы «Отменить» потерей модуля, поэтому
+            // историю структурных правок на время несохранённого модуля не
+            // продолжаем: у текста модуля собственный стек отмены.
+            view_->clearHistory();
+            return;
+        }
+        active_ = view_->captureHistorySnapshot(&before_);
+    }
+
+    ~HistoryGuard() {
+        if (!active_) {
+            return;
+        }
+        QByteArray after;
+        if (!view_->captureHistorySnapshot(&after) || after == before_) {
+            return;
+        }
+        view_->pushHistoryState(before_);
+    }
+
+    HistoryGuard(const HistoryGuard&) = delete;
+    HistoryGuard& operator=(const HistoryGuard&) = delete;
+
+private:
+    FormView* view_;
+    QByteArray before_;
+    bool active_ = false;
+};
 
 FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool externalPanels)
     : QWidget(parent) {
@@ -568,7 +853,8 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
         new v8::shell::TreeFilterEdit(QStringLiteral("Поиск по элементам формы…"),
                                       elementsPage);
     structureFilter_->setObjectName(QStringLiteral("formViewStructureSearch"));
-    tree_ = new QTreeWidget(elementsPage);
+    auto* structureTree = new FormStructureTree(elementsPage);
+    tree_ = structureTree;
     tree_->setHeaderLabels({QStringLiteral("Элемент"), QStringLiteral("Вид")});
     tree_->setColumnWidth(0, 200);
     tree_->header()->setStretchLastSection(true);
@@ -579,6 +865,27 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     tree_->setMinimumHeight(150);
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
     tree_->installEventFilter(this);
+    structureTree->canStartDrag = [this](const QString& name) {
+        return canDragStructureItem(name);
+    };
+    structureTree->canDrop = [this](const QString& name, const QString& targetName,
+                                    bool targetRoot, bool targetGroup, int edge) {
+        return canDropStructureField(name, targetName, targetRoot, targetGroup, edge);
+    };
+    structureTree->dropped = [this](const QString& name, const QString& targetName,
+                                    bool targetRoot, bool targetGroup, int edge) {
+        dropStructureField(name, targetName, targetRoot, targetGroup, edge);
+    };
+    auto* structureTools = new QHBoxLayout();
+    addElementButton_ =
+        new QPushButton(QStringLiteral("Добавить элемент…"), elementsPage);
+    addElementButton_->setObjectName(QStringLiteral("formAddElementButton"));
+    addElementButton_->setToolTip(
+        QStringLiteral("Выбрать вид элемента и открыть его диалог добавления"));
+    addElementButton_->setVisible(false);
+    structureTools->addWidget(addElementButton_);
+    structureTools->addStretch(1);
+    elementsLayout->addLayout(structureTools);
     elementsLayout->addWidget(structureFilter_);
     elementsLayout->addWidget(tree_, 1);
 
@@ -675,6 +982,8 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     }
     connect(tree_, &QTreeWidget::customContextMenuRequested, this,
             [this](const QPoint& position) { showStructureMenu(position); });
+    connect(addElementButton_, &QPushButton::clicked, this,
+            [this] { openAddElementPicker(); });
     connect(structureFilter_, &QLineEdit::textChanged, this,
             [this](const QString& text) { applyStructureFilter(text); });
     connect(structureFilter_, &QLineEdit::returnPressed, this, [this] {
@@ -737,6 +1046,7 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     attributesLayout->addLayout(attributesButtons);
     connect(addAttributeButton_, &QPushButton::clicked, this, [this] {
         if (addAttributeHandler_ != nullptr) {
+            const HistoryGuard history(this);
             addAttributeHandler_();
         }
     });
@@ -752,6 +1062,7 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
             editAttributeHandler_ == nullptr) {
             return;
         }
+        const HistoryGuard history(this);
         editAttributeHandler_(item->data(Qt::UserRole).toString());
     });
     connect(attributes_, &QTableWidget::customContextMenuRequested, this,
@@ -796,6 +1107,7 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     commandsLayout->addLayout(commandButtons);
     connect(addCommandButton_, &QPushButton::clicked, this, [this] {
         if (addCommandHandler_ != nullptr) {
+            const HistoryGuard history(this);
             addCommandHandler_();
         }
     });
@@ -889,6 +1201,19 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
     }
     title_ = title;
     elementName_ = elementName;
+    // История принадлежит открытому источнику.  Перечитывание той же формы
+    // после записи (setForm вызывается оболочкой) стек не сбрасывает; новый
+    // файл/форма с другим ключом начинают историю заново.
+    // Заголовок вкладки может отличаться от имени формы (синоним из дерева
+    // против `entry.name`), поэтому ключ источника — только элемент/путь.
+    const QString historyKey = elementName_;
+    if (!historyInitialized_ || historyKey != historySourceKey_) {
+        undoHistory_.clear();
+        redoHistory_.clear();
+        historySourceKey_ = historyKey;
+        historyInitialized_ = true;
+        historyError_.clear();
+    }
     selectedItem_ = nullptr;
     formSelected_ = false;
 
@@ -941,6 +1266,8 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
 
     dataTabs_->setTabText(0, QStringLiteral("Реквизиты (%1)").arg(form_.attributes.size()));
     dataTabs_->setTabText(1, QStringLiteral("Команды (%1)").arg(form_.commands.size()));
+    updateAddElementUi();
+    updateHistoryUi();
 }
 
 void FormView::setObjectInfo(const v8::form::ObjectInfo& info) {
@@ -1345,6 +1672,8 @@ void FormView::addTreeItem(QTreeWidgetItem* parent, const v8::form::Item& item) 
     node->setText(1, itemKindLabel(item));
     node->setData(0, Qt::UserRole,
                  QVariant::fromValue<qulonglong>(reinterpret_cast<quintptr>(&item)));
+    node->setData(0, Qt::UserRole + 2, toQString(item.name));
+    node->setData(0, Qt::UserRole + 3, static_cast<int>(item.type));
     treeNodes_.insert(reinterpret_cast<quintptr>(&item), node);
 
     if (!item.visible) {
@@ -1427,6 +1756,7 @@ void FormView::selectItem(const v8::form::Item* item) {
     if (selectionHandler_) {
         selectionHandler_();
     }
+    updateAddElementUi();
 }
 
 void FormView::selectForm() {
@@ -1448,6 +1778,7 @@ void FormView::selectForm() {
     if (selectionHandler_) {
         selectionHandler_();
     }
+    updateAddElementUi();
 }
 
 void FormView::updateInspector(const v8::form::Item* item) {
@@ -2311,6 +2642,7 @@ bool FormView::saveInspectorToXml() {
 }
 
 bool FormView::saveSelectedFormItem() {
+    const HistoryGuard history(this);
     if (formSelected_) {
         // Строка «Форма»: сохранение пишет свойства заголовка и события
         // самой формы — только то, что изменилось (ADR-0197).
@@ -2573,6 +2905,7 @@ bool FormView::reloadFromXml(const QString& selectName) {
 
 void FormView::setAddFieldHandler(std::function<void(const QString&)> handler) {
     addFieldHandler_ = std::move(handler);
+    updateAddElementUi();
 }
 
 void FormView::setAddAttributeHandler(std::function<void()> handler) {
@@ -2584,22 +2917,27 @@ void FormView::setAddAttributeHandler(std::function<void()> handler) {
 
 void FormView::setAddGroupHandler(std::function<void(const QString&)> handler) {
     addGroupHandler_ = std::move(handler);
+    updateAddElementUi();
 }
 
 void FormView::setAddButtonHandler(std::function<void(const NewButton&)> handler) {
     addButtonHandler_ = std::move(handler);
+    updateAddElementUi();
 }
 
 void FormView::setAddDecorationHandler(std::function<void(const NewDecoration&)> handler) {
     addDecorationHandler_ = std::move(handler);
+    updateAddElementUi();
 }
 
 void FormView::setAddPagesHandler(std::function<void(const NewPages&)> handler) {
     addPagesHandler_ = std::move(handler);
+    updateAddElementUi();
 }
 
 void FormView::setAddPageHandler(std::function<void(const NewPage&)> handler) {
     addPageHandler_ = std::move(handler);
+    updateAddElementUi();
 }
 
 void FormView::setRemoveItemHandler(std::function<bool(const QString&, QString*)> handler) {
@@ -2701,6 +3039,184 @@ void FormView::setExternalEditing(bool editable) {
         addCommandButton_->setVisible(editable && addCommandHandler_ != nullptr);
     }
     updateAttributeButtons();
+    updateAddElementUi();
+}
+
+void FormView::setHistoryHandlers(std::function<bool(QByteArray*, QString*)> read,
+                                  std::function<bool(const QByteArray&, QString*)> restore) {
+    historyRead_ = std::move(read);
+    historyRestore_ = std::move(restore);
+    historyError_.clear();
+    updateHistoryUi();
+}
+
+void FormView::setHistoryChangedHandler(std::function<void()> handler) {
+    historyChangedHandler_ = std::move(handler);
+}
+
+bool FormView::historyAvailable() const {
+    const bool callbacks = historyRead_ != nullptr && historyRestore_ != nullptr;
+    const bool xmlSource =
+        elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
+    return callbacks || xmlSource;
+}
+
+bool FormView::captureHistorySnapshot(QByteArray* bytes) {
+    if (bytes == nullptr) {
+        return false;
+    }
+    if (historyRead_ != nullptr) {
+        QString error;
+        if (!historyRead_(bytes, &error)) {
+            historyError_ = error;
+            return false;
+        }
+        return true;
+    }
+    if (elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive)) {
+        QFile file(elementName_);
+        if (!file.open(QIODevice::ReadOnly)) {
+            historyError_ =
+                QStringLiteral("Не удалось прочитать Form.xml: %1").arg(file.errorString());
+            return false;
+        }
+        *bytes = file.readAll();
+        return true;
+    }
+    return false;
+}
+
+bool FormView::restoreHistorySnapshot(const QByteArray& bytes, QString* error) {
+    if (historyRestore_ != nullptr) {
+        QString local;
+        if (!historyRestore_(bytes, &local)) {
+            if (error != nullptr) {
+                *error = local.isEmpty() ? QStringLiteral("Не удалось восстановить источник формы.")
+                                         : local;
+            }
+            return false;
+        }
+        return true;
+    }
+    if (!elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive)) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Для этого источника отмена не настроена.");
+        }
+        return false;
+    }
+    QSaveFile file(elementName_);
+    if (!file.open(QIODevice::WriteOnly)) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось открыть Form.xml для записи: %1")
+                         .arg(file.errorString());
+        }
+        return false;
+    }
+    if (file.write(bytes) != bytes.size() || !file.commit()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось восстановить Form.xml: %1")
+                         .arg(file.errorString());
+        }
+        return false;
+    }
+    // reloadFromXml перечитывает модель, дерево и превью; если XML не
+    // разобрался, отмена не считается состоявшейся, хотя файл уже восстановлен.
+    if (!reloadFromXml()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Form.xml восстановлен, но не разобран заново.");
+        }
+        return false;
+    }
+    return true;
+}
+
+void FormView::pushHistoryState(const QByteArray& before) {
+    constexpr std::size_t kHistoryLimit = 32;
+    undoHistory_.push_back(before);
+    if (undoHistory_.size() > kHistoryLimit) {
+        undoHistory_.erase(undoHistory_.begin());
+    }
+    redoHistory_.clear();
+    historyError_.clear();
+    updateHistoryUi();
+}
+
+void FormView::updateHistoryUi() {
+    if (historyChangedHandler_ != nullptr) {
+        historyChangedHandler_();
+    }
+}
+
+bool FormView::canUndo() const {
+    return !undoHistory_.empty();
+}
+
+bool FormView::canRedo() const {
+    return !redoHistory_.empty();
+}
+
+bool FormView::isModuleTabCurrent() const {
+    return tabs_ != nullptr && modulePage_ != nullptr &&
+           tabs_->currentWidget() == modulePage_;
+}
+
+bool FormView::undo() {
+    if (undoHistory_.empty()) {
+        return false;
+    }
+    QByteArray current;
+    if (!captureHistorySnapshot(&current)) {
+        updateHistoryUi();
+        return false;
+    }
+    const QByteArray target = undoHistory_.back();
+    QString error;
+    if (!restoreHistorySnapshot(target, &error)) {
+        historyError_ = error;
+        updateHistoryUi();
+        return false;
+    }
+    undoHistory_.pop_back();
+    redoHistory_.push_back(current);
+    historyError_.clear();
+    updateHistoryUi();
+    if (hint_ != nullptr) {
+        hint_->setText(QStringLiteral("Правка формы отменена"));
+    }
+    return true;
+}
+
+bool FormView::redo() {
+    if (redoHistory_.empty()) {
+        return false;
+    }
+    QByteArray current;
+    if (!captureHistorySnapshot(&current)) {
+        updateHistoryUi();
+        return false;
+    }
+    const QByteArray target = redoHistory_.back();
+    QString error;
+    if (!restoreHistorySnapshot(target, &error)) {
+        historyError_ = error;
+        updateHistoryUi();
+        return false;
+    }
+    redoHistory_.pop_back();
+    undoHistory_.push_back(current);
+    historyError_.clear();
+    updateHistoryUi();
+    if (hint_ != nullptr) {
+        hint_->setText(QStringLiteral("Правка формы повторена"));
+    }
+    return true;
+}
+
+void FormView::clearHistory() {
+    undoHistory_.clear();
+    redoHistory_.clear();
+    historyError_.clear();
+    updateHistoryUi();
 }
 
 QString FormView::selectedItemName() const {
@@ -2718,6 +3234,12 @@ bool FormView::isModuleModified() const {
 
 void FormView::updateModuleDirtyUi(bool dirty) {
     const bool external = externalEditing_;
+    if (external && dirty && !fillingModule_ &&
+        (!undoHistory_.empty() || !redoHistory_.empty())) {
+        // Снимки файла до появления несохранённого текста модуля больше не
+        // соответствуют редактору; безопаснее начать историю формы заново.
+        clearHistory();
+    }
     if (tabs_ != nullptr && modulePage_ != nullptr) {
         const int index = tabs_->indexOf(modulePage_);
         if (index >= 0) {
@@ -2733,6 +3255,9 @@ void FormView::updateModuleDirtyUi(bool dirty) {
 }
 
 bool FormView::saveModuleEditor() {
+    // Сам модуль уже изменён в редакторе; сохраняем его, а не снимаем ещё раз
+    // автосохранением перед снимком.
+    const HistoryGuard history(this, false);
     if (!externalEditing_ || module_ == nullptr) {
         return false;
     }
@@ -2805,6 +3330,7 @@ void FormView::updateAttributeButtons() {
 }
 
 void FormView::editSelectedAttribute() {
+    const HistoryGuard history(this);
     const QString name = selectedAttributeName();
     if (!name.isEmpty() && editAttributeHandler_ != nullptr) {
         editAttributeHandler_(name);
@@ -2812,6 +3338,7 @@ void FormView::editSelectedAttribute() {
 }
 
 void FormView::removeSelectedAttribute() {
+    const HistoryGuard history(this);
     const QString name = selectedAttributeName();
     if (name.isEmpty() || removeAttributeHandler_ == nullptr) {
         return;
@@ -2855,12 +3382,14 @@ QString FormView::selectedCommandName() const {
 }
 
 void FormView::editCommand(const QString& name) {
+    const HistoryGuard history(this);
     if (!name.isEmpty() && editCommandHandler_ != nullptr) {
         editCommandHandler_(name);
     }
 }
 
 void FormView::removeCommand(const QString& name) {
+    const HistoryGuard history(this);
     if (name.isEmpty() || removeCommandHandler_ == nullptr) {
         return;
     }
@@ -2884,6 +3413,7 @@ void FormView::showCommandsMenu(const QPoint& position) {
     add->setEnabled(addCommandHandler_ != nullptr);
     connect(add, &QAction::triggered, this, [this] {
         if (addCommandHandler_ != nullptr) {
+            const HistoryGuard history(this);
             addCommandHandler_();
         }
     });
@@ -2924,6 +3454,7 @@ void FormView::revertExternalInspector() {
 }
 
 void FormView::addFieldToForm() {
+    const HistoryGuard history(this);
     if (addFieldHandler_ != nullptr && selectedItem_ != nullptr &&
         selectedItem_->type == v8::form::ItemType::Group) {
         addFieldHandler_(toQString(selectedItem_->name));
@@ -2975,6 +3506,7 @@ void FormView::addFieldToForm() {
 }
 
 void FormView::addGroupToForm() {
+    const HistoryGuard history(this);
     // Форма из базы: группа пишется в бинарный payload, как поле (ADR-0067).
     if (addGroupHandler_ != nullptr && selectedItem_ != nullptr &&
         selectedItem_->type == v8::form::ItemType::Group) {
@@ -3027,6 +3559,7 @@ void FormView::addGroupToForm() {
 }
 
 void FormView::addButtonToForm() {
+    const HistoryGuard history(this);
     const bool canAdd = selectedItem_ != nullptr &&
                         (selectedItem_->type == v8::form::ItemType::Group ||
                          selectedItem_->type == v8::form::ItemType::AutoCommandBar) &&
@@ -3102,6 +3635,7 @@ void FormView::addButtonToForm() {
 }
 
 void FormView::addDecorationToForm() {
+    const HistoryGuard history(this);
     // Надпись есть только в форме из базы: у XML-выгрузки нет ни писателя
     // декораций, ни замеренной записи (ADR-0179).
     if (addDecorationHandler_ == nullptr) {
@@ -3129,6 +3663,7 @@ void FormView::addDecorationToForm() {
 }
 
 void FormView::addPagesToForm() {
+    const HistoryGuard history(this);
     // Группа страниц пишется только в форму из базы: у XML-выгрузки нет ни
     // писателя, ни замеренной записи (ADR-0180).
     if (addPagesHandler_ == nullptr) {
@@ -3157,6 +3692,7 @@ void FormView::addPagesToForm() {
 }
 
 void FormView::addPageToForm() {
+    const HistoryGuard history(this);
     if (addPageHandler_ == nullptr) {
         return;
     }
@@ -3184,7 +3720,127 @@ void FormView::addPageToForm() {
     addPageHandler_(request);
 }
 
+QString FormView::elementKindLabel(ElementKind kind) {
+    switch (kind) {
+    case ElementKind::Field:
+        return QStringLiteral("Поле ввода");
+    case ElementKind::UsualGroup:
+        return QStringLiteral("Обычная группа");
+    case ElementKind::Button:
+        return QStringLiteral("Кнопка");
+    case ElementKind::Decoration:
+        return QStringLiteral("Надпись");
+    case ElementKind::Pages:
+        return QStringLiteral("Группа страниц");
+    case ElementKind::Page:
+        return QStringLiteral("Страница");
+    }
+    return QString();
+}
+
+bool FormView::canAddElement(ElementKind kind) const {
+    const bool xmlSource =
+        elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
+    const bool group = selectedItem_ != nullptr &&
+                       selectedItem_->type == v8::form::ItemType::Group;
+    const bool commandBar = selectedItem_ != nullptr &&
+                            selectedItem_->type == v8::form::ItemType::AutoCommandBar;
+    switch (kind) {
+    case ElementKind::Field:
+        return group && (xmlSource || addFieldHandler_ != nullptr);
+    case ElementKind::UsualGroup:
+        return group && (xmlSource || addGroupHandler_ != nullptr);
+    case ElementKind::Button:
+        return (group || commandBar) && (xmlSource || addButtonHandler_ != nullptr);
+    case ElementKind::Decoration:
+        return !xmlSource && addDecorationHandler_ != nullptr;
+    case ElementKind::Pages:
+        return !xmlSource && addPagesHandler_ != nullptr;
+    case ElementKind::Page:
+        return group && selectedItem_->groupKind == 3 && !xmlSource &&
+               addPageHandler_ != nullptr;
+    }
+    return false;
+}
+
+QList<FormView::ElementKind> FormView::availableElementKinds() const {
+    const QList<ElementKind> all = {ElementKind::Field, ElementKind::UsualGroup,
+                                    ElementKind::Button, ElementKind::Decoration,
+                                    ElementKind::Pages, ElementKind::Page};
+    QList<ElementKind> result;
+    for (ElementKind kind : all) {
+        if (canAddElement(kind)) {
+            result.append(kind);
+        }
+    }
+    return result;
+}
+
+bool FormView::addElementOfKind(ElementKind kind) {
+    if (!canAddElement(kind)) {
+        return false;
+    }
+    switch (kind) {
+    case ElementKind::Field:
+        addFieldToForm();
+        return true;
+    case ElementKind::UsualGroup:
+        addGroupToForm();
+        return true;
+    case ElementKind::Button:
+        addButtonToForm();
+        return true;
+    case ElementKind::Decoration:
+        addDecorationToForm();
+        return true;
+    case ElementKind::Pages:
+        addPagesToForm();
+        return true;
+    case ElementKind::Page:
+        addPageToForm();
+        return true;
+    }
+    return false;
+}
+
+void FormView::openAddElementPicker() {
+    const QList<ElementKind> kinds = availableElementKinds();
+    if (kinds.isEmpty()) {
+        hint_->setText(QStringLiteral(
+            "Выберите группу, страницу или командную панель — вид элемента зависит от места."));
+        return;
+    }
+    FormElementPickerDialog dialog(kinds, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    ElementKind kind = ElementKind::Field;
+    if (dialog.selectedKind(&kind)) {
+        addElementOfKind(kind);
+    }
+}
+
+void FormView::updateAddElementUi() {
+    if (addElementButton_ == nullptr) {
+        return;
+    }
+    const bool xmlSource =
+        elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
+    const bool hasWriter = addFieldHandler_ != nullptr || addGroupHandler_ != nullptr ||
+                           addButtonHandler_ != nullptr ||
+                           addDecorationHandler_ != nullptr ||
+                           addPagesHandler_ != nullptr || addPageHandler_ != nullptr;
+    const QList<ElementKind> kinds = availableElementKinds();
+    addElementButton_->setVisible(xmlSource || hasWriter);
+    addElementButton_->setEnabled(!kinds.isEmpty());
+    addElementButton_->setToolTip(
+        kinds.isEmpty()
+            ? QStringLiteral("Выберите группу или страницу, чтобы добавить элемент")
+            : QStringLiteral("Доступно видов элементов: %1").arg(kinds.size()));
+}
+
 void FormView::removeSelectedItem() {
+    const HistoryGuard history(this);
     if (selectedItem_ == nullptr || selectedItem_->id.empty()) {
         return;
     }
@@ -3254,6 +3910,7 @@ void FormView::removeSelectedItem() {
 }
 
 void FormView::moveSelectedItem(int offset) {
+    const HistoryGuard history(this);
     if (selectedItem_ == nullptr || selectedItem_->id.empty()) {
         return;
     }
@@ -3309,6 +3966,7 @@ const v8::form::Item* FormView::parentGroupOf(const v8::form::Item* item) const 
 }
 
 void FormView::moveSelectedFieldToGroup() {
+    const HistoryGuard history(this);
     if (selectedItem_ == nullptr || moveFieldToGroupHandler_ == nullptr ||
         selectedItem_->type != v8::form::ItemType::Field) {
         return;
@@ -3349,6 +4007,7 @@ void FormView::moveSelectedFieldToGroup() {
 }
 
 void FormView::moveSelectedFieldOutOfGroup() {
+    const HistoryGuard history(this);
     if (selectedItem_ == nullptr || moveFieldOutOfGroupHandler_ == nullptr ||
         selectedItem_->type != v8::form::ItemType::Field) {
         return;
@@ -3379,6 +4038,7 @@ void FormView::moveSelectedFieldOutOfGroup() {
 }
 
 void FormView::moveSelectedFieldInGroup(bool up) {
+    const HistoryGuard history(this);
     if (selectedItem_ == nullptr || moveFieldInGroupHandler_ == nullptr ||
         selectedItem_->type != v8::form::ItemType::Field) {
         return;
@@ -3401,6 +4061,165 @@ void FormView::moveSelectedFieldInGroup(bool up) {
     hint_->setText(QStringLiteral("Поле «%1» перемещено %2 в «%3»")
                        .arg(fieldName, up ? QStringLiteral("выше") : QStringLiteral("ниже"),
                             groupName));
+}
+
+bool FormView::canDragStructureItem(const QString& fieldName) const {
+    const v8::form::Item* field =
+        findFormItem(form_.items, fieldName.toStdU16String());
+    if (field == nullptr || field->type != v8::form::ItemType::Field) {
+        return false;
+    }
+    const v8::form::Item* parent = parentGroupOf(field);
+    const bool inGroup =
+        parent != nullptr && parent->type == v8::form::ItemType::Group;
+    const bool inNamedGroup =
+        inGroup && (parent->groupKind == 4 || parent->groupKind == 5) &&
+        !parent->name.empty();
+    if (inNamedGroup && moveFieldInGroupHandler_ != nullptr) {
+        bool sibling = false;
+        for (const v8::form::Item& child : parent->children) {
+            if (child.type == v8::form::ItemType::Field && &child != field) {
+                sibling = true;
+                break;
+            }
+        }
+        if (sibling) {
+            return true;
+        }
+    }
+    if (inGroup && moveFieldOutOfGroupHandler_ != nullptr) {
+        return true;
+    }
+    if (moveFieldToGroupHandler_ != nullptr) {
+        QStringList labels;
+        std::vector<const v8::form::Item*> targets;
+        collectFieldGroupTargets(form_.items, inGroup ? parent : nullptr, 0, &labels, &targets);
+        if (!targets.empty()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool FormView::canDropStructureField(const QString& fieldName, const QString& targetName,
+                                     bool targetRoot, bool targetGroup, int edge) const {
+    Q_UNUSED(edge);
+    const std::u16string fieldKey = fieldName.toStdU16String();
+    const v8::form::Item* field = findFormItem(form_.items, fieldKey);
+    if (field == nullptr || field->type != v8::form::ItemType::Field || fieldName.isEmpty()) {
+        return false;
+    }
+    const v8::form::Item* parent = parentGroupOf(field);
+    const bool inGroup =
+        parent != nullptr && parent->type == v8::form::ItemType::Group;
+    const bool inNamedGroup =
+        inGroup && (parent->groupKind == 4 || parent->groupKind == 5) &&
+        !parent->name.empty();
+    if (targetRoot) {
+        return inGroup && moveFieldOutOfGroupHandler_ != nullptr;
+    }
+    const v8::form::Item* target =
+        findFormItem(form_.items, targetName.toStdU16String());
+    if (target == nullptr) {
+        return false;
+    }
+    if (targetGroup) {
+        if (moveFieldToGroupHandler_ == nullptr || target->type != v8::form::ItemType::Group ||
+            (target->groupKind != 4 && target->groupKind != 5) || target->name.empty() ||
+            target == parent) {
+            return false;
+        }
+        return true;
+    }
+    if (target->type != v8::form::ItemType::Field || target == field) {
+        return false;
+    }
+    const v8::form::Item* targetParent = parentGroupOf(target);
+    if (targetParent == parent) {
+        return inNamedGroup && moveFieldInGroupHandler_ != nullptr;
+    }
+    return targetParent != nullptr && targetParent->type == v8::form::ItemType::Group &&
+           (targetParent->groupKind == 4 || targetParent->groupKind == 5) &&
+           !targetParent->name.empty() && moveFieldToGroupHandler_ != nullptr;
+}
+
+void FormView::dropStructureField(const QString& fieldName, const QString& targetName,
+                                  bool targetRoot, bool targetGroup, int edge) {
+    if (!canDropStructureField(fieldName, targetName, targetRoot, targetGroup, edge)) {
+        return;
+    }
+    const HistoryGuard history(this);
+    const std::u16string fieldKey = fieldName.toStdU16String();
+    const v8::form::Item* field = findFormItem(form_.items, fieldKey);
+    if (field == nullptr) {
+        return;
+    }
+    const v8::form::Item* parent = parentGroupOf(field);
+    const bool inNamedGroup =
+        parent != nullptr && parent->type == v8::form::ItemType::Group &&
+        (parent->groupKind == 4 || parent->groupKind == 5) && !parent->name.empty();
+    QString error;
+    bool ok = false;
+    QString done;
+    if (targetRoot) {
+        const QString groupName = inNamedGroup ? toQString(parent->name) : QString();
+        ok = moveFieldOutOfGroupHandler_(fieldName, groupName, &error);
+        done = QStringLiteral("Поле «%1» возвращено на верхний уровень формы").arg(fieldName);
+    } else {
+        const v8::form::Item* target =
+            findFormItem(form_.items, targetName.toStdU16String());
+        if (target == nullptr) {
+            return;
+        }
+        if (targetGroup) {
+            ok = moveFieldToGroupHandler_(fieldName, targetName, &error);
+            done = QStringLiteral("Поле «%1» помещено в «%2»").arg(fieldName, targetName);
+        } else {
+            const v8::form::Item* targetParent = parentGroupOf(target);
+            if (targetParent == parent) {
+                const auto fieldIndex = [](const v8::form::Item* group,
+                                           std::u16string_view name) {
+                    int index = 0;
+                    for (const v8::form::Item& child : group->children) {
+                        if (child.type != v8::form::ItemType::Field) {
+                            continue;
+                        }
+                        if (v8::base::equalsIgnoreCase(child.name, name)) {
+                            return index;
+                        }
+                        ++index;
+                    }
+                    return -1;
+                };
+                const int from = fieldIndex(parent, field->name);
+                const int to = fieldIndex(targetParent, target->name);
+                if (from < 0 || to < 0 || from == to || parent->name.empty()) {
+                    return;
+                }
+                const bool up = to < from;
+                ok = moveFieldInGroupHandler_(fieldName, toQString(parent->name), up, &error);
+                done = QStringLiteral("Поле «%1» перемещено %2 в «%3»")
+                           .arg(fieldName, up ? QStringLiteral("выше") : QStringLiteral("ниже"),
+                                toQString(parent->name));
+            } else if (targetParent != nullptr &&
+                       targetParent->type == v8::form::ItemType::Group &&
+                       (targetParent->groupKind == 4 || targetParent->groupKind == 5) &&
+                       !targetParent->name.empty()) {
+                const QString groupName = toQString(targetParent->name);
+                ok = moveFieldToGroupHandler_(fieldName, groupName, &error);
+                done = QStringLiteral("Поле «%1» помещено в «%2»").arg(fieldName, groupName);
+            } else {
+                return;
+            }
+        }
+    }
+    if (!ok) {
+        hint_->setText(error.isEmpty()
+                           ? QStringLiteral("Не удалось перенести поле «%1»").arg(fieldName)
+                           : error);
+        return;
+    }
+    hint_->setText(done);
 }
 
 void FormView::showStructureMenu(const QPoint& position) {
@@ -3479,6 +4298,10 @@ void FormView::showStructureMenu(const QPoint& position) {
                                     moveFieldInGroupHandler_ != nullptr && hasFieldAfter;
 
     QMenu menu(this);
+    QAction* addElement = menu.addAction(QStringLiteral("Добавить элемент…"));
+    addElement->setEnabled(!availableElementKinds().isEmpty());
+    connect(addElement, &QAction::triggered, this, [this] { openAddElementPicker(); });
+    menu.addSeparator();
     QAction* addField = menu.addAction(QStringLiteral("Добавить поле…"));
     addField->setEnabled(canAddField);
     connect(addField, &QAction::triggered, this, [this] { addFieldToForm(); });
@@ -6334,7 +7157,11 @@ void FormView::fillCommands() {
 }
 
 void FormView::fillModule() {
+    // Программная загрузка текста не должна приниматься за правку модуля и
+    // сбрасывать историю формы, которую как раз перечитывают после записи.
+    fillingModule_ = true;
     module_->setPlainText(toQString(form_.moduleText));
+    fillingModule_ = false;
     module_->setPlaceholderText(externalEditing_
                                     ? QStringLiteral("Модуль формы пуст — можно писать код.")
                                     : QStringLiteral("Модуль формы пуст."));

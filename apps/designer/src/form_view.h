@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QByteArray>
 #include <QPixmap>
 #include <QString>
 #include <QVariant>
@@ -42,6 +43,18 @@ struct MenuItem;
 /// модель (ADR-0019).
 class FormView : public QWidget {
 public:
+    /// Вид элемента, который можно добавить в форму.  Пока это только виды,
+    /// для которых у формы есть писатель (XML-выгрузка или бинарный payload
+    /// оболочки); таблица, колонки и служебные панели в список не входят.
+    enum class ElementKind {
+        Field,
+        UsualGroup,
+        Button,
+        Decoration,
+        Pages,
+        Page,
+    };
+
     /// `externalPanels` — панель «Элементы» (дерево + кнопки правки) не входит
     /// в раскладку окна формы, а живёт в док-панели MainWindow: в MDI-окне
     /// остаётся только макет, и форма из базы не оказывается обрезанной.
@@ -227,6 +240,39 @@ public:
     };
     void setAddPageHandler(std::function<void(const NewPage&)> handler);
 
+    /// Виды элементов, доступные для текущего выделения и источника.  Список
+    /// показывает диалог «Добавить элемент…» и кнопка над деревом.  Поле,
+    /// группа и кнопка требуют выбранного контейнера; надпись, страницы и
+    /// страница пишутся только в бинарную форму базы (у XML-выгрузки для них
+    /// нет писателей, ADR-0179/0180).
+    QList<ElementKind> availableElementKinds() const;
+    /// Подпись вида элемента для диалога выбора.
+    static QString elementKindLabel(ElementKind kind);
+    /// Добавляет элемент выбранного вида, как если бы его выбрали в диалоге.
+    /// Недоступный вид возвращает false и ничего не пишет.
+    bool addElementOfKind(ElementKind kind);
+    /// Открывает диалог выбора вида элемента.
+    void openAddElementPicker();
+
+    /// История правок формы по снимкам источника.  Для XML-выгрузки снимок —
+    /// байты Form.xml и читается самой FormView; для внешней формы оболочка
+    /// задаёт чтение/восстановление файла .epf/.erf.  Снимок точный, поэтому
+    /// отмена возвращает и байты, которые модель не разбирает (round-trip).
+    void setHistoryHandlers(std::function<bool(QByteArray*, QString*)> read,
+                            std::function<bool(const QByteArray&, QString*)> restore);
+    void setHistoryChangedHandler(std::function<void()> handler);
+    bool canUndo() const;
+    bool canRedo() const;
+    /// Открыта ли сейчас вкладка «Модуль»: там Ctrl+Z принадлежит редактору
+    /// текста, а не истории правок формы.
+    bool isModuleTabCurrent() const;
+    bool undo();
+    bool redo();
+    void clearHistory();
+    QString historyError() const {
+        return historyError_;
+    }
+
     /// Команды формы: добавление, правка (имя, синоним, обработчик) и удаление
     /// из вкладки «Команды».  Кнопка, двойной клик и контекстное меню активны
     /// только у внешней формы, где оболочка дала эти обработчики.
@@ -308,6 +354,12 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    class HistoryGuard;
+    bool historyAvailable() const;
+    bool captureHistorySnapshot(QByteArray* bytes);
+    bool restoreHistorySnapshot(const QByteArray& bytes, QString* error);
+    void pushHistoryState(const QByteArray& before);
+    void updateHistoryUi();
     void fillTree();
     void fillPreview();
     void fillAttributes();
@@ -361,6 +413,15 @@ private:
     void addDecorationToForm();
     void addPagesToForm();
     void addPageToForm();
+    bool canAddElement(ElementKind kind) const;
+    void updateAddElementUi();
+    /// Drag-and-drop полей в дереве: проверка цели и вызов писателя после
+    /// отпускания.  `edge`: -1 — выше строки, 0 — на строку, 1 — ниже.
+    bool canDragStructureItem(const QString& fieldName) const;
+    bool canDropStructureField(const QString& fieldName, const QString& targetName,
+                               bool targetRoot, bool targetGroup, int edge) const;
+    void dropStructureField(const QString& fieldName, const QString& targetName,
+                            bool targetRoot, bool targetGroup, int edge);
     void removeSelectedItem();
     void moveSelectedItem(int offset);
     void moveSelectedFieldToGroup();
@@ -523,6 +584,7 @@ private:
     QPushButton* removeAttributeButton_ = nullptr;
     QPushButton* addCommandButton_ = nullptr;
     QPushButton* saveModuleButton_ = nullptr;
+    QPushButton* addElementButton_ = nullptr;
     QLabel* moduleHint_ = nullptr;
     /// Внешняя форма: вкладки «Реквизиты», «Команды» и «Модуль» правятся.
     bool externalEditing_ = false;
@@ -590,4 +652,14 @@ private:
     QLineEdit* structureFilter_ = nullptr;
     /// Реакция оболочки на выбор элемента (показ инспектора).
     std::function<void()> selectionHandler_;
+    /// Снимки до и после правок; верхний — ближайший к текущему состоянию.
+    std::vector<QByteArray> undoHistory_;
+    std::vector<QByteArray> redoHistory_;
+    std::function<bool(QByteArray*, QString*)> historyRead_;
+    std::function<bool(const QByteArray&, QString*)> historyRestore_;
+    std::function<void()> historyChangedHandler_;
+    QString historyError_;
+    QString historySourceKey_;
+    bool historyInitialized_ = false;
+    bool fillingModule_ = false;
 };
