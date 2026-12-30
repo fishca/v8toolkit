@@ -6,9 +6,11 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QStringList>
 
 #include "catalog_attribute_dialog.h"
+#include "external_object_dialog.h"
 #include "open_file_texts.h"
 #include "template_dialog.h"
 #include "test_framework.h"
@@ -197,6 +199,34 @@ V8_TEST(external_template_dialog_lists_all_kinds_and_no_body) {
     dialog.setValues(values);
     CHECK(dialog.form().type == QStringLiteral("GraphicalSchema"));
     CHECK(dialog.form().noBody);
+}
+
+V8_TEST(external_template_properties_dialog_collects_fields) {
+    // Шаг A3: свойства существующего макета правятся тем же диалогом свойств,
+    // что и остальные узлы внешнего объекта: имя (с trim), синоним и
+    // многострочный комментарий.  Тело и тип макета этот путь не трогает.
+    ExternalObjectDialog dialog(QStringLiteral("макет «Печать»"), QStringLiteral("Печать"),
+                                QStringLiteral("Синоним"), QStringLiteral("Комментарий"));
+    dialog.setWindowTitle(QStringLiteral("Свойства макета"));
+    CHECK_EQ(dialog.windowTitle(), QStringLiteral("Свойства макета"));
+    CHECK_EQ(dialog.name(), QStringLiteral("Печать"));
+    CHECK_EQ(dialog.synonym(), QStringLiteral("Синоним"));
+    CHECK_EQ(dialog.comment(), QStringLiteral("Комментарий"));
+
+    const QList<QLineEdit*> fields = dialog.findChildren<QLineEdit*>();
+    CHECK_EQ(fields.size(), 2);
+    if (fields.size() == 2) {
+        fields[0]->setText(QStringLiteral("  Печать2  "));
+        fields[1]->setText(QStringLiteral("  Новый синоним  "));
+    }
+    QPlainTextEdit* comment = dialog.findChild<QPlainTextEdit*>();
+    CHECK(comment != nullptr);
+    if (comment != nullptr) {
+        comment->setPlainText(QStringLiteral("Первая строка\nВторая строка"));
+    }
+    CHECK_EQ(dialog.name(), QStringLiteral("Печать2"));
+    CHECK_EQ(dialog.synonym(), QStringLiteral("Новый синоним"));
+    CHECK_EQ(dialog.comment(), QStringLiteral("Первая строка\nВторая строка"));
 }
 
 V8_TEST(form_command_action_is_read_from_xml) {

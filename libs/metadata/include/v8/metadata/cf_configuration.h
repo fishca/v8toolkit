@@ -219,10 +219,10 @@ public:
     /// object on first use and caches the result in the object.
     bool loadSections(Object& object);
 
-    /// Name and synonym of the object a container element references; forms
-    /// and templates are stored as references, not as inline descriptors.
+    /// Name, synonym and comment of the object a container element references;
+    /// forms and templates are stored as references, not as inline descriptors.
     bool readReferenceName(std::u16string_view guid, std::u16string* name,
-                           std::u16string* synonym = nullptr);
+                           std::u16string* synonym = nullptr, std::u16string* comment = nullptr);
 
     /// Readable name of a reference type by its internal GUID
     /// ("СправочникСсылка.Валюты"); empty when the type is unknown.
@@ -250,6 +250,7 @@ private:
     struct ReferenceName {
         std::u16string name;
         std::u16string synonym;
+        std::u16string comment;
     };
 
     Reader();

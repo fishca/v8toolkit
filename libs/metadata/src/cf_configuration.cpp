@@ -1479,6 +1479,7 @@ Entry Reader::entryFromItem(const TextNode& item, SectionKind kind) {
         entry.guid = guid;
         entry.name = name.name;
         entry.synonym = name.synonym;
+        entry.comment = name.comment;
     }
     return entry;
 }
@@ -1490,6 +1491,7 @@ Entry Reader::referenceEntry(const std::u16string& guid, SectionKind kind) {
     const ReferenceName name = referenceName(guid);
     entry.name = name.name;
     entry.synonym = name.synonym;
+    entry.comment = name.comment;
     return entry;
 }
 
@@ -1699,6 +1701,7 @@ Reader::ReferenceName Reader::referenceName(std::u16string_view guid) {
                 result.name = name;
             }
             result.synonym = synonymOf(*descriptor);
+            result.comment = scalarAt(*descriptor, 4);
         }
     }
 
@@ -1707,12 +1710,15 @@ Reader::ReferenceName Reader::referenceName(std::u16string_view guid) {
 }
 
 bool Reader::readReferenceName(std::u16string_view guid, std::u16string* name,
-                               std::u16string* synonym) {
+                               std::u16string* synonym, std::u16string* comment) {
     if (name != nullptr) {
         name->clear();
     }
     if (synonym != nullptr) {
         synonym->clear();
+    }
+    if (comment != nullptr) {
+        comment->clear();
     }
     if (guid.empty()) {
         return false;
@@ -1724,6 +1730,9 @@ bool Reader::readReferenceName(std::u16string_view guid, std::u16string* name,
     }
     if (synonym != nullptr) {
         *synonym = result.synonym;
+    }
+    if (comment != nullptr) {
+        *comment = result.comment;
     }
     return true;
 }

@@ -33,6 +33,8 @@ add_executable(v8_designer_tests
     test_object_inspector.cpp
     ../src/catalog_attribute_dialog.cpp
     ../src/catalog_attribute_dialog.h
+    ../src/external_object_dialog.cpp
+    ../src/external_object_dialog.h
     ../src/template_dialog.cpp
     ../src/template_dialog.h
     ../src/object_inspector.cpp

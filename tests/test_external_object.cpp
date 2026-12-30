@@ -2187,6 +2187,138 @@ V8_TEST(external_template_all_kinds_and_empty_body) {
     removeExternalTestFile(path);
 }
 
+V8_TEST(external_template_properties_update_roundtrip) {
+    using Kind = v8::metadata::cf::ExternalTemplateKind;
+    const std::filesystem::path path = externalTestPath("v8_external_template_properties_test.epf");
+    std::u16string error;
+    CHECK(v8::metadata::cf::createExternalObject(path,
+                                                 v8::metadata::cf::ExternalKind::DataProcessor,
+                                                 u"СвойстваМакета", u"", u"", nullptr, &error));
+
+    v8::metadata::cf::ExternalTemplateDraft draft;
+    draft.name = u"Печать";
+    draft.synonym = u"Старый синоним";
+    draft.comment = u"Старый комментарий";
+    draft.kind = Kind::TextDocument;
+    draft.body = {'t', 'e', 'x', 't'};
+    v8::metadata::cf::ExternalTemplateInfo first;
+    CHECK(v8::metadata::cf::addExternalTemplate(path, draft, &first, &error));
+    const std::vector<std::uint8_t> bodyBefore = externalElementPayload(path, first.uuid + u".0");
+    CHECK(bodyBefore == draft.body);
+
+    // Ссылочные разделы читают комментарий из описателя макета: без него
+    // диалог свойств не мог бы показать текущий комментарий.
+    {
+        const auto reader = v8::metadata::cf::Reader::open(path, &error);
+        CHECK(reader != nullptr);
+        if (reader != nullptr) {
+            std::u16string referenceName;
+            std::u16string referenceSynonym;
+            std::u16string referenceComment;
+            CHECK(reader->readReferenceName(first.uuid, &referenceName, &referenceSynonym,
+                                            &referenceComment));
+            CHECK_EQ(referenceName, u"Печать");
+            CHECK_EQ(referenceSynonym, u"Старый синоним");
+            CHECK_EQ(referenceComment, u"Старый комментарий");
+
+            v8::metadata::cf::Object* object = onlyObject(reader->configuration());
+            CHECK(object != nullptr);
+            if (object != nullptr) {
+                CHECK(reader->loadSections(*object));
+                const v8::metadata::cf::Section* templates =
+                    object->section(v8::metadata::cf::SectionKind::Templates);
+                CHECK(templates != nullptr);
+                if (templates != nullptr && !templates->entries.empty()) {
+                    CHECK_EQ(templates->entries[0].name, u"Печать");
+                    CHECK_EQ(templates->entries[0].synonym, u"Старый синоним");
+                    CHECK_EQ(templates->entries[0].comment, u"Старый комментарий");
+                }
+            }
+        }
+    }
+
+    v8::metadata::cf::ExternalTemplateDraft secondDraft;
+    secondDraft.name = u"Печать2";
+    secondDraft.kind = Kind::TextDocument;
+    CHECK(v8::metadata::cf::addExternalTemplate(path, secondDraft, nullptr, &error));
+
+    v8::metadata::cf::ExternalTemplateUpdate duplicate;
+    duplicate.name = u"Печать";
+    duplicate.newName = u"Печать2";
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalTemplate(path, duplicate, nullptr, &error));
+    CHECK(error.find(u"уже есть") != std::u16string::npos);
+
+    v8::metadata::cf::ExternalTemplateUpdate update;
+    update.name = u"Печать";
+    update.newName = u"ПечатьОсновная";
+    update.synonym = u"Новый синоним";
+    update.comment = u"Новый комментарий";
+    v8::metadata::cf::ExternalTemplateInfo changed;
+    error.clear();
+    CHECK(v8::metadata::cf::updateExternalTemplate(path, update, &changed, &error));
+    CHECK_EQ(changed.name, u"ПечатьОсновная");
+    CHECK_EQ(changed.synonym, u"Новый синоним");
+    CHECK_EQ(changed.comment, u"Новый комментарий");
+    CHECK(externalElementPayload(path, first.uuid + u".0") == bodyBefore);
+
+    {
+        const auto reader = v8::metadata::cf::Reader::open(path, &error);
+        CHECK(reader != nullptr);
+        if (reader != nullptr) {
+            v8::metadata::cf::Object* object = onlyObject(reader->configuration());
+            CHECK(object != nullptr);
+            if (object != nullptr) {
+                CHECK(reader->loadSections(*object));
+                const v8::metadata::cf::Section* templates =
+                    object->section(v8::metadata::cf::SectionKind::Templates);
+                CHECK(templates != nullptr);
+                if (templates != nullptr) {
+                    CHECK_EQ(templates->entries.size(), std::size_t{2});
+                    for (const v8::metadata::cf::Entry& entry : templates->entries) {
+                        if (entry.name == u"ПечатьОсновная") {
+                            CHECK_EQ(entry.synonym, u"Новый синоним");
+                            CHECK_EQ(entry.comment, u"Новый комментарий");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    v8::metadata::cf::ExternalTemplateUpdate clear;
+    clear.name = u"ПечатьОсновная";
+    clear.synonym = u"";
+    clear.comment = u"";
+    error.clear();
+    CHECK(v8::metadata::cf::updateExternalTemplate(path, clear, &changed, &error));
+    CHECK(changed.synonym.empty());
+    CHECK(changed.comment.empty());
+    CHECK(externalElementPayload(path, first.uuid + u".0") == bodyBefore);
+
+    v8::metadata::cf::ExternalTemplateUpdate noChange;
+    noChange.name = u"ПечатьОсновная";
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalTemplate(path, noChange, nullptr, &error));
+    CHECK(error.find(u"Не указано") != std::u16string::npos);
+
+    v8::metadata::cf::ExternalTemplateUpdate badName;
+    badName.name = u"ПечатьОсновная";
+    badName.newName = u"1 недопустимое";
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalTemplate(path, badName, nullptr, &error));
+    CHECK(error.find(u"Недопустимое имя") != std::u16string::npos);
+
+    v8::metadata::cf::ExternalTemplateUpdate absent;
+    absent.name = u"НетТакогоМакета";
+    absent.comment = u"x";
+    error.clear();
+    CHECK(!v8::metadata::cf::updateExternalTemplate(path, absent, nullptr, &error));
+    CHECK(error.find(u"не найден") != std::u16string::npos);
+
+    removeExternalTestFile(path);
+}
+
 V8_TEST(external_save_preserves_container_format_16) {
     const std::filesystem::path sourcePath =
         externalTestPath("v8_external_format16_source.epf");

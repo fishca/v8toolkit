@@ -3252,6 +3252,13 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                 // появилось в ADR-0172 (продолжение); подтверждение и бэкап
                 // базы — как у остальных записей.
                 menu.addSeparator();
+                if (isExternalConfiguration(configuration)) {
+                    QAction* properties = menu.addAction(QStringLiteral("Свойства макета…"));
+                    connect(properties, &QAction::triggered, this,
+                            [this, categoryIndex, objectIndex, formIndex] {
+                                editExternalTemplate(categoryIndex, objectIndex, formIndex, true);
+                            });
+                }
                 QAction* removeTemplate = menu.addAction(QStringLiteral("Удалить макет…"));
                 const QString ownerTitle = toQString(object.typeTitle);
                 const QString ownerName = toQString(object.name);
@@ -13630,6 +13637,100 @@ bool MainWindow::editExternalForm(int categoryIndex, int objectIndex, int entryI
     }
     appendOutput(QStringLiteral("Форма изменена: %1").arg(dialog.name()));
     statusBar()->showMessage(QStringLiteral("Форма записана в файл"));
+    return true;
+}
+
+bool MainWindow::editExternalTemplate(int categoryIndex, int objectIndex, int entryIndex,
+                                      bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (!isExternalConfiguration(configuration) || categoryIndex < 0 ||
+        categoryIndex >= static_cast<int>(configuration.categories.size()) || objectIndex < 0 ||
+        objectIndex >= static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object = configuration.categories[categoryIndex].objects[objectIndex];
+    const v8::metadata::cf::Section* templates =
+        object.section(v8::metadata::cf::SectionKind::Templates);
+    if (templates == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(templates->entries.size())) {
+        return false;
+    }
+    const v8::metadata::cf::Entry& entry = templates->entries[entryIndex];
+    const std::u16string oldName = entry.name;
+    const std::u16string oldSynonym = entry.synonym;
+    const std::u16string oldComment = entry.comment;
+    const std::u16string ownerKind = object.typeTitle;
+    const std::u16string ownerName = object.name;
+    const QString templateKey = entry.guid.empty()
+                                    ? QString()
+                                    : toQString(v8::metadata::cf::referencePayloadName(entry.guid));
+
+    ExternalObjectDialog dialog(QStringLiteral("макет «%1»").arg(toQString(entry.name)),
+                                toQString(entry.name), toQString(entry.synonym),
+                                toQString(entry.comment), this);
+    dialog.setWindowTitle(QStringLiteral("Свойства макета"));
+    if (dialog.exec() != QDialog::Accepted) {
+        return false;
+    }
+    v8::metadata::cf::ExternalTemplateUpdate update;
+    update.name = oldName;
+    if (dialog.name().toStdU16String() != oldName) {
+        update.newName = dialog.name().toStdU16String();
+    }
+    if (dialog.synonym().toStdU16String() != oldSynonym) {
+        update.synonym = dialog.synonym().toStdU16String();
+    }
+    if (dialog.comment().toStdU16String() != oldComment) {
+        update.comment = dialog.comment().toStdU16String();
+    }
+    if (!update.newName.has_value() && !update.synonym.has_value() && !update.comment.has_value()) {
+        statusBar()->showMessage(QStringLiteral("Макет не изменён"), 5000);
+        return false;
+    }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    v8::metadata::cf::ExternalTemplateInfo changed;
+    const bool written = v8::metadata::cf::updateExternalTemplate(path, update, &changed, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Макет не записан"), toQString(failure));
+        }
+        return false;
+    }
+    if (changed.name != oldName) {
+        // Открытый редактор помнит имя макета в BaseTemplateRef: без обновления
+        // следующее сохранение искало бы прежнее имя и не находило его.
+        for (auto it = baseTemplates_.begin(); it != baseTemplates_.end(); ++it) {
+            BaseTemplateRef& ref = it.value();
+            if (ref.external && ref.kind == ownerKind && ref.ownerName == ownerName &&
+                ref.name == oldName) {
+                ref.name = changed.name;
+                it.key()->setTitle(toQString(changed.name));
+            }
+        }
+        // Нетабличный макет открыт страницей просмотра, а не редактором MXL:
+        // у неё нет BaseTemplateRef, но заголовок вкладки тоже должен обновиться.
+        if (!templateKey.isEmpty()) {
+            QWidget* tab = contentTabs_.value(templateKey);
+            if (tab != nullptr && !mxlEditors_.contains(tab)) {
+                const int index = tabs_->indexOf(tab);
+                if (index >= 0) {
+                    const QString title = toQString(changed.name);
+                    tabs_->setTabText(index, title);
+                    tabs_->setTabToolTip(index,
+                                         QStringLiteral("%1\nЭлемент: %2").arg(title, templateKey));
+                }
+            }
+        }
+    }
+    appendOutput(QStringLiteral("Макет изменён: %1").arg(toQString(changed.name)));
+    statusBar()->showMessage(QStringLiteral("Макет записан в файл"));
     return true;
 }
 

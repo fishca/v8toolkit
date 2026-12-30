@@ -236,6 +236,10 @@ public:
     bool editExternalForm(int categoryIndex, int objectIndex, int entryIndex, bool interactive);
     bool removeExternalForm(int categoryIndex, int objectIndex, int entryIndex,
                             bool interactive);
+    /// Свойства существующего макета внешнего объекта: имя, синоним и
+    /// комментарий без замены тела.  Открытый редактор MXL получает новое имя,
+    /// чтобы сохранение искало макет по актуальному имени.
+    bool editExternalTemplate(int categoryIndex, int objectIndex, int entryIndex, bool interactive);
     /// Реквизит ТЧ внешнего объекта: имя ТЧ берётся из выбранного узла.
     bool addExternalTabularAttribute(int categoryIndex, int objectIndex, int entryIndex,
                                      bool interactive);
