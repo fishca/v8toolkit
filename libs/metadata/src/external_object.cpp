@@ -243,6 +243,38 @@ struct AttributePattern {
     std::vector<std::u16string> referenceTypes;
 };
 
+bool readAttributePatternBranch(const TextNode& branch, AttributePattern* out) {
+    if (!branch.isList() || branch.children.empty() || !branch.children[0].isString()) {
+        return false;
+    }
+    AttributePattern parsed;
+    const std::u16string& tag = branch.children[0].value;
+    if (tag == u"S") {
+        parsed.kind = ExternalValueKind::String;
+        parsed.length = branch.children.size() >= 2
+                            ? static_cast<std::uint32_t>(branch.children[1].toInteger())
+                            : 0;
+    } else if (tag == u"N") {
+        parsed.kind = ExternalValueKind::Number;
+        parsed.digits = branch.children.size() >= 2
+                            ? static_cast<std::uint32_t>(branch.children[1].toInteger())
+                            : 0;
+        parsed.fraction = branch.children.size() >= 3
+                              ? static_cast<std::uint32_t>(branch.children[2].toInteger())
+                              : 0;
+    } else if (tag == u"D") {
+        parsed.kind = ExternalValueKind::Date;
+    } else if (tag == u"B") {
+        parsed.kind = ExternalValueKind::Boolean;
+    } else if (tag == u"#") {
+        parsed.kind = ExternalValueKind::Reference;
+    } else {
+        return false;
+    }
+    *out = std::move(parsed);
+    return true;
+}
+
 /// Reads `{"Pattern",<type>,…}`: the first type node selects the kind, every
 /// sibling `{"#",guid}` (in pattern order) contributes a reference type.
 /// Mixed patterns are read without loss of their reference GUIDs; siblings of
@@ -252,32 +284,8 @@ bool readAttributePattern(const TextNode& pattern, AttributePattern* out) {
         !pattern.children[0].isString() || pattern.children[0].value != u"Pattern") {
         return false;
     }
-    const TextNode& first = pattern.children[1];
-    if (!first.isList() || first.children.empty() || !first.children[0].isString()) {
-        return false;
-    }
     AttributePattern parsed;
-    const std::u16string& tag = first.children[0].value;
-    if (tag == u"S") {
-        parsed.kind = ExternalValueKind::String;
-        parsed.length = first.children.size() >= 2
-                            ? static_cast<std::uint32_t>(first.children[1].toInteger())
-                            : 0;
-    } else if (tag == u"N") {
-        parsed.kind = ExternalValueKind::Number;
-        parsed.digits = first.children.size() >= 2
-                            ? static_cast<std::uint32_t>(first.children[1].toInteger())
-                            : 0;
-        parsed.fraction = first.children.size() >= 3
-                              ? static_cast<std::uint32_t>(first.children[2].toInteger())
-                              : 0;
-    } else if (tag == u"D") {
-        parsed.kind = ExternalValueKind::Date;
-    } else if (tag == u"B") {
-        parsed.kind = ExternalValueKind::Boolean;
-    } else if (tag == u"#") {
-        parsed.kind = ExternalValueKind::Reference;
-    } else {
+    if (!readAttributePatternBranch(pattern.children[1], &parsed)) {
         return false;
     }
     for (std::size_t index = 1; index < pattern.children.size(); ++index) {
@@ -867,6 +875,14 @@ bool checkIdentifier(std::u16string_view name, std::u16string_view kind, std::u1
     return true;
 }
 
+bool checkWritableValueKind(ExternalValueKind kind, std::u16string* error) {
+    if (kind == ExternalValueKind::Unknown) {
+        setError(error, u"Неизвестный тип реквизита нельзя создать или задать явно");
+        return false;
+    }
+    return true;
+}
+
 bool noUpdate(const ExternalAttributeUpdate& update) {
     return !update.newName.has_value() && !update.synonym.has_value() &&
            !update.comment.has_value() && !update.kind.has_value() && !update.length.has_value() &&
@@ -986,6 +1002,8 @@ std::u16string externalValueTypeText(ExternalValueKind kind, std::uint32_t lengt
         return u"Булево";
     case ExternalValueKind::Reference:
         return u"Ссылка";
+    case ExternalValueKind::Unknown:
+        return u"Неизвестный тип";
     case ExternalValueKind::String:
     default:
         return u"Строка(" + numberText(length) + u")";
@@ -1137,6 +1155,9 @@ bool addExternalAttribute(const std::filesystem::path& path, const ExternalAttri
     if (!checkIdentifier(name, u"реквизита", error)) {
         return false;
     }
+    if (!checkWritableValueKind(draft.kind, error)) {
+        return false;
+    }
     if (draft.kind == ExternalValueKind::Number &&
         (draft.digits == 0 || draft.fraction > draft.digits)) {
         setError(error, u"Недопустимая разрядность числа");
@@ -1197,6 +1218,9 @@ bool updateExternalAttribute(const std::filesystem::path& path,
     }
     if (noUpdate(update)) {
         setError(error, u"Не указано, что менять у реквизита");
+        return false;
+    }
+    if (update.kind.has_value() && !checkWritableValueKind(*update.kind, error)) {
         return false;
     }
     Document document;
@@ -1450,6 +1474,9 @@ bool addExternalTabularAttribute(const std::filesystem::path& path,
     if (!checkIdentifier(name, u"реквизита табличной части", error)) {
         return false;
     }
+    if (!checkWritableValueKind(draft.kind, error)) {
+        return false;
+    }
     if (draft.kind == ExternalValueKind::Number &&
         (draft.digits == 0 || draft.fraction > draft.digits)) {
         setError(error, u"Недопустимая разрядность числа");
@@ -1524,6 +1551,9 @@ bool updateExternalTabularAttribute(const std::filesystem::path& path,
     }
     if (noUpdate(update)) {
         setError(error, u"Не указано, что менять у реквизита");
+        return false;
+    }
+    if (update.kind.has_value() && !checkWritableValueKind(*update.kind, error)) {
         return false;
     }
     Document document;
@@ -2012,6 +2042,70 @@ TextNode formAttributePatternNode(ExternalValueKind kind, std::uint32_t length,
     return node;
 }
 
+bool isReferencePatternBranch(const TextNode& node) {
+    return node.isList() && node.children.size() >= 2 && node.children[0].isString() &&
+           node.children[0].value == u"#" && node.children[1].isGuid();
+}
+
+/// The editor models one primary kind and all `{"#",guid}` reference branches.
+/// Anything after the primary branch that is not such a reference stays in the
+/// template verbatim and is reported by `hasUnknownBranches`.
+bool hasUnknownFormAttributeBranches(const TextNode& pattern) {
+    if (!pattern.isList()) {
+        return true;
+    }
+    for (std::size_t index = 2; index < pattern.children.size(); ++index) {
+        if (!isReferencePatternBranch(pattern.children[index])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+constexpr std::size_t kNoFormAttributeBranch = static_cast<std::size_t>(-1);
+
+/// When the new primary kind is already present among the unmodelled branches
+/// (for example `{"#",guid},{"S",10}`), reuse that branch instead of adding a
+/// duplicate type with the same tag.
+std::size_t formAttributePromotionalBranch(const TextNode& pattern, ExternalValueKind kind) {
+    if (!pattern.isList() || kind == ExternalValueKind::Unknown ||
+        kind == ExternalValueKind::Reference) {
+        return kNoFormAttributeBranch;
+    }
+    for (std::size_t index = 2; index < pattern.children.size(); ++index) {
+        AttributePattern branch;
+        if (readAttributePatternBranch(pattern.children[index], &branch) &&
+            branch.kind == kind) {
+            return index;
+        }
+    }
+    return kNoFormAttributeBranch;
+}
+
+/// Changes the primary kind and the reference branches while retaining every
+/// other branch of the original template.  `promotion` is either a branch to
+/// move to the primary position or `kNoFormAttributeBranch`.
+TextNode formAttributePatternAfterTypeChange(
+    const TextNode& pattern, ExternalValueKind kind, std::uint32_t length,
+    std::uint32_t digits, std::uint32_t fraction,
+    const std::vector<std::u16string>& referenceTypes, std::size_t promotion) {
+    TextNode rebuilt = listNode({pattern.children[0]});
+    if (kind != ExternalValueKind::Reference) {
+        rebuilt.children.push_back(
+            formAttributePattern(kind, length, digits, fraction));
+    }
+    for (std::size_t index = 2; index < pattern.children.size(); ++index) {
+        if (index == promotion || isReferencePatternBranch(pattern.children[index])) {
+            continue;
+        }
+        rebuilt.children.push_back(pattern.children[index]);
+    }
+    for (const std::u16string& guid : referenceTypes) {
+        rebuilt.children.push_back(referenceTypeNode(guid));
+    }
+    return rebuilt;
+}
+
 TextNode formAttributeTitle(std::u16string_view synonym) {
     if (synonym.empty()) {
         return listNode({tokenNode(u"1"), tokenNode(u"0")});
@@ -2237,22 +2331,26 @@ std::optional<ExternalFormAttributeInfo> externalFormAttributeInfo(const TextNod
     if (name == nullptr || name->scalar().empty() || pattern == nullptr) {
         return std::nullopt;
     }
-    AttributePattern parsed;
-    if (!readAttributePattern(*pattern, &parsed)) {
-        return std::nullopt;
-    }
     ExternalFormAttributeInfo info;
     info.formUuid = std::u16string(formUuid);
     const std::int64_t id = formAttributeId(record);
     info.id = id >= 0 ? static_cast<std::uint32_t>(id) : 0;
     info.name = name->scalar();
     info.synonym = formAttributeSynonym(record);
-    info.kind = parsed.kind;
-    info.length = parsed.length;
-    info.digits = parsed.digits;
-    info.fraction = parsed.fraction;
-    info.referenceTypes = std::move(parsed.referenceTypes);
+    AttributePattern parsed;
+    const bool knownPattern = readAttributePattern(*pattern, &parsed);
+    if (knownPattern) {
+        info.kind = parsed.kind;
+        info.length = parsed.length;
+        info.digits = parsed.digits;
+        info.fraction = parsed.fraction;
+        info.referenceTypes = std::move(parsed.referenceTypes);
+    } else {
+        info.kind = ExternalValueKind::Unknown;
+    }
     info.typeText = externalValueTypeText(info.kind, info.length, info.digits, info.fraction);
+    info.typePattern = serializeText1C(*pattern);
+    info.hasUnknownBranches = !knownPattern || hasUnknownFormAttributeBranches(*pattern);
     info.isMain = formAttributeIsMain(record);
     return info;
 }
@@ -2687,6 +2785,9 @@ bool addExternalFormAttribute(const std::filesystem::path& path,
     if (!checkIdentifier(name, u"реквизита формы", error)) {
         return false;
     }
+    if (!checkWritableValueKind(draft.kind, error)) {
+        return false;
+    }
     if (draft.kind == ExternalValueKind::Number &&
         (draft.digits == 0 || draft.fraction > draft.digits)) {
         setError(error, u"Недопустимая разрядность числа");
@@ -2729,9 +2830,11 @@ bool addExternalFormAttribute(const std::filesystem::path& path,
     ExternalFormAttributeDraft normalized = draft;
     normalized.name = name;
     normalized.referenceTypes = referenceTypes;
+    TextNode newRecord = formAttributeRecord(nextId, normalized);
+    const std::u16string newPattern = serializeText1C(*newRecord.child(5));
     attributes->children.insert(
         attributes->children.begin() + static_cast<std::ptrdiff_t>(count + 2),
-        formAttributeRecord(nextId, normalized));
+        std::move(newRecord));
     attributes->children[1] = tokenNode(static_cast<std::uint64_t>(count + 1));
     form.element->payload = textBytes(serializeText1C(form.root));
     if (!saveDocument(document, error)) {
@@ -2749,6 +2852,7 @@ bool addExternalFormAttribute(const std::filesystem::path& path,
         result->referenceTypes = referenceTypes;
         result->typeText =
             externalValueTypeText(draft.kind, draft.length, draft.digits, draft.fraction);
+        result->typePattern = newPattern;
     }
     return true;
 }
@@ -2773,6 +2877,9 @@ bool updateExternalFormAttribute(const std::filesystem::path& path,
         !update.kind.has_value() && !update.length.has_value() && !update.digits.has_value() &&
         !update.fraction.has_value() && !update.referenceTypes.has_value()) {
         setError(error, u"Не указано, что менять у реквизита формы");
+        return false;
+    }
+    if (update.kind.has_value() && !checkWritableValueKind(*update.kind, error)) {
         return false;
     }
     Document document;
@@ -2808,6 +2915,15 @@ bool updateExternalFormAttribute(const std::filesystem::path& path,
         externalFormAttributeInfo(*record, form.uuid);
     if (!before.has_value()) {
         setError(error, u"Реквизит формы «" + name + u"» имеет неподдерживаемый тип");
+        return false;
+    }
+    const bool typeFieldsGiven =
+        update.kind.has_value() || update.length.has_value() || update.digits.has_value() ||
+        update.fraction.has_value() || update.referenceTypes.has_value();
+    if (before->kind == ExternalValueKind::Unknown && typeFieldsGiven) {
+        setError(error, u"Тип реквизита формы «" + name +
+                            u"» не распознан; изменить шаблон типа нельзя, доступны только "
+                            u"имя и синоним");
         return false;
     }
     ExternalFormAttributeInfo next = *before;
@@ -2860,6 +2976,26 @@ bool updateExternalFormAttribute(const std::filesystem::path& path,
                before->kind == ExternalValueKind::Reference) {
         next.referenceTypes.clear();
     }
+    std::size_t promotion = kNoFormAttributeBranch;
+    if (patternChanged && before->kind != next.kind) {
+        const TextNode* originalPattern = record->child(5);
+        if (originalPattern != nullptr) {
+            promotion = formAttributePromotionalBranch(*originalPattern, next.kind);
+            AttributePattern branch;
+            if (promotion != kNoFormAttributeBranch &&
+                readAttributePatternBranch(originalPattern->children[promotion], &branch)) {
+                if (!update.length.has_value()) {
+                    next.length = branch.length;
+                }
+                if (!update.digits.has_value()) {
+                    next.digits = branch.digits;
+                }
+                if (!update.fraction.has_value()) {
+                    next.fraction = branch.fraction;
+                }
+            }
+        }
+    }
     if (next.kind == ExternalValueKind::Reference && next.referenceTypes.empty()) {
         setError(error, u"Для ссылочного реквизита укажите GUID хотя бы одного типа ссылки");
         return false;
@@ -2874,12 +3010,25 @@ bool updateExternalFormAttribute(const std::filesystem::path& path,
         setFormAttributeTitle(record->children[4], next.synonym);
     }
     if (patternChanged) {
-        record->children[5] = formAttributePatternNode(next.kind, next.length, next.digits,
-                                                       next.fraction, next.referenceTypes);
+        const TextNode* originalPattern = record->child(5);
+        if (originalPattern == nullptr) {
+            setError(error, u"У реквизита формы «" + name + u"» нет шаблона типа");
+            return false;
+        }
+        TextNode rebuilt =
+            formAttributePatternAfterTypeChange(*originalPattern, next.kind, next.length,
+                                                next.digits, next.fraction,
+                                                next.referenceTypes, promotion);
+        record->children[5] = std::move(rebuilt);
     }
     form.element->payload = textBytes(serializeText1C(form.root));
     if (!saveDocument(document, error)) {
         return false;
+    }
+    if (const std::optional<ExternalFormAttributeInfo> refreshed =
+            externalFormAttributeInfo(*record, form.uuid)) {
+        next.typePattern = refreshed->typePattern;
+        next.hasUnknownBranches = refreshed->hasUnknownBranches;
     }
     next.formUuid = form.uuid;
     next.typeText = externalValueTypeText(next.kind, next.length, next.digits, next.fraction);

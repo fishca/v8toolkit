@@ -37,6 +37,13 @@ public:
     /// Реквизит управляемой формы внешнего объекта.  Комментария у записи
     /// реквизита формы нет, поэтому соответствующее поле не показывается.
     void setExternalFormAttributeMode(const QString& formName);
+    /// Показывает исходный шаблон нераспознанного типа и выключает выбор и
+    /// параметры типа: такой реквизит можно переименовать, но не переписать
+    /// тип.  Для известного смешанного шаблона вызывается отдельное
+    /// предупреждение setExternalFormTypeWarning().
+    void setUnknownType(const QString& typeText, const QString& typePattern = QString());
+    /// Добавляет к подсказке предупреждение о сохраняемых ветвях шаблона.
+    void setExternalFormTypeWarning(const QString& warning);
     /// GUID типов ссылки внешнего реквизита: один или несколько через запятую,
     /// точку с запятой или пробел (у внешнего объекта нет конфигурации, из
     /// которой можно было бы вывести типы ссылки).
@@ -68,6 +75,7 @@ private:
     QComboBox* kind_ = nullptr;
     QFormLayout* form_ = nullptr;
     QLabel* hint_ = nullptr;
+    QLabel* unknownType_ = nullptr;
     QComboBox* target_ = nullptr;
     QLineEdit* referenceGuids_ = nullptr;
     QSpinBox* length_ = nullptr;
@@ -80,4 +88,5 @@ private:
     /// конфигурации тип «Ссылка» задаётся GUID-ами типов.
     bool externalMode_ = false;
     bool externalFormAttribute_ = false;
+    bool typeLocked_ = false;
 };

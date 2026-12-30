@@ -13686,12 +13686,32 @@ void printExternalAttribute(const v8::metadata::cf::ExternalAttributeInfo& attri
     printLine(line);
 }
 
+std::u16string externalFormAttributeTypeText(
+    const v8::metadata::cf::ExternalFormAttributeInfo& attribute) {
+    std::u16string typeText = attribute.typeText;
+    if (attribute.kind == v8::metadata::cf::ExternalValueKind::Unknown &&
+        !attribute.typePattern.empty()) {
+        typeText += u": ";
+        for (char16_t character : attribute.typePattern) {
+            typeText += (character == u'\r' || character == u'\n' || character == u'\t')
+                            ? u' '
+                            : character;
+        }
+    }
+    return typeText;
+}
+
 void printExternalFormAttribute(const v8::metadata::cf::ExternalFormAttributeInfo& attribute,
                                 const std::u16string& indent) {
-    std::u16string line = indent + attribute.name + u" — " + attribute.typeText +
+    std::u16string line = indent + attribute.name + u" — " +
+                          externalFormAttributeTypeText(attribute) +
                           externalReferenceSuffix(attribute.referenceTypes);
     if (!attribute.synonym.empty() && attribute.synonym != attribute.name) {
         line += u" («" + attribute.synonym + u"»)";
+    }
+    if (attribute.hasUnknownBranches &&
+        attribute.kind != v8::metadata::cf::ExternalValueKind::Unknown) {
+        line += u" (есть неучтённые ветви)";
     }
     line += u" [id " + u16Number(attribute.id) + u"]";
     if (attribute.isMain) {
@@ -16023,7 +16043,8 @@ int runExternal(const std::vector<std::string>& args) {
                 return 1;
             }
             printLine(u"Реквизит формы сохранён: " + result.name + u" — " +
-                      result.typeText + externalReferenceSuffix(result.referenceTypes) +
+                      externalFormAttributeTypeText(result) +
+                      externalReferenceSuffix(result.referenceTypes) +
                       u" [id " + u16Number(result.id) + u"]");
             return 0;
         }

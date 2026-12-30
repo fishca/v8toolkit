@@ -30,13 +30,16 @@ std::u16string_view externalKindTitle(ExternalKind kind);
 /// Value types supported by object, tabular and form attributes.  A reference
 /// attribute points to one or more configuration types by their GUIDs
 /// (`referenceTypes`); the editor cannot derive those GUIDs without a
-/// configuration, so they are supplied explicitly.
+/// configuration, so they are supplied explicitly.  `Unknown` is returned by
+/// `readExternalFormAttributes` for an attribute whose type pattern the editor
+/// does not understand; it cannot be created or assigned explicitly.
 enum class ExternalValueKind {
     String,
     Number,
     Date,
     Boolean,
     Reference,
+    Unknown,
 };
 
 /// Human-readable type: «Строка(20)», «Число(10,2)», «Дата», «Булево»,
@@ -157,6 +160,13 @@ struct ExternalFormAttributeInfo {
     std::uint32_t fraction = 2;
     std::vector<std::u16string> referenceTypes;
     std::u16string typeText;
+    /// The original `{"Pattern",…}` node serialized as 1C text, including
+    /// branches not represented by `kind` and `referenceTypes`.
+    std::u16string typePattern;
+    /// True when the type pattern contains branches this editor does not
+    /// model, or when the whole pattern is unknown.  Such branches are kept
+    /// when a known attribute changes its type.
+    bool hasUnknownBranches = false;
     /// True for the automatic main attribute of the form («Объект»/«Отчет»).
     /// It stores the bound object and cannot be removed.
     bool isMain = false;

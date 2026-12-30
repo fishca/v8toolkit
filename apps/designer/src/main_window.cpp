@@ -15360,6 +15360,8 @@ bool MainWindow::editExternalFormAttribute(const QString& formName, const QStrin
         return false;
     }
     const v8::metadata::cf::ExternalFormAttributeInfo existing = *found;
+    const bool unknownType =
+        existing.kind == v8::metadata::cf::ExternalValueKind::Unknown;
     const v8::metadata::AttributeKind existingKind =
         attributeKindFromExternal(existing.kind);
 
@@ -15370,19 +15372,32 @@ bool MainWindow::editExternalFormAttribute(const QString& formName, const QStrin
                        QString());
     dialog.setExternalFormAttributeMode(formName);
     dialog.setAddFieldOptionVisible(false);
-    if (existing.kind == v8::metadata::cf::ExternalValueKind::Reference) {
-        dialog.setExternalReferenceGuids(referenceGuidStrings(existing.referenceTypes));
+    if (unknownType) {
+        dialog.setUnknownType(toQString(existing.typeText), toQString(existing.typePattern));
+    } else {
+        if (!existing.referenceTypes.empty()) {
+            dialog.setExternalReferenceGuids(referenceGuidStrings(existing.referenceTypes));
+        }
+        if (existing.hasUnknownBranches ||
+            (existing.kind != v8::metadata::cf::ExternalValueKind::Reference &&
+             !existing.referenceTypes.empty())) {
+            dialog.setExternalFormTypeWarning(
+                QStringLiteral("В шаблоне типа есть составные или неучтённые ветви. "
+                               "При смене типа они сохраняются."));
+        }
     }
     dialog.setWindowTitle(QStringLiteral("Свойства реквизита формы"));
     if (dialog.exec() != QDialog::Accepted) {
         return false;
     }
-    const std::optional<v8::metadata::cf::ExternalValueKind> selectedKind =
-        externalValueKind(dialog.kind());
-    if (!selectedKind.has_value()) {
-        QMessageBox::warning(this, QStringLiteral("Реквизит формы"),
-                             QStringLiteral("Этот тип реквизита не поддерживается."));
-        return false;
+    std::optional<v8::metadata::cf::ExternalValueKind> selectedKind;
+    if (!unknownType) {
+        selectedKind = externalValueKind(dialog.kind());
+        if (!selectedKind.has_value()) {
+            QMessageBox::warning(this, QStringLiteral("Реквизит формы"),
+                                 QStringLiteral("Этот тип реквизита не поддерживается."));
+            return false;
+        }
     }
 
     v8::metadata::cf::ExternalFormAttributeUpdate update;
@@ -15394,23 +15409,26 @@ bool MainWindow::editExternalFormAttribute(const QString& formName, const QStrin
     if (dialog.synonym().toStdU16String() != existing.synonym) {
         update.synonym = dialog.synonym().toStdU16String();
     }
-    if (dialog.kind() != existingKind ||
-        static_cast<std::uint32_t>(dialog.length()) != existing.length ||
-        static_cast<std::uint32_t>(dialog.digits()) != existing.digits ||
-        static_cast<std::uint32_t>(dialog.fraction()) != existing.fraction) {
-        update.kind = *selectedKind;
-        update.length = static_cast<std::uint32_t>(dialog.length());
-        update.digits = static_cast<std::uint32_t>(dialog.digits());
-        update.fraction = static_cast<std::uint32_t>(dialog.fraction());
-    }
-    const std::vector<std::u16string> selectedReferenceTypes =
-        *selectedKind == v8::metadata::cf::ExternalValueKind::Reference
-            ? attributeReferenceTypes(dialog.referenceGuids())
-            : std::vector<std::u16string>();
-    if (*selectedKind == v8::metadata::cf::ExternalValueKind::Reference &&
-        (existing.kind != v8::metadata::cf::ExternalValueKind::Reference ||
-         !sameReferenceTypes(existing.referenceTypes, selectedReferenceTypes))) {
-        update.referenceTypes = selectedReferenceTypes;
+    if (!unknownType) {
+        if (dialog.kind() != existingKind ||
+            static_cast<std::uint32_t>(dialog.length()) != existing.length ||
+            static_cast<std::uint32_t>(dialog.digits()) != existing.digits ||
+            static_cast<std::uint32_t>(dialog.fraction()) != existing.fraction) {
+            update.kind = *selectedKind;
+            update.length = static_cast<std::uint32_t>(dialog.length());
+            update.digits = static_cast<std::uint32_t>(dialog.digits());
+            update.fraction = static_cast<std::uint32_t>(dialog.fraction());
+        }
+        const std::vector<std::u16string> selectedReferenceTypes =
+            attributeReferenceTypes(dialog.referenceGuids());
+        const bool keepMixedReferences =
+            existing.kind == v8::metadata::cf::ExternalValueKind::Reference &&
+            *selectedKind != v8::metadata::cf::ExternalValueKind::Reference &&
+            !selectedReferenceTypes.empty();
+        if (keepMixedReferences ||
+            !sameReferenceTypes(existing.referenceTypes, selectedReferenceTypes)) {
+            update.referenceTypes = selectedReferenceTypes;
+        }
     }
     if (!update.newName.has_value() && !update.synonym.has_value() &&
         !update.kind.has_value() && !update.referenceTypes.has_value()) {

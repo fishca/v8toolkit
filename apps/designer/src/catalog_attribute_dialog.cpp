@@ -35,6 +35,13 @@ CatalogAttributeDialog::CatalogAttributeDialog(QWidget* parent) : QDialog(parent
     kind_->addItem(QStringLiteral("Ссылка"), static_cast<int>(AttributeKind::Reference));
     form_->addRow(QStringLiteral("Тип"), kind_);
 
+    unknownType_ = new QLabel(this);
+    unknownType_->setObjectName(QStringLiteral("externalFormAttributeTypeText"));
+    unknownType_->setWordWrap(true);
+    unknownType_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    form_->addRow(QStringLiteral("Исходный тип"), unknownType_);
+    form_->setRowVisible(unknownType_, false);
+
     target_ = new QComboBox(this);
     target_->setEnabled(false);
     form_->addRow(QStringLiteral("Справочник"), target_);
@@ -100,6 +107,18 @@ CatalogAttributeDialog::CatalogAttributeDialog(QWidget* parent) : QDialog(parent
 }
 
 void CatalogAttributeDialog::updateTypeFields() {
+    if (typeLocked_) {
+        kind_->setEnabled(false);
+        length_->setEnabled(false);
+        digits_->setEnabled(false);
+        fraction_->setEnabled(false);
+        target_->setEnabled(false);
+        if (referenceGuids_ != nullptr) {
+            referenceGuids_->setEnabled(false);
+            form_->setRowVisible(referenceGuids_, false);
+        }
+        return;
+    }
     const auto kind = static_cast<AttributeKind>(kind_->currentData().toInt());
     const bool isString = kind == AttributeKind::String;
     const bool isNumber = kind == AttributeKind::Number;
@@ -110,8 +129,11 @@ void CatalogAttributeDialog::updateTypeFields() {
     fraction_->setEnabled(isNumber);
     target_->setEnabled(!externalMode_ && isReference);
     if (referenceGuids_ != nullptr) {
-        referenceGuids_->setEnabled(externalReference);
-        form_->setRowVisible(referenceGuids_, externalReference);
+        const bool showReferenceGuids =
+            externalReference ||
+            (externalFormAttribute_ && !referenceGuids_->text().trimmed().isEmpty());
+        referenceGuids_->setEnabled(showReferenceGuids);
+        form_->setRowVisible(referenceGuids_, showReferenceGuids);
     }
 }
 
@@ -148,20 +170,47 @@ void CatalogAttributeDialog::setExternalTabularAttributeMode(const QString& kind
 
 void CatalogAttributeDialog::setExternalFormAttributeMode(const QString& formName) {
     setWindowTitle(QStringLiteral("Реквизит формы: %1").arg(formName));
-  form_->setRowVisible(target_, false);
-  form_->setRowVisible(comment_, false);
-  externalFormAttribute_ = true;
-  form_->setRowVisible(addField_, true);
-  hint_->setText(QStringLiteral("Реквизит формы пишется прямо в управляемую форму файла "
-                                ".epf/.erf. Вместе с ним можно сразу создать поле ввода, "
-                                "привязанное к этому реквизиту. Для типа «Ссылка» укажите "
-                                "GUID-ы типов через запятую или точку с запятой."));
-  updateTypeFields();
+    form_->setRowVisible(target_, false);
+    form_->setRowVisible(comment_, false);
+    externalMode_ = true;
+    externalFormAttribute_ = true;
+    form_->setRowVisible(addField_, true);
+    hint_->setText(QStringLiteral("Реквизит формы пишется прямо в управляемую форму файла "
+                                  ".epf/.erf. Вместе с ним можно сразу создать поле ввода, "
+                                  "привязанное к этому реквизиту. Для типа «Ссылка» укажите "
+                                  "GUID-ы типов через запятую или точку с запятой."));
+    updateTypeFields();
+}
+
+void CatalogAttributeDialog::setUnknownType(const QString& typeText,
+                                             const QString& typePattern) {
+    typeLocked_ = true;
+    if (unknownType_ != nullptr) {
+        unknownType_->setText(typePattern.isEmpty()
+                                  ? typeText
+                                  : typeText + QStringLiteral("\n") + typePattern);
+        form_->setRowVisible(unknownType_, true);
+    }
+    const int locked = -1;
+    int index = kind_->findData(locked);
+    if (index < 0) {
+        kind_->addItem(QStringLiteral("Неизвестный тип"), locked);
+        index = kind_->findData(locked);
+    }
+    kind_->setCurrentIndex(index);
+    updateTypeFields();
+}
+
+void CatalogAttributeDialog::setExternalFormTypeWarning(const QString& warning) {
+    if (hint_ != nullptr && !warning.isEmpty()) {
+        hint_->setText(hint_->text() + QStringLiteral("\n\n") + warning);
+    }
 }
 
 void CatalogAttributeDialog::setExternalReferenceGuids(const QStringList& guids) {
     if (referenceGuids_ != nullptr) {
         referenceGuids_->setText(guids.join(QStringLiteral(", ")));
+        updateTypeFields();
     }
 }
 
@@ -257,7 +306,20 @@ void CatalogAttributeDialog::accept() {
                              QStringLiteral("Имя не может быть пустым."));
         return;
     }
-    if (kind() == AttributeKind::Reference) {
+    const auto validReferenceGuids = [&](const QStringList& guids) {
+        for (const QString& guid : guids) {
+            if (QUuid::fromString(guid).isNull()) {
+                QMessageBox::warning(
+                    this, QStringLiteral("Тип ссылки"),
+                    QStringLiteral("Это не GUID: «%1».\n\nНужен идентификатор вида "
+                                   "00000000-0000-0000-0000-000000000000.")
+                        .arg(guid));
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!typeLocked_ && kind() == AttributeKind::Reference) {
         if (externalMode_) {
             const QStringList guids = referenceGuids();
             if (guids.isEmpty()) {
@@ -266,23 +328,21 @@ void CatalogAttributeDialog::accept() {
                     QStringLiteral("Укажите хотя бы один GUID типа ссылки."));
                 return;
             }
-            for (const QString& guid : guids) {
-                if (QUuid::fromString(guid).isNull()) {
-                    QMessageBox::warning(
-                        this, QStringLiteral("Тип ссылки"),
-                        QStringLiteral("Это не GUID: «%1».\n\nНужен идентификатор вида "
-                                       "00000000-0000-0000-0000-000000000000.")
-                            .arg(guid));
-                    return;
-                }
+            if (!validReferenceGuids(guids)) {
+                return;
             }
         } else if (target_->currentText().trimmed().isEmpty()) {
             QMessageBox::warning(this, QStringLiteral("Тип ссылки"),
                                  QStringLiteral("Выберите справочник для ссылки."));
             return;
         }
+    } else if (!typeLocked_ && externalFormAttribute_ && externalMode_ &&
+               !referenceGuids_->text().trimmed().isEmpty()) {
+        if (!validReferenceGuids(referenceGuids())) {
+            return;
+        }
     }
-    if (kind() == AttributeKind::Number && fraction() >= digits()) {
+    if (!typeLocked_ && kind() == AttributeKind::Number && fraction() >= digits()) {
         QMessageBox::warning(this, QStringLiteral("Тип числа"),
                              QStringLiteral("Дробная часть должна быть меньше общего числа цифр."));
         return;

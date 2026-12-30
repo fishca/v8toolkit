@@ -532,6 +532,54 @@ V8_TEST(cli_ext_form_attribute_crud) {
     CHECK_EQ(noForm.exitCode, 1);
 }
 
+// `tests/fixtures/external_form_unknown_attr.epf` is the file produced by the
+// metadata test `external_form_attribute_unknown_and_mixed_patterns`: it has
+// an empty pattern, an unknown U branch, a mixed number/reference template and
+// a string branch that was promoted from a reference-first mixed template.
+// The CLI must read such records without dropping them and must not let the
+// user silently rewrite a wholly unknown template.
+V8_TEST(cli_ext_form_attribute_unknown_and_mixed_patterns) {
+    TempDir dir;
+    const fs::path epfPath = dir.file("unknown-pattern.epf");
+    std::error_code copyError;
+    fs::copy_file(fs::path(V8_CLI_TEST_FIXTURES) / "external_form_unknown_attr.epf",
+                  epfPath, fs::copy_options::overwrite_existing, copyError);
+    CHECK(!copyError);
+    const std::string epf = utf8(epfPath);
+
+    Run list = runTool(dir, {"ext", "form-attr", "list", epf, "Форма"});
+    CHECK_RUN_OK(list);
+    CHECK(list.has("Реквизиты формы «Форма»: 5"));
+    CHECK(list.has("ПустойТип — Неизвестный тип: {\"Pattern\"}"));
+    CHECK(list.has("НеизвестныйТег — Неизвестный тип"));
+    CHECK(list.has("Смешанный — Число(8,3)"));
+    CHECK(list.has("(есть неучтённые ветви)"));
+    CHECK(list.has("СсылкаСоСтрокой — Строка(10)"));
+    CHECK(list.has("11111111-2222-3333-4444-555555555555"));
+
+    // A synonym is editable without touching the unknown template.
+    Run synonym = runTool(dir, {"ext", "form-attr", "set", epf, "Форма", "ПустойТип",
+                                "--synonym", "Новый синоним"});
+    CHECK_RUN_OK(synonym);
+    CHECK(synonym.has("Реквизит формы сохранён: ПустойТип — Неизвестный тип"));
+    CHECK(synonym.has("{\"Pattern\"}"));
+    list = runTool(dir, {"ext", "form-attr", "list", epf, "Форма"});
+    CHECK_RUN_OK(list);
+    CHECK(list.has("Новый синоним"));
+    CHECK(list.has("Неизвестный тип: {\"Pattern\"}"));
+
+    // The type of a fully unknown template cannot be changed: neither its
+    // pattern nor its type status changes after the rejected operation.
+    Run typeChange = runTool(dir, {"ext", "form-attr", "set", epf, "Форма", "ПустойТип",
+                                   "--type", "number"});
+    CHECK_EQ(typeChange.exitCode, 1);
+    CHECK(typeChange.has("не распознан"));
+    list = runTool(dir, {"ext", "form-attr", "list", epf, "Форма"});
+    CHECK_RUN_OK(list);
+    CHECK(list.has("ПустойТип — Неизвестный тип: {\"Pattern\"}"));
+    CHECK(!list.has("ПустойТип — Число"));
+}
+
 // ---- Модуль управляемой формы -------------------------------------------------
 
 V8_TEST(cli_ext_form_module_get_set) {

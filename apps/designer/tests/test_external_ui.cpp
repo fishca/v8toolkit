@@ -9,6 +9,7 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QInputDialog>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPlainTextEdit>
@@ -244,10 +245,64 @@ V8_TEST(external_form_attribute_dialog_keeps_reference) {
     CHECK(dialog.kind() == v8::metadata::AttributeKind::Reference);
     dialog.setExternalReferenceGuids(QStringList{QStringLiteral(
         "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")});
+    QLineEdit* guids = dialog.findChild<QLineEdit*>(
+        QStringLiteral("externalReferenceGuidsEdit"));
+    CHECK(guids != nullptr);
+    if (guids != nullptr) {
+        CHECK(guids->isVisibleTo(&dialog));
+        CHECK(guids->isEnabled());
+    }
     const QStringList parsed = dialog.referenceGuids();
     CHECK_EQ(parsed.size(), 1);
     if (parsed.size() == 1) {
         CHECK_EQ(parsed.at(0).toStdString(), "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    }
+}
+
+V8_TEST(external_form_attribute_unknown_type_is_locked) {
+    CatalogAttributeDialog dialog;
+    dialog.setExternalFormAttributeMode(QStringLiteral("Форма1"));
+    dialog.setUnknownType(QStringLiteral("Неизвестный тип"),
+                          QStringLiteral("{\"Pattern\"}"));
+
+    QComboBox* kind = kindCombo(dialog);
+    CHECK(kind != nullptr);
+    if (kind == nullptr) {
+        return;
+    }
+    CHECK(!kind->isEnabled());
+    CHECK(kind->currentText().contains(QStringLiteral("Неизвестный")));
+    QLabel* typeText = dialog.findChild<QLabel*>(
+        QStringLiteral("externalFormAttributeTypeText"));
+    CHECK(typeText != nullptr);
+    if (typeText != nullptr) {
+        CHECK(typeText->isVisibleTo(&dialog));
+        CHECK(typeText->text().contains(QStringLiteral("Неизвестный тип")));
+        CHECK(typeText->text().contains(QStringLiteral("{\"Pattern\"}")));
+    }
+}
+
+V8_TEST(external_form_attribute_mixed_shows_references_and_notice) {
+    CatalogAttributeDialog dialog;
+    dialog.setExisting(QStringLiteral("Смешанный"),
+                       v8::metadata::AttributeKind::String, 20, 10, 2, QString(), QString());
+    dialog.setExternalFormAttributeMode(QStringLiteral("Форма1"));
+    dialog.setExternalReferenceGuids(QStringList{QStringLiteral(
+        "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")});
+
+    QLineEdit* guids = dialog.findChild<QLineEdit*>(
+        QStringLiteral("externalReferenceGuidsEdit"));
+    CHECK(guids != nullptr);
+    if (guids != nullptr) {
+        CHECK(guids->isVisibleTo(&dialog));
+        CHECK(guids->isEnabled());
+    }
+    dialog.setExternalFormTypeWarning(
+        QStringLiteral("Неучтённые ветви типа сохраняются при смене типа."));
+    QLabel* hint = dialog.findChild<QLabel*>(QStringLiteral("contentHint"));
+    CHECK(hint != nullptr);
+    if (hint != nullptr) {
+        CHECK(hint->text().contains(QStringLiteral("сохраняются")));
     }
 }
 
