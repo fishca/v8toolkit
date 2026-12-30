@@ -13669,3 +13669,106 @@ V8_TEST(metadata_form_header_in_place) {
         editor->discard();
     }
 }
+
+V8_TEST(metadata_form_payload_snapshot_restores_whole_form) {
+    TempFile file("form-payload-history");
+    CHECK(file.write(v8test::buildConfigDatabase()));
+    std::u16string error;
+    v8::metadata::FormWriteResult form;
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::CatalogDraft catalog;
+        catalog.name = u"Справочник1";
+        catalog.uuid = kCatalogUuid;
+        CHECK(v8::metadata::addEmptyCatalog(*editor, catalog, nullptr, &error));
+        v8::metadata::FormDraft draft;
+        draft.catalog = u"Справочник1";
+        draft.name = u"Цель";
+        CHECK(v8::metadata::addEmptyForm(*editor, draft, &form, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string snapshot;
+    std::u16string snapshotUuid;
+    CHECK(v8::metadata::readFormPayloadText(file.path(), u"Справочник1", u"Цель",
+                                            &snapshot, &snapshotUuid, &error));
+    CHECK_EQ(snapshotUuid, form.uuid);
+    auto parsePayload = [&error](const std::u16string& text) {
+        const std::string utf8 = v8::base::toUtf8(text);
+        const std::vector<std::uint8_t> bytes(utf8.begin(), utf8.end());
+        v8::form::Form parsed;
+        CHECK(v8::form::parseForm(bytes, &parsed, &error));
+        return parsed;
+    };
+    const v8::form::Form original = parsePayload(snapshot);
+    CHECK(original.title.empty());
+    CHECK(original.autoTitle);
+
+    // Меняем заголовок и применяем: снимок до правки должен вернуть не только
+    // заголовок, но и весь payload формы.
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormHeaderUpdate update;
+        update.catalog = u"Справочник1";
+        update.form = u"Цель";
+        update.updateTitle = true;
+        update.title = u"Изменённый заголовок";
+        update.updateCommandBarLocation = true;
+        update.commandBarLocation = 3;
+        v8::metadata::FormWriteResult result;
+        CHECK(v8::metadata::updateFormHeader(*editor, update, &result, &error));
+        CHECK(editor->save(&error));
+    }
+    std::u16string changed;
+    CHECK(v8::metadata::readFormPayloadText(file.path(), u"Справочник1", u"Цель",
+                                            &changed, &snapshotUuid, &error));
+    CHECK(changed != snapshot);
+    const v8::form::Form changedForm = parsePayload(changed);
+    CHECK_EQ(changedForm.title, u"Изменённый заголовок");
+    CHECK_EQ(changedForm.commandBarLocation, 3);
+
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormWriteResult result;
+        CHECK(v8::metadata::replaceFormPayloadText(*editor, u"Справочник1", u"Цель",
+                                                   snapshot, &result, &error));
+        CHECK_EQ(result.uuid, form.uuid);
+        CHECK(editor->save(&error));
+    }
+    std::u16string restored;
+    CHECK(v8::metadata::readFormPayloadText(file.path(), u"Справочник1", u"Цель",
+                                            &restored, &snapshotUuid, &error));
+    const v8::form::Form restoredForm = parsePayload(restored);
+    CHECK(restoredForm.title.empty());
+    CHECK(restoredForm.autoTitle);
+    CHECK_EQ(restoredForm.commandBarLocation, original.commandBarLocation);
+
+    {
+        const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+            v8::storage::DatabaseEditor::open(file.path(), optionsNoBackup(), &error);
+        CHECK(editor != nullptr);
+        if (editor == nullptr) {
+            return;
+        }
+        v8::metadata::FormWriteResult result;
+        error.clear();
+        CHECK(!v8::metadata::replaceFormPayloadText(*editor, u"Справочник1", u"Цель",
+                                                    u"не форма", &result, &error));
+        CHECK(error.find(u"не является записью формы") != std::u16string::npos);
+        editor->discard();
+    }
+}

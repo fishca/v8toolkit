@@ -1925,6 +1925,17 @@ bool readFormPayloadText(const std::filesystem::path& databasePath, std::u16stri
                          std::u16string_view form, std::u16string* text,
                          std::u16string* uuid, std::u16string* error);
 
+/// Replaces the whole binary record of a form with a snapshot obtained from
+/// `readFormPayloadText` (undo/redo of changes made in FormView).  The text is
+/// parsed and passed through the regular staged-configuration writer, so the
+/// usual apply/save step and `versions` update are preserved.  Only the form
+/// payload changes; other forms, modules and object descriptors stay as they
+/// are in the database.
+bool replaceFormPayloadText(v8::storage::DatabaseEditor& editor,
+                            std::u16string_view owner, std::u16string_view form,
+                            std::u16string_view text, FormWriteResult* result,
+                            std::u16string* error);
+
 /// Записывает модуль формы в staged-конфигурацию (`CONFIGSAVE`): текст кладётся
 /// третьим элементом корня формы.  Пустой текст допустим — это модуль без кода.
 /// Применение — платформой (`/UpdateDBCfg`) или `applyStagedConfiguration`.

@@ -733,6 +733,14 @@ private:
     bool updateFormSettingsInDatabase(const QString& objectName, const QString& formName,
                                       const v8::form::Form& form, bool headerChanged,
                                       bool eventsChanged, QString* error);
+    /// История правок формы из базы: снимок — текст бинарной записи payload.
+    /// Восстановление идёт общим писателем staged-конфигурации и перечитывает
+    /// открытую вкладку; меняется только payload выбранной формы (ADR-0244).
+    bool readFormPayloadSnapshotInDatabase(const QString& objectName,
+                                           const QString& formName, QByteArray* bytes,
+                                           QString* error);
+    bool restoreFormPayloadInDatabase(const QString& objectName, const QString& formName,
+                                      const QByteArray& bytes, QString* error);
     void removeFieldFromFormInDatabase(const QString& objectName, const QString& formName);
     void moveFieldInFormInDatabase(const QString& objectName, const QString& formName,
                                    bool up);

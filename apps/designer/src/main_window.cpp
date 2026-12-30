@@ -9092,6 +9092,107 @@ bool MainWindow::updateFormSettingsInDatabase(const QString& objectName,
     return true;
 }
 
+bool MainWindow::readFormPayloadSnapshotInDatabase(const QString& objectName,
+                                                    const QString& formName, QByteArray* bytes,
+                                                    QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (bytes == nullptr) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Не передано место для снимка формы.");
+        }
+        return false;
+    }
+    if (cfPath_.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("База не открыта.");
+        }
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось определить файл базы.");
+        }
+        return false;
+    }
+    std::u16string text;
+    std::u16string uuid;
+    std::u16string failure;
+    if (!v8::metadata::readFormPayloadText(database, objectName.toStdU16String(),
+                                           formName.toStdU16String(), &text, &uuid,
+                                           &failure)) {
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    *bytes = toQString(text).toUtf8();
+    return true;
+}
+
+bool MainWindow::restoreFormPayloadInDatabase(const QString& objectName,
+                                               const QString& formName,
+                                               const QByteArray& bytes, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfPath_.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("База не открыта.");
+        }
+        return false;
+    }
+    const std::filesystem::path database =
+        CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+    if (database.empty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось определить файл базы.");
+        }
+        return false;
+    }
+    cfReader_.reset();
+    v8::storage::WriteOptions options;
+    std::u16string failure;
+    const std::unique_ptr<v8::storage::DatabaseEditor> editor =
+        v8::storage::DatabaseEditor::open(database, options, &failure);
+    if (editor == nullptr) {
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::FormWriteResult result;
+    const std::u16string snapshot = QString::fromUtf8(bytes).toStdU16String();
+    if (!v8::metadata::replaceFormPayloadText(*editor, objectName.toStdU16String(),
+                                               formName.toStdU16String(), snapshot, &result,
+                                               &failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    v8::metadata::ApplyResult applied;
+    if (!v8::metadata::applyStagedConfiguration(*editor, &applied, &failure) ||
+        !editor->save(&failure)) {
+        editor->discard();
+        reloadConfigurationSilently();
+        if (error != nullptr) {
+            *error = QStringLiteral("Не удалось применить отмену:\n%1").arg(toQString(failure));
+        }
+        return false;
+    }
+    v8::metadata::invalidatePlatformCache(database, &failure);
+    reloadConfigurationSilently();
+    refreshOpenFormView(result.uuid, formName, QString());
+    return true;
+}
+
 void MainWindow::removeFieldFromFormInDatabase(const QString& catalogName,
                                                 const QString& formName) {
     if (cfPath_.isEmpty()) {
@@ -11588,6 +11689,40 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
                                         bool eventsChanged, QString* error) {
                 return updateFormSettingsInDatabase(ownerName, formName, form, headerChanged,
                                                     eventsChanged, error);
+            });
+        // История формы из базы — снимок её payload, а не всего файла
+        // конфигурации: отмена возвращает только эту форму.  Остальные
+        // открытые вкладки и изменения других форм не затрагиваются.
+        const std::filesystem::path historyDatabase =
+            CatalogCreate::databasePath(std::filesystem::path(cfPath_.toStdU16String()));
+        if (!historyDatabase.empty()) {
+            view->setHistoryHandlers(
+                [this, ownerName, formName](QByteArray* bytes, QString* error) {
+                    return readFormPayloadSnapshotInDatabase(ownerName, formName, bytes, error);
+                },
+                [this, ownerName, formName](const QByteArray& bytes, QString* error) {
+                    return restoreFormPayloadInDatabase(ownerName, formName, bytes, error);
+                });
+        }
+        // Перенос поля в группу, на корень и порядок внутри группы уже есть
+        // у писателей формы из базы — подключаем их к тому же drag-and-drop,
+        // что и у внешней формы.
+        view->setMoveFieldToGroupHandler(
+            [this, ownerName, formName](const QString& field, const QString& group,
+                                        QString* error) {
+                return writeFieldToGroupInDatabase(ownerName, formName, field, group, error);
+            });
+        view->setMoveFieldOutOfGroupHandler(
+            [this, ownerName, formName](const QString& field, const QString& group,
+                                        QString* error) {
+                return writeFieldOutOfGroupInDatabase(ownerName, formName, field, group,
+                                                       error);
+            });
+        view->setMoveFieldInGroupHandler(
+            [this, ownerName, formName](const QString& field, const QString& group, bool up,
+                                        QString* error) {
+                return writeFieldOrderInDatabase(ownerName, formName, group, field, up,
+                                                  error);
             });
     }
     view->setForm(form, title, elementName);

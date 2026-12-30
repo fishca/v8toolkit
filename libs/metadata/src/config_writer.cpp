@@ -7314,6 +7314,42 @@ bool readFormPayloadText(const std::filesystem::path& databasePath, std::u16stri
     return true;
 }
 
+bool replaceFormPayloadText(v8::storage::DatabaseEditor& editor, std::u16string_view owner,
+                            std::u16string_view form, std::u16string_view text,
+                            FormWriteResult* result, std::u16string* error) {
+    if (result != nullptr) {
+        *result = FormWriteResult{};
+    }
+    const std::u16string ownerText = v8::base::trim(owner);
+    const std::u16string formWanted = v8::base::trim(form);
+    if (ownerText.empty() || formWanted.empty()) {
+        setError(error, u"Не заданы владелец или форма");
+        return false;
+    }
+    std::vector<FileRow> stagedRows;
+    std::vector<FileRow> rows;
+    std::size_t payloadIndex = 0;
+    std::u16string formUuid;
+    TextNode current;
+    if (!readFormPayloadForWrite(editor, ownerText, formWanted, &stagedRows, &rows,
+                                 &payloadIndex, &formUuid, &current, error)) {
+        return false;
+    }
+    TextNode snapshot;
+    v8::metadata::cf::TextError parseError;
+    if (!v8::metadata::cf::parseText(text, snapshot, &parseError)) {
+        setError(error, u"Снимок формы «" + formWanted +
+                            u"» не разобран: " + parseError.toString());
+        return false;
+    }
+    if (!snapshot.isList() || snapshot.children.size() < 2) {
+        setError(error, u"Снимок формы «" + formWanted + u"» не является записью формы");
+        return false;
+    }
+    return writeFormPayload(editor, stagedRows, rows, payloadIndex, snapshot, formUuid,
+                            result, error);
+}
+
 bool readFormModule(const std::filesystem::path& databasePath, std::u16string_view owner,
                     std::u16string_view form, FormModuleInfo* info, std::u16string* error) {
     if (info != nullptr) {
