@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Тег релиза (например v0.50.0)'
+        description: 'Тег релиза (например v0.51.0)'
         required: true
-        default: 'v0.50.0'
+        default: 'v0.51.0'
 
 permissions:
   contents: write
