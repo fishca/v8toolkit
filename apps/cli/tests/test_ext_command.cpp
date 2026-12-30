@@ -1095,6 +1095,30 @@ V8_TEST(cli_ext_template_binary_data) {
     }
     CHECK(found2);
 
+    // Все семь типов из ExternalTemplateKind; без --file создаётся макет без тела.
+    Run addHtml = runTool(dir, {"ext", "template", "add", epf, "Страница", "--type", "html"});
+    CHECK_RUN_OK(addHtml);
+    CHECK(addHtml.has("HTMLDocument"));
+    Run addGraphic =
+        runTool(dir, {"ext", "template", "add", epf, "СхемаГраф", "--type", "graphic"});
+    CHECK_RUN_OK(addGraphic);
+    CHECK(addGraphic.has("GraphicalSchema"));
+    Run addActive =
+        runTool(dir, {"ext", "template", "add", epf, "Активный", "--type", "active"});
+    CHECK_RUN_OK(addActive);
+    CHECK(addActive.has("ActiveDocument"));
+    Run addText = runTool(dir, {"ext", "template", "add", epf, "Текст", "--type", "text"});
+    CHECK_RUN_OK(addText);
+    CHECK(addText.has("TextDocument"));
+    Run addDcs = runTool(dir, {"ext", "template", "add", epf, "Схема", "--type", "dcs"});
+    CHECK_RUN_OK(addDcs);
+    CHECK(addDcs.has("DataCompositionSchema"));
+    Run objectAll = runTool(dir, {"cf", "object", epf, "Проба"});
+    CHECK_RUN_OK(objectAll);
+    CHECK(objectAll.has("Макеты (6)"));
+    CHECK(objectAll.has("Страница"));
+    CHECK(objectAll.has("СхемаГраф"));
+
     // Неизвестный тип макета отклоняется разбором аргументов.
     Run badType = runTool(dir, {"ext", "template", "add", epf, "Плохой", "--type",
                                 "unknown", "--file", utf8(body)});

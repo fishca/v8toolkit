@@ -1,5 +1,6 @@
 #include "template_dialog.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
@@ -8,6 +9,33 @@
 #include <QVBoxLayout>
 
 #include "shell/chrome.h"
+
+std::optional<v8::metadata::cf::ExternalTemplateKind> templateKindFromTypeName(
+    const QString& type) {
+    using Kind = v8::metadata::cf::ExternalTemplateKind;
+    if (type == QStringLiteral("SpreadsheetDocument")) {
+        return Kind::SpreadsheetDocument;
+    }
+    if (type == QStringLiteral("BinaryData")) {
+        return Kind::BinaryData;
+    }
+    if (type == QStringLiteral("ActiveDocument")) {
+        return Kind::ActiveDocument;
+    }
+    if (type == QStringLiteral("HTMLDocument")) {
+        return Kind::HTMLDocument;
+    }
+    if (type == QStringLiteral("TextDocument")) {
+        return Kind::TextDocument;
+    }
+    if (type == QStringLiteral("GraphicalSchema")) {
+        return Kind::GraphicalSchema;
+    }
+    if (type == QStringLiteral("DataCompositionSchema")) {
+        return Kind::DataCompositionSchema;
+    }
+    return std::nullopt;
+}
 
 TemplateDialog::TemplateDialog(QWidget* parent) : QDialog(parent) {
     setWindowTitle(QStringLiteral("Новый макет"));
@@ -18,6 +46,7 @@ TemplateDialog::TemplateDialog(QWidget* parent) : QDialog(parent) {
     synonym_ = new QLineEdit(this);
     comment_ = new QLineEdit(this);
     type_ = new QComboBox(this);
+    type_->setObjectName(QStringLiteral("templateTypeCombo"));
     type_->addItem(QStringLiteral("Табличный документ"), QStringLiteral("SpreadsheetDocument"));
     type_->addItem(QStringLiteral("Текстовый документ"), QStringLiteral("TextDocument"));
     type_->addItem(QStringLiteral("Двоичные данные"), QStringLiteral("BinaryData"));
@@ -28,6 +57,11 @@ TemplateDialog::TemplateDialog(QWidget* parent) : QDialog(parent) {
     fields->addRow(QStringLiteral("Комментарий:"), comment_);
     fields->addRow(QStringLiteral("Тип:"), type_);
     layout->addLayout(fields);
+    noBody_ = new QCheckBox(QStringLiteral("Без тела (файл тела не запрашивать)"), this);
+    noBody_->setObjectName(QStringLiteral("templateNoBodyCheckBox"));
+    noBody_->setChecked(false);
+    noBody_->setVisible(false);
+    layout->addWidget(noBody_);
     hint_ = v8::shell::hintLabel(
         QStringLiteral("Табличный документ открывается в редакторе макета, остальные типы "
                        "хранят тело как есть: текст, двоичные данные и схему компоновки "
@@ -39,6 +73,20 @@ TemplateDialog::TemplateDialog(QWidget* parent) : QDialog(parent) {
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     layout->addWidget(buttons);
+    connect(type_, &QComboBox::currentIndexChanged, this,
+            [this](int) { updateNoBodyState(); });
+}
+
+void TemplateDialog::updateNoBodyState() {
+    if (noBody_ == nullptr || type_ == nullptr) {
+        return;
+    }
+    const bool canSkipBody =
+        externalMode_ && type_->currentData().toString() != QStringLiteral("SpreadsheetDocument");
+    noBody_->setEnabled(canSkipBody);
+    if (!canSkipBody) {
+        noBody_->setChecked(false);
+    }
 }
 
 void TemplateDialog::setValues(const TemplateForm& form) {
@@ -49,6 +97,8 @@ void TemplateDialog::setValues(const TemplateForm& form) {
     if (index >= 0) {
         type_->setCurrentIndex(index);
     }
+    noBody_->setChecked(form.noBody);
+    updateNoBodyState();
 }
 
 TemplateForm TemplateDialog::form() const {
@@ -57,14 +107,34 @@ TemplateForm TemplateDialog::form() const {
     result.synonym = synonym_->text().trimmed();
     result.comment = comment_->text();
     result.type = type_->currentData().toString();
+    result.noBody = externalMode_ && result.type != QStringLiteral("SpreadsheetDocument") &&
+                    noBody_->isChecked();
     return result;
 }
 
 void TemplateDialog::setExternalObjectMode() {
+    externalMode_ = true;
+    // Порядок уже имеющихся типов не меняется; три платформенных типа
+    // добавляются в конец списка.
+    if (type_->findData(QStringLiteral("ActiveDocument")) < 0) {
+        type_->addItem(QStringLiteral("Активный документ"), QStringLiteral("ActiveDocument"));
+    }
+    if (type_->findData(QStringLiteral("HTMLDocument")) < 0) {
+        type_->addItem(QStringLiteral("HTML-документ"), QStringLiteral("HTMLDocument"));
+    }
+    if (type_->findData(QStringLiteral("GraphicalSchema")) < 0) {
+        type_->addItem(QStringLiteral("Графическая схема"), QStringLiteral("GraphicalSchema"));
+    }
+    if (noBody_ != nullptr) {
+        noBody_->setVisible(true);
+    }
+    updateNoBodyState();
     if (hint_ != nullptr) {
-        hint_->setText(QStringLiteral("Табличный документ открывается в редакторе макета. "
-                                      "Для текстового документа, двоичных данных и схемы "
-                                      "компоновки тело берётся из выбранного файла и "
-                                      "сохраняется в .epf/.erf без правки."));
+        hint_->setText(
+            QStringLiteral("Табличный документ открывается в редакторе макета. Остальные типы "
+                           "(текстовый документ, двоичные данные, схема компоновки, HTML-документ, "
+                           "активный документ, графическая схема) хранят тело как есть: файл тела "
+                           "выбирается при создании или макет создаётся без тела (флажок «Без "
+                           "тела»)."));
     }
 }

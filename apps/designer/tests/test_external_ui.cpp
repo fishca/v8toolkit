@@ -3,11 +3,14 @@
 // форм (.epf/.erf): раньше тип «Ссылка» у внешнего реквизита убирался из
 // списка, а восьмое поле записи команды (`<Action>`) не читалось.
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QLineEdit>
+#include <QStringList>
 
 #include "catalog_attribute_dialog.h"
 #include "open_file_texts.h"
+#include "template_dialog.h"
 #include "test_framework.h"
 #include "v8/form/form.h"
 
@@ -115,6 +118,85 @@ V8_TEST(external_open_file_texts_are_not_1cd_only) {
         QStringLiteral("Файл → Открыть файл… (Ctrl+O)")));
     CHECK(v8::designer::texts::openFileHint().contains(QStringLiteral(".epf")));
     CHECK(v8::designer::texts::openFileHint().contains(QStringLiteral(".erf")));
+}
+
+V8_TEST(external_template_dialog_lists_all_kinds_and_no_body) {
+    // Шаг A2: во внешнем режиме диалог нового макета предлагает все 7 типов
+    // ExternalTemplateKind и флажок «Без тела» для нетабличных макетов;
+    // обычный режим сохраняет прежние 4 типа.
+    using Kind = v8::metadata::cf::ExternalTemplateKind;
+    TemplateDialog dialog;
+    QComboBox* type = dialog.findChild<QComboBox*>(QStringLiteral("templateTypeCombo"));
+    QCheckBox* noBody = dialog.findChild<QCheckBox*>(QStringLiteral("templateNoBodyCheckBox"));
+    CHECK(type != nullptr);
+    CHECK(noBody != nullptr);
+    if (type == nullptr || noBody == nullptr) {
+        return;
+    }
+    CHECK_EQ(type->count(), 4);
+    CHECK(type->findData(QStringLiteral("HTMLDocument")) < 0);
+    CHECK(!noBody->isVisibleTo(&dialog));
+    CHECK(!dialog.form().noBody);
+    CHECK(dialog.form().type == QStringLiteral("SpreadsheetDocument"));
+
+    dialog.setExternalObjectMode();
+    CHECK_EQ(type->count(), 7);
+    const QStringList expectedTypes = {
+        QStringLiteral("SpreadsheetDocument"), QStringLiteral("TextDocument"),
+        QStringLiteral("BinaryData"),          QStringLiteral("DataCompositionSchema"),
+        QStringLiteral("ActiveDocument"),      QStringLiteral("HTMLDocument"),
+        QStringLiteral("GraphicalSchema")};
+    for (const QString& expected : expectedTypes) {
+        CHECK(type->findData(expected) >= 0);
+    }
+    CHECK(noBody->isVisibleTo(&dialog));
+
+    struct Mapping {
+        const char* type;
+        Kind kind;
+    };
+    const Mapping mappings[] = {
+        {"SpreadsheetDocument", Kind::SpreadsheetDocument},
+        {"BinaryData", Kind::BinaryData},
+        {"ActiveDocument", Kind::ActiveDocument},
+        {"HTMLDocument", Kind::HTMLDocument},
+        {"TextDocument", Kind::TextDocument},
+        {"GraphicalSchema", Kind::GraphicalSchema},
+        {"DataCompositionSchema", Kind::DataCompositionSchema},
+    };
+    for (const Mapping& mapping : mappings) {
+        const std::optional<Kind> parsed =
+            templateKindFromTypeName(QString::fromLatin1(mapping.type));
+        CHECK(parsed.has_value());
+        if (parsed.has_value()) {
+            CHECK(*parsed == mapping.kind);
+        }
+    }
+    CHECK(!templateKindFromTypeName(QStringLiteral("Unknown")).has_value());
+
+    // Для табличного документа тело всегда создаёт редактор MXL.
+    type->setCurrentIndex(type->findData(QStringLiteral("SpreadsheetDocument")));
+    CHECK(!noBody->isEnabled());
+    noBody->setChecked(true);
+    CHECK(!dialog.form().noBody);
+    noBody->setChecked(false);
+
+    // Нетабличный тип: файл тела можно не выбирать.
+    type->setCurrentIndex(type->findData(QStringLiteral("TextDocument")));
+    CHECK(noBody->isEnabled());
+    noBody->setChecked(true);
+    const TemplateForm form = dialog.form();
+    CHECK(form.type == QStringLiteral("TextDocument"));
+    CHECK(form.noBody);
+    noBody->setChecked(false);
+    CHECK(!dialog.form().noBody);
+
+    TemplateForm values;
+    values.type = QStringLiteral("GraphicalSchema");
+    values.noBody = true;
+    dialog.setValues(values);
+    CHECK(dialog.form().type == QStringLiteral("GraphicalSchema"));
+    CHECK(dialog.form().noBody);
 }
 
 V8_TEST(form_command_action_is_read_from_xml) {

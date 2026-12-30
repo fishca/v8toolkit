@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <memory>
+#include <optional>
 
 #include <QAction>
 #include <QActionGroup>
@@ -15346,23 +15347,16 @@ void MainWindow::addExternalTemplateFromTree(int categoryIndex, int objectIndex)
                              QStringLiteral("Укажите имя макета"));
         return;
     }
-    v8::metadata::cf::ExternalTemplateKind kind;
-    if (form.type == QStringLiteral("SpreadsheetDocument")) {
-        kind = v8::metadata::cf::ExternalTemplateKind::SpreadsheetDocument;
-    } else if (form.type == QStringLiteral("TextDocument")) {
-        kind = v8::metadata::cf::ExternalTemplateKind::TextDocument;
-    } else if (form.type == QStringLiteral("BinaryData")) {
-        kind = v8::metadata::cf::ExternalTemplateKind::BinaryData;
-    } else if (form.type == QStringLiteral("DataCompositionSchema")) {
-        kind = v8::metadata::cf::ExternalTemplateKind::DataCompositionSchema;
-    } else {
+    const std::optional<v8::metadata::cf::ExternalTemplateKind> kind =
+        templateKindFromTypeName(form.type);
+    if (!kind.has_value()) {
         QMessageBox::warning(this, QStringLiteral("Новый макет"),
                              QStringLiteral("Этот вид макета не поддерживается для "
                                             "внешнего объекта."));
         return;
     }
     std::vector<std::uint8_t> body;
-    if (kind == v8::metadata::cf::ExternalTemplateKind::SpreadsheetDocument) {
+    if (*kind == v8::metadata::cf::ExternalTemplateKind::SpreadsheetDocument) {
         v8::mxl::EditSession session;
         std::u16string creationError;
         if (!v8::mxl::EditSession::createEmpty(0, 0, &session, &creationError) ||
@@ -15372,10 +15366,11 @@ void MainWindow::addExternalTemplateFromTree(int categoryIndex, int objectIndex)
                                  toQString(creationError));
             return;
         }
-    } else {
-        // Текст, двоичные данные и схема компоновки хранят тело как есть (у
-        // BinaryData библиотека сама оборачивает байты в платформенный
-        // base64-контейнер), поэтому файл тела выбирает пользователь.
+    } else if (!form.noBody) {
+        // Нетабличные типы хранят тело как есть (у BinaryData библиотека сама
+        // оборачивает байты в платформенный base64-контейнер), поэтому файл
+        // тела выбирает пользователь.  С флажком «Без тела» файл не нужен:
+        // API допускает макет без элемента `<uuid>.0`.
         const QString bodyPath = QFileDialog::getOpenFileName(
             this, QStringLiteral("Тело макета «%1»").arg(form.name),
             QFileInfo(cfPath_).absolutePath(), QStringLiteral("Все файлы (*)"));
@@ -15396,7 +15391,7 @@ void MainWindow::addExternalTemplateFromTree(int categoryIndex, int objectIndex)
     draft.name = form.name.toStdU16String();
     draft.synonym = form.synonym.toStdU16String();
     draft.comment = form.comment.toStdU16String();
-    draft.kind = kind;
+    draft.kind = *kind;
     draft.body = body;
     const std::filesystem::path path(cfPath_.toStdU16String());
     cfReader_.reset();
@@ -15413,12 +15408,15 @@ void MainWindow::addExternalTemplateFromTree(int categoryIndex, int objectIndex)
     appendOutput(QStringLiteral("Создан макет %1.%2 «%3» (%4).")
                      .arg(toQString(ownerKind), toQString(ownerName), toQString(result.name),
                           form.type));
-    if (kind != v8::metadata::cf::ExternalTemplateKind::SpreadsheetDocument) {
+    if (*kind != v8::metadata::cf::ExternalTemplateKind::SpreadsheetDocument) {
         statusBar()->showMessage(
-            QStringLiteral("Макет «%1» создан: тело типа %2 (%3 байт) правится вне "
-                           "конфигуратора")
-                .arg(toQString(result.name), form.type)
-                .arg(static_cast<qulonglong>(body.size())),
+            body.empty()
+                ? QStringLiteral("Макет «%1» создан без тела (тип %2).")
+                      .arg(toQString(result.name), form.type)
+                : QStringLiteral("Макет «%1» создан: тело типа %2 (%3 байт) правится вне "
+                                 "конфигуратора")
+                      .arg(toQString(result.name), form.type)
+                      .arg(static_cast<qulonglong>(body.size())),
             6000);
         return;
     }

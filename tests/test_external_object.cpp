@@ -2124,6 +2124,69 @@ V8_TEST(external_binary_template_roundtrip) {
     removeExternalTestFile(path);
 }
 
+V8_TEST(external_template_all_kinds_and_empty_body) {
+    using Kind = v8::metadata::cf::ExternalTemplateKind;
+    const std::filesystem::path path =
+        externalTestPath("v8_external_template_kinds_test.epf");
+    std::u16string error;
+    CHECK(v8::metadata::cf::createExternalObject(
+        path, v8::metadata::cf::ExternalKind::DataProcessor, u"ВсеМакеты", u"", u"", nullptr,
+        &error));
+
+    struct Case {
+        const char16_t* name;
+        Kind kind;
+        std::uint64_t code;
+        std::vector<std::uint8_t> body;
+    };
+    const Case cases[] = {
+        {u"Табличный", Kind::SpreadsheetDocument, 0, {'m', 'x', 'l'}},
+        {u"Двоичные", Kind::BinaryData, 1, {0x00, 0xFF, 0x41}},
+        {u"Активный", Kind::ActiveDocument, 2, {'a', 'c', 't'}},
+        {u"HTML", Kind::HTMLDocument, 3, {'<', 'h', 't', 'm', 'l', '>'}},
+        {u"Текст", Kind::TextDocument, 4, {'t', 'e', 'x', 't'}},
+        {u"График", Kind::GraphicalSchema, 5, {'g', 'r', 'a', 'p', 'h'}},
+        {u"Схема", Kind::DataCompositionSchema, 6, {}},
+    };
+    for (const Case& testCase : cases) {
+        v8::metadata::cf::ExternalTemplateDraft draft;
+        draft.name = testCase.name;
+        draft.kind = testCase.kind;
+        draft.body = testCase.body;
+        v8::metadata::cf::ExternalTemplateInfo info;
+        CHECK(v8::metadata::cf::addExternalTemplate(path, draft, &info, &error));
+        CHECK(info.kind == testCase.kind);
+        CHECK_EQ(info.name, std::u16string(testCase.name));
+        const std::optional<v8::metadata::cf::TextNode> descriptor =
+            externalElementNode(path, info.uuid);
+        CHECK(descriptor.has_value());
+        if (descriptor.has_value() && descriptor->isList() &&
+            descriptor->children.size() >= 2 && descriptor->children[1].isList() &&
+            descriptor->children[1].children.size() >= 2) {
+            CHECK_EQ(descriptor->children[1].children[1].toInteger(),
+                     static_cast<std::int64_t>(testCase.code));
+        } else {
+            CHECK(false);
+        }
+        const std::vector<std::uint8_t> payload =
+            externalElementPayload(path, info.uuid + u".0");
+        if (testCase.body.empty()) {
+            // Пустое тело — допустимый макет без элемента `<uuid>.0`.
+            CHECK(payload.empty());
+        } else if (testCase.kind == Kind::BinaryData) {
+            const std::optional<std::u16string> text =
+                v8::metadata::cf::decodeText(payload);
+            CHECK(text.has_value());
+            if (text.has_value()) {
+                CHECK(text->starts_with(u"{1,\r\n{#base64:"));
+            }
+        } else {
+            CHECK(payload == testCase.body);
+        }
+    }
+    removeExternalTestFile(path);
+}
+
 V8_TEST(external_save_preserves_container_format_16) {
     const std::filesystem::path sourcePath =
         externalTestPath("v8_external_format16_source.epf");
