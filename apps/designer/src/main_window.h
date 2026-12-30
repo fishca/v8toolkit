@@ -644,6 +644,10 @@ private:
     void openTemplateTab(const QString& title, const QString& elementName,
                          const std::vector<std::uint8_t>& payload,
                          const BaseTemplateRef& ref);
+    /// Заменяет или очищает тело нетабличного внешнего макета (шаг A4):
+    /// пустой body удаляет элемент `<uuid>.0`; вкладка открывается заново.
+    bool replaceExternalTemplateBody(const QString& elementName, const BaseTemplateRef& ref,
+                                     const std::vector<std::uint8_t>& body);
     /// Создание макета объекта из дерева: диалог, запись описателя, пустое тело
     /// MXL и открытие редактора (P6).
     void addObjectTemplateFromTree(int categoryIndex, int objectIndex);

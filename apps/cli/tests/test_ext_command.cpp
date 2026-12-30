@@ -74,6 +74,21 @@ void writeBytes(const fs::path& path, const std::vector<std::uint8_t>& bytes) {
                  static_cast<std::streamsize>(bytes.size()));
 }
 
+bool extractedContains(const fs::path& directory, std::string_view text) {
+    if (!fs::is_directory(directory)) {
+        return false;
+    }
+    for (const fs::directory_entry& entry : fs::recursive_directory_iterator(directory)) {
+        if (!entry.is_regular_file()) {
+            continue;
+        }
+        if (readText(entry.path()).find(text) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 fs::path v8toolPath() {
     if (const char* env = std::getenv("V8_CLI_V8TOOL"); env != nullptr && *env != '\0') {
         return fs::path(std::string(env));
@@ -1094,6 +1109,27 @@ V8_TEST(cli_ext_template_binary_data) {
         }
     }
     CHECK(found2);
+
+    // --file с пустым файлом очищает тело; set без --file его не трогает
+    // (std::nullopt в ExternalTemplateUpdate::body).
+    const fs::path emptyBody = dir.file("empty.bin");
+    writeBytes(emptyBody, {});
+    Run clear = runTool(dir, {"ext", "template", "set", epf, "Данные", "--file", utf8(emptyBody)});
+    CHECK_RUN_OK(clear);
+    const fs::path extractDir3 = dir.file("extract3");
+    Run extract3 = runTool(dir, {"cf", "extract", epf, utf8(extractDir3)});
+    CHECK_RUN_OK(extract3);
+    CHECK(!extractedContains(extractDir3, expected2));
+
+    Run restore = runTool(dir, {"ext", "template", "set", epf, "Данные", "--file", utf8(body2)});
+    CHECK_RUN_OK(restore);
+    Run setSynonym =
+        runTool(dir, {"ext", "template", "set", epf, "Данные", "--synonym", "Двоичные данные"});
+    CHECK_RUN_OK(setSynonym);
+    const fs::path extractDir4 = dir.file("extract4");
+    Run extract4 = runTool(dir, {"cf", "extract", epf, utf8(extractDir4)});
+    CHECK_RUN_OK(extract4);
+    CHECK(extractedContains(extractDir4, expected2));
 
     // Все семь типов из ExternalTemplateKind; без --file создаётся макет без тела.
     Run addHtml = runTool(dir, {"ext", "template", "add", epf, "Страница", "--type", "html"});

@@ -356,7 +356,7 @@ V8_TEST(external_processing_create_and_edit_roundtrip) {
     v8::metadata::cf::ExternalTemplateUpdate templateUpdate;
     templateUpdate.name = u"Текст";
     templateUpdate.synonym = u"Текстовый макет";
-    templateUpdate.body = {'n', 'e', 'w'};
+    templateUpdate.body = std::vector<std::uint8_t>{'n', 'e', 'w'};
     CHECK(v8::metadata::cf::updateExternalTemplate(path, templateUpdate, nullptr, &error));
 
     v8::metadata::cf::ExternalTabularAttributeUpdate columnUpdate;
@@ -2081,7 +2081,7 @@ V8_TEST(external_binary_template_roundtrip) {
     v8::metadata::cf::ExternalTemplateUpdate binaryUpdate;
     binaryUpdate.name = u"Двоичные";
     binaryUpdate.synonym = u"Двоичный макет";
-    binaryUpdate.body = {0xDE, 0xAD, 0xBE, 0xEF, 0x78};
+    binaryUpdate.body = std::vector<std::uint8_t>{0xDE, 0xAD, 0xBE, 0xEF, 0x78};
     v8::metadata::cf::ExternalTemplateInfo updatedTemplate;
     CHECK(v8::metadata::cf::updateExternalTemplate(path, binaryUpdate, &updatedTemplate, &error));
     CHECK(updatedTemplate.kind == v8::metadata::cf::ExternalTemplateKind::BinaryData);
@@ -2315,6 +2315,86 @@ V8_TEST(external_template_properties_update_roundtrip) {
     error.clear();
     CHECK(!v8::metadata::cf::updateExternalTemplate(path, absent, nullptr, &error));
     CHECK(error.find(u"не найден") != std::u16string::npos);
+
+    removeExternalTestFile(path);
+}
+
+V8_TEST(external_template_body_optional_clear_and_replace) {
+    using Kind = v8::metadata::cf::ExternalTemplateKind;
+    const std::filesystem::path path =
+        externalTestPath("v8_external_template_body_optional_test.epf");
+    std::u16string error;
+    CHECK(v8::metadata::cf::createExternalObject(path,
+                                                 v8::metadata::cf::ExternalKind::DataProcessor,
+                                                 u"Тело_Макета", u"", u"", nullptr, &error));
+
+    v8::metadata::cf::ExternalTemplateDraft draft;
+    draft.name = u"Текст";
+    draft.kind = Kind::TextDocument;
+    draft.body = {'a', 'b', 'c'};
+    v8::metadata::cf::ExternalTemplateInfo info;
+    CHECK(v8::metadata::cf::addExternalTemplate(path, draft, &info, &error));
+    const std::vector<std::uint8_t> original = {'a', 'b', 'c'};
+    CHECK(externalElementPayload(path, info.uuid + u".0") == original);
+
+    // std::nullopt (поле body не задано) — тело не трогается.
+    v8::metadata::cf::ExternalTemplateUpdate properties;
+    properties.name = u"Текст";
+    properties.synonym = u"Текстовый макет";
+    CHECK(v8::metadata::cf::updateExternalTemplate(path, properties, nullptr, &error));
+    CHECK(externalElementPayload(path, info.uuid + u".0") == original);
+
+    // Пустой вектор — осознанная очистка: элемент `<uuid>.0` удаляется.
+    v8::metadata::cf::ExternalTemplateUpdate clear;
+    clear.name = u"Текст";
+    clear.body = std::vector<std::uint8_t>{};
+    v8::metadata::cf::ExternalTemplateInfo cleared;
+    CHECK(v8::metadata::cf::updateExternalTemplate(path, clear, &cleared, &error));
+    CHECK(cleared.kind == Kind::TextDocument);
+    CHECK(externalElementPayload(path, info.uuid + u".0").empty());
+    {
+        const auto reader = v8::metadata::cf::Reader::open(path, &error);
+        CHECK(reader != nullptr);
+        if (reader != nullptr) {
+            CHECK(reader->hasElement(info.uuid));
+            CHECK(!reader->hasElement(info.uuid + u".0"));
+        }
+    }
+
+    // Описание макета и его тип при этом остаются на месте.
+    {
+        const std::optional<v8::metadata::cf::TextNode> descriptor =
+            externalElementNode(path, info.uuid);
+        CHECK(descriptor.has_value());
+        if (descriptor.has_value() && descriptor->isList() && descriptor->children.size() >= 2 &&
+            descriptor->children[1].isList() && descriptor->children[1].children.size() >= 2) {
+            CHECK_EQ(descriptor->children[1].children[1].toInteger(), std::int64_t{4});
+        } else {
+            CHECK(false);
+        }
+    }
+
+    // После очистки можно назначить новое тело; элемент создаётся заново.
+    const std::vector<std::uint8_t> replacement = {'n', 'e', 'w', '\0'};
+    v8::metadata::cf::ExternalTemplateUpdate replace;
+    replace.name = u"Текст";
+    replace.body = replacement;
+    CHECK(v8::metadata::cf::updateExternalTemplate(path, replace, nullptr, &error));
+    CHECK(externalElementPayload(path, info.uuid + u".0") == replacement);
+
+    v8::metadata::cf::ExternalTemplateDraft binaryDraft;
+    binaryDraft.name = u"Двоичные";
+    binaryDraft.kind = Kind::BinaryData;
+    binaryDraft.body = {0x00, 0xFF};
+    v8::metadata::cf::ExternalTemplateInfo binaryInfo;
+    CHECK(v8::metadata::cf::addExternalTemplate(path, binaryDraft, &binaryInfo, &error));
+    CHECK(!externalElementPayload(path, binaryInfo.uuid + u".0").empty());
+
+    v8::metadata::cf::ExternalTemplateUpdate clearBinary;
+    clearBinary.name = u"Двоичные";
+    clearBinary.body = std::vector<std::uint8_t>{};
+    CHECK(v8::metadata::cf::updateExternalTemplate(path, clearBinary, nullptr, &error));
+    CHECK(externalElementPayload(path, binaryInfo.uuid + u".0").empty());
 
     removeExternalTestFile(path);
 }

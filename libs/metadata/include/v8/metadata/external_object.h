@@ -499,8 +499,10 @@ struct ExternalTemplateUpdate {
     std::optional<std::u16string> newName;
     std::optional<std::u16string> synonym;
     std::optional<std::u16string> comment;
-    /// Replace the body when non-empty; an empty vector leaves it unchanged.
-    std::vector<std::uint8_t> body;
+    /// Replace the body when set: a non-empty vector replaces the `<uuid>.0`
+    /// element, an empty vector clears the body (removes the element).
+    /// `std::nullopt` leaves the body unchanged.
+    std::optional<std::vector<std::uint8_t>> body;
 };
 
 bool addExternalTemplate(const std::filesystem::path& path, const ExternalTemplateDraft& draft,

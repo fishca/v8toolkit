@@ -210,6 +210,10 @@ public:
     bool readElementPayload(std::u16string_view elementName,
                             std::vector<std::uint8_t>* payload,
                             std::u16string* error = nullptr) const;
+    /// Whether the source has the element.  A template without a body has no
+    /// `<uuid>.0` element; callers that treat an empty template body as a
+    /// normal state can check this without mistaking it for a corrupt payload.
+    bool hasElement(std::u16string_view elementName) const;
     bool readPayloadText(std::span<const std::uint8_t> payload, std::u16string* text,
                          std::u16string* error = nullptr) const;
     bool readObjectText(const Object& object, std::u16string* text,

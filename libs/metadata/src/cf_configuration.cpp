@@ -850,6 +850,10 @@ bool Reader::readElementPayload(std::u16string_view elementName,
     return source_->read(elementName, payload, error);
 }
 
+bool Reader::hasElement(std::u16string_view elementName) const {
+    return source_ != nullptr && source_->exists(elementName);
+}
+
 bool Reader::readPayloadText(std::span<const std::uint8_t> payload, std::u16string* text,
                              std::u16string* error) const {
     if (text != nullptr) {

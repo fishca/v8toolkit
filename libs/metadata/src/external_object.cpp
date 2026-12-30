@@ -3684,7 +3684,7 @@ bool updateExternalTemplate(const std::filesystem::path& path, const ExternalTem
                             ExternalTemplateInfo* result, std::u16string* error) {
     const std::u16string oldName = v8::base::trim(update.name);
     if (oldName.empty() || (!update.newName.has_value() && !update.synonym.has_value() &&
-                            !update.comment.has_value() && update.body.empty())) {
+                            !update.comment.has_value() && !update.body.has_value())) {
         setError(error, u"Не указано, что менять у макета");
         return false;
     }
@@ -3730,16 +3730,28 @@ bool updateExternalTemplate(const std::filesystem::path& path, const ExternalTem
         descriptor->children[4] = stringNode(*update.comment);
     }
     element->payload = textBytes(serializeText1C(node));
-    if (!update.body.empty()) {
-        std::vector<std::uint8_t> stored = update.body;
-        if (templateKind == ExternalTemplateKind::BinaryData) {
-            stored = textBytes(externalBinaryTemplateText(update.body));
-        }
-        Element* body = findElement(document.elements, *uuid + u".0");
-        if (body != nullptr) {
-            body->payload = std::move(stored);
+    if (update.body.has_value()) {
+        const std::u16string bodyName = *uuid + u".0";
+        if (update.body->empty()) {
+            // Макет без тела хранится без элемента `<uuid>.0` — так же, как
+            // его создаёт addExternalTemplate с пустым body.
+            document.elements.erase(std::remove_if(document.elements.begin(),
+                                                   document.elements.end(),
+                                                   [&](const Element& element) {
+                                                       return sameText(element.name, bodyName);
+                                                   }),
+                                    document.elements.end());
         } else {
-            document.elements.push_back(Element{*uuid + u".0", std::move(stored)});
+            std::vector<std::uint8_t> stored = *update.body;
+            if (templateKind == ExternalTemplateKind::BinaryData) {
+                stored = textBytes(externalBinaryTemplateText(*update.body));
+            }
+            Element* body = findElement(document.elements, bodyName);
+            if (body != nullptr) {
+                body->payload = std::move(stored);
+            } else {
+                document.elements.push_back(Element{bodyName, std::move(stored)});
+            }
         }
     }
     if (!saveDocument(document, error)) {

@@ -16133,9 +16133,11 @@ int runExternal(const std::vector<std::string>& args) {
         update.newName = newName;
         update.synonym = synonym;
         update.comment = comment;
-        update.body = std::move(body);
+        if (haveBody) {
+            update.body = std::move(body);
+        }
         if (!update.newName.has_value() && !update.synonym.has_value() &&
-            !update.comment.has_value() && update.body.empty() && !haveBody) {
+            !update.comment.has_value() && !update.body.has_value()) {
             printError(u"Не указано, что менять у макета");
             return 2;
         }

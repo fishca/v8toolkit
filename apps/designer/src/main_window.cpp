@@ -13,50 +13,51 @@
 #include <QActionGroup>
 #include <QCloseEvent>
 #include <QCoreApplication>
+#include <QDir>
+#include <QDockWidget>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QTextDocument>
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontMetricsF>
 #include <QGuiApplication>
+#include <QHBoxLayout>
 #include <QHash>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
+#include <QMdiSubWindow>
 #include <QMenu>
 #include <QMenuBar>
-#include <QMdiSubWindow>
 #include <QMessageBox>
+#include <QPersistentModelIndex>
 #include <QPlainTextEdit>
-#include <QTemporaryDir>
-#include <QDir>
-#include <QDockWidget>
-#include <QVersionNumber>
 #include <QProcess>
-#include <QSettings>
 #include <QPushButton>
 #include <QSet>
+#include <QSettings>
 #include <QSize>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStatusBar>
-#include <QStyle>
 #include <QStringList>
+#include <QStyle>
 #include <QStyledItemDelegate>
 #include <QTabBar>
-#include <QPersistentModelIndex>
-#include <QTimer>
 #include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QTemporaryDir>
+#include <QTextDocument>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
+#include <QVersionNumber>
 
 #include "bsl_editor.h"
 #include "bsl_highlighter.h"
@@ -7579,10 +7580,17 @@ void MainWindow::openCfEntry(QTreeWidgetItem* item) {
     std::vector<std::uint8_t> payload;
     std::u16string error;
     if (!cfReader_->readElementPayload(elementName, &payload, &error)) {
-        showContentMessage(toQString(elementName), title,
-                           QStringLiteral("Не удалось прочитать элемент %1:\n%2")
-                               .arg(toQString(elementName), toQString(error)));
-        return;
+        // У внешнего макета без тела элемента `<uuid>.0` нет — это штатное
+        // пустое состояние, а не ошибка чтения.  Остальные случаи показываем.
+        const bool emptyExternalTemplate =
+            section.kind == v8::metadata::cf::SectionKind::Templates &&
+            isExternalConfiguration(configuration) && !cfReader_->hasElement(elementName);
+        if (!emptyExternalTemplate) {
+            showContentMessage(toQString(elementName), title,
+                               QStringLiteral("Не удалось прочитать элемент %1:\n%2")
+                                   .arg(toQString(elementName), toQString(error)));
+            return;
+        }
     }
 
     const QString key = toQString(elementName);
@@ -8108,7 +8116,12 @@ bool MainWindow::openContentByName(const QString& objectQuery, const QString& en
     std::vector<std::uint8_t> payload;
     std::u16string error;
     if (!cfReader_->readElementPayload(elementName, &payload, &error)) {
-        return false;
+        const bool emptyExternalTemplate = kind == v8::metadata::cf::SectionKind::Templates &&
+                                           isExternalConfiguration(cfReader_->configuration()) &&
+                                           !cfReader_->hasElement(elementName);
+        if (!emptyExternalTemplate) {
+            return false;
+        }
     }
     const QString title = toQString(entry->displayName());
     const QString key = toQString(elementName);
@@ -11528,7 +11541,10 @@ void MainWindow::openTemplateTab(const QString& title, const QString& elementNam
         return;
     }
 
-    if (payload.empty()) {
+    // У внешнего макета пустое тело — нормальное состояние (например,
+    // созданного без тела): показываем страницу, откуда тело можно задать,
+    // а не тупиковое сообщение.
+    if (payload.empty() && !ref.external) {
         showContentMessage(
             elementName, title + QStringLiteral(" — пусто"),
             QStringLiteral("Элемент %1 пуст: данных макета в файле нет.").arg(elementName));
@@ -11557,10 +11573,18 @@ void MainWindow::openTemplateTab(const QString& title, const QString& elementNam
     // редактором двоичных данных.  Показываем размер и начало данных.
     auto* page = new QWidget(tabs_);
     auto* layout = new QVBoxLayout(page);
-    auto* hint = v8::shell::label(
-        QStringLiteral("Двоичные данные макета: %1 байт. Табличный документ MXL не найден.")
-            .arg(static_cast<qulonglong>(payload.size())),
-        v8::shell::LabelRole::Hint, page);
+    const QString bodySize = QString::number(static_cast<qulonglong>(payload.size()));
+    const QString hintText =
+        ref.external ? (payload.empty()
+                            ? QStringLiteral("Тело внешнего макета не задано (0 байт). "
+                                             "Замените его из файла.")
+                            : QStringLiteral("Тело внешнего макета: %1 байт. Замените его из файла "
+                                             "или очистите.")
+                                  .arg(bodySize))
+                     : QStringLiteral("Двоичные данные макета: %1 байт. "
+                                      "Табличный документ MXL не найден.")
+                           .arg(bodySize);
+    auto* hint = v8::shell::label(hintText, v8::shell::LabelRole::Hint, page);
     hint->setWordWrap(true);
     hint->setObjectName(QStringLiteral("contentHint"));
     hint->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -11573,7 +11597,99 @@ void MainWindow::openTemplateTab(const QString& title, const QString& elementNam
     edit->setPlainText(hexPreview(payload, 4096));
     layout->addWidget(hint);
     layout->addWidget(edit, 1);
+    if (ref.external) {
+        auto* actions = new QHBoxLayout();
+        auto* replace = new QPushButton(QStringLiteral("Заменить тело из файла…"), page);
+        replace->setObjectName(QStringLiteral("externalTemplateReplaceBodyButton"));
+        auto* clear = new QPushButton(QStringLiteral("Очистить тело"), page);
+        clear->setObjectName(QStringLiteral("externalTemplateClearBodyButton"));
+        clear->setEnabled(!payload.empty());
+        actions->addWidget(replace);
+        actions->addWidget(clear);
+        actions->addStretch(1);
+        layout->addLayout(actions);
+
+        const QString templateKey = elementName;
+        const BaseTemplateRef templateRef = ref;
+        connect(replace, &QPushButton::clicked, this, [this, templateKey, templateRef] {
+            const QString bodyPath = QFileDialog::getOpenFileName(
+                this, QStringLiteral("Заменить тело макета"), QFileInfo(cfPath_).absolutePath(),
+                QStringLiteral("Все файлы (*)"));
+            if (bodyPath.isEmpty()) {
+                return;
+            }
+            QFile bodyFile(bodyPath);
+            if (!bodyFile.open(QIODevice::ReadOnly)) {
+                QMessageBox::warning(
+                    this, QStringLiteral("Тело макета"),
+                    QStringLiteral("Не удалось открыть файл тела макета:\n%1").arg(bodyPath));
+                return;
+            }
+            const QByteArray bytes = bodyFile.readAll();
+            const std::vector<std::uint8_t> body(bytes.begin(), bytes.end());
+            replaceExternalTemplateBody(templateKey, templateRef, body);
+        });
+        connect(clear, &QPushButton::clicked, this, [this, templateKey, templateRef] {
+            if (QMessageBox::question(
+                    this, QStringLiteral("Очистить тело макета"),
+                    QStringLiteral("Удалить тело макета из файла? Описание макета и его тип "
+                                   "сохранятся.")) != QMessageBox::Yes) {
+                return;
+            }
+            replaceExternalTemplateBody(templateKey, templateRef, std::vector<std::uint8_t>{});
+        });
+    }
     addContentTab(elementName, title, page);
+}
+
+bool MainWindow::replaceExternalTemplateBody(const QString& elementName, const BaseTemplateRef& ref,
+                                             const std::vector<std::uint8_t>& body) {
+    if (cfReader_ == nullptr || !ref.external || ref.name.empty()) {
+        return false;
+    }
+    // Вкладка могла быть открыта до переименования макета (A3).  Имя ищем в
+    // описателе по тем же GUID-ам, а не берём из захваченного BaseTemplateRef.
+    std::u16string currentName = ref.name;
+    std::u16string payloadGuid = elementName.toStdU16String();
+    if (payloadGuid.size() > 2 && payloadGuid.ends_with(u".0")) {
+        payloadGuid.resize(payloadGuid.size() - 2);
+        std::u16string nameFromDescriptor;
+        if (cfReader_->readReferenceName(payloadGuid, &nameFromDescriptor, nullptr, nullptr) &&
+            !nameFromDescriptor.empty() && nameFromDescriptor != payloadGuid) {
+            currentName = nameFromDescriptor;
+        }
+    }
+
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    v8::metadata::cf::ExternalTemplateUpdate update;
+    update.name = currentName;
+    update.body = body;
+    std::u16string failure;
+    const bool written = v8::metadata::cf::updateExternalTemplate(path, update, nullptr, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        QMessageBox::warning(this, QStringLiteral("Макет не записан"), toQString(failure));
+        return false;
+    }
+
+    if (QWidget* old = contentTabs_.take(elementName)) {
+        const int index = tabs_->indexOf(old);
+        if (index >= 0) {
+            tabs_->removeTab(index);
+        }
+        old->deleteLater();
+    }
+    BaseTemplateRef currentRef = ref;
+    currentRef.name = currentName;
+    appendOutput(body.empty()
+                     ? QStringLiteral("Тело макета «%1» очищено.").arg(toQString(currentName))
+                     : QStringLiteral("Тело макета «%1» заменено: %2 байт.")
+                           .arg(toQString(currentName))
+                           .arg(static_cast<qulonglong>(body.size())));
+    openTemplateTab(toQString(currentName), elementName, body, currentRef);
+    return true;
 }
 
 bool MainWindow::saveBaseTemplate(v8::mxledit::MxlEditor* editor, bool interactive) {
