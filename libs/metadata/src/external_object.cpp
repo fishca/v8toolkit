@@ -770,6 +770,8 @@ ExternalTabularSectionInfo tabularSectionInfo(TextNode& item) {
     return info;
 }
 
+TextNode* typeInfoNode(TextNode& wrapper);
+
 void fillObjectInfo(Document& document, TextNode& wrapper, ExternalObjectInfo* result) {
     if (result == nullptr) {
         return;
@@ -778,6 +780,13 @@ void fillObjectInfo(Document& document, TextNode& wrapper, ExternalObjectInfo* r
     result->kind = document.kind;
     result->rootUuid = document.rootUuid;
     result->objectUuid = document.objectUuid;
+    TextNode* typeInfo = typeInfoNode(wrapper);
+    if (typeInfo != nullptr && typeInfo->children.size() > 4) {
+        const std::u16string defaultUuid = typeInfo->children[4].scalar();
+        if (!defaultUuid.empty() && !sameText(defaultUuid, kZeroGuid)) {
+            result->defaultFormUuid = defaultUuid;
+        }
+    }
     TextNode* descriptor = findDescriptor(wrapper, document.objectUuid);
     if (descriptor != nullptr) {
         result->name = descriptor->children[2].scalar();
@@ -1704,6 +1713,67 @@ bool addExternalForm(const std::filesystem::path& path, const ExternalFormDraft&
         *result = std::move(info);
     }
     return true;
+}
+
+bool readExternalForms(const std::filesystem::path& path,
+                       std::vector<ExternalFormInfo>* result, std::u16string* error) {
+    if (result != nullptr) {
+        result->clear();
+    }
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    TextNode* collection = findCollection(document.wrapper, formCollectionGuid(document.kind));
+    if (collection == nullptr) {
+        setError(error, u"В описателе нет коллекции форм");
+        return false;
+    }
+    for (std::size_t i = 2; i < collection->children.size(); ++i) {
+        const std::u16string uuid = collection->children[i].scalar();
+        const Element* element = findElement(document.elements, uuid);
+        if (element == nullptr) {
+            continue;
+        }
+        TextNode node;
+        if (!formDescriptorFromElement(*element, uuid, &node, nullptr)) {
+            continue;
+        }
+        TextNode* descriptor = findDescriptor(node, uuid);
+        if (descriptor == nullptr) {
+            continue;
+        }
+        ExternalFormInfo info;
+        info.uuid = uuid;
+        info.name = descriptor->children[2].scalar();
+        info.synonym = synonymText(descriptor->children[3]);
+        info.comment = descriptor->children[4].scalar();
+        if (result != nullptr) {
+            result->push_back(std::move(info));
+        }
+    }
+    return true;
+}
+
+bool setExternalFormDefault(const std::filesystem::path& path, std::u16string_view form,
+                            std::u16string* error) {
+    const std::u16string name = v8::base::trim(form);
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    const std::optional<std::u16string> uuid = formUuidByName(document, name, error);
+    if (!uuid.has_value()) {
+        setError(error, u"Форма «" + name + u"» не найдена");
+        return false;
+    }
+    TextNode* typeInfo = typeInfoNode(document.wrapper);
+    if (typeInfo == nullptr || typeInfo->children.size() < 5) {
+        setError(error, u"В описателе внешнего объекта нет поля основной формы");
+        return false;
+    }
+    typeInfo->children[4] = tokenNode(*uuid);
+    return saveDocument(document, error);
 }
 
 bool updateExternalForm(const std::filesystem::path& path, const ExternalFormUpdate& update,

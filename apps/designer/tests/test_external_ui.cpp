@@ -21,6 +21,7 @@
 #include <functional>
 
 #include "catalog_attribute_dialog.h"
+#include "external_form_tree.h"
 #include "external_object_dialog.h"
 #include "form_command_dialog.h"
 #include "form_view.h"
@@ -610,4 +611,29 @@ V8_TEST(external_form_field_group_menu) {
 
     CHECK_EQ(toGroupCalls, 1);
     view.close();
+}
+
+V8_TEST(external_form_default_tree_marker_and_menu) {
+    QTreeWidget tree;
+    auto* row = new QTreeWidgetItem(&tree);
+    row->setText(0, externalFormTreeLabel(QStringLiteral("Форма1"), true));
+    CHECK_EQ(row->text(0), QStringLiteral("Форма1 (основная)"));
+    row->setText(0, externalFormTreeLabel(QStringLiteral("Форма2"), false));
+    CHECK_EQ(row->text(0), QStringLiteral("Форма2"));
+
+    bool triggered = false;
+    QMenu menu;
+    QAction* action =
+        addExternalFormDefaultAction(&menu, false, [&triggered] { triggered = true; });
+    CHECK(action != nullptr);
+    CHECK(action->isEnabled());
+    CHECK_EQ(action->text(), QStringLiteral("Назначить основной"));
+    action->trigger();
+    CHECK(triggered);
+
+    QMenu defaultMenu;
+    QAction* disabled = addExternalFormDefaultAction(&defaultMenu, true, [] {});
+    CHECK(disabled != nullptr);
+    CHECK(!disabled->isEnabled());
+    CHECK_EQ(disabled->toolTip(), QStringLiteral("Форма уже основная"));
 }

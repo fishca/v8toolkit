@@ -423,6 +423,7 @@ void printUsage() {
     printLine(u"                                                тип и --ref-guid — как у attr");
     printLine(u"  v8tool ext form add|set|remove <файл> <имя>  управляемые формы "
               u"(--synonym, --comment)");
+    printLine(u"  v8tool ext form set-default <файл> <форма>  назначить основную форму");
     printLine(u"  v8tool ext form-attr add|set|remove|list <файл> <форма> [<имя>]");
     printLine(u"                                                реквизиты управляемой формы "
               u"(--type, --length, --digits,");
@@ -13692,7 +13693,8 @@ void printExternalFormAttribute(const v8::metadata::cf::ExternalFormAttributeInf
     printLine(line);
 }
 
-void printExternalInfo(const v8::metadata::cf::ExternalObjectInfo& info) {
+void printExternalInfo(const v8::metadata::cf::ExternalObjectInfo& info,
+                       const std::vector<v8::metadata::cf::ExternalFormInfo>& forms) {
     printLine(u"Внешний объект: " + std::u16string(v8::metadata::cf::externalKindTitle(info.kind)));
     printLine(u"Имя:        " + info.name);
     if (!info.synonym.empty()) {
@@ -13719,6 +13721,30 @@ void printExternalInfo(const v8::metadata::cf::ExternalObjectInfo& info) {
         printLine(line);
         for (const v8::metadata::cf::ExternalAttributeInfo& attribute : section.attributes) {
             printExternalAttribute(attribute, u"    ");
+        }
+    }
+    printLine(u"Формы:      " + u16Number(static_cast<std::uint64_t>(forms.size())));
+    for (const v8::metadata::cf::ExternalFormInfo& form : forms) {
+        std::u16string line = u"  " + form.name + u" [" + form.uuid + u"]";
+        if (!info.defaultFormUuid.empty() &&
+            v8::base::equalsIgnoreCase(form.uuid, info.defaultFormUuid)) {
+            line += u" (основная)";
+        }
+        printLine(line);
+    }
+    if (info.defaultFormUuid.empty()) {
+        printLine(u"Основная форма: не назначена");
+    } else {
+        bool found = false;
+        for (const v8::metadata::cf::ExternalFormInfo& form : forms) {
+            if (v8::base::equalsIgnoreCase(form.uuid, info.defaultFormUuid)) {
+                printLine(u"Основная форма: " + form.name);
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            printLine(u"Основная форма: " + info.defaultFormUuid + u" (форма не найдена)");
         }
     }
 }
@@ -15311,7 +15337,13 @@ int runExternal(const std::vector<std::string>& args) {
             printError(error);
             return 1;
         }
-        printExternalInfo(info);
+        std::vector<v8::metadata::cf::ExternalFormInfo> forms;
+        if (!v8::metadata::cf::readExternalForms(
+                std::filesystem::path(v8::base::fromUtf8(args[3])), &forms, &error)) {
+            printError(error);
+            return 1;
+        }
+        printExternalInfo(info, forms);
         return 0;
     }
     if (action == "new") {
@@ -15701,7 +15733,8 @@ int runExternal(const std::vector<std::string>& args) {
                            u"[--action обработчик] [--no-handlers]");
                 return 2;
             }
-            printError(u"Использование: v8tool ext form add|set|remove <файл> <имя> …");
+            printError(u"Использование: v8tool ext form add|set|remove|set-default "
+                       u"<файл> <имя> …");
             return 2;
         }
         const std::string& operation = args[3];
@@ -15724,6 +15757,18 @@ int runExternal(const std::vector<std::string>& args) {
         const std::filesystem::path path(v8::base::fromUtf8(args[4]));
         const std::u16string name = v8::base::fromUtf8(args[5]);
         std::u16string error;
+        if (operation == "set-default") {
+            if (args.size() != 6) {
+                printError(u"Использование: v8tool ext form set-default <файл> <форма>");
+                return 2;
+            }
+            if (!v8::metadata::cf::setExternalFormDefault(path, name, &error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"Основная форма: " + name);
+            return 0;
+        }
         if (operation == "remove") {
             if (args.size() != 6) {
                 printError(u"Использование: v8tool ext form remove <файл> <имя>");

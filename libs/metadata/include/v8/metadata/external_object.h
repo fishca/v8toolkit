@@ -261,6 +261,7 @@ struct ExternalObjectInfo {
     ExternalKind kind = ExternalKind::DataProcessor;
     std::u16string rootUuid;   ///< wrapper descriptor named by `root`
     std::u16string objectUuid; ///< contained object; names its module
+    std::u16string defaultFormUuid; ///< empty when the object has no default form
     std::u16string name;
     std::u16string synonym;
     std::u16string comment;
@@ -331,6 +332,13 @@ bool removeExternalTabularAttribute(const std::filesystem::path& path, std::u16s
 /// of the external object; an existing default form is left as is.
 bool addExternalForm(const std::filesystem::path& path, const ExternalFormDraft& draft,
                      ExternalFormInfo* result = nullptr, std::u16string* error = nullptr);
+/// Reads the managed forms in collection order.
+bool readExternalForms(const std::filesystem::path& path,
+                       std::vector<ExternalFormInfo>* result,
+                       std::u16string* error = nullptr);
+/// Makes an existing managed form the default form of the external object.
+bool setExternalFormDefault(const std::filesystem::path& path, std::u16string_view form,
+                            std::u16string* error = nullptr);
 bool updateExternalForm(const std::filesystem::path& path, const ExternalFormUpdate& update,
                         ExternalFormInfo* result = nullptr, std::u16string* error = nullptr);
 bool removeExternalForm(const std::filesystem::path& path, std::u16string_view name,

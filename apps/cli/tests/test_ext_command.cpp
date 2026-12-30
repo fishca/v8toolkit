@@ -1024,6 +1024,46 @@ V8_TEST(cli_ext_form_command_add) {
     CHECK(list.has("Своя"));
 }
 
+V8_TEST(cli_ext_form_default) {
+    TempDir dir;
+    const std::string epf = utf8(dir.file("form-default.epf"));
+    expectOk(dir, {"ext", "new", epf, "Проба"}, "ext new");
+    expectOk(dir, {"ext", "form", "add", epf, "Форма1"}, "ext form add");
+    expectOk(dir, {"ext", "form", "add", epf, "Форма2"}, "ext form add");
+
+    Run info = runTool(dir, {"ext", "info", epf});
+    CHECK_RUN_OK(info);
+    CHECK(info.has("Основная форма: Форма1"));
+    CHECK(info.has("Формы:      2"));
+
+    Run setDefault = runTool(dir, {"ext", "form", "set-default", epf, "Форма2"});
+    CHECK_RUN_OK(setDefault);
+    CHECK(setDefault.has("Основная форма: Форма2"));
+    info = runTool(dir, {"ext", "info", epf});
+    CHECK_RUN_OK(info);
+    CHECK(info.has("Основная форма: Форма2"));
+    CHECK(info.has("Форма2 ["));
+
+    Run missing = runTool(dir, {"ext", "form", "set-default", epf, "НетТакой"});
+    CHECK_EQ(missing.exitCode, 1);
+    CHECK(missing.has("не найдена"));
+    info = runTool(dir, {"ext", "info", epf});
+    CHECK_RUN_OK(info);
+    CHECK(info.has("Основная форма: Форма2"));
+
+    Run removed = runTool(dir, {"ext", "form", "remove", epf, "Форма2"});
+    CHECK_RUN_OK(removed);
+    info = runTool(dir, {"ext", "info", epf});
+    CHECK_RUN_OK(info);
+    CHECK(info.has("Основная форма: не назначена"));
+    CHECK(info.has("Формы:      1"));
+
+    Run missingArgs = runTool(dir, {"ext", "form", "set-default", epf});
+    CHECK_EQ(missingArgs.exitCode, 2);
+    Run extraArgs = runTool(dir, {"ext", "form", "set-default", epf, "Форма1", "лишнее"});
+    CHECK_EQ(extraArgs.exitCode, 2);
+}
+
 V8_TEST(cli_ext_form_decoration_and_pages) {
     TempDir dir;
     const std::string epf = utf8(dir.file("pages.epf"));
@@ -1276,6 +1316,7 @@ V8_TEST(cli_ext_help_lists_full_editor) {
     CHECK(help.has("ext form set-item"));
     CHECK(help.has("ext form set-group"));
     CHECK(help.has("ext form command list|add|set|remove"));
+    CHECK(help.has("ext form set-default"));
     CHECK(help.has("ext form-module get|set"));
     CHECK(help.has("ext form-attr add|set|remove|list"));
     CHECK(help.has("ext template add|set|remove|get"));

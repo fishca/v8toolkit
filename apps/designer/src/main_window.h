@@ -234,6 +234,8 @@ public:
     bool removeExternalTabularAttribute(int categoryIndex, int objectIndex, int entryIndex,
                                         int childIndex, bool interactive);
     bool editExternalForm(int categoryIndex, int objectIndex, int entryIndex, bool interactive);
+    bool setExternalFormDefault(int categoryIndex, int objectIndex, int entryIndex,
+                                bool interactive);
     bool removeExternalForm(int categoryIndex, int objectIndex, int entryIndex,
                             bool interactive);
     /// Свойства существующего макета внешнего объекта: имя, синоним и

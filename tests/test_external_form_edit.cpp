@@ -2262,6 +2262,91 @@ V8_TEST(external_form_command_add_roundtrip) {
     removeExternalFormTestFile(path);
 }
 
+V8_TEST(external_form_default_roundtrip) {
+    const std::filesystem::path path =
+        externalFormTestPath("v8_external_form_default_test.epf");
+    std::u16string error;
+    CHECK(v8::metadata::cf::createExternalObject(
+        path, v8::metadata::cf::ExternalKind::DataProcessor, u"ОсновнаяФорма", u"", u"",
+        nullptr, &error));
+
+    v8::metadata::cf::ExternalObjectInfo info;
+    CHECK(v8::metadata::cf::readExternalObject(path, &info, &error));
+    CHECK(info.defaultFormUuid.empty());
+
+    v8::metadata::cf::ExternalFormDraft firstDraft;
+    firstDraft.name = u"Первая";
+    firstDraft.synonym = u"Первая форма";
+    v8::metadata::cf::ExternalFormInfo first;
+    CHECK(v8::metadata::cf::addExternalForm(path, firstDraft, &first, &error));
+    CHECK(!first.uuid.empty());
+    CHECK(v8::metadata::cf::readExternalObject(path, &info, &error));
+    CHECK_EQ(info.defaultFormUuid, first.uuid);
+
+    v8::metadata::cf::ExternalFormDraft secondDraft;
+    secondDraft.name = u"Вторая";
+    secondDraft.synonym = u"Вторая форма";
+    secondDraft.comment = u"Не основная по умолчанию";
+    v8::metadata::cf::ExternalFormInfo second;
+    CHECK(v8::metadata::cf::addExternalForm(path, secondDraft, &second, &error));
+    CHECK(v8::metadata::cf::readExternalObject(path, &info, &error));
+    CHECK_EQ(info.defaultFormUuid, first.uuid);
+
+    std::vector<v8::metadata::cf::ExternalFormInfo> forms;
+    CHECK(v8::metadata::cf::readExternalForms(path, &forms, &error));
+    CHECK_EQ(forms.size(), std::size_t{2});
+    if (forms.size() == 2) {
+        CHECK_EQ(forms[0].uuid, first.uuid);
+        CHECK_EQ(forms[0].name, u"Первая");
+        CHECK_EQ(forms[0].synonym, u"Первая форма");
+        CHECK_EQ(forms[1].uuid, second.uuid);
+        CHECK_EQ(forms[1].name, u"Вторая");
+        CHECK_EQ(forms[1].comment, u"Не основная по умолчанию");
+    }
+
+    CHECK(v8::metadata::cf::setExternalFormDefault(path, u"Вторая", &error));
+    CHECK(v8::metadata::cf::readExternalObject(path, &info, &error));
+    CHECK_EQ(info.defaultFormUuid, second.uuid);
+
+    // A rename keeps the UUID the object points to, and an unknown form must
+    // not disturb the current default.
+    v8::metadata::cf::ExternalFormUpdate rename;
+    rename.name = u"Вторая";
+    rename.newName = u"ВтораяПереименованная";
+    CHECK(v8::metadata::cf::updateExternalForm(path, rename, nullptr, &error));
+    CHECK(v8::metadata::cf::readExternalObject(path, &info, &error));
+    CHECK_EQ(info.defaultFormUuid, second.uuid);
+    error.clear();
+    CHECK(!v8::metadata::cf::setExternalFormDefault(path, u"НетТакой", &error));
+    CHECK(error.find(u"не найдена") != std::u16string::npos);
+    CHECK(v8::metadata::cf::readExternalObject(path, &info, &error));
+    CHECK_EQ(info.defaultFormUuid, second.uuid);
+    error.clear();
+    CHECK(!v8::metadata::cf::setExternalFormDefault(path, u"", &error));
+    CHECK(error.find(u"не найдена") != std::u16string::npos);
+
+    // Removing the default form clears the pointer but leaves the other form
+    // in place; the writer does not choose a replacement automatically.
+    CHECK(v8::metadata::cf::removeExternalForm(path, u"ВтораяПереименованная", &error));
+    CHECK(v8::metadata::cf::readExternalObject(path, &info, &error));
+    CHECK(info.defaultFormUuid.empty());
+    CHECK(v8::metadata::cf::readExternalForms(path, &forms, &error));
+    CHECK_EQ(forms.size(), std::size_t{1});
+    if (forms.size() == 1) {
+        CHECK_EQ(forms[0].uuid, first.uuid);
+        CHECK_EQ(forms[0].name, u"Первая");
+    }
+
+    CHECK(v8::metadata::cf::setExternalFormDefault(path, u"Первая", &error));
+    CHECK(v8::metadata::cf::removeExternalForm(path, u"Первая", &error));
+    CHECK(v8::metadata::cf::readExternalObject(path, &info, &error));
+    CHECK(info.defaultFormUuid.empty());
+    CHECK(v8::metadata::cf::readExternalForms(path, &forms, &error));
+    CHECK(forms.empty());
+
+    removeExternalFormTestFile(path);
+}
+
 // ---------------------------------------------------------------------------
 // The same editing API on an external report (.erf) and its form; the report
 // collections and form ownership must not change the payload rules.

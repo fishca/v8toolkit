@@ -73,6 +73,7 @@
 #include "object_dialog.h"
 #include "session_parameter_dialog.h"
 #include "catalog_edit.h"
+#include "external_form_tree.h"
 #include "external_object_dialog.h"
 #include "catalog_attribute_dialog.h"
 #include "catalog_edit_dialog.h"
@@ -1952,6 +1953,19 @@ bool isExternalConfiguration(const v8::metadata::cf::Configuration& configuratio
            configuration.kind == v8::metadata::cf::ConfigurationKind::ExternalReport;
 }
 
+std::u16string externalDefaultFormUuid(const QString& path) {
+    if (path.isEmpty()) {
+        return {};
+    }
+    v8::metadata::cf::ExternalObjectInfo info;
+    std::u16string error;
+    if (!v8::metadata::cf::readExternalObject(
+            std::filesystem::path(path.toStdU16String()), &info, &error)) {
+        return {};
+    }
+    return info.defaultFormUuid;
+}
+
 } // namespace
 
 bool MainWindow::newExternalObject(bool report) {
@@ -2480,11 +2494,20 @@ void MainWindow::loadCfSections(QTreeWidgetItem* item) {
         sectionFont.setBold(true);
         sectionItem->setFont(0, sectionFont);
 
+        const std::u16string defaultFormUuid =
+            section.kind == v8::metadata::cf::SectionKind::Forms &&
+                    isExternalConfiguration(configuration)
+                ? externalDefaultFormUuid(cfPath_)
+                : std::u16string();
         for (int entryIndex = 0; entryIndex < static_cast<int>(section.entries.size());
              ++entryIndex) {
             const v8::metadata::cf::Entry& entry = section.entries[entryIndex];
             auto* entryItem = new QTreeWidgetItem(sectionItem);
-            entryItem->setText(0, toQString(entry.displayName()));
+            const bool defaultForm =
+                !defaultFormUuid.empty() &&
+                v8::base::equalsIgnoreCase(entry.guid, defaultFormUuid);
+            entryItem->setText(0, externalFormTreeLabel(toQString(entry.displayName()),
+                                                        defaultForm));
             entryItem->setIcon(0, MetadataIcons::icon(cfSectionIconName(section.kind)));
             entryItem->setData(0, NodeKindRole, static_cast<int>(TreeNodeKind::Attribute));
             entryItem->setData(0, CategoryIndexRole, categoryIndex);
@@ -2505,6 +2528,9 @@ void MainWindow::loadCfSections(QTreeWidgetItem* item) {
             }
             if (!entry.comment.empty()) {
                 entryTip += QStringLiteral("\nКомментарий: ") + toQString(entry.comment);
+            }
+            if (defaultForm) {
+                entryTip += QStringLiteral("\nОсновная форма");
             }
             if (section.kind == v8::metadata::cf::SectionKind::Forms) {
                 entryTip += QStringLiteral("\nДвойной клик — открыть форму");
@@ -3204,6 +3230,16 @@ void MainWindow::showTreeContextMenu(const QPoint& position) {
                         [this, categoryIndex, objectIndex, formIndex] {
                             editExternalForm(categoryIndex, objectIndex, formIndex, true);
                         });
+                const std::u16string defaultFormUuid = externalDefaultFormUuid(cfPath_);
+                const bool defaultForm =
+                    !defaultFormUuid.empty() &&
+                    v8::base::equalsIgnoreCase(defaultFormUuid,
+                                               section.entries[formIndex].guid);
+                addExternalFormDefaultAction(
+                    &menu, defaultForm,
+                    [this, categoryIndex, objectIndex, formIndex] {
+                        setExternalFormDefault(categoryIndex, objectIndex, formIndex, true);
+                    });
                 QAction* removeForm =
                     menu.addAction(QStringLiteral("Удалить форму…"));
                 connect(removeForm, &QAction::triggered, this,
@@ -13935,6 +13971,46 @@ bool MainWindow::editExternalTemplate(int categoryIndex, int objectIndex, int en
     return true;
 }
 
+bool MainWindow::setExternalFormDefault(int categoryIndex, int objectIndex, int entryIndex,
+                                        bool interactive) {
+    if (cfReader_ == nullptr) {
+        return false;
+    }
+    v8::metadata::cf::Configuration& configuration = cfReader_->configuration();
+    if (!isExternalConfiguration(configuration) || categoryIndex < 0 ||
+        categoryIndex >= static_cast<int>(configuration.categories.size()) ||
+        objectIndex < 0 ||
+        objectIndex >= static_cast<int>(configuration.categories[categoryIndex].objects.size())) {
+        return false;
+    }
+    v8::metadata::cf::Object& object =
+        configuration.categories[categoryIndex].objects[objectIndex];
+    const v8::metadata::cf::Section* forms =
+        object.section(v8::metadata::cf::SectionKind::Forms);
+    if (forms == nullptr || entryIndex < 0 ||
+        entryIndex >= static_cast<int>(forms->entries.size())) {
+        return false;
+    }
+    const QString name = toQString(forms->entries[entryIndex].name);
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool written =
+        v8::metadata::cf::setExternalFormDefault(path, name.toStdU16String(), &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (interactive) {
+            QMessageBox::warning(this, QStringLiteral("Основная форма не назначена"),
+                                 toQString(failure));
+        }
+        return false;
+    }
+    appendOutput(QStringLiteral("Основная форма: %1").arg(name));
+    statusBar()->showMessage(QStringLiteral("Основная форма назначена"));
+    return true;
+}
+
 bool MainWindow::removeExternalForm(int categoryIndex, int objectIndex, int entryIndex,
                                     bool interactive) {
     if (cfReader_ == nullptr) {
@@ -13956,10 +14032,17 @@ bool MainWindow::removeExternalForm(int categoryIndex, int objectIndex, int entr
         return false;
     }
     const QString name = toQString(forms->entries[entryIndex].name);
+    const std::u16string defaultFormUuid = externalDefaultFormUuid(cfPath_);
+    const bool isDefaultForm =
+        !defaultFormUuid.empty() &&
+        v8::base::equalsIgnoreCase(defaultFormUuid, forms->entries[entryIndex].guid);
+    QString question = QStringLiteral("Удалить форму «%1» из внешнего объекта?").arg(name);
+    if (isDefaultForm) {
+        question += QStringLiteral(
+            "\n\nЭто основная форма. После удаления у внешнего объекта не будет основной формы.");
+    }
     if (interactive &&
-        QMessageBox::question(
-            this, QStringLiteral("Удалить форму"),
-            QStringLiteral("Удалить форму «%1» из внешнего объекта?").arg(name)) !=
+        QMessageBox::question(this, QStringLiteral("Удалить форму"), question) !=
             QMessageBox::Yes) {
         return false;
     }
