@@ -525,12 +525,18 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     hint_->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
     tabs_ = new QTabWidget(this);
+    tabs_->setObjectName(QStringLiteral("formMainTabs"));
+    // «Форма», «Модуль» и «XML» — нижняя полоса рабочего места, как в
+    // Nexo BSL и Конфигураторе 1С.  Реквизиты и команды больше не отбирают
+    // эту полосу: они живут в верхней половине экрана «Форма».
+    tabs_->setTabPosition(QTabWidget::South);
 
-    auto* formPage = new QWidget(tabs_);
-    auto* formLayout = new QVBoxLayout(formPage);
+    formPage_ = new QWidget(tabs_);
+    auto* formLayout = new QVBoxLayout(formPage_);
     formLayout->setContentsMargins(0, 0, 0, 0);
 
-    auto* splitter = new QSplitter(Qt::Horizontal, formPage);
+    auto* designSplitter = new QSplitter(Qt::Vertical, formPage_);
+    auto* splitter = new QSplitter(Qt::Horizontal, designSplitter);
 
     // Панель элементов по умолчанию живёт в доке оболочки: в MDI-окне формы
     // (а оно на 1280 px шириной ~570 px) боковая колонка оставляла макету
@@ -576,6 +582,12 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     elementsLayout->addWidget(structureFilter_);
     elementsLayout->addWidget(tree_, 1);
 
+    dataTabs_ = new QTabWidget(splitter);
+    dataTabs_->setObjectName(QStringLiteral("formDataTabs"));
+    dataTabs_->setTabPosition(QTabWidget::South);
+    dataTabs_->setDocumentMode(true);
+    dataTabs_->setMinimumHeight(160);
+
     objectInspector_ = sharedInspector;
     if (objectInspector_ == nullptr) {
         objectInspector_ = new ObjectInspector(leftPanel);
@@ -603,11 +615,12 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
         leftLayout->addWidget(leftTabs_, 1);
     }
 
-    previewPanel_ = new QWidget(splitter);
+    previewPanel_ = new QWidget(designSplitter);
     previewPanel_->setMinimumWidth(280);
     auto* previewPanelLayout = new QVBoxLayout(previewPanel_);
     previewPanelLayout->setContentsMargins(0, 0, 0, 0);
     previewArea_ = new QScrollArea(previewPanel_);
+    previewArea_->setObjectName(QStringLiteral("formPreviewArea"));
     previewArea_->setWidgetResizable(true);
     previewArea_->setFrameShape(QFrame::NoFrame);
     previewPanelLayout->addWidget(previewArea_);
@@ -616,17 +629,22 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     if (externalPanels) {
         // Панель уходит в левый док MainWindow; в окне формы — только макет.
         leftPanel->hide();
-        splitter->addWidget(previewPanel_);
+        splitter->addWidget(dataTabs_);
         splitter->setStretchFactor(0, 1);
     } else {
         splitter->addWidget(leftPanel);
-        splitter->addWidget(previewPanel_);
+        splitter->addWidget(dataTabs_);
         splitter->setStretchFactor(0, 0);
         splitter->setStretchFactor(1, 1);
-        splitter->setSizes({320, 960});
+        splitter->setSizes({320, 640});
     }
-    formLayout->addWidget(splitter);
-    tabs_->addTab(formPage, QStringLiteral("Форма"));
+    designSplitter->addWidget(splitter);
+    designSplitter->addWidget(previewPanel_);
+    designSplitter->setStretchFactor(0, 0);
+    designSplitter->setStretchFactor(1, 1);
+    designSplitter->setSizes({280, 480});
+    formLayout->addWidget(designSplitter);
+    tabs_->addTab(formPage_, QStringLiteral("Форма"));
 
     connect(tree_, &QTreeWidget::itemSelectionChanged, this, [this] {
         QTreeWidgetItem* node = tree_->currentItem();
@@ -683,7 +701,7 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
                 }
             });
 
-    auto* attributesPage = new QWidget(tabs_);
+    auto* attributesPage = new QWidget(dataTabs_);
     auto* attributesLayout = new QVBoxLayout(attributesPage);
     attributesLayout->setContentsMargins(0, 0, 0, 0);
     attributes_ = new QTableWidget(0, 3, attributesPage);
@@ -738,9 +756,9 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     });
     connect(attributes_, &QTableWidget::customContextMenuRequested, this,
             [this](const QPoint& position) { showAttributesMenu(position); });
-    tabs_->addTab(attributesPage, QStringLiteral("Реквизиты"));
+    dataTabs_->addTab(attributesPage, QStringLiteral("Реквизиты"));
 
-    auto* commandsPage = new QWidget(tabs_);
+    auto* commandsPage = new QWidget(dataTabs_);
     auto* commandsLayout = new QVBoxLayout(commandsPage);
     commandsLayout->setContentsMargins(0, 0, 0, 0);
     commands_ = new QTableWidget(0, 3, commandsPage);
@@ -781,12 +799,12 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
             addCommandHandler_();
         }
     });
-    tabs_->addTab(commandsPage, QStringLiteral("Команды"));
+    dataTabs_->addTab(commandsPage, QStringLiteral("Команды"));
 
-    auto* modulePage = new QWidget(tabs_);
-    auto* moduleLayout = new QVBoxLayout(modulePage);
+    modulePage_ = new QWidget(tabs_);
+    auto* moduleLayout = new QVBoxLayout(modulePage_);
     moduleLayout->setContentsMargins(0, 0, 0, 0);
-    module_ = new BslEditor(modulePage);
+    module_ = new BslEditor(modulePage_);
     module_->setObjectName(QStringLiteral("formModuleEditor"));
     QFont moduleFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     moduleFont.setPointSize(11);
@@ -797,11 +815,11 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
         QStringLiteral("Модуль внешней формы пишется в файл .epf/.erf: Ctrl+S или «Сохранить "
                        "модуль». Несохранённый текст модуля сохраняется перед правкой "
                        "элементов, реквизитов и команд."),
-        v8::shell::LabelRole::Hint, modulePage);
+        v8::shell::LabelRole::Hint, modulePage_);
     moduleHint_->setObjectName(QStringLiteral("formModuleHint"));
     moduleHint_->setWordWrap(true);
     moduleHint_->setVisible(false);
-    saveModuleButton_ = new QPushButton(QStringLiteral("Сохранить модуль"), modulePage);
+    saveModuleButton_ = new QPushButton(QStringLiteral("Сохранить модуль"), modulePage_);
     saveModuleButton_->setObjectName(QStringLiteral("saveFormModuleButton"));
     saveModuleButton_->setVisible(false);
     auto* moduleButtons = new QHBoxLayout();
@@ -809,10 +827,27 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     moduleButtons->addWidget(moduleHint_, 1);
     moduleLayout->addWidget(module_);
     moduleLayout->addLayout(moduleButtons);
-    tabs_->addTab(modulePage, QStringLiteral("Модуль"));
+    tabs_->addTab(modulePage_, QStringLiteral("Модуль"));
     connect(saveModuleButton_, &QPushButton::clicked, this, [this] { saveModuleEditor(); });
     connect(module_->document(), &QTextDocument::modificationChanged, this,
             [this](bool dirty) { updateModuleDirtyUi(dirty); });
+
+    xmlPage_ = new QWidget(tabs_);
+    auto* xmlLayout = new QVBoxLayout(xmlPage_);
+    xmlLayout->setContentsMargins(0, 0, 0, 0);
+    xmlHint_ = v8::shell::label(QString(), v8::shell::LabelRole::Hint, xmlPage_);
+    xmlHint_->setObjectName(QStringLiteral("formXmlHint"));
+    xmlHint_->setWordWrap(true);
+    xmlView_ = new QPlainTextEdit(xmlPage_);
+    xmlView_->setObjectName(QStringLiteral("formXmlView"));
+    xmlView_->setReadOnly(true);
+    xmlView_->setLineWrapMode(QPlainTextEdit::NoWrap);
+    QFont xmlFont = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    xmlFont.setPointSize(11);
+    xmlView_->setFont(xmlFont);
+    xmlLayout->addWidget(xmlHint_);
+    xmlLayout->addWidget(xmlView_, 1);
+    tabs_->addTab(xmlPage_, QStringLiteral("XML"));
 
     layout->addWidget(hint_);
     layout->addWidget(tabs_, 1);
@@ -901,10 +936,11 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
     fillAttributes();
     fillCommands();
     fillModule();
+    fillXml();
     updateInspector(nullptr);
 
-    tabs_->setTabText(1, QStringLiteral("Реквизиты (%1)").arg(attributes_->rowCount()));
-    tabs_->setTabText(2, QStringLiteral("Команды (%1)").arg(commands_->rowCount()));
+    dataTabs_->setTabText(0, QStringLiteral("Реквизиты (%1)").arg(form_.attributes.size()));
+    dataTabs_->setTabText(1, QStringLiteral("Команды (%1)").arg(form_.commands.size()));
 }
 
 void FormView::setObjectInfo(const v8::form::ObjectInfo& info) {
@@ -961,26 +997,38 @@ void FormView::selectFormPage(int index) {
 }
 
 void FormView::showFormTab() {
-    if (tabs_ != nullptr) {
-        tabs_->setCurrentIndex(0);
+    if (tabs_ != nullptr && formPage_ != nullptr) {
+        tabs_->setCurrentWidget(formPage_);
     }
 }
 
 void FormView::showAttributesTab() {
-    if (tabs_ != nullptr) {
-        tabs_->setCurrentIndex(1);
+    if (tabs_ != nullptr && formPage_ != nullptr) {
+        tabs_->setCurrentWidget(formPage_);
+        if (dataTabs_ != nullptr) {
+            dataTabs_->setCurrentIndex(0);
+        }
     }
 }
 
 void FormView::showCommandsTab() {
-    if (tabs_ != nullptr) {
-        tabs_->setCurrentIndex(2);
+    if (tabs_ != nullptr && formPage_ != nullptr) {
+        tabs_->setCurrentWidget(formPage_);
+        if (dataTabs_ != nullptr) {
+            dataTabs_->setCurrentIndex(1);
+        }
     }
 }
 
 void FormView::showModuleTab() {
-    if (tabs_ != nullptr) {
-        tabs_->setCurrentIndex(3);
+    if (tabs_ != nullptr && modulePage_ != nullptr) {
+        tabs_->setCurrentWidget(modulePage_);
+    }
+}
+
+void FormView::showXmlTab() {
+    if (tabs_ != nullptr && xmlPage_ != nullptr) {
+        tabs_->setCurrentWidget(xmlPage_);
     }
 }
 
@@ -2670,8 +2718,11 @@ bool FormView::isModuleModified() const {
 
 void FormView::updateModuleDirtyUi(bool dirty) {
     const bool external = externalEditing_;
-    if (tabs_ != nullptr && tabs_->count() > 3) {
-        tabs_->setTabText(3, dirty ? QStringLiteral("Модуль *") : QStringLiteral("Модуль"));
+    if (tabs_ != nullptr && modulePage_ != nullptr) {
+        const int index = tabs_->indexOf(modulePage_);
+        if (index >= 0) {
+            tabs_->setTabText(index, dirty ? QStringLiteral("Модуль *") : QStringLiteral("Модуль"));
+        }
     }
     if (saveModuleButton_ != nullptr) {
         saveModuleButton_->setEnabled(external && saveModuleHandler_ != nullptr);
@@ -6291,5 +6342,46 @@ void FormView::fillModule() {
         module_->document()->setModified(false);
     }
     updateModuleDirtyUi(false);
-    tabs_->setTabText(3, QStringLiteral("Модуль"));
+    if (modulePage_ != nullptr) {
+        const int index = tabs_->indexOf(modulePage_);
+        if (index >= 0) {
+            tabs_->setTabText(index, QStringLiteral("Модуль"));
+        }
+    }
+}
+
+void FormView::fillXml() {
+    if (xmlView_ == nullptr) {
+        return;
+    }
+    const bool xmlSource =
+        elementName_.endsWith(QStringLiteral(".xml"), Qt::CaseInsensitive);
+    QString text;
+    QString hint;
+    if (xmlSource) {
+        QFile file(elementName_);
+        if (file.open(QIODevice::ReadOnly)) {
+            text = QString::fromUtf8(file.readAll());
+            hint = QStringLiteral("Исходный текст Form.xml (только чтение).");
+        } else {
+            hint = QStringLiteral("Не удалось прочитать исходный Form.xml: %1")
+                       .arg(file.errorString());
+        }
+    } else if (!elementName_.isEmpty()) {
+        text = QStringLiteral(
+            "XML-текст недоступен: этот источник хранит форму в двоичном виде.\n\n"
+            "Элемент: %1\n\n"
+            "Чтобы увидеть Form.xml, выгрузите форму из Конфигуратора 1С "
+            "или откройте существующую XML-выгрузку.")
+                   .arg(elementName_);
+        hint = QStringLiteral("Для двоичной формы (.epf/.erf или базы 1CD) "
+                              "исходный XML платформой не хранится.");
+    } else {
+        text = QStringLiteral("У этой формы нет связанного XML-файла.");
+        hint = QStringLiteral("XML-выгрузки для этого источника нет.");
+    }
+    xmlView_->setPlainText(text);
+    if (xmlHint_ != nullptr) {
+        xmlHint_->setText(hint);
+    }
 }

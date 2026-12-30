@@ -5,17 +5,22 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QByteArray>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QFile>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QStringList>
+#include <QTabWidget>
 #include <QTableWidget>
+#include <QTemporaryDir>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
@@ -733,5 +738,84 @@ V8_TEST(external_form_main_attribute_is_marked_and_protected) {
     CHECK(!removeButton->isEnabled());
     table->selectRow(1);
     CHECK(removeButton->isEnabled());
+    view.close();
+}
+
+V8_TEST(form_view_workbench_layout_and_xml_tab) {
+    v8::form::Form form;
+    form.title = u"Форма";
+    v8::form::Attribute attribute;
+    attribute.name = u"Заголовок";
+    attribute.synonym = u"Заголовок";
+    attribute.typeHint = u"Строка";
+    form.attributes.push_back(attribute);
+
+    QTemporaryDir directory;
+    CHECK(directory.isValid());
+    const QString path = directory.path() + QStringLiteral("/Form.xml");
+    const QByteArray source = QByteArrayLiteral(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Form>сырой текст</Form>\n");
+    QFile file(path);
+    CHECK(file.open(QIODevice::WriteOnly));
+    CHECK_EQ(file.write(source), static_cast<qint64>(source.size()));
+    file.close();
+
+    FormView view;
+    view.setExternalEditing(true);
+    view.setForm(form, QStringLiteral("Форма"), path);
+    view.resize(1100, 800);
+    view.show();
+    QApplication::processEvents();
+
+    auto* tabs = view.findChild<QTabWidget*>(QStringLiteral("formMainTabs"));
+    auto* dataTabs = view.findChild<QTabWidget*>(QStringLiteral("formDataTabs"));
+    auto* attributes = view.findChild<QTableWidget*>(QStringLiteral("formAttributesTable"));
+    auto* preview = view.findChild<QScrollArea*>(QStringLiteral("formPreviewArea"));
+    auto* xml = view.findChild<QPlainTextEdit*>(QStringLiteral("formXmlView"));
+    CHECK(tabs != nullptr);
+    CHECK(dataTabs != nullptr);
+    CHECK(attributes != nullptr);
+    CHECK(preview != nullptr);
+    CHECK(xml != nullptr);
+    if (tabs == nullptr || dataTabs == nullptr || attributes == nullptr ||
+        preview == nullptr || xml == nullptr) {
+        view.close();
+        return;
+    }
+
+    // Основные вкладки повторяют Nexo BSL/1C: форма, модуль и исходный XML.
+    CHECK_EQ(tabs->count(), 3);
+    CHECK_EQ(tabs->tabText(0), QStringLiteral("Форма"));
+    CHECK_EQ(tabs->tabText(1), QStringLiteral("Модуль"));
+    CHECK_EQ(tabs->tabText(2), QStringLiteral("XML"));
+    CHECK_EQ(dataTabs->count(), 2);
+    CHECK_EQ(dataTabs->tabText(0), QStringLiteral("Реквизиты (1)"));
+    CHECK_EQ(dataTabs->tabText(1), QStringLiteral("Команды (0)"));
+
+    // На экране «Форма» одновременно видны реквизиты и предпросмотр.
+    view.showFormTab();
+    QApplication::processEvents();
+    CHECK_EQ(tabs->currentIndex(), 0);
+    CHECK(attributes->isVisible());
+    CHECK(preview->isVisible());
+
+    view.showCommandsTab();
+    CHECK_EQ(tabs->currentIndex(), 0);
+    CHECK_EQ(dataTabs->currentIndex(), 1);
+    view.showAttributesTab();
+    CHECK_EQ(tabs->currentIndex(), 0);
+    CHECK_EQ(dataTabs->currentIndex(), 0);
+
+    view.showXmlTab();
+    CHECK_EQ(tabs->currentIndex(), 2);
+    CHECK_EQ(xml->toPlainText(), QString::fromUtf8(source));
+    CHECK(xml->isReadOnly());
+
+    // Для двоичного источника вкладка остаётся на месте, но честно объясняет,
+    // что исходного Form.xml у контейнера .epf/.erf нет.
+    view.setForm(form, QStringLiteral("Форма"), QStringLiteral("Форма.epf"));
+    view.showXmlTab();
+    CHECK(xml->toPlainText().contains(QStringLiteral("двоичном")));
+    CHECK(xml->toPlainText().contains(QStringLiteral("Form.xml")));
     view.close();
 }

@@ -1129,7 +1129,7 @@ int main(int argc, char** argv) {
                                arguments.contains(QStringLiteral("--form-save")));
     }
 
-    // `--form-tab <Форма|Реквизиты|Команды|Модуль>` переключает вкладку
+    // `--form-tab <Форма|Реквизиты|Команды|Модуль|XML>` переключает вкладку
     // открытой формы — для снимков и smoke-проверки правленых вкладок.
     const int formTabIndex = arguments.indexOf(QStringLiteral("--form-tab"));
     if (formTabIndex >= 0 && formTabIndex + 1 < arguments.size()) {

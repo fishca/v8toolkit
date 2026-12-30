@@ -99,6 +99,7 @@ public:
     void showAttributesTab();
     void showCommandsTab();
     void showModuleTab();
+    void showXmlTab();
 
     /// Поиск по структуре формы: Ctrl+F ставит курсор в поле, Esc/Ctrl+Shift+F
     /// снимают фильтр (как в конструкторе форм).
@@ -312,6 +313,7 @@ private:
     void fillAttributes();
     void fillCommands();
     void fillModule();
+    void fillXml();
     void updateModuleDirtyUi(bool dirty);
     void updateAttributeButtons();
     QString selectedAttributeName() const;
@@ -489,6 +491,14 @@ private:
     QString elementName_;
     QLabel* hint_ = nullptr;
     QTabWidget* tabs_ = nullptr;
+    /// Вкладки реквизитов и команд над предпросмотром: в рабочем месте 1С
+    /// они видны одновременно с деревом и формой, а не вместо неё.
+    QTabWidget* dataTabs_ = nullptr;
+    QWidget* formPage_ = nullptr;
+    QWidget* modulePage_ = nullptr;
+    QWidget* xmlPage_ = nullptr;
+    QLabel* xmlHint_ = nullptr;
+    QPlainTextEdit* xmlView_ = nullptr;
     QTabWidget* leftTabs_ = nullptr;
     QTreeWidget* tree_ = nullptr;
     QWidget* previewPanel_ = nullptr;

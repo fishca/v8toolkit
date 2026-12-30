@@ -15919,6 +15919,10 @@ bool MainWindow::showOpenFormTab(const QString& tabName) {
         view->showModuleTab();
         return true;
     }
+    if (name == QStringLiteral("xml")) {
+        view->showXmlTab();
+        return true;
+    }
     return false;
 }
 
