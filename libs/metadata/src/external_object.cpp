@@ -3038,6 +3038,147 @@ bool updateExternalFormAttribute(const std::filesystem::path& path,
     return true;
 }
 
+bool setExternalFormAttributeUseAlways(const std::filesystem::path& path,
+                                       std::u16string_view formNameIn,
+                                       std::u16string_view attributeNameIn,
+                                       std::u16string_view columnNameIn,
+                                       bool useAlways, std::u16string* error) {
+    const std::u16string formName = v8::base::trim(formNameIn);
+    const std::u16string attributeName = v8::base::trim(attributeNameIn);
+    const std::u16string columnName = v8::base::trim(columnNameIn);
+    if (formName.empty()) {
+        setError(error, u"Не указано имя формы");
+        return false;
+    }
+    if (attributeName.empty()) {
+        setError(error, u"Не указано имя реквизита формы");
+        return false;
+    }
+    if (columnName.empty()) {
+        setError(error, u"Не указано имя колонки реквизита формы");
+        return false;
+    }
+    Document document;
+    if (!loadDocument(path, &document, error)) {
+        return false;
+    }
+    ExternalFormPayload form;
+    if (!loadExternalForm(document, formName, &form, error)) {
+        return false;
+    }
+    std::uint64_t count = 0;
+    TextNode* attributes = formAttributesList(form.root, formName, &count, error);
+    if (attributes == nullptr) {
+        return false;
+    }
+    TextNode* record = nullptr;
+    for (std::uint64_t i = 0; i < count; ++i) {
+        TextNode& candidate = attributes->children[static_cast<std::size_t>(i) + 2];
+        if (!candidate.isList()) {
+            continue;
+        }
+        const TextNode* name = candidate.child(3);
+        if (name != nullptr && sameText(name->scalar(), attributeName)) {
+            record = &candidate;
+            break;
+        }
+    }
+    if (record == nullptr) {
+        setError(error, u"Реквизит формы «" + attributeName + u"» не найден");
+        return false;
+    }
+    const TextNode* columnCountNode = record->child(13);
+    if (columnCountNode == nullptr || !columnCountNode->isInteger() ||
+        columnCountNode->toInteger() <= 0) {
+        setError(error, u"Реквизит формы «" + attributeName + u"» не является таблицей значений");
+        return false;
+    }
+    const std::int64_t columnCount = columnCountNode->toInteger();
+    if (columnCount > 4096 ||
+        record->children.size() < 14 + static_cast<std::size_t>(columnCount)) {
+        setError(error, u"У реквизита формы «" + attributeName + u"» повреждён список колонок");
+        return false;
+    }
+    std::uint64_t columnId = 0;
+    bool columnFound = false;
+    for (std::int64_t i = 0; i < columnCount; ++i) {
+        const TextNode& column =
+            record->children[14 + static_cast<std::size_t>(i)];
+        const TextNode* name = column.isList() ? column.child(3) : nullptr;
+        if (name == nullptr || !sameText(name->scalar(), columnName)) {
+            continue;
+        }
+        const TextNode* id = column.child(1);
+        if (!column.isList() || id == nullptr || !id->isInteger() || id->toInteger() < 0) {
+            setError(error, u"У колонки «" + columnName + u"» реквизита формы «" +
+                                attributeName + u"» не прочитан номер");
+            return false;
+        }
+        columnId = static_cast<std::uint64_t>(id->toInteger());
+        columnFound = true;
+        break;
+    }
+    if (!columnFound) {
+        setError(error, u"Колонка «" + columnName + u"» реквизита формы «" + attributeName +
+                            u"» не найдена");
+        return false;
+    }
+    TextNode* useAlwaysList = record->child(8);
+    if (useAlwaysList == nullptr || !useAlwaysList->isList() ||
+        useAlwaysList->children.size() < 2 || !useAlwaysList->children[1].isInteger()) {
+        setError(error, u"У реквизита формы «" + attributeName +
+                            u"» нет списка «Использовать всегда»");
+        return false;
+    }
+    const std::int64_t storedCount = useAlwaysList->children[1].toInteger();
+    if (storedCount < 0 || storedCount > 4096 ||
+        useAlwaysList->children.size() !=
+            2 + static_cast<std::size_t>(storedCount)) {
+        setError(error, u"Список «Использовать всегда» реквизита формы «" + attributeName +
+                            u"» имеет неизвестный формат");
+        return false;
+    }
+    const auto isColumnReference = [columnId](const TextNode& reference) {
+        if (!reference.isList() || reference.children.size() != 2) {
+            return false;
+        }
+        const TextNode* kind = reference.child(0);
+        const TextNode* segment = reference.child(1);
+        return kind != nullptr && kind->isInteger() && kind->toInteger() == 1 &&
+               segment != nullptr && segment->isList() && segment->children.size() == 1 &&
+               segment->children[0].isInteger() &&
+               static_cast<std::uint64_t>(segment->children[0].toInteger()) == columnId;
+    };
+    bool matching = false;
+    for (std::size_t i = 2; i < useAlwaysList->children.size(); ++i) {
+        if (isColumnReference(useAlwaysList->children[i])) {
+            matching = true;
+            break;
+        }
+    }
+    if (matching == useAlways) {
+        return true;
+    }
+    if (useAlways) {
+        useAlwaysList->children.push_back(listNode(
+            {tokenNode(1), listNode({tokenNode(columnId)})}));
+    } else {
+        for (std::size_t i = 2; i < useAlwaysList->children.size();) {
+            if (isColumnReference(useAlwaysList->children[i])) {
+                useAlwaysList->children.erase(
+                    useAlwaysList->children.begin() +
+                    static_cast<std::ptrdiff_t>(i));
+            } else {
+                ++i;
+            }
+        }
+    }
+    useAlwaysList->children[1] =
+        tokenNode(static_cast<std::uint64_t>(useAlwaysList->children.size() - 2));
+    form.element->payload = textBytes(serializeText1C(form.root));
+    return saveDocument(document, error);
+}
+
 bool removeExternalFormAttribute(const std::filesystem::path& path, std::u16string_view formNameIn,
                                  std::u16string_view nameIn, std::u16string* error) {
     return removeExternalFormAttribute(path, formNameIn, nameIn, ExternalRemoveOptions{}, error);

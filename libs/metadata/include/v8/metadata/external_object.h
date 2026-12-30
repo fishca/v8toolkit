@@ -399,6 +399,17 @@ bool updateExternalFormAttribute(const std::filesystem::path& path,
                                  const ExternalFormAttributeUpdate& update,
                                  ExternalFormAttributeInfo* result = nullptr,
                                  std::u16string* error = nullptr);
+/// Marks or clears one column of a value-table form attribute in
+/// «Использовать всегда».  The binary attribute record stores these fields as
+/// column numbers (`{1,{<номер>}}` inside the eighth record field); the writer
+/// keeps every other entry untouched and rewrites the count.  `column` is the
+/// column name shown by `parseForm`, not its number.  Returns false for a
+/// missing attribute/column or an attribute that is not a value table.
+bool setExternalFormAttributeUseAlways(const std::filesystem::path& path,
+                                       std::u16string_view form,
+                                       std::u16string_view attribute,
+                                       std::u16string_view column, bool useAlways,
+                                       std::u16string* error = nullptr);
 /// Removes a form attribute record.  The main attribute of the form cannot be
 /// removed.  Other attributes referenced by form items are refused by default;
 /// `ExternalRemoveOptions::clearReferences` clears those DataPath links first.

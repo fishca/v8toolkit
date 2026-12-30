@@ -3720,6 +3720,61 @@ void readDynamicListFields(const TextNode& entry, Attribute* attribute) {
     }
 }
 
+/// Поля «Использовать всегда» из восьмого поля записи реквизита.  В
+/// двоичной форме это `{0,<count>,<ссылка>…}`, где ссылка `{1,{<номер
+/// колонки>}}` адресует колонку таблицы значений.  Выгрузка пишет те же
+/// поля путями `Имя.Колонка`, поэтому модель хранит пути и не требует от
+/// UI знать номера.  Ссылки на поля без колонки (например, настроек
+/// динамического списка) и вложенные пути не раскрываются: подходящей
+/// колонки для них в записи нет, а выдумывать её имя нельзя.
+void readUseAlwaysFields(const TextNode& entry, Attribute* attribute) {
+    if (attribute == nullptr) {
+        return;
+    }
+    const TextNode* useAlways = entry.child(8);
+    if (useAlways == nullptr || !useAlways->isList() ||
+        useAlways->children.size() < 2) {
+        return;
+    }
+    const int count = integerChild(*useAlways, 1);
+    if (count <= 0 || count > 4096 ||
+        useAlways->children.size() < 2 + static_cast<std::size_t>(count)) {
+        return;
+    }
+    for (int index = 0; index < count; ++index) {
+        const TextNode& reference =
+            useAlways->children[2 + static_cast<std::size_t>(index)];
+        if (!reference.isList() || reference.children.size() != 2) {
+            continue;
+        }
+        const TextNode* kind = reference.child(0);
+        const TextNode* path = reference.child(1);
+        if (kind == nullptr || !kind->isInteger() || kind->toInteger() != 1 ||
+            path == nullptr || !path->isList() || path->children.size() != 1) {
+            continue;
+        }
+        const TextNode* columnNode = path->child(0);
+        if (columnNode == nullptr || !columnNode->isInteger()) {
+            continue;
+        }
+        const std::uint64_t columnId =
+            static_cast<std::uint64_t>(columnNode->toInteger());
+        for (const Attribute& column : attribute->columns) {
+            if (column.id < 0 ||
+                static_cast<std::uint64_t>(column.id) != columnId) {
+                continue;
+            }
+            std::u16string fullPath = attribute->name + u"." + column.name;
+            if (std::find(attribute->useAlwaysFields.begin(),
+                          attribute->useAlwaysFields.end(),
+                          fullPath) == attribute->useAlwaysFields.end()) {
+                attribute->useAlwaysFields.push_back(std::move(fullPath));
+            }
+            break;
+        }
+    }
+}
+
 bool looksLikeForm(std::span<const std::uint8_t> payload) {
     const std::optional<std::u16string> decoded = metadata::cf::decodeText(payload);
     if (!decoded.has_value()) {
@@ -3984,6 +4039,7 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
                 } else {
                     attribute.synonym = localizedText(*entry);
                 }
+                readUseAlwaysFields(*entry, &attribute);
                 form->attributes.push_back(std::move(attribute));
             }
         }

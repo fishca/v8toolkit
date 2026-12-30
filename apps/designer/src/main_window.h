@@ -255,6 +255,12 @@ public:
                                    bool interactive = true);
     bool removeExternalFormAttribute(const QString& formName, const QString& attributeName,
                                      bool interactive = true, QString* error = nullptr);
+    /// «Использовать всегда» у колонки реквизита-таблицы значений: пишет
+    /// восьмое поле записи реквизита и перечитывает открытые вкладки форм.
+    bool setExternalFormAttributeUseAlways(const QString& formName,
+                                           const QString& attributeName,
+                                           const QString& columnName, bool useAlways,
+                                           QString* error = nullptr);
     /// Добавление, правка и удаление команды формы внешнего объекта: имя,
     /// синоним и процедура-обработчик (диалог), удаление — с подтверждением;
     /// команда, на которую ссылается кнопка, не удаляется.

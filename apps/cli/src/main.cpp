@@ -426,7 +426,7 @@ void printUsage() {
     printLine(u"  v8tool ext form add|set|remove <файл> <имя>  управляемые формы "
               u"(--synonym, --comment)");
     printLine(u"  v8tool ext form set-default <файл> <форма>  назначить основную форму");
-    printLine(u"  v8tool ext form-attr add|set|remove|list <файл> <форма> [<имя>]");
+    printLine(u"  v8tool ext form-attr add|set|remove|list|use-always <файл> <форма> [<имя>]");
     printLine(u"                                                реквизиты управляемой формы "
               u"(--type, --length, --digits,");
     printLine(u"                                                --fraction, --ref-guid; list — "
@@ -15922,10 +15922,11 @@ int runExternal(const std::vector<std::string>& args) {
     }
     if (action == "form-attr") {
         if (args.size() < 6) {
-            printError(u"Использование: v8tool ext form-attr add|set|remove|list <файл> "
+            printError(u"Использование: v8tool ext form-attr add|set|remove|list|use-always <файл> "
                        u"<форма> [<имя>] [--type string|number|date|boolean|reference] "
                        u"[--length N] [--digits N] [--fraction N] [--ref-guid GUID] "
-                       u"[--synonym текст] [--new-name имя]");
+                       u"[--synonym текст] [--new-name имя]; "
+                       u"use-always <файл> <форма> <реквизит> <колонка> on|off");
             return 2;
         }
         const std::string& operation = args[3];
@@ -15962,6 +15963,24 @@ int runExternal(const std::vector<std::string>& args) {
             return 2;
         }
         const std::u16string name = v8::base::fromUtf8(args[6]);
+        if (operation == "use-always") {
+            if (args.size() != 9 ||
+                (args[8] != "on" && args[8] != "off")) {
+                printError(u"Использование: v8tool ext form-attr use-always <файл> <форма> "
+                           u"<реквизит> <колонка> on|off");
+                return 2;
+            }
+            if (!v8::metadata::cf::setExternalFormAttributeUseAlways(
+                    path, form, name, v8::base::fromUtf8(args[7]), args[8] == "on",
+                    &error)) {
+                printError(error);
+                return 1;
+            }
+            printLine(u"«Использовать всегда» " +
+                      std::u16string(args[8] == "on" ? u"включено: " : u"выключено: ") +
+                      name + u"." + v8::base::fromUtf8(args[7]));
+            return 0;
+        }
         if (operation == "remove") {
             bool clearReferences = false;
             for (std::size_t i = 7; i < args.size(); ++i) {

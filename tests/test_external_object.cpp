@@ -1275,6 +1275,116 @@ V8_TEST(external_form_attributes_add_roundtrip) {
     removeExternalTestFile(path);
 }
 
+V8_TEST(external_form_attribute_use_always_roundtrip) {
+    const std::filesystem::path path =
+        externalTestPath("v8_external_form_use_always_test.epf");
+    std::u16string error;
+    CHECK(v8::metadata::cf::createExternalObject(
+        path, v8::metadata::cf::ExternalKind::DataProcessor, u"ТабличнаяОбработка", u"", u"",
+        nullptr, &error));
+    v8::metadata::cf::ExternalFormDraft formDraft;
+    formDraft.name = u"Форма";
+    v8::metadata::cf::ExternalFormInfo formInfo;
+    CHECK(v8::metadata::cf::addExternalForm(path, formDraft, &formInfo, &error));
+    v8::metadata::cf::ExternalFormAttributeDraft attributeDraft;
+    attributeDraft.form = u"Форма";
+    attributeDraft.name = u"Таблица";
+    CHECK(v8::metadata::cf::addExternalFormAttribute(path, attributeDraft, nullptr, &error));
+
+    // The public API can create only scalar attributes.  Turn its record into
+    // the measured value-table shape: two columns, empty UseAlways list.
+    const std::optional<v8::metadata::cf::TextNode> root =
+        externalElementNode(path, formInfo.uuid + u".0");
+    CHECK(root.has_value());
+    if (!root.has_value()) {
+        removeExternalTestFile(path);
+        return;
+    }
+    v8::metadata::cf::TextNode edited = *root;
+    v8::metadata::cf::TextNode* record = mutableFormAttributeRecord(edited, u"Таблица");
+    CHECK(record != nullptr);
+    if (record == nullptr) {
+        removeExternalTestFile(path);
+        return;
+    }
+    CHECK(record->children.size() >= 16);
+    if (record->children.size() < 16) {
+        removeExternalTestFile(path);
+        return;
+    }
+    v8::metadata::cf::TextNode countNode;
+    countNode.kind = v8::metadata::cf::TextNode::Kind::Value;
+    countNode.value = u"2";
+    record->children[13] = std::move(countNode);
+    v8::metadata::cf::TextNode codeColumn;
+    v8::metadata::cf::TextNode sumColumn;
+    CHECK(v8::metadata::cf::parseText(
+        uR"({5,1,0,"Код",{1,0},{"Pattern",{"S",20}},{0,0},{0,0},{0,0},0})", codeColumn));
+    CHECK(v8::metadata::cf::parseText(
+        uR"({5,2,0,"Сумма",{1,0},{"Pattern",{"N",10,2,0}},{0,0},{0,0},{0,0},0})", sumColumn));
+    record->children[14] = std::move(codeColumn);
+    record->children[15] = std::move(sumColumn);
+    CHECK(replaceExternalElementPayload(
+        path, formInfo.uuid + u".0",
+        externalTextPayload(v8::metadata::cf::serializeText1C(edited)), &error));
+
+    auto parseBack = [&](v8::form::Form* form) {
+        const std::vector<std::uint8_t> payload =
+            externalElementPayload(path, formInfo.uuid + u".0");
+        std::u16string parseError;
+        return v8::form::parseForm(payload, form, &parseError);
+    };
+    auto containsUseAlways = [](const v8::form::Form& form, std::u16string_view pathText) {
+        if (form.attributes.size() < 2) {
+            return false;
+        }
+        return std::find(form.attributes[1].useAlwaysFields.begin(),
+                         form.attributes[1].useAlwaysFields.end(),
+                         pathText) != form.attributes[1].useAlwaysFields.end();
+    };
+    v8::form::Form parsed;
+    CHECK(parseBack(&parsed));
+    CHECK_EQ(parsed.attributes.size(), std::size_t{2});
+    if (parsed.attributes.size() != 2) {
+        removeExternalTestFile(path);
+        return;
+    }
+    CHECK_EQ(parsed.attributes[1].columns.size(), std::size_t{2});
+    CHECK(parsed.attributes[1].useAlwaysFields.empty());
+
+    CHECK(!v8::metadata::cf::setExternalFormAttributeUseAlways(
+        path, u"Форма", u"Таблица", u"НетКолонки", true, &error));
+    CHECK(error.find(u"не найдена") != std::u16string::npos);
+    CHECK(!v8::metadata::cf::setExternalFormAttributeUseAlways(
+        path, u"Форма", u"Объект", u"Код", true, &error));
+    CHECK(!v8::metadata::cf::setExternalFormAttributeUseAlways(
+        path, u"НетФормы", u"Таблица", u"Код", true, &error));
+
+    CHECK(v8::metadata::cf::setExternalFormAttributeUseAlways(
+        path, u"Форма", u"Таблица", u"Код", true, &error));
+    CHECK(parseBack(&parsed));
+    CHECK(containsUseAlways(parsed, u"Таблица.Код"));
+    CHECK_EQ(parsed.attributes[1].useAlwaysFields.size(), std::size_t{1});
+    CHECK(v8::metadata::cf::setExternalFormAttributeUseAlways(
+        path, u"Форма", u"Таблица", u"Код", true, &error));
+    CHECK(parseBack(&parsed));
+    CHECK_EQ(parsed.attributes[1].useAlwaysFields.size(), std::size_t{1});
+
+    CHECK(v8::metadata::cf::setExternalFormAttributeUseAlways(
+        path, u"Форма", u"Таблица", u"Сумма", true, &error));
+    CHECK(parseBack(&parsed));
+    CHECK_EQ(parsed.attributes[1].useAlwaysFields.size(), std::size_t{2});
+    CHECK(containsUseAlways(parsed, u"Таблица.Сумма"));
+    CHECK(v8::metadata::cf::setExternalFormAttributeUseAlways(
+        path, u"Форма", u"Таблица", u"Код", false, &error));
+    CHECK(parseBack(&parsed));
+    CHECK_EQ(parsed.attributes[1].useAlwaysFields.size(), std::size_t{1});
+    CHECK(!containsUseAlways(parsed, u"Таблица.Код"));
+    CHECK(containsUseAlways(parsed, u"Таблица.Сумма"));
+    CHECK_EQ(parsed.attributes[1].columns.size(), std::size_t{2});
+    removeExternalTestFile(path);
+}
+
 V8_TEST(external_form_table_add_roundtrip) {
     const std::filesystem::path path = externalTestPath("v8_external_form_table_test.epf");
     std::u16string error;

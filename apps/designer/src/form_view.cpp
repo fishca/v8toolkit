@@ -86,6 +86,53 @@ QString toQString(const std::u16string& text) {
     return QString::fromStdU16String(text);
 }
 
+/// Текст типа реквизита для таблицы.  У двоичной формы нет человекочитаемой
+/// строки типа: показываем вид (`Строка`, `Число`, …) и GUID ссылочного типа.
+QString attributeTypeText(const v8::form::Attribute& attribute) {
+    QString typeText = toQString(attribute.typeHint);
+    if (!typeText.isEmpty()) {
+        return typeText;
+    }
+    if (!attribute.typeGuid.empty()) {
+        return QStringLiteral("Ссылка (") + toQString(attribute.typeGuid) +
+               QStringLiteral(")");
+    }
+    switch (attribute.kind) {
+    case v8::form::ValueKind::String:
+        return QStringLiteral("Строка");
+    case v8::form::ValueKind::UnlimitedString:
+        return QStringLiteral("Строка неограниченной длины");
+    case v8::form::ValueKind::Date:
+        return QStringLiteral("Дата");
+    case v8::form::ValueKind::Boolean:
+        return QStringLiteral("Булево");
+    case v8::form::ValueKind::Number:
+        return QStringLiteral("Число");
+    case v8::form::ValueKind::Reference:
+        return QStringLiteral("Ссылка");
+    case v8::form::ValueKind::Enum:
+        return QStringLiteral("Перечисление");
+    case v8::form::ValueKind::Unknown:
+        return {};
+    }
+    return {};
+}
+
+/// Пути данных, по которым видно, что реквизит или его колонка выведены на
+/// форму.  Это тот же признак, по которому Nexo BSL рисует точку в колонке
+/// «На форме»: путь элемента совпадает с именем реквизита (для колонки —
+/// `Имя.Колонка`).  Собираем и вложенные элементы: группа — такой же
+/// элемент формы, как поле.
+void collectAttributeDataPaths(const std::vector<v8::form::Item>& items,
+                               std::set<QString>* paths) {
+    for (const v8::form::Item& item : items) {
+        if (!item.dataPath.empty()) {
+            paths->insert(toQString(item.dataPath));
+        }
+        collectAttributeDataPaths(item.children, paths);
+    }
+}
+
 /// Подпись элемента: собственный заголовок из формы, иначе имя.  В форме
 /// заголовок часто не заполнен, но имя у элемента есть всегда.
 QString itemLabel(const v8::form::Item& item) {
@@ -1013,14 +1060,23 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
     auto* attributesPage = new QWidget(dataTabs_);
     auto* attributesLayout = new QVBoxLayout(attributesPage);
     attributesLayout->setContentsMargins(0, 0, 0, 0);
-    attributes_ = new QTableWidget(0, 3, attributesPage);
+    attributes_ = new QTreeWidget(attributesPage);
     attributes_->setObjectName(QStringLiteral("formAttributesTable"));
-    attributes_->setHorizontalHeaderLabels(
-        {QStringLiteral("Реквизит"), QStringLiteral("Синоним"), QStringLiteral("Тип")});
-    attributes_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
-    attributes_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-    attributes_->horizontalHeader()->setStretchLastSection(true);
-    attributes_->verticalHeader()->setVisible(false);
+    attributes_->setColumnCount(5);
+    attributes_->setHeaderLabels({QStringLiteral("Реквизит"), QStringLiteral("Синоним"),
+                                  QStringLiteral("На форме"),
+                                  QStringLiteral("Использовать всегда"),
+                                  QStringLiteral("Тип")});
+    attributes_->setRootIsDecorated(true);
+    attributes_->setIndentation(16);
+    attributes_->setUniformRowHeights(true);
+    QHeaderView* attributesHeader = attributes_->header();
+    attributesHeader->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    attributesHeader->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    attributesHeader->setSectionResizeMode(2, QHeaderView::Fixed);
+    attributesHeader->resizeSection(2, 76);
+    attributesHeader->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    attributesHeader->setSectionResizeMode(4, QHeaderView::Stretch);
     attributes_->setSelectionBehavior(QAbstractItemView::SelectRows);
     attributes_->setSelectionMode(QAbstractItemView::SingleSelection);
     attributes_->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -1054,19 +1110,50 @@ FormView::FormView(QWidget* parent, ObjectInspector* sharedInspector, bool exter
             [this] { editSelectedAttribute(); });
     connect(removeAttributeButton_, &QPushButton::clicked, this,
             [this] { removeSelectedAttribute(); });
-    connect(attributes_, &QTableWidget::itemSelectionChanged, this,
+    connect(attributes_, &QTreeWidget::itemSelectionChanged, this,
             [this] { updateAttributeButtons(); });
-    connect(attributes_, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
-        QTableWidgetItem* item = attributes_->item(row, 0);
-        if (item == nullptr || item->data(Qt::UserRole).toString().isEmpty() ||
+    connect(attributes_, &QTreeWidget::itemDoubleClicked, this,
+            [this](QTreeWidgetItem* item, int column) {
+        if (item == nullptr || column != 0 || item->parent() != nullptr ||
+            item->data(0, Qt::UserRole).toString().isEmpty() ||
             editAttributeHandler_ == nullptr) {
             return;
         }
         const HistoryGuard history(this);
-        editAttributeHandler_(item->data(Qt::UserRole).toString());
+        editAttributeHandler_(item->data(0, Qt::UserRole).toString());
     });
-    connect(attributes_, &QTableWidget::customContextMenuRequested, this,
+    connect(attributes_, &QTreeWidget::customContextMenuRequested, this,
             [this](const QPoint& position) { showAttributesMenu(position); });
+    connect(attributes_, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem* item) {
+        if (item != nullptr && item->parent() == nullptr) {
+            expandedAttributeColumns_.insert(item->data(0, Qt::UserRole).toString());
+        }
+    });
+    connect(attributes_, &QTreeWidget::itemCollapsed, this, [this](QTreeWidgetItem* item) {
+        if (item != nullptr && item->parent() == nullptr) {
+            expandedAttributeColumns_.erase(item->data(0, Qt::UserRole).toString());
+        }
+    });
+    connect(attributes_, &QTreeWidget::itemChanged, this,
+            [this](QTreeWidgetItem* item, int column) {
+        if (item == nullptr || column != 3 || item->parent() == nullptr) {
+            return;
+        }
+        const QString attribute = item->parent()->data(0, Qt::UserRole).toString();
+        const QString columnName = item->data(0, Qt::UserRole + 2).toString();
+        const bool useAlways = item->checkState(3) == Qt::Checked;
+        if (attribute.isEmpty() || columnName.isEmpty() ||
+            useAlwaysHandler_ == nullptr) {
+            return;
+        }
+        // Обработчик перечитывает форму: удалять элемент дерева внутри его
+        // собственного сигнала нельзя.  Откладываем на следующий цикл цикла
+        // событий — галочка уже показывает запрошенное значение.
+        QTimer::singleShot(0, this,
+                           [this, attribute, columnName, useAlways] {
+                               applyAttributeUseAlways(attribute, columnName, useAlways);
+                           });
+    });
     dataTabs_->addTab(attributesPage, QStringLiteral("Реквизиты"));
 
     auto* commandsPage = new QWidget(dataTabs_);
@@ -1213,6 +1300,7 @@ void FormView::setForm(const v8::form::Form& form, const QString& title,
         historySourceKey_ = historyKey;
         historyInitialized_ = true;
         historyError_.clear();
+        expandedAttributeColumns_.clear();
     }
     selectedItem_ = nullptr;
     formSelected_ = false;
@@ -2994,6 +3082,14 @@ void FormView::setRemoveAttributeHandler(
     updateAttributeButtons();
 }
 
+void FormView::setUseAlwaysHandler(
+    std::function<bool(const QString&, const QString&, bool, QString*)> handler) {
+    useAlwaysHandler_ = std::move(handler);
+    if (attributes_ != nullptr) {
+        fillAttributes();
+    }
+}
+
 void FormView::setEditCommandHandler(std::function<void(const QString&)> handler) {
     editCommandHandler_ = std::move(handler);
 }
@@ -3294,42 +3390,61 @@ QString FormView::selectedAttributeName() const {
     if (attributes_ == nullptr) {
         return {};
     }
-    const int row = attributes_->currentRow();
-    if (row < 0) {
-        return {};
-    }
-    const QTableWidgetItem* item = attributes_->item(row, 0);
-    return item != nullptr ? item->data(Qt::UserRole).toString() : QString();
+    const QTreeWidgetItem* item = attributes_->currentItem();
+    return item != nullptr ? item->data(0, Qt::UserRole).toString() : QString();
 }
 
 bool FormView::selectedAttributeIsMain() const {
     if (attributes_ == nullptr) {
         return false;
     }
-    const int row = attributes_->currentRow();
-    if (row < 0) {
+    const QTreeWidgetItem* item = attributes_->currentItem();
+    return item != nullptr && item->data(0, Qt::UserRole + 1).toBool();
+}
+
+bool FormView::selectedAttributeIsColumn() const {
+    if (attributes_ == nullptr) {
         return false;
     }
-    const QTableWidgetItem* item = attributes_->item(row, 0);
-    return item != nullptr && item->data(Qt::UserRole + 1).toBool();
+    const QTreeWidgetItem* item = attributes_->currentItem();
+    return item != nullptr && item->parent() != nullptr;
+}
+
+void FormView::applyAttributeUseAlways(const QString& attribute, const QString& column,
+                                       bool useAlways) {
+    if (useAlwaysHandler_ == nullptr) {
+        return;
+    }
+    const HistoryGuard history(this);
+    QString error;
+    if (!useAlwaysHandler_(attribute, column, useAlways, &error)) {
+        if (!error.isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("Использовать всегда"), error);
+        }
+        fillAttributes();
+    }
 }
 
 void FormView::updateAttributeButtons() {
     const QString name = selectedAttributeName();
+    const bool column = selectedAttributeIsColumn();
     if (editAttributeButton_ != nullptr) {
         const bool show = externalEditing_ && editAttributeHandler_ != nullptr;
         editAttributeButton_->setVisible(show);
-        editAttributeButton_->setEnabled(show && !name.isEmpty());
+        editAttributeButton_->setEnabled(show && !name.isEmpty() && !column);
     }
     if (removeAttributeButton_ != nullptr) {
         const bool show = externalEditing_ && removeAttributeHandler_ != nullptr;
         removeAttributeButton_->setVisible(show);
         removeAttributeButton_->setEnabled(show && !name.isEmpty() &&
-                                           !selectedAttributeIsMain());
+                                           !selectedAttributeIsMain() && !column);
     }
 }
 
 void FormView::editSelectedAttribute() {
+    if (selectedAttributeIsColumn()) {
+        return;
+    }
     const HistoryGuard history(this);
     const QString name = selectedAttributeName();
     if (!name.isEmpty() && editAttributeHandler_ != nullptr) {
@@ -3338,6 +3453,9 @@ void FormView::editSelectedAttribute() {
 }
 
 void FormView::removeSelectedAttribute() {
+    if (selectedAttributeIsColumn()) {
+        return;
+    }
     const HistoryGuard history(this);
     const QString name = selectedAttributeName();
     if (name.isEmpty() || removeAttributeHandler_ == nullptr) {
@@ -3353,18 +3471,19 @@ void FormView::showAttributesMenu(const QPoint& position) {
     if (!externalEditing_ || attributes_ == nullptr) {
         return;
     }
-    QTableWidgetItem* clicked = attributes_->itemAt(position);
+    QTreeWidgetItem* clicked = attributes_->itemAt(position);
     if (clicked != nullptr) {
-        attributes_->selectRow(clicked->row());
+        attributes_->setCurrentItem(clicked);
     }
     const QString name = selectedAttributeName();
+    const bool column = selectedAttributeIsColumn();
     QMenu menu(this);
     QAction* edit = menu.addAction(QStringLiteral("Изменить реквизит…"));
-    edit->setEnabled(editAttributeHandler_ != nullptr && !name.isEmpty());
+    edit->setEnabled(editAttributeHandler_ != nullptr && !name.isEmpty() && !column);
     connect(edit, &QAction::triggered, this, [this] { editSelectedAttribute(); });
     QAction* remove = menu.addAction(QStringLiteral("Удалить реквизит…"));
     remove->setEnabled(removeAttributeHandler_ != nullptr && !name.isEmpty() &&
-                       !selectedAttributeIsMain());
+                       !selectedAttributeIsMain() && !column);
     connect(remove, &QAction::triggered, this, [this] { removeSelectedAttribute(); });
     menu.exec(attributes_->viewport()->mapToGlobal(position));
 }
@@ -7075,64 +7194,78 @@ QWidget* FormView::buildDecorationWidget(const v8::form::Item& item) {
 }
 
 void FormView::fillAttributes() {
-    attributes_->setRowCount(0);
-    for (const v8::form::Attribute& attribute : form_.attributes) {
-        const int row = attributes_->rowCount();
-        attributes_->insertRow(row);
-        auto* nameItem = new QTableWidgetItem(
-            toQString(attribute.name) +
-            (attribute.isMain ? QStringLiteral(" (главный)") : QString()));
-        nameItem->setData(Qt::UserRole, toQString(attribute.name));
-        nameItem->setData(Qt::UserRole + 1, attribute.isMain);
-        if (attribute.isMain) {
-            nameItem->setToolTip(QStringLiteral("Главный реквизит формы удалить нельзя"));
-        }
-        attributes_->setItem(row, 0, nameItem);
-        attributes_->setItem(row, 1, new QTableWidgetItem(toQString(attribute.synonym)));
-        // A binary form stores the type pattern without a human-readable
-        // string; the binary v0.49 editor left the column empty.  Show the
-        // kind (and the opaque type GUID of a reference) so the author can see
-        // what the new reference attribute points to.
-        QString typeText = toQString(attribute.typeHint);
-        if (typeText.isEmpty()) {
-            if (!attribute.typeGuid.empty()) {
-                // Binary forms store a reference type as {"#", GUID} and the
-                // form parser reports it as `typeGuid` with kind Unknown.
-                typeText = QStringLiteral("Ссылка (") + toQString(attribute.typeGuid) +
-                           QStringLiteral(")");
-            } else {
-                switch (attribute.kind) {
-                case v8::form::ValueKind::String:
-                    typeText = QStringLiteral("Строка");
-                    break;
-                case v8::form::ValueKind::UnlimitedString:
-                    typeText = QStringLiteral("Строка неограниченной длины");
-                    break;
-                case v8::form::ValueKind::Date:
-                    typeText = QStringLiteral("Дата");
-                    break;
-                case v8::form::ValueKind::Boolean:
-                    typeText = QStringLiteral("Булево");
-                    break;
-                case v8::form::ValueKind::Number:
-                    typeText = QStringLiteral("Число");
-                    break;
-                case v8::form::ValueKind::Reference:
-                    typeText = QStringLiteral("Ссылка");
-                    break;
-                case v8::form::ValueKind::Enum:
-                    typeText = QStringLiteral("Перечисление");
-                    break;
-                case v8::form::ValueKind::Unknown:
-                    break;
-                }
-            }
-        }
-        attributes_->setItem(row, 2, new QTableWidgetItem(typeText));
+    if (attributes_ == nullptr) {
+        return;
     }
-    if (attributes_->rowCount() == 0) {
-        attributes_->insertRow(0);
-        attributes_->setItem(0, 0, new QTableWidgetItem(QStringLiteral("Нет реквизитов формы")));
+    const QSignalBlocker blocker(attributes_);
+    attributes_->clear();
+    std::set<QString> usedPaths;
+    collectAttributeDataPaths(form_.items, &usedPaths);
+    for (const v8::form::Attribute& attribute : form_.attributes) {
+        const QString attributeName = toQString(attribute.name);
+        auto* nameItem = new QTreeWidgetItem(attributes_);
+        nameItem->setText(0, attributeName +
+                                 (attribute.isMain ? QStringLiteral(" (главный)") : QString()));
+        nameItem->setData(0, Qt::UserRole, attributeName);
+        nameItem->setData(0, Qt::UserRole + 1, attribute.isMain);
+        nameItem->setData(0, Qt::UserRole + 2, QString());
+        if (attribute.isMain) {
+            nameItem->setToolTip(
+                0, QStringLiteral("Главный реквизит формы удалить нельзя"));
+        }
+        nameItem->setText(1, toQString(attribute.synonym));
+        const bool onForm = usedPaths.find(attributeName) != usedPaths.end();
+        nameItem->setText(2, onForm ? QStringLiteral("●") : QString());
+        nameItem->setTextAlignment(2, Qt::AlignCenter);
+        nameItem->setData(2, Qt::UserRole, onForm);
+        nameItem->setToolTip(
+            2, onForm ? QStringLiteral("Есть элемент формы с путём данных «%1»").arg(attributeName)
+                      : QStringLiteral("Элемент с путём данных «%1» на форму не выведен")
+                            .arg(attributeName));
+        nameItem->setText(4, attributeTypeText(attribute));
+
+        for (const v8::form::Attribute& column : attribute.columns) {
+            const QString columnName = toQString(column.name);
+            const QString fullPath = attributeName + QLatin1Char('.') + columnName;
+            auto* columnItem = new QTreeWidgetItem(nameItem);
+            columnItem->setText(0, columnName);
+            columnItem->setData(0, Qt::UserRole, attributeName);
+            columnItem->setData(0, Qt::UserRole + 1, attribute.isMain);
+            columnItem->setData(0, Qt::UserRole + 2, columnName);
+            columnItem->setText(1, toQString(column.synonym));
+            const bool columnOnForm = usedPaths.find(fullPath) != usedPaths.end();
+            columnItem->setText(2, columnOnForm ? QStringLiteral("●") : QString());
+            columnItem->setTextAlignment(2, Qt::AlignCenter);
+            columnItem->setData(2, Qt::UserRole, columnOnForm);
+            columnItem->setToolTip(
+                2, columnOnForm
+                       ? QStringLiteral("Есть элемент формы с путём данных «%1»").arg(fullPath)
+                       : QStringLiteral("Элемент с путём данных «%1» на форму не выведен")
+                             .arg(fullPath));
+            const bool useAlways =
+                std::find(attribute.useAlwaysFields.begin(), attribute.useAlwaysFields.end(),
+                          std::u16string(attribute.name + u"." + column.name)) !=
+                attribute.useAlwaysFields.end();
+            Qt::ItemFlags flags = columnItem->flags() | Qt::ItemIsUserCheckable;
+            if (useAlwaysHandler_ == nullptr) {
+                flags &= ~Qt::ItemIsUserCheckable;
+            }
+            columnItem->setFlags(flags);
+            columnItem->setCheckState(3, useAlways ? Qt::Checked : Qt::Unchecked);
+            columnItem->setData(3, Qt::UserRole, useAlways);
+            columnItem->setToolTip(
+                3, useAlways ? QStringLiteral("Поле используется всегда: %1").arg(fullPath)
+                             : QStringLiteral("Поле не используется всегда: %1").arg(fullPath));
+            columnItem->setText(4, attributeTypeText(column));
+        }
+        if (nameItem->childCount() > 0) {
+            nameItem->setExpanded(expandedAttributeColumns_.find(attributeName) !=
+                                  expandedAttributeColumns_.end());
+        }
+    }
+    if (attributes_->topLevelItemCount() == 0) {
+        auto* empty = new QTreeWidgetItem(attributes_);
+        empty->setText(0, QStringLiteral("Нет реквизитов формы"));
     }
     attributes_->clearSelection();
     updateAttributeButtons();

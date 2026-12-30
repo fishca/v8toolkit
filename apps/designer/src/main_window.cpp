@@ -11420,6 +11420,12 @@ void MainWindow::openFormTab(const QString& title, const QString& elementName,
         view->setRemoveAttributeHandler([this, formName](const QString& name, QString* error) {
             return removeExternalFormAttribute(formName, name, true, error);
         });
+        view->setUseAlwaysHandler(
+            [this, formName](const QString& attribute, const QString& column,
+                             bool useAlways, QString* error) {
+                return setExternalFormAttributeUseAlways(formName, attribute, column,
+                                                         useAlways, error);
+            });
         view->setAddFieldHandler([this, formName](const QString&) {
             addExternalFormFieldInteractive(formName);
         });
@@ -15593,6 +15599,51 @@ bool MainWindow::removeExternalFormAttribute(const QString& formName, const QStr
                      .arg(attributeName,
                           cleared ? QStringLiteral(" (ссылки очищены)") : QString()));
     statusBar()->showMessage(QStringLiteral("Реквизит формы удалён из файла"));
+    return true;
+}
+
+bool MainWindow::setExternalFormAttributeUseAlways(const QString& formName,
+                                                   const QString& attributeName,
+                                                   const QString& columnName,
+                                                   bool useAlways, QString* error) {
+    if (error != nullptr) {
+        error->clear();
+    }
+    if (cfReader_ == nullptr || formName.isEmpty() || attributeName.isEmpty() ||
+        columnName.isEmpty()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("Файл внешнего объекта не открыт.");
+        }
+        return false;
+    }
+    const std::u16string formUuid = externalFormUuid(formName);
+    if (!flushOpenFormModuleBeforeWrite(formName, error)) {
+        return false;
+    }
+    const std::filesystem::path path(cfPath_.toStdU16String());
+    cfReader_.reset();
+    std::u16string failure;
+    const bool written = v8::metadata::cf::setExternalFormAttributeUseAlways(
+        path, formName.toStdU16String(), attributeName.toStdU16String(),
+        columnName.toStdU16String(), useAlways, &failure);
+    reloadConfigurationSilently();
+    if (!written) {
+        appendOutput(toQString(failure));
+        if (error != nullptr) {
+            *error = toQString(failure);
+        }
+        return false;
+    }
+    if (!formUuid.empty()) {
+        refreshOpenFormView(formUuid, formName, QString());
+    }
+    if (FormView* view = openExternalFormView(formName)) {
+        view->showAttributesTab();
+    }
+    appendOutput(QStringLiteral("«Использовать всегда» %1: %2 — %3")
+                     .arg(useAlways ? QStringLiteral("включено") : QStringLiteral("выключено"),
+                          attributeName, columnName));
+    statusBar()->showMessage(QStringLiteral("Реквизит формы сохранён в файл"));
     return true;
 }
 

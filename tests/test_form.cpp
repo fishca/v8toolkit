@@ -178,7 +178,8 @@ std::u16string valueTableColumn(int id, std::u16string_view name, std::u16string
 std::u16string valueTableAttributeEntry(int id, std::u16string_view name,
                                         std::u16string_view title,
                                         const std::vector<std::u16string>& columns,
-                                        std::u16string_view type = u"{\"Pattern\",{\"#\",\"0\"}}") {
+                                        std::u16string_view type = u"{\"Pattern\",{\"#\",\"0\"}}",
+                                        std::u16string_view useAlways = u"") {
     std::vector<std::u16string> fields(14, u"0");
     fields[0] = u"9";
     fields[1] = u"{" + number(id) + u"}";
@@ -186,6 +187,9 @@ std::u16string valueTableAttributeEntry(int id, std::u16string_view name,
     fields[4] = localized(title);
     fields[5] = std::u16string(type);
     fields[13] = number(static_cast<int>(columns.size()));
+    if (!useAlways.empty()) {
+        fields[8] = std::u16string(useAlways);
+    }
     fields.insert(fields.end(), columns.begin(), columns.end());
     fields.emplace_back(u"{0,0}");
     fields.emplace_back(u"{0,0}");
@@ -1001,7 +1005,8 @@ V8_TEST(form_binary_attributes_fill_captions_and_table_columns) {
         attributeEntry(12, u"СуммаПолучено", u"Получен аванс"),
         valueTableAttributeEntry(16, u"ТаблицаИтогов", u"Таблица итогов",
                                  {valueTableColumn(1, u"Валюта", u"Валюта"),
-                                  valueTableColumn(52, u"ЦельВыдачи", u"Цель выдачи")}),
+                                  valueTableColumn(52, u"ЦельВыдачи", u"Цель выдачи")},
+                                 u"{\"Pattern\",{\"#\",\"0\"}}", u"{0,1,{1,{52}}}"),
     };
     const std::u16string payload =
         formPayload(4, formHeader(u"", true, 1, items), u"", listSection(4, attributes),
@@ -1019,6 +1024,10 @@ V8_TEST(form_binary_attributes_fill_captions_and_table_columns) {
         CHECK_EQ(form.attributes[0].id, 12);
         CHECK_EQ(form.attributes[1].id, 16);
         CHECK_EQ(form.attributes[1].columns.size(), std::size_t{2});
+        CHECK_EQ(form.attributes[1].useAlwaysFields.size(), std::size_t{1});
+        if (form.attributes[1].useAlwaysFields.size() == 1) {
+            CHECK_EQ(form.attributes[1].useAlwaysFields[0], u"ТаблицаИтогов.ЦельВыдачи");
+        }
         if (form.attributes[1].columns.size() == 2) {
             CHECK_EQ(form.attributes[1].columns[1].id, 52);
             CHECK_EQ(form.attributes[1].columns[1].synonym, u"Цель выдачи");
@@ -1175,6 +1184,39 @@ V8_TEST(form_xml_parses_titles_data_paths_and_tables) {
     CHECK_EQ(form.items[3].children[0].title, u"Ссылка");
     CHECK_EQ(form.attributes.size(), 1u);
     CHECK_EQ(form.attributes[0].columns.size(), 1u);
+}
+
+V8_TEST(form_xml_reads_use_always_fields_of_value_table_columns) {
+    const std::u16string xml = uR"(<?xml version="1.0" encoding="UTF-8"?>
+<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    <Attributes>
+        <Attribute name="Таблица" id="2">
+            <Type><v8:Type>v8:ValueTable</v8:Type></Type>
+            <UseAlways>
+                <Field>Таблица.Сумма</Field>
+                <Field>Таблица.Комментарий</Field>
+            </UseAlways>
+            <Columns>
+                <Column name="Сумма" id="1"><Type><v8:Type>xs:decimal</v8:Type></Type></Column>
+                <Column name="Комментарий" id="2"><Type><v8:Type>xs:string</v8:Type></Type></Column>
+                <Column name="Код" id="3"><Type><v8:Type>xs:string</v8:Type></Type></Column>
+            </Columns>
+        </Attribute>
+    </Attributes>
+</Form>)";
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseFormXml(xml, &form, &error));
+    CHECK_EQ(form.attributes.size(), 1u);
+    if (form.attributes.size() != 1) {
+        return;
+    }
+    CHECK_EQ(form.attributes[0].columns.size(), 3u);
+    CHECK_EQ(form.attributes[0].useAlwaysFields.size(), 2u);
+    if (form.attributes[0].useAlwaysFields.size() == 2) {
+        CHECK_EQ(form.attributes[0].useAlwaysFields[0], u"Таблица.Сумма");
+        CHECK_EQ(form.attributes[0].useAlwaysFields[1], u"Таблица.Комментарий");
+    }
 }
 
 

@@ -724,7 +724,7 @@ V8_TEST(external_form_main_attribute_is_marked_and_protected) {
     view.setForm(form, QStringLiteral("Форма"), QStringLiteral("Форма.epf"));
     view.setRemoveAttributeHandler(
         [](const QString&, QString*) { return true; });
-    auto* table = view.findChild<QTableWidget*>(QStringLiteral("formAttributesTable"));
+    auto* table = view.findChild<QTreeWidget*>(QStringLiteral("formAttributesTable"));
     auto* removeButton =
         view.findChild<QPushButton*>(QStringLiteral("removeFormAttributeButton"));
     CHECK(table != nullptr);
@@ -732,17 +732,137 @@ V8_TEST(external_form_main_attribute_is_marked_and_protected) {
     if (table == nullptr || removeButton == nullptr) {
         return;
     }
-    CHECK_EQ(table->rowCount(), 2);
-    CHECK_EQ(table->item(0, 0)->text(), QStringLiteral("Объект (главный)"));
-    CHECK_EQ(table->item(0, 0)->data(Qt::UserRole).toString(), QStringLiteral("Объект"));
-    CHECK(table->item(0, 0)->data(Qt::UserRole + 1).toBool());
-    CHECK_EQ(table->item(1, 0)->text(), QStringLiteral("Заголовок"));
-    CHECK(!table->item(1, 0)->data(Qt::UserRole + 1).toBool());
+    CHECK_EQ(table->topLevelItemCount(), 2);
+    CHECK_EQ(table->topLevelItem(0)->text(0), QStringLiteral("Объект (главный)"));
+    CHECK_EQ(table->topLevelItem(0)->data(0, Qt::UserRole).toString(),
+             QStringLiteral("Объект"));
+    CHECK(table->topLevelItem(0)->data(0, Qt::UserRole + 1).toBool());
+    CHECK_EQ(table->topLevelItem(1)->text(0), QStringLiteral("Заголовок"));
+    CHECK(!table->topLevelItem(1)->data(0, Qt::UserRole + 1).toBool());
 
-    table->selectRow(0);
+    table->setCurrentItem(table->topLevelItem(0));
     CHECK(!removeButton->isEnabled());
-    table->selectRow(1);
+    table->setCurrentItem(table->topLevelItem(1));
     CHECK(removeButton->isEnabled());
+    view.close();
+}
+
+V8_TEST(form_view_attribute_columns_show_usage_and_use_always) {
+    v8::form::Form form;
+    form.title = u"Форма";
+    v8::form::Attribute mainAttribute;
+    mainAttribute.name = u"Объект";
+    mainAttribute.isMain = true;
+    mainAttribute.typeHint = u"Ссылка";
+    v8::form::Attribute tableAttribute;
+    tableAttribute.name = u"ТаблицаИтогов";
+    tableAttribute.synonym = u"Таблица итогов";
+    tableAttribute.typeHint = u"Таблица значений";
+    v8::form::Attribute codeColumn;
+    codeColumn.id = 1;
+    codeColumn.name = u"Код";
+    codeColumn.typeHint = u"Строка";
+    v8::form::Attribute sumColumn;
+    sumColumn.id = 2;
+    sumColumn.name = u"Сумма";
+    sumColumn.typeHint = u"Число";
+    v8::form::Attribute commentColumn;
+    commentColumn.id = 3;
+    commentColumn.name = u"Комментарий";
+    commentColumn.typeHint = u"Строка";
+    tableAttribute.columns = {codeColumn, sumColumn, commentColumn};
+    tableAttribute.useAlwaysFields = {u"ТаблицаИтогов.Сумма"};
+    v8::form::Attribute titleAttribute;
+    titleAttribute.name = u"Заголовок";
+    titleAttribute.typeHint = u"Строка";
+    form.attributes = {mainAttribute, tableAttribute, titleAttribute};
+
+    v8::form::Item titleField;
+    titleField.type = v8::form::ItemType::Field;
+    titleField.name = u"ПолеЗаголовка";
+    titleField.dataPath = u"Заголовок";
+    v8::form::Item table;
+    table.type = v8::form::ItemType::Table;
+    table.name = u"ТаблицаИтогов";
+    table.dataPath = u"ТаблицаИтогов";
+    v8::form::Item sumField;
+    sumField.type = v8::form::ItemType::Field;
+    sumField.name = u"ТаблицаИтоговСумма";
+    sumField.dataPath = u"ТаблицаИтогов.Сумма";
+    table.children = {sumField};
+    form.items = {titleField, table};
+
+    FormView view;
+    view.setExternalEditing(true);
+    view.setForm(form, QStringLiteral("Форма"), QStringLiteral("Таблица.epf"));
+    QStringList requested;
+    view.setUseAlwaysHandler(
+        [&requested](const QString& attribute, const QString& column, bool useAlways,
+                     QString*) {
+            requested.append(attribute + QLatin1Char('.') + column + QLatin1Char(':') +
+                             (useAlways ? QStringLiteral("on") : QStringLiteral("off")));
+            return true;
+        });
+    auto* attributes = view.findChild<QTreeWidget*>(QStringLiteral("formAttributesTable"));
+    CHECK(attributes != nullptr);
+    if (attributes == nullptr) {
+        view.close();
+        return;
+    }
+    CHECK_EQ(attributes->columnCount(), 5);
+    CHECK_EQ(attributes->headerItem()->text(0), QStringLiteral("Реквизит"));
+    CHECK_EQ(attributes->headerItem()->text(2), QStringLiteral("На форме"));
+    CHECK_EQ(attributes->headerItem()->text(3), QStringLiteral("Использовать всегда"));
+    CHECK_EQ(attributes->topLevelItemCount(), 3);
+
+    auto* tableItem = attributes->topLevelItem(1);
+    CHECK(tableItem != nullptr);
+    if (tableItem == nullptr) {
+        view.close();
+        return;
+    }
+    CHECK_EQ(tableItem->text(0), QStringLiteral("ТаблицаИтогов"));
+    CHECK_EQ(tableItem->text(2), QStringLiteral("●"));
+    CHECK_EQ(tableItem->childCount(), 3);
+    CHECK(!tableItem->isExpanded());
+    tableItem->setExpanded(true);
+    QApplication::processEvents();
+
+    QTreeWidgetItem* codeItem = tableItem->child(0);
+    QTreeWidgetItem* sumItem = tableItem->child(1);
+    QTreeWidgetItem* commentItem = tableItem->child(2);
+    CHECK(codeItem != nullptr && sumItem != nullptr && commentItem != nullptr);
+    if (codeItem == nullptr || sumItem == nullptr || commentItem == nullptr) {
+        view.close();
+        return;
+    }
+    CHECK_EQ(codeItem->text(0), QStringLiteral("Код"));
+    CHECK_EQ(codeItem->text(1), QString());
+    CHECK_EQ(codeItem->text(2), QString());
+    CHECK(codeItem->checkState(3) == Qt::Unchecked);
+    CHECK_EQ(sumItem->text(2), QStringLiteral("●"));
+    CHECK(sumItem->checkState(3) == Qt::Checked);
+    CHECK(sumItem->toolTip(3).contains(QStringLiteral("ТаблицаИтогов.Сумма")));
+    CHECK(commentItem->checkState(3) == Qt::Unchecked);
+    CHECK_EQ(attributes->topLevelItem(2)->text(2), QStringLiteral("●"));
+    CHECK((sumItem->flags() & Qt::ItemIsUserCheckable) != 0);
+
+    sumItem->setCheckState(3, Qt::Unchecked);
+    QCoreApplication::processEvents();
+    CHECK_EQ(requested.size(), 1);
+    if (!requested.isEmpty()) {
+        CHECK_EQ(requested.first(), QStringLiteral("ТаблицаИтогов.Сумма:off"));
+    }
+
+    // Без обработчика галочки показываются, но не переключаются; раскрытие
+    // реквизита переживает пересборку таблицы.
+    view.setUseAlwaysHandler({});
+    tableItem = attributes->topLevelItem(1);
+    CHECK(tableItem != nullptr && tableItem->isExpanded());
+    if (tableItem != nullptr && tableItem->childCount() == 3) {
+        CHECK((tableItem->child(1)->flags() & Qt::ItemIsUserCheckable) == 0);
+        CHECK(tableItem->child(1)->checkState(3) == Qt::Checked);
+    }
     view.close();
 }
 
@@ -774,7 +894,7 @@ V8_TEST(form_view_workbench_layout_and_xml_tab) {
 
     auto* tabs = view.findChild<QTabWidget*>(QStringLiteral("formMainTabs"));
     auto* dataTabs = view.findChild<QTabWidget*>(QStringLiteral("formDataTabs"));
-    auto* attributes = view.findChild<QTableWidget*>(QStringLiteral("formAttributesTable"));
+    auto* attributes = view.findChild<QTreeWidget*>(QStringLiteral("formAttributesTable"));
     auto* preview = view.findChild<QScrollArea*>(QStringLiteral("formPreviewArea"));
     auto* xml = view.findChild<QPlainTextEdit*>(QStringLiteral("formXmlView"));
     CHECK(tabs != nullptr);

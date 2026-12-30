@@ -495,6 +495,16 @@ V8_TEST(cli_ext_form_attribute_crud) {
     CHECK_RUN_OK(list);
     CHECK(list.has("Реквизит1 — Число(12,3) («Число») [id 2]"));
 
+    // Галочка «Использовать всегда» относится только к колонкам таблицы
+    // значений.  Скалярный реквизит и неверное значение флага отклоняются.
+    Run notTable = runTool(dir, {"ext", "form-attr", "use-always", epf, "Форма1",
+                                 "Реквизит1", "Колонка", "on"});
+    CHECK_EQ(notTable.exitCode, 1);
+    CHECK(notTable.has("не является таблицей значений"));
+    Run badFlag = runTool(dir, {"ext", "form-attr", "use-always", epf, "Форма1",
+                                "Реквизит1", "Колонка", "maybe"});
+    CHECK_EQ(badFlag.exitCode, 2);
+
     // set: новое имя, синоним и тип (строка с длиной).
     Run set = runTool(dir, {"ext", "form-attr", "set", epf, "Форма1", "Реквизит1",
                             "--new-name", "Реквизит2", "--synonym", "Строка",
@@ -1452,7 +1462,7 @@ V8_TEST(cli_ext_help_lists_full_editor) {
     CHECK(help.has("ext form command list|add|set|remove"));
     CHECK(help.has("ext form set-default"));
     CHECK(help.has("ext form-module get|set"));
-    CHECK(help.has("ext form-attr add|set|remove|list"));
+    CHECK(help.has("ext form-attr add|set|remove|list|use-always"));
     CHECK(help.has("ext template add|set|remove|get"));
     CHECK(help.has("--ref-guid"));
     CHECK(help.has("binary"));

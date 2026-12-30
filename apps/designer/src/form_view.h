@@ -186,6 +186,12 @@ public:
     void setEditAttributeHandler(std::function<void(const QString&)> handler);
     void setRemoveAttributeHandler(
         std::function<bool(const QString&, QString*)> handler);
+    /// «Использовать всегда» у колонки реквизита-таблицы значений: обработчик
+    /// получает имя реквизита, имя колонки и новое значение.  Без обработчика
+    /// галочка остаётся только отображением прочитанного `UseAlways`.
+    void setUseAlwaysHandler(
+        std::function<bool(const QString& attribute, const QString& column,
+                           bool useAlways, QString*)> handler);
 
     /// То же для кнопки «Группа…»: у формы из базы группа пишется в её
     /// бинарный payload тем же писателем, что у справочника (ADR-0067).
@@ -370,6 +376,9 @@ private:
     void updateAttributeButtons();
     QString selectedAttributeName() const;
     bool selectedAttributeIsMain() const;
+    bool selectedAttributeIsColumn() const;
+    void applyAttributeUseAlways(const QString& attribute, const QString& column,
+                                 bool useAlways);
     QString selectedCommandName() const;
     void editSelectedAttribute();
     void removeSelectedAttribute();
@@ -592,6 +601,7 @@ private:
     std::function<void()> addAttributeHandler_;
     std::function<void(const QString&)> editAttributeHandler_;
     std::function<bool(const QString&, QString*)> removeAttributeHandler_;
+    std::function<bool(const QString&, const QString&, bool, QString*)> useAlwaysHandler_;
     std::function<void()> addCommandHandler_;
     std::function<void(const QString&)> editCommandHandler_;
     std::function<bool(const QString&, QString*)> removeCommandHandler_;
@@ -623,7 +633,7 @@ private:
     /// Ширина поверхности для замеров (`--form-preview-width`); 0 — поверхность
     /// растягивается на видимую область, как окно клиента (ADR-0210).
     int previewFixedWidth_ = 0;
-    QTableWidget* attributes_ = nullptr;
+    QTreeWidget* attributes_ = nullptr;
     QTableWidget* commands_ = nullptr;
     QTabWidget* formPages_ = nullptr;
     /// Текущая колонка подписей контейнера, который раскладывается сейчас.
@@ -662,4 +672,7 @@ private:
     QString historySourceKey_;
     bool historyInitialized_ = false;
     bool fillingModule_ = false;
+    /// Развёрнутые реквизиты-таблицы: переживают перечитывание той же формы
+    /// после правки.  Ключ — имя реквизита формы.
+    std::set<QString> expandedAttributeColumns_;
 };

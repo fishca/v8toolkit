@@ -976,6 +976,18 @@ Attribute parseXmlAttribute(const Node* node) {
             }
         }
     }
+    if (const Node* useAlways = elementChild(node, u"UseAlways")) {
+        for (const std::unique_ptr<Node>& child : useAlways->children()) {
+            if (child->kind() != xml::NodeKind::Element ||
+                child->localName() != u"Field") {
+                continue;
+            }
+            const std::u16string field = v8::base::trim(child->textContent());
+            if (!field.empty()) {
+                attribute.useAlwaysFields.push_back(field);
+            }
+        }
+    }
     // Колонки платформенного реквизита: разбор выгрузки ставит те же имена и
     // виды, что и двоичная запись.
     fillPlatformColumns(&attribute);
