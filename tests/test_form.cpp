@@ -630,6 +630,72 @@ std::u16string buildVersion3Form() {
                        listSection(0, {}));
 }
 
+/// Форма версии 2 (совместимость 8.0–8.3.15) записывает классы элементов
+/// старыми кодами: 19 — группа, 22 — кнопка, 47 — таблица, 30 — макет поля
+/// ввода.  Раскладка группы лежит на месте двадцать первого поля, а видимые
+/// элементы — в хвосте после пар детей.
+std::u16string buildVersion2Form() {
+    std::vector<std::u16string> groupLayout(15, u"0");
+    groupLayout[0] = u"17";
+    groupLayout[1] = u"1";
+    groupLayout[3] = u"2";
+    groupLayout[4] = u"0";
+    std::vector<std::u16string> group(24, u"0");
+    group[0] = u"19";
+    group[1] = itemRef(1);
+    group[4] = u"1";
+    group[6] = u"5";
+    group[7] = u"ГруппаСтарая";
+    group[8] = localized(u"Старая группа");
+    group[21] = joinSlots(groupLayout);
+    group[22] = u"0";
+    group[23] = u"0";
+
+    std::vector<std::u16string> button(35, u"0");
+    button[0] = u"22";
+    button[1] = itemRef(2);
+    button[3] = u"1";
+    button[4] = u"{2,0}";
+    button[6] = u"КнопкаСтарая";
+    button[7] = localized(u"Старая кнопка");
+    button[8] = u"1";
+    button[27] = u"0";
+
+    std::vector<std::u16string> table(28, u"0");
+    table[0] = u"47";
+    table[1] = itemRef(3);
+    table[4] = u"1";
+    table[6] = u"ТаблицаСтарая";
+    table[9] = u"0";
+
+    std::vector<std::u16string> fieldLayout(49, u"0");
+    fieldLayout[0] = u"30";
+    fieldLayout[1] = u"{3,0}";
+    fieldLayout[2] = u"23";
+    fieldLayout[4] = u"0";
+    fieldLayout[5] = u"2";
+    fieldLayout[41] = u"0";
+    std::vector<std::u16string> field(54, u"0");
+    field[0] = u"32";
+    field[1] = itemRef(4);
+    field[4] = u"1";
+    field[6] = u"2";
+    field[7] = u"ПолеСтарое";
+    field[8] = u"1";
+    field[10] = localized(u"Старое поле");
+    field[40] = joinSlots(fieldLayout);
+    field[44] = u"1";
+
+    const std::vector<std::u16string> items = {
+        joinSlots(group),
+        joinSlots(button),
+        joinSlots(table),
+        joinSlots(field),
+    };
+    return formPayload(2, formHeader(u"Старая форма", false, 2, items), u"",
+                       listSection(4, {}), listSection(0, {}));
+}
+
 } // namespace
 
 V8_TEST(form_parse_version4) {
@@ -870,6 +936,58 @@ V8_TEST(form_parse_version3) {
     CHECK_EQ(form.items[0].fieldKind, v8::form::FieldKind::Input);
 }
 
+V8_TEST(form_parse_version2_legacy_record) {
+    const std::vector<std::uint8_t> payload = bomBytes(buildVersion2Form());
+
+    v8::form::Form form;
+    std::u16string error;
+    CHECK(v8::form::parseForm(payload, &form, &error));
+    CHECK(error.empty());
+    CHECK_EQ(form.formatVersion, 2);
+    CHECK_EQ(form.title, u"Старая форма");
+    CHECK_EQ(form.items.size(), std::size_t{4});
+    if (form.items.size() != 4) {
+        return;
+    }
+
+    // Группа: старый код 19 остаётся кодом группы, а блок 17 даёт ориентацию,
+    // представление и показ заголовка.  Видимость лежит после счётчика детей.
+    const v8::form::Item& group = form.items[0];
+    CHECK(group.type == v8::form::ItemType::Group);
+    CHECK_EQ(group.typeCode, 19);
+    CHECK_EQ(group.groupKind, 5);
+    CHECK_EQ(group.orientation, 1);
+    CHECK(group.representation == v8::form::GroupRepresentation::Weak);
+    CHECK(!group.showTitle);
+    CHECK(!group.visible);
+
+    // Кнопка: старый код 22 — именно кнопка, а не группа.  Её видимость —
+    // двадцать восьмое поле (индекс 27) старой записи.
+    const v8::form::Item& button = form.items[1];
+    CHECK(button.type == v8::form::ItemType::Button);
+    CHECK_EQ(button.typeCode, 22);
+    CHECK_EQ(button.groupKind, -1);
+    CHECK(!button.visible);
+    CHECK_EQ(button.title, u"Старая кнопка");
+
+    // Таблица: код 47 в версии 2 и видимость на девятнадцать полей от конца.
+    const v8::form::Item& table = form.items[2];
+    CHECK(table.type == v8::form::ItemType::Table);
+    CHECK_EQ(table.typeCode, 47);
+    CHECK(!table.visible);
+
+    // Поле ввода: запись макета с кодом 30 читается как современная 36 —
+    // ширина, растяжение и TextEdit берутся из тех же полей.
+    const v8::form::Item& field = form.items[3];
+    CHECK(field.type == v8::form::ItemType::Field);
+    CHECK(field.fieldKind == v8::form::FieldKind::Input);
+    CHECK_EQ(field.title, u"Старое поле");
+    CHECK_EQ(field.widthUnits, 23);
+    CHECK(field.hasHorizontalStretch);
+    CHECK(!field.horizontalStretch);
+    CHECK(!field.textEdit);
+}
+
 V8_TEST(form_rejects_foreign_data) {
     v8::form::Form form;
     std::u16string error;
@@ -884,8 +1002,8 @@ V8_TEST(form_rejects_foreign_data) {
     CHECK(!error.empty());
 
     error.clear();
-    const std::vector<std::uint8_t> oldVersion = utf8Bytes(u"{2,{1},0}");
-    CHECK(!v8::form::parseForm(oldVersion, &form, &error));
+    const std::vector<std::uint8_t> unknownVersion = utf8Bytes(u"{5,{1},0}");
+    CHECK(!v8::form::parseForm(unknownVersion, &form, &error));
     CHECK(error.find(u"формат") != std::u16string::npos);
 
     error.clear();
@@ -905,11 +1023,13 @@ V8_TEST(form_looks_like_form) {
     std::u16string module;
     const std::u16string version4 = buildVersion4Form(&module);
     const std::u16string version3 = buildVersion3Form();
+    const std::u16string version2 = buildVersion2Form();
 
     CHECK(v8::form::looksLikeForm(bomBytes(version4)));
     CHECK(v8::form::looksLikeForm(utf8Bytes(version3)));
+    CHECK(v8::form::looksLikeForm(bomBytes(version2)));
     CHECK(!v8::form::looksLikeForm(utf8Bytes(u"совсем не форма")));
-    CHECK(!v8::form::looksLikeForm(utf8Bytes(u"{2,{1},0}")));
+    CHECK(!v8::form::looksLikeForm(utf8Bytes(u"{5,{1},0}")));
     CHECK(!v8::form::looksLikeForm(utf8Bytes(u"{4,{1,2")));
     CHECK(!v8::form::looksLikeForm(std::vector<std::uint8_t>{}));
 }

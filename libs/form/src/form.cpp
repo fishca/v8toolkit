@@ -70,7 +70,8 @@ std::u16string_view trimView(std::u16string_view text) {
 }
 
 bool hasFormPrefix(std::u16string_view text) {
-    return text.compare(0, 3, u"{3,") == 0 || text.compare(0, 3, u"{4,") == 0;
+    return text.compare(0, 3, u"{2,") == 0 || text.compare(0, 3, u"{3,") == 0
+        || text.compare(0, 3, u"{4,") == 0;
 }
 
 int toInt(std::int64_t value) {
@@ -98,12 +99,18 @@ bool isFieldCode(int typeCode) {
         || typeCode == 35 || typeCode == 37;
 }
 
-bool isButtonCode(int typeCode) {
+bool isButtonCode(int typeCode, int formVersion = 4) {
+    if (formVersion == 2) {
+        return typeCode == 22;
+    }
     return typeCode == 25 || typeCode == 28 || typeCode == 29
         || typeCode == 30 || typeCode == 31;
 }
 
-bool isTableCode(int typeCode) {
+bool isTableCode(int typeCode, int formVersion = 4) {
+    if (formVersion == 2) {
+        return typeCode == 47;
+    }
     return typeCode == 48 || typeCode == 49 || typeCode == 50
         || typeCode == 51 || typeCode == 53 || typeCode == 54
         || typeCode == 55;
@@ -113,7 +120,10 @@ bool isDecorationCode(int typeCode) {
     return typeCode == 8 || typeCode == 10 || typeCode == 11 || typeCode == 12;
 }
 
-bool isGroupCode(int typeCode) {
+bool isGroupCode(int typeCode, int formVersion = 4) {
+    if (formVersion == 2) {
+        return typeCode == 19;
+    }
     return typeCode == 19 || typeCode == 21 || typeCode == 22;
 }
 
@@ -380,7 +390,7 @@ bool readChoiceBlock(const TextNode& node, std::vector<std::u16string>* target, 
 // которой сделана форма; по составу полей записи они совпадают.  Второе поле
 // узла — целое (ориентация), и по нему узел отличается от элемента-ребёнка:
 // у того второе поле — ссылка {номер, GUID}.
-const TextNode* findLayoutNode(const TextNode& node) {
+const TextNode* findLayoutNode(const TextNode& node, int formVersion = 4) {
     for (std::size_t i = 2; i < node.children.size(); ++i) {
         const TextNode& child = node.children[i];
         if (!child.isList() || child.children.size() <= 2) {
@@ -390,9 +400,11 @@ const TextNode* findLayoutNode(const TextNode& node) {
         if (first == nullptr) {
             continue;
         }
-        const bool isLayout = (first->isInteger()
-                               && (first->toInteger() == 29 || first->toInteger() == 28
-                                   || first->toInteger() == 23))
+        const bool isLayout =
+            (first->isInteger()
+             && (first->toInteger() == 29 || first->toInteger() == 28
+                 || first->toInteger() == 23
+                 || (formVersion == 2 && first->toInteger() == 17)))
             || (first->isScalar()
                 && (first->scalar() == u"29" || first->scalar() == u"28"
                     || first->scalar() == u"23"));
@@ -426,10 +438,11 @@ const TextNode* findBlockByCode(const TextNode& node, std::int64_t code) {
 }
 
 // Версия сериализации формы — корневой код списка: 4 у формата платформы
-// 8.3, 3 у форм, записанных более старой платформой.  Обе версии кладут
-// заголовок вторым элементом, модуль — третьим, реквизиты — четвёртым,
-// команды — шестым, а поля заголовка, которые читает разбор (автозаголовок —
-// 9, заголовок — 10, командная панель — 17), стоят на тех же местах.
+// 8.3, 3 у форм, записанных более старой платформой, 2 у форм совместимости
+// 8.0–8.3.15.  Все версии кладут заголовок вторым элементом, модуль —
+// третьим, реквизиты — четвёртым, команды — шестым, а поля заголовка,
+// которые читает разбор (автозаголовок — 9, заголовок — 10, командная
+// панель — 17), стоят на тех же местах.
 int formFormatVersion(const TextNode& root) {
     if (!root.isList() || root.children.empty()) {
         return -1;
@@ -439,7 +452,7 @@ int formFormatVersion(const TextNode& root) {
         return -1;
     }
     const int version = toInt(marker->toInteger());
-    return version == 3 || version == 4 ? version : -1;
+    return version >= 2 && version <= 4 ? version : -1;
 }
 
 FieldKind fieldKindFromCode(int code) {
@@ -560,7 +573,7 @@ int fieldLimitsBlockStart(FieldKind kind, std::u16string_view code) {
 /// что запись стоит на разных местах в зависимости от вида поля и его
 /// необязательных блоков (действия, картинки, подсказки).
 const TextNode* findFieldLayoutRecord(const TextNode& node, FieldKind kind,
-                                      std::u16string* code) {
+                                      std::u16string* code, int formVersion = 4) {
     for (const TextNode& child : node.children) {
         if (!child.isList() || child.children.size() < 8) {
             continue;
@@ -570,11 +583,16 @@ const TextNode* findFieldLayoutRecord(const TextNode& node, FieldKind kind,
             continue;
         }
         const std::u16string value = first->scalar();
-        if (!isFieldLayoutCode(kind, value)) {
+        // В форме версии 2 поле ввода записано старым кодом 30.  Состав
+        // записи тот же, что у современного 36: те же ширина, высота,
+        // растяжение, флаги кнопок и TextEdit.
+        const bool legacyInput =
+            formVersion == 2 && kind == FieldKind::Input && value == u"30";
+        if (!legacyInput && !isFieldLayoutCode(kind, value)) {
             continue;
         }
         if (code != nullptr) {
-            *code = value;
+            *code = legacyInput ? u"36" : value;
         }
         return &child;
     }
@@ -989,9 +1007,10 @@ std::u16string pictureField(const TextNode& node, std::size_t index) {
 // и третье поля (или третье и четвёртое, если второе — формат значения).
 // Цвета текста и фона стоят у поля ввода на 37/38 месте, у надписи — на 8/9,
 // у поля-картинки — на 10/11.  Пределы ширины — в блоке limits.
-void readFieldGeometry(const TextNode& node, Item* item) {
+void readFieldGeometry(const TextNode& node, Item* item, int formVersion = 4) {
     std::u16string code;
-    const TextNode* layout = findFieldLayoutRecord(node, item->fieldKind, &code);
+    const TextNode* layout =
+        findFieldLayoutRecord(node, item->fieldKind, &code, formVersion);
     if (layout == nullptr) {
         return;
     }
@@ -1128,7 +1147,7 @@ std::size_t fieldFontSlot(FieldKind kind, std::u16string_view code) {
 /// вид поля, у кнопки — двадцать второе поле записи, у надписи (вид 12) —
 /// пятнадцатое.  У группы, страницы и таблицы место не измерено, поэтому
 /// шрифт не читается и элемент наследует шрифт родителя.
-void readItemFont(const TextNode& node, Item* item) {
+void readItemFont(const TextNode& node, Item* item, int formVersion = 4) {
     if (isFieldCode(item->typeCode)) {
         // Шрифт заголовка поля (`<TitleFont>`) лежит в тридцать втором поле
         // записи: у «Суммы оплаты» и «Суммы оплаты в баллах» формы «Оплата
@@ -1143,7 +1162,8 @@ void readItemFont(const TextNode& node, Item* item) {
             readTitleFont(*titleFont, item);
         }
         std::u16string code;
-        const TextNode* layout = findFieldLayoutRecord(node, item->fieldKind, &code);
+        const TextNode* layout =
+            findFieldLayoutRecord(node, item->fieldKind, &code, formVersion);
         if (layout == nullptr) {
             return;
         }
@@ -1157,7 +1177,7 @@ void readItemFont(const TextNode& node, Item* item) {
         return;
     }
     std::size_t index = kNoIndex;
-    if (isButtonCode(item->typeCode)) {
+    if (isButtonCode(item->typeCode, formVersion)) {
         index = 22;
     } else if (item->typeCode == 12) {
         index = 15;
@@ -1265,10 +1285,11 @@ const TextNode* decorationAlignBlock(const TextNode& node) {
     return nullptr;
 }
 
-void readElementAlignment(const TextNode& node, std::size_t nameIndex, Item* item) {
+void readElementAlignment(const TextNode& node, std::size_t nameIndex, Item* item,
+                          int formVersion = 4) {
     int horizontalFromEnd = -1;
     int verticalFromEnd = -1;
-    if (isGroupCode(item->typeCode)) {
+    if (isGroupCode(item->typeCode, formVersion)) {
         horizontalFromEnd = 3;
         verticalFromEnd = 2;
     } else if (isDecorationCode(item->typeCode)) {
@@ -1291,7 +1312,7 @@ void readElementAlignment(const TextNode& node, std::size_t nameIndex, Item* ite
     } else if (item->typeCode == 37) {
         horizontalFromEnd = 6;
         verticalFromEnd = 5;
-    } else if (isButtonCode(item->typeCode) && nameIndex != kNoIndex) {
+    } else if (isButtonCode(item->typeCode, formVersion) && nameIndex != kNoIndex) {
         // У кнопки оба поля стоят не в «хвосте», а на фиксированных местах:
         // горизонтальное — через тридцать шесть полей после имени,
         // вертикальное — через тридцать семь.  Сверено с выгрузкой: кнопки
@@ -1876,7 +1897,7 @@ std::u16string typePatternGuid(const TextNode* type) {
     return guid->normalizedGuid();
 }
 
-Item parseItem(const TextNode& node, bool column = false) {
+Item parseItem(const TextNode& node, bool column = false, int formVersion = 4) {
     Item item;
     item.typeCode = integerChild(node, 0);
 
@@ -1885,7 +1906,7 @@ Item parseItem(const TextNode& node, bool column = false) {
 
     // Код вида группы и дополнения панели (строка поиска, состояние просмотра,
     // управление поиском) записан перед именем.
-    if ((isGroupCode(item.typeCode) || isAdditionCode(item.typeCode))
+    if ((isGroupCode(item.typeCode, formVersion) || isAdditionCode(item.typeCode))
         && nameIndex != kNoIndex && nameIndex > 2) {
         item.groupKind = integerChild(node, nameIndex - 1);
     }
@@ -2006,7 +2027,7 @@ Item parseItem(const TextNode& node, bool column = false) {
     // Сверено по форме «АвансовыйОтчет»: `.8.0 = 12` — команда
     // «ПровестиИЗакрыть», `.8.0 = 13` — «ЗаписатьДокумент».  Без ссылки
     // кнопки остаются безымянными, и панель не рисуется вовсе.
-    if (isButtonCode(item.typeCode) && nameIndex != kNoIndex) {
+    if (isButtonCode(item.typeCode, formVersion) && nameIndex != kNoIndex) {
         if (const TextNode* reference = node.child(nameIndex + 3)) {
             item.commandId = referenceId(reference);
             // GUID из той же ссылки отличает команду формы от стандартной:
@@ -2064,7 +2085,7 @@ Item parseItem(const TextNode& node, bool column = false) {
         if (enabled == 0 || enabled == 1) {
             item.enabled = enabled != 0;
         }
-        const int visible = integerChild(node, 26);
+        const int visible = integerChild(node, formVersion == 2 ? 27 : 26);
         if (visible == 0 || visible == 1) {
             item.visible = visible != 0;
         }
@@ -2120,18 +2141,18 @@ Item parseItem(const TextNode& node, bool column = false) {
         // макета {36,…}: двоичная форма не пишет их в отдельный узел.  Читаются
         // после вида поля: его код решает, где в записи стоят пределы размера
         // и цвета (`36` — на 49-м поле, `11` — на 15-м).
-        readFieldGeometry(node, &item);
+        readFieldGeometry(node, &item, formVersion);
     }
 
     // Шрифт элемента `<Font>` — замер 8.3.27 (ADR-0187).  Читается после вида
     // поля: место записи макета ищется по коду раскладки.
-    readItemFont(node, &item);
+    readItemFont(node, &item, formVersion);
 
     // Ориентация группы — второй элемент узла макета (1 — горизонтальная).
     // По умолчанию платформа считает обычную группу горизонтальной, поэтому
     // группа без узла макета тоже горизонтальная.
-    if (isGroupCode(item.typeCode)) {
-        if (const TextNode* layout = findLayoutNode(node)) {
+    if (isGroupCode(item.typeCode, formVersion)) {
+        if (const TextNode* layout = findLayoutNode(node, formVersion)) {
             item.orientation = layoutInteger(*layout, 1);
             // Режим ориентации группы: 0 — вертикально, 1 — горизонтально,
             // 2 — горизонтально, если помещается (Group в XML не пишется),
@@ -2284,8 +2305,21 @@ Item parseItem(const TextNode& node, bool column = false) {
             }
             item.textColor = colorAt(node, nameIndex + 10);
         }
+        if (formVersion == 2) {
+            // В форме версии 2 раскладка группы уже стоит на месте двадцать
+            // первого поля, а пары «GUID коллекции + дочерний элемент» —
+            // начиная с двадцать третьего.  Поэтому видимость сдвинута на
+            // поле относительно версий 3–4.
+            const int childCount = integerChild(node, 22);
+            if (childCount >= 0 && childCount <= 200) {
+                const int visible = integerChild(node, 23 + 2 * childCount);
+                if (visible == 0 || visible == 1) {
+                    item.visible = visible != 0;
+                }
+            }
+        }
         const int toolTipChildCount = integerChild(node, 21);
-        if (toolTipChildCount >= 0 && toolTipChildCount <= 200) {
+        if (formVersion != 2 && toolTipChildCount >= 0 && toolTipChildCount <= 200) {
             const std::size_t tailShift = 2 * static_cast<std::size_t>(toolTipChildCount);
             const int toolTip = integerChild(node, 23 + tailShift);
             if (toolTip >= 1 && toolTip <= 8) {
@@ -2329,7 +2363,7 @@ Item parseItem(const TextNode& node, bool column = false) {
     // «Документов закупки» и панели самой формы 1 (тега в выгрузке нет).
     // Признак важен для дополнений таблицы: их платформа выводит в панели,
     // только когда панель автозаполняется (ADR-0211).
-    if (isGroupCode(item.typeCode) && item.groupKind == 9) {
+    if (isGroupCode(item.typeCode, formVersion) && item.groupKind == 9) {
         const TextNode* autofill = node.child(20);
         if (autofill != nullptr && autofill->isList() && autofill->children.size() >= 3 &&
             integerChild(*autofill, 0) == 0 && integerChild(*autofill, 1) == 0) {
@@ -2347,7 +2381,19 @@ Item parseItem(const TextNode& node, bool column = false) {
     // вертикальная — `0,0,0`, горизонтальная — `1,1,1`, всегда
     // горизонтальная — `1,1,3`, «если помещается» — `1,2,2`.  Показ заголовка
     // страницы (ShowTitle) — шестое поле блока, фон — девятое.
-    if (isGroupCode(item.typeCode) && item.groupKind == 4) {
+    if (isGroupCode(item.typeCode, formVersion) && item.groupKind == 4) {
+        // Старая запись страницы (версия 2) держит её блок расположения в
+        // двадцать первом поле, с кодом 11.  Ориентация лежит тем же
+        // третьим полем блока, что и `Group` у современной страницы.
+        if (formVersion == 2) {
+            if (const TextNode* block = node.child(21);
+                block != nullptr && block->isList() && integerChild(*block, 0) == 11) {
+                const int orientation = layoutInteger(*block, 2);
+                if (orientation == 0 || orientation == 1) {
+                    item.orientation = orientation;
+                }
+            }
+        }
         if (const TextNode* block = findBlockByCode(node, 18)) {
             if (const TextNode* mode = block->child(17)) {
                 if (mode->isInteger()) {
@@ -2377,7 +2423,7 @@ Item parseItem(const TextNode& node, bool column = false) {
 
     // Группа кнопок: блок `{2, {0}, 2, отображение}` поля 20, отображение —
     // четвёртое поле блока: 0 — авто, 2 — компактно (замер ADR-0189).
-    if (isGroupCode(item.typeCode) && item.groupKind == 6) {
+    if (isGroupCode(item.typeCode, formVersion) && item.groupKind == 6) {
         if (const TextNode* block = findBlockByCode(node, 2)) {
             const int representation = layoutInteger(*block, 3);
             if (representation >= 0) {
@@ -2417,7 +2463,7 @@ Item parseItem(const TextNode& node, bool column = false) {
     // снизу (TabsOnBottom).  В XML это `<PagesRepresentation>`; двоичная форма
     // пишет то же число, и от него зависит, рисует превью ленту закладок или
     // показывает страницу как есть.
-    if (isGroupCode(item.typeCode) && item.groupKind == 3) {
+    if (isGroupCode(item.typeCode, formVersion) && item.groupKind == 3) {
         if (const TextNode* block = findBlockByCode(node, 4)) {
             const int representation = layoutInteger(*block, 1);
             if (representation >= 0 && representation <= 2) {
@@ -2430,7 +2476,20 @@ Item parseItem(const TextNode& node, bool column = false) {
     // Таблица тоже ссылается на данные: `{1,{16}}` — реквизит-таблица
     // значений, `{2,{1},{0,guid}}` — табличная часть объекта.  У таблицы имя
     // стоит на поле раньше, чем у поля, поэтому и путь сдвинут на поле позже.
-    if (isTableCode(item.typeCode) && nameIndex != kNoIndex) {
+    if (isTableCode(item.typeCode, formVersion) && nameIndex != kNoIndex) {
+        if (formVersion == 2) {
+            // У старой таблицы видимость стоит в её завершающем блоке
+            // свойств (третье поле от конца блока), за списком колонок и
+            // служебных детей.  Смещение от конца не зависит от числа
+            // колонок: у таблиц 86…112 полей он всегда один и тот же.
+            if (node.children.size() >= 19) {
+                const int visible =
+                    integerChild(node, node.children.size() - 19);
+                if (visible == 0 || visible == 1) {
+                    item.visible = visible != 0;
+                }
+            }
+        }
         // Положение заголовка таблицы — поле сразу после имени (шестое):
         // у «Остатков бонусных баллов» с `<TitleLocation>Top</TitleLocation>`
         // там 3.  Значение по умолчанию у таблицы не `Auto`, как у поля, а
@@ -2491,7 +2550,7 @@ Item parseItem(const TextNode& node, bool column = false) {
     // автоматической командной панели от сборки не зависит.  Колонки таблицы —
     // это те же узлы-поля внутри элемента-таблицы, поэтому отдельный вид
     // Column разбор не выдаёт: вид колонки определяется родителем.
-    if (isGroupCode(item.typeCode)) {
+    if (isGroupCode(item.typeCode, formVersion)) {
         // Собственная командная панель формы записана группой со ссылкой
         // `{-1, GUID}`: в XML-выгрузке это `<AutoCommandBar name=
         // "ФормаКоманднаяПанель" id="-1">`, и платформа рисует её команды
@@ -2501,9 +2560,9 @@ Item parseItem(const TextNode& node, bool column = false) {
                                                     : ItemType::Group;
     } else if (isFieldCode(item.typeCode)) {
         item.type = ItemType::Field;
-    } else if (isButtonCode(item.typeCode)) {
+    } else if (isButtonCode(item.typeCode, formVersion)) {
         item.type = ItemType::Button;
-    } else if (isTableCode(item.typeCode)) {
+    } else if (isTableCode(item.typeCode, formVersion)) {
         item.type = ItemType::Table;
     } else if (isDecorationCode(item.typeCode)) {
         item.type = ItemType::Decoration;
@@ -2517,7 +2576,7 @@ Item parseItem(const TextNode& node, bool column = false) {
 
     // Положение элемента в родителе (GroupHorizontalAlign/GroupVerticalAlign)
     // читается с конца записи, поэтому делается после всех свойств.
-    readElementAlignment(node, nameIndex, &item);
+    readElementAlignment(node, nameIndex, &item, formVersion);
 
     // Картинка элемента — пиктограмма команды или значок поля: запись стоит на
     // своём месте у каждого вида (у подменю — в узле вместе с представлением),
@@ -2541,7 +2600,8 @@ Item parseItem(const TextNode& node, bool column = false) {
         if (isItemNode(child)) {
             // Дети таблицы — её колонки: у них две записи картинки (шапка и
             // картинка колонки), см. `column` выше (ADR-0215).
-            item.children.push_back(parseItem(child, isTableCode(item.typeCode)));
+            item.children.push_back(
+                parseItem(child, isTableCode(item.typeCode, formVersion), formVersion));
         }
     }
 
@@ -2554,8 +2614,8 @@ Item parseItem(const TextNode& node, bool column = false) {
     // их в панели, а не в дереве элементов, поэтому в модели это признаки — как
     // в разборе XML (ADR-0211).  Панель несёт дополнения и сама: у «Прочих
     // расходов» строка поиска записана ребёнком командной панели.
-    if (isTableCode(item.typeCode) || item.type == ItemType::AutoCommandBar ||
-        (isGroupCode(item.typeCode) && item.groupKind == 9)) {
+    if (isTableCode(item.typeCode, formVersion) || item.type == ItemType::AutoCommandBar ||
+        (isGroupCode(item.typeCode, formVersion) && item.groupKind == 9)) {
         for (const Item& child : item.children) {
             if (child.type != ItemType::Search) {
                 continue;
@@ -3848,7 +3908,7 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
     const int formatVersion = formFormatVersion(root);
     if (formatVersion < 0) {
         return fail(u"Неизвестный формат формы: ожидался корневой элемент "
-                    u"управляемой формы (3 или 4).");
+                    u"управляемой формы (2, 3 или 4).");
     }
     form->formatVersion = formatVersion;
 
@@ -3912,7 +3972,7 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
     // Элементы формы — прямые дочерние элементы заголовка формы.
     for (const TextNode& child : header->children) {
         if (isItemNode(child)) {
-            form->items.push_back(parseItem(child));
+            form->items.push_back(parseItem(child, false, formatVersion));
         }
     }
     // На случай нестандартной вложенности: ищем список, состоящий из элементов.
@@ -3932,7 +3992,7 @@ bool parseForm(std::span<const std::uint8_t> payload, Form* form,
             }
             for (const TextNode& nested : child.children) {
                 if (isItemNode(nested)) {
-                    form->items.push_back(parseItem(nested));
+                    form->items.push_back(parseItem(nested, false, formatVersion));
                 }
             }
             break;
